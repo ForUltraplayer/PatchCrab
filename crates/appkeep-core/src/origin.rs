@@ -4,6 +4,7 @@
 use crate::detect::portable;
 use crate::detect::pe_version;
 use crate::detect::zone;
+use crate::message::Message;
 use crate::model::{
     AppEntry, LinkEvidence, ManagementChannel, OriginCandidate, OriginEvidenceCode, OriginKind, OriginMatchReason,
     OriginSummary, PackageManager, SCHEMA_VERSION, SignatureInfo, SignatureStatus, SiteOriginEvidence,
@@ -147,7 +148,7 @@ pub enum OriginLoadStatus {
 pub struct OriginLoadForWrite {
     pub data: OriginRecordsFile,
     pub can_save: bool,
-    pub warning: Option<String>,
+    pub warning: Option<Message>,
     pub backup_path: Option<PathBuf>,
 }
 
@@ -176,9 +177,7 @@ impl OriginRecordStore {
             OriginLoadStatus::Missing => Ok(OriginRecordsFile::default()),
             OriginLoadStatus::Loaded(data) => Ok(data),
             OriginLoadStatus::ReadError(err) => Err(AppKeepError::Io(err)),
-            OriginLoadStatus::Corrupt { error } => Err(AppKeepError::InvalidInput(format!(
-                "origin-records.json 파싱 실패: {error}"
-            ))),
+            OriginLoadStatus::Corrupt { error } => Err(AppKeepError::InvalidInput(msg!(OriginRecordsUnreadable, detail = error))),
         }
     }
 
@@ -208,9 +207,7 @@ impl OriginRecordStore {
             OriginLoadStatus::ReadError(err) => OriginLoadForWrite {
                 data: OriginRecordsFile::default(),
                 can_save: false,
-                warning: Some(format!(
-                    "출처 기록 파일을 읽지 못해 기존 파일을 유지하고 저장을 건너뜀: {err}"
-                )),
+                warning: Some(msg!(OriginRecordsReadFailed, detail = err)),
                 backup_path: None,
             },
             OriginLoadStatus::Corrupt { error } => {
@@ -228,17 +225,13 @@ impl OriginRecordStore {
                     Ok(()) => OriginLoadForWrite {
                         data: OriginRecordsFile::default(),
                         can_save: true,
-                        warning: Some(format!(
-                            "출처 기록 파일이 손상되어 {backup_name}로 보관하고 새로 시작함 ({error})"
-                        )),
+                        warning: Some(msg!(OriginRecordsCorrupt, backup_name = backup_name, detail = error)),
                         backup_path: Some(backup_path),
                     },
                     Err(rename_err) => OriginLoadForWrite {
                         data: OriginRecordsFile::default(),
                         can_save: false,
-                        warning: Some(format!(
-                            "손상된 출처 기록 파일을 보관하지 못해 덮어쓰지 않음: {rename_err}"
-                        )),
+                        warning: Some(msg!(OriginRecordsBackupFailed, detail = rename_err)),
                         backup_path: None,
                     },
                 }
@@ -1032,6 +1025,7 @@ mod tests {
             latest_version_display: None,
             status: AppStatus::Untracked,
             status_reason: String::new(),
+            status_reason_i18n: None,
             management: ManagementChannel::Unmanaged,
             sources: vec![SourceKind::Registry],
             install_location: None,
@@ -1049,8 +1043,10 @@ mod tests {
             suggest_checked_at: None,
             suggest_eligible: true,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: UpdateRiskInfo::default(),
             installed_at: None,
             first_seen_at: None,
@@ -1350,7 +1346,7 @@ mod tests {
         let loaded = store.load_or_recover_for_write(now);
         assert!(loaded.can_save);
         let warning = loaded.warning.expect("must warn on corrupt file");
-        assert!(warning.contains("origin-records.broken-20261225T123456Z.json"));
+        assert!(warning.to_string().contains("origin-records.broken-20261225T123456Z.json"));
         let backup = loaded.backup_path.expect("backup path must exist");
         assert_eq!(backup.parent(), path.parent());
         assert_eq!(fs::read_to_string(&backup).unwrap(), broken);

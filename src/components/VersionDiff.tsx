@@ -5,6 +5,7 @@
 import { ArrowRight } from "lucide-react";
 import type { AppStatus } from "../types.ts";
 import { formatVersionForUi } from "../format.ts";
+import { t } from "../i18n.ts";
 
 interface VersionDiffProps {
   installedRaw: string | null;
@@ -88,7 +89,7 @@ export function VersionDiff({
         <span aria-hidden="true" style={{ opacity: 0.55 }}>
           ·
         </span>
-        <span className="whitespace-nowrap">{isCheck ? "확인 필요" : "—"}</span>
+        <span className="whitespace-nowrap">{isCheck ? t("status.needs_check") : "—"}</span>
       </span>
     );
   }

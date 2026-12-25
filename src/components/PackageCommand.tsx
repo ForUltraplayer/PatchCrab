@@ -4,16 +4,10 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { COMMAND_UNAVAILABLE_LABEL } from "../format.ts";
+import { t } from "../i18n.ts";
 import type { PackageInfo } from "../types.ts";
 
 type CopyState = "idle" | "copied" | "failed";
-
-const COPY_MESSAGE: Record<CopyState, string> = {
-  idle: "",
-  copied: "복사됨",
-  failed: "복사하지 못함. 명령을 직접 선택해 복사하세요",
-};
 
 export function PackageCommand({ pkg }: { pkg: PackageInfo }) {
   const [copyState, setCopyState] = useState<CopyState>("idle");
@@ -25,7 +19,7 @@ export function PackageCommand({ pkg }: { pkg: PackageInfo }) {
   if (!command) {
     return pkg.command_unavailable ? (
       <p className="m-0 mt-4" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-        {COMMAND_UNAVAILABLE_LABEL[pkg.command_unavailable]}
+        {t(`command.unavailable.${pkg.command_unavailable}`)}
       </p>
     ) : null;
   }
@@ -44,7 +38,7 @@ export function PackageCommand({ pkg }: { pkg: PackageInfo }) {
 
   return (
     <section
-      aria-label="업데이트 명령"
+      aria-label={t("command.title")}
       className="mt-4 rounded-md px-3.5 py-3"
       style={{
         backgroundColor: "var(--a-surface)",
@@ -53,10 +47,10 @@ export function PackageCommand({ pkg }: { pkg: PackageInfo }) {
       }}
     >
       <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>
-        업데이트 명령
+        {t("command.title")}
       </h3>
       <p className="m-0 mt-1" style={{ color: "var(--a-ink-muted)" }}>
-        AppKeep은 이 도구를 업데이트하지 않습니다. 명령을 복사해 터미널에서 실행하세요.
+        {t("command.hint")}
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <code
@@ -85,11 +79,12 @@ export function PackageCommand({ pkg }: { pkg: PackageInfo }) {
           ) : (
             <Copy aria-hidden="true" size={14} />
           )}
-          <span>명령 복사</span>
+          <span>{t("command.copy")}</span>
         </button>
       </div>
       <span role="status" className="mt-1 block" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
-        {COPY_MESSAGE[copyState]}
+        {copyState === "copied" && t("command.copied")}
+        {copyState === "failed" && t("command.copy_failed")}
       </span>
     </section>
   );

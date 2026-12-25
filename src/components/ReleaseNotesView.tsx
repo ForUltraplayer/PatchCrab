@@ -5,6 +5,7 @@
 import type { ReactNode } from "react";
 import { openExternalUrl } from "../api.ts";
 import { safeHttpsUrl } from "../format.ts";
+import { t } from "../i18n.ts";
 
 interface ReleaseNotesViewProps {
   text: string | null | undefined;
@@ -38,7 +39,7 @@ export function ReleaseNotesView({ text }: ReleaseNotesViewProps) {
   if (!text || text.trim().length === 0) {
     return (
       <p className="m-0" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-        제공된 릴리스 노트가 없습니다.
+        {t("notes.none")}
       </p>
     );
   }

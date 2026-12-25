@@ -9,6 +9,13 @@ use appkeep_core::state::InventoryStore;
 use chrono::Utc;
 use std::process::Command;
 
+/// 시스템 언어와 관계없이 한국어 문구로 확인한다.
+fn command(bin: &str) -> Command {
+    let mut cmd = Command::new(bin);
+    cmd.args(["--lang", "ko"]);
+    cmd
+}
+
 fn sample_snapshot() -> InventorySnapshot {
     let now = Utc::now().to_rfc3339();
     InventorySnapshot {
@@ -17,8 +24,10 @@ fn sample_snapshot() -> InventorySnapshot {
         checked_at: Some(now.clone()),
         min_release_age_days: 3,
         winget_error: None,
+        winget_error_i18n: None,
         tool_scan_errors: Vec::new(),
         warnings: vec![],
+        warnings_i18n: Vec::new(),
         download_archives: vec![],
         apps: vec![AppEntry {
             id: "alpha-tool-11223344".into(),
@@ -31,6 +40,7 @@ fn sample_snapshot() -> InventorySnapshot {
             latest_version_display: Some("1.2.0".into()),
             status: AppStatus::Outdated,
             status_reason: "GitHub 새 릴리스 있음".into(),
+            status_reason_i18n: None,
             management: ManagementChannel::Github,
             sources: vec![SourceKind::Registry],
             install_location: None,
@@ -73,8 +83,10 @@ fn sample_snapshot() -> InventorySnapshot {
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: appkeep_core::model::UpdateRiskInfo::default(),
             installed_at: None,
             first_seen_at: None,
@@ -103,6 +115,7 @@ fn sample_snapshot() -> InventorySnapshot {
             latest_version_display: None,
             status: AppStatus::Untracked,
             status_reason: "게임 런처 설치 항목".into(),
+            status_reason_i18n: None,
             management: ManagementChannel::Unmanaged,
             sources: vec![SourceKind::Registry],
             install_location: Some(r"D:\Steam\steamapps\common\SampleGame".into()),
@@ -120,8 +133,10 @@ fn sample_snapshot() -> InventorySnapshot {
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: appkeep_core::model::UpdateRiskInfo::default(),
             installed_at: None,
             first_seen_at: None,
@@ -151,7 +166,7 @@ fn cli_list_show_and_dry_run_respect_contract() {
     let bin = env!("CARGO_BIN_EXE_appkeep");
 
     // 1. list --outdated --json -> exit 10 + schema_version + untrusted flag
-    let out = Command::new(bin)
+    let out = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["list", "--outdated", "--json"])
         .output()
@@ -167,7 +182,7 @@ fn cli_list_show_and_dry_run_respect_contract() {
     assert_eq!(val["apps"][0]["github"]["owner_changed"], true);
 
     // 2. show nonexistent -> exit 3
-    let miss = Command::new(bin)
+    let miss = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["show", "missing-00000000", "--json"])
         .output()
@@ -175,7 +190,7 @@ fn cli_list_show_and_dry_run_respect_contract() {
     assert_eq!(miss.status.code(), Some(3));
 
     // 3. ignore --dry-run does not create config.json or mutate inventory
-    let dry = Command::new(bin)
+    let dry = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["ignore", "alpha-tool-11223344", "--dry-run", "--json"])
         .output()
@@ -187,7 +202,7 @@ fn cli_list_show_and_dry_run_respect_contract() {
     assert!(!tmp.path().join("config.json").exists());
 
     // 4. actual skip changes status to ignored
-    let skip = Command::new(bin)
+    let skip = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["skip", "alpha-tool-11223344", "1.2.0", "--json"])
         .output()
@@ -200,7 +215,7 @@ fn cli_list_show_and_dry_run_respect_contract() {
     );
     assert!(tmp.path().join("config.json").exists());
 
-    let after = Command::new(bin)
+    let after = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["list", "--outdated", "--json"])
         .output()
@@ -210,7 +225,7 @@ fn cli_list_show_and_dry_run_respect_contract() {
     assert_eq!(after_val["returned"], 0);
 
     // 5. list --untracked --json returns only untracked game entry with schema 1.2
-    let untracked = Command::new(bin)
+    let untracked = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["list", "--untracked", "--json"])
         .output()
@@ -239,6 +254,7 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         latest_version_display: None,
         status: AppStatus::Untracked,
         status_reason: "연결된 업데이트 출처 없음".into(),
+        status_reason_i18n: None,
         management: ManagementChannel::Unmanaged,
         sources: vec![SourceKind::Registry],
         install_location: None,
@@ -256,8 +272,10 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         suggest_checked_at: None,
         suggest_eligible: true,
         disambiguator: None,
+        disambiguator_i18n: None,
         protected: false,
         modified_warning: None,
+        modified_warning_i18n: None,
         update_risk: appkeep_core::model::UpdateRiskInfo::default(),
         installed_at: None,
         first_seen_at: None,
@@ -281,7 +299,7 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
     let bin = env!("CARGO_BIN_EXE_appkeep");
 
     // --all과 <id> 동시 지정 시 사용법 오류(2)
-    let conflict = Command::new(bin)
+    let conflict = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["suggest", "--all", "sample-util-99887766"])
         .output()
@@ -289,7 +307,7 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
     assert_eq!(conflict.status.code(), Some(2));
 
     // --limit 0은 네트워크 호출 없이 대상 건수와 안내 문구를 JSON으로 반환함
-    let dry_batch = Command::new(bin)
+    let dry_batch = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["suggest", "--all", "--limit", "0", "--json"])
         .output()
@@ -329,7 +347,7 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     let bin = env!("CARGO_BIN_EXE_appkeep");
 
     // --all 옵션은 존재하지 않음(사용법 오류 2)
-    let no_all = Command::new(bin)
+    let no_all = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["update", "--all"])
         .output()
@@ -337,7 +355,7 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     assert_eq!(no_all.status.code(), Some(2));
 
     // --yes 없이 호출하면 계획 생성 JSON만 출력하고 실행하지 않음
-    let plan_out = Command::new(bin)
+    let plan_out = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["update", "alpha-tool-11223344", "--json"])
         .output()
@@ -358,7 +376,7 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     assert!(plan_id.starts_with("plan-"));
 
     // protect --dry-run은 설정 파일을 만들지 않음
-    let p_dry = Command::new(bin)
+    let p_dry = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["protect", "alpha-tool-11223344", "--dry-run", "--json"])
         .output()
@@ -380,7 +398,7 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     InventoryStore::new(tmp.path().join("inventory.json"))
         .save(&snap)
         .unwrap();
-    let plan_out2 = Command::new(bin)
+    let plan_out2 = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["update", "alpha-tool-11223344", "--json"])
         .output()
@@ -392,13 +410,13 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
         .unwrap()
         .to_string();
 
-    let p_real = Command::new(bin)
+    let p_real = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["protect", "alpha-tool-11223344", "--json"])
         .output()
         .unwrap();
     assert_eq!(p_real.status.code(), Some(0));
-    let blocked = Command::new(bin)
+    let blocked = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args([
             "update",
@@ -420,7 +438,7 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     InventoryStore::new(tmp.path().join("inventory.json"))
         .save(&snap_empty)
         .unwrap();
-    let blocked_empty = Command::new(bin)
+    let blocked_empty = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args([
             "update",
@@ -438,7 +456,7 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     assert_eq!(be_val["results"][0]["block_code"], "no_executable_asset");
 
     // history 조회 정상(스키마 2.0)
-    let hist = Command::new(bin)
+    let hist = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["history", "--json"])
         .output()
@@ -449,7 +467,7 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     assert_eq!(h_val["returned"], 2);
 
     // 없는 백업으로 rollback 시 종료 코드 3
-    let rb_miss = Command::new(bin)
+    let rb_miss = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["rollback", "alpha-tool-11223344", "--json"])
         .output()
@@ -480,7 +498,7 @@ fn cli_risk_command_and_source_filter_include_both() {
 
     // 1. --source github / --source winget 모두 both 항목 포함, --source both 호환 유지
     for src in ["github", "winget", "both"] {
-        let out = Command::new(bin)
+        let out = command(bin)
             .env("APPKEEP_DATA_DIR", tmp.path())
             .args(["list", "--source", src, "--json"])
             .output()
@@ -495,7 +513,7 @@ fn cli_risk_command_and_source_filter_include_both() {
     }
 
     // 2. risk --dry-run은 설정 파일을 만들지 않음
-    let dry = Command::new(bin)
+    let dry = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["risk", "alpha-tool-11223344", "when-needed", "--dry-run", "--json"])
         .output()
@@ -508,13 +526,13 @@ fn cli_risk_command_and_source_filter_include_both() {
     assert!(!tmp.path().join("config.json").exists());
 
     // 3. 실제 변경 후 list --risk 및 show JSON 검증
-    let set = Command::new(bin)
+    let set = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["risk", "alpha-tool-11223344", "when-needed", "--json"])
         .output()
         .unwrap();
     assert_eq!(set.status.code(), Some(0));
-    let filtered = Command::new(bin)
+    let filtered = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["list", "--risk", "when-needed", "--json"])
         .output()
@@ -524,7 +542,7 @@ fn cli_risk_command_and_source_filter_include_both() {
     assert_eq!(f_val["returned"], 1);
     assert_eq!(f_val["apps"][0]["update_risk"]["source"], "user");
 
-    let show = Command::new(bin)
+    let show = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["show", "alpha-tool-11223344", "--json"])
         .output()
@@ -535,7 +553,7 @@ fn cli_risk_command_and_source_filter_include_both() {
     assert_eq!(s_val["app"]["update_risk"]["auto_tier"], "one_by_one");
 
     // 4. --reset 시 자동 판정으로 복원
-    let reset = Command::new(bin)
+    let reset = command(bin)
         .env("APPKEEP_DATA_DIR", tmp.path())
         .args(["risk", "alpha-tool-11223344", "--reset", "--json"])
         .output()
@@ -573,7 +591,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     let bin = env!("CARGO_BIN_EXE_appkeep");
 
     // 1. show JSON includes origin, signature, note, descriptions(untrusted: true)
-    let show = Command::new(bin)
+    let show = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["show", "alpha-tool-11223344", "--json"])
         .output()
@@ -586,7 +604,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     assert!(s_val["app"]["signature"].is_object());
 
     // 2. list --unknown-origin excludes game and returns only mystery-tool
-    let u_out = Command::new(bin)
+    let u_out = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["list", "--unknown-origin", "--json"])
         .output()
@@ -599,7 +617,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     assert_eq!(u_val["unknown_origin"]["unsigned"], 1);
 
     // 3. note dry-run, set, search, >200 error, clear
-    let n_dry = Command::new(bin)
+    let n_dry = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["note", "mystery-tool-11112222", "유틸리티 메모", "--dry-run", "--json"])
         .output()
@@ -607,14 +625,14 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     assert_eq!(n_dry.status.code(), Some(0));
     assert!(!data_dir.join("config.json").exists());
 
-    let n_set = Command::new(bin)
+    let n_set = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["note", "mystery-tool-11112222", "캡처용 유틸리티", "--json"])
         .output()
         .unwrap();
     assert_eq!(n_set.status.code(), Some(0));
 
-    let q_out = Command::new(bin)
+    let q_out = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["list", "--query", "캡처용", "--json"])
         .output()
@@ -624,14 +642,14 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     assert_eq!(q_val["returned"], 1);
     assert_eq!(q_val["apps"][0]["id"], "mystery-tool-11112222");
 
-    let n_over = Command::new(bin)
+    let n_over = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["note", "mystery-tool-11112222", &"가".repeat(201), "--json"])
         .output()
         .unwrap();
     assert_ne!(n_over.status.code(), Some(0));
 
-    let n_clr = Command::new(bin)
+    let n_clr = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["note", "mystery-tool-11112222", "--clear", "--json"])
         .output()
@@ -639,21 +657,21 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     assert_eq!(n_clr.status.code(), Some(0));
 
     // 4. origin-hide hides only from unknown-origin (not ignored)
-    let h_dry = Command::new(bin)
+    let h_dry = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["origin-hide", "mystery-tool-11112222", "--dry-run", "--json"])
         .output()
         .unwrap();
     assert_eq!(h_dry.status.code(), Some(0));
 
-    let h_set = Command::new(bin)
+    let h_set = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["origin-hide", "mystery-tool-11112222", "--json"])
         .output()
         .unwrap();
     assert_eq!(h_set.status.code(), Some(0));
 
-    let u_hidden = Command::new(bin)
+    let u_hidden = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["list", "--unknown-origin", "--json"])
         .output()
@@ -662,7 +680,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     assert_eq!(uh_val["returned"], 0);
     assert_eq!(uh_val["unknown_origin"]["excluded_by_reason"]["hidden_by_user"], 1);
 
-    let still_untracked = Command::new(bin)
+    let still_untracked = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["list", "--untracked", "--json"])
         .output()
@@ -674,7 +692,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
         .iter()
         .any(|a| a["id"] == "mystery-tool-11112222" && a["ignored"] == false));
 
-    let h_undo = Command::new(bin)
+    let h_undo = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["origin-hide", "mystery-tool-11112222", "--undo", "--json"])
         .output()
@@ -687,7 +705,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     let exe_path = app_dir.join("SoloTool.exe");
     std::fs::write(&exe_path, b"MZ-fake").unwrap();
 
-    let reg_dry = Command::new(bin)
+    let reg_dry = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["register", exe_path.to_str().unwrap(), "--dry-run", "--json"])
         .output()
@@ -697,7 +715,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     assert_eq!(rd_val["outcome"], "registered");
     assert_eq!(rd_val["dry_run"], true);
 
-    let reg = Command::new(bin)
+    let reg = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["register", exe_path.to_str().unwrap(), "--json"])
         .output()
@@ -707,7 +725,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     assert_eq!(r_val["outcome"], "registered");
     let reg_id = r_val["app"]["id"].as_str().unwrap().to_string();
 
-    let dup = Command::new(bin)
+    let dup = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["register", app_dir.to_str().unwrap(), "--json"])
         .output()
@@ -717,7 +735,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
     assert_eq!(dup_val["outcome"], "already_exists");
     assert_eq!(dup_val["app"]["id"], reg_id);
 
-    let unreg = Command::new(bin)
+    let unreg = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["unregister", &reg_id, "--json"])
         .output()
@@ -820,20 +838,20 @@ fn cli_unknown_origin_counts_match_per_app_exclusion_codes() {
         .unwrap();
 
     let bin = env!("CARGO_BIN_EXE_appkeep");
-    let hide_ignored = Command::new(bin)
+    let hide_ignored = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["ignore", "ignored-app-10000001", "--json"])
         .output()
         .unwrap();
     assert_eq!(hide_ignored.status.code(), Some(0));
-    let hide_origin = Command::new(bin)
+    let hide_origin = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["origin-hide", "hidden-app-10000004", "--json"])
         .output()
         .unwrap();
     assert_eq!(hide_origin.status.code(), Some(0));
 
-    let u_out = Command::new(bin)
+    let u_out = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["list", "--unknown-origin", "--json"])
         .output()
@@ -842,7 +860,7 @@ fn cli_unknown_origin_counts_match_per_app_exclusion_codes() {
     let u_val: serde_json::Value = serde_json::from_slice(&u_out.stdout).unwrap();
     let u_sum = &u_val["unknown_origin"];
 
-    let all_out = Command::new(bin)
+    let all_out = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
         .args(["list", "--json"])
         .output()
@@ -946,7 +964,7 @@ fn cli_list_does_not_move_or_modify_corrupt_origin_records() {
         vec!["list", "--unknown-origin", "--json"],
         vec!["show", "alpha-tool-11223344", "--json"],
     ] {
-        let out = Command::new(bin)
+        let out = command(bin)
             .env("APPKEEP_DATA_DIR", &data_dir)
             .args(args)
             .output()
@@ -1043,7 +1061,7 @@ fn cli_security_and_tool_source_filters() {
     store.save(&snapshot).unwrap();
     write_security_cache(tmp.path());
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_appkeep"))
+        command(env!("CARGO_BIN_EXE_appkeep"))
             .env("APPKEEP_DATA_DIR", tmp.path())
             .args(args)
             .output()
@@ -1110,4 +1128,157 @@ fn cli_security_and_tool_source_filters() {
 
     // npm·uv 도구는 업데이트를 실행하지 않는다.
     assert_ne!(run(&["update", "uv-git-00000003", "--dry-run", "--json"]).status.code(), Some(0));
+}
+
+/// 0.1.0 이전 판이 저장한 형식. 코드 필드(`*_i18n`, `unclassified`)와 표시 언어 설정이 없다.
+fn write_old_format_files(dir: &std::path::Path) {
+    let inventory = serde_json::json!({
+        "schema_version": "1.2",
+        "scanned_at": "2026-12-01T00:00:00Z",
+        "checked_at": "2026-12-01T00:00:00Z",
+        "min_release_age_days": 3,
+        "warnings": ["이전 판이 저장한 경고"],
+        "apps": [{
+            "id": "sample-notes-11223344",
+            "canonical_key": "reg:arp\\user\\x64\\sample-notes",
+            "name": "Sample Notes",
+            "publisher": null,
+            "installed_version_raw": "1.0.0",
+            "installed_version_display": "1.0.0",
+            "latest_version_raw": "v1.2.0",
+            "latest_version_display": "1.2.0",
+            "status": "outdated",
+            "status_reason": "이전 판이 저장한 사유",
+            "management": "github",
+            "sources": ["registry"],
+            "install_location": null,
+            "executable_path": null,
+            "display_icon": null,
+            "registry_arp_id": null,
+            "winget": null,
+            "github": null,
+            "release": null,
+            "candidates": [],
+            "ignored": false,
+            "skipped_version": null,
+            "update_risk": { "tier": "one_by_one", "reason": "분류 정보 없음", "source": "auto" },
+            "check_meta": {
+                "checked_at": "2026-12-01T00:00:00Z",
+                "from_cache": false,
+                "stale_due_to_rate_limit": false,
+                "rate_limit_reset_at": null,
+                "error": null
+            }
+        }]
+    });
+    let config = serde_json::json!({
+        "schema_version": "1.2",
+        "min_release_age_days": 5,
+        "include_prerelease": false,
+        "portable_dirs": [],
+        "links": {},
+        "unlinked": [],
+        "ignored": [],
+        "skipped_versions": {},
+        "notes": { "reg:arp\\user\\x64\\sample-notes": "sample note" }
+    });
+    let history = serde_json::json!({
+        "schema_version": "1.2",
+        "entries": [{
+            "history_id": "h1",
+            "app_id": "sample-notes-11223344",
+            "app_name": "Sample Notes",
+            "timestamp": "2026-12-01T00:00:00Z",
+            "method": "github_portable",
+            "from_version": "0.9.0",
+            "to_version": "1.0.0",
+            "artifact_name": null,
+            "sha256": null,
+            "outcome": "succeeded",
+            "message": "이전 판이 저장한 결과",
+            "next_action": null,
+            "backup_id": null,
+            "can_rollback": false
+        }]
+    });
+    for (name, value) in [("inventory", inventory), ("config", config), ("history", history)] {
+        std::fs::write(dir.join(format!("{name}.json")), value.to_string()).unwrap();
+    }
+}
+
+fn run_in(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_appkeep"))
+        .env("APPKEEP_DATA_DIR", dir)
+        .args(args)
+        .output()
+        .unwrap();
+    (out.status.code(), String::from_utf8(out.stdout).unwrap())
+}
+
+fn has_hangul(text: &str) -> bool {
+    text.chars().any(|c| ('가'..='힣').contains(&c))
+}
+
+#[test]
+fn cli_reads_files_saved_before_code_fields_existed() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_old_format_files(tmp.path());
+
+    let (code, text) = run_in(tmp.path(), &["--lang", "en", "show", "sample-notes-11223344"]);
+    assert_eq!(code, Some(0));
+    assert!(text.contains("Unknown impact"), "{text}");
+    assert!(text.contains("이전 판이 저장한 사유"), "코드가 없으면 저장된 문장을 보여 준다: {text}");
+    assert!(text.contains("sample note"), "{text}");
+
+    let (_, json) = run_in(tmp.path(), &["show", "sample-notes-11223344", "--json"]);
+    let app: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let risk = &app["app"]["update_risk"];
+    assert_eq!(risk["tier"], "one_by_one", "{json}");
+    assert_eq!(risk["unclassified"], true, "{json}");
+    assert_eq!(risk["reason"], "분류 정보 없음", "{json}");
+
+    let (code, text) = run_in(tmp.path(), &["--lang", "ja", "history"]);
+    assert_eq!(code, Some(0));
+    assert!(text.contains("이전 판이 저장한 결과") && text.contains("完了"), "{text}");
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(tmp.path().join("config.json")).unwrap()).unwrap();
+    assert!(config.get("language").is_none(), "읽기만 한 파일은 바꾸지 않는다");
+}
+
+#[test]
+fn cli_language_option_changes_text_but_not_json_sentences() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut snap = sample_snapshot();
+    snap.apps.iter_mut().for_each(|app| {
+        app.status_reason_i18n = None;
+        app.status_reason = String::new();
+    });
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&snap).unwrap();
+
+    let list = |lang: &str| run_in(tmp.path(), &["--lang", lang, "list"]).1;
+    assert!(has_hangul(&list("ko")));
+    assert!(!has_hangul(&list("en")) && list("en").contains("Update available"), "{}", list("en"));
+    assert!(!has_hangul(&list("ja")) && list("ja").contains("更新あり"), "{}", list("ja"));
+
+    // `--lang`이 없으면 저장된 설정을 따르고, 있으면 `--lang`이 우선한다.
+    std::fs::write(
+        tmp.path().join("config.json"),
+        serde_json::json!({ "language": "ja" , "schema_version": "1.2", "min_release_age_days": 3,
+            "include_prerelease": false, "portable_dirs": [], "links": {}, "unlinked": [], "ignored": [],
+            "skipped_versions": {} })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(run_in(tmp.path(), &["list"]).1, list("ja"));
+    assert_ne!(list("en"), list("ja"));
+    assert_eq!(run_in(tmp.path(), &["--lang", "fr", "list"]).0, Some(2));
+
+    // JSON의 문장 필드는 언어와 관계없이 같고, 코드 필드가 함께 있다.
+    let missing = |lang: &str| run_in(tmp.path(), &["--lang", lang, "show", "missing-00000000", "--json"]);
+    let (code, json) = missing("en");
+    assert_eq!(code, Some(3));
+    assert_eq!(json, missing("ja").1);
+    let error: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(has_hangul(error["error"].as_str().unwrap()), "{json}");
+    assert_eq!(error["error_i18n"]["code"], "error_not_found", "{json}");
 }

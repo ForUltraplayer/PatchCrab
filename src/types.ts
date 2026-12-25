@@ -3,6 +3,15 @@
  * @brief appkeep-core JSON 출력과 1:1 대응하는 프런트엔드 타입 정의
  */
 
+export type Language = "ko" | "en" | "ja";
+export type LanguageSetting = Language | "system";
+
+/** 언어 파일의 `core.<code>` 문장에 넣을 값. 값 자체가 다른 문장일 수 있다. */
+export interface Message {
+  code: string;
+  params?: Record<string, number | string | Message>;
+}
+
 export type AppStatus =
   | "outdated"
   | "recent"
@@ -118,10 +127,14 @@ export type RiskSource = "auto" | "user";
 
 export interface UpdateRiskInfo {
   tier: UpdateRiskTier;
+  /** 분류 정보가 없어 `tier`를 기본값으로 둔 상태. "영향 모름"으로 표시한다. */
+  unclassified?: boolean;
   reason: string;
+  reason_i18n?: Message | null;
   source: RiskSource;
   auto_tier?: UpdateRiskTier | null;
   auto_reason?: string | null;
+  auto_reason_i18n?: Message | null;
 }
 
 export type LinkEvidence =
@@ -287,6 +300,7 @@ export interface RepoCandidate {
   version_matched?: boolean;
   strong_match: boolean;
   match_reason: string;
+  match_reason_i18n?: Message | null;
   confidence: number;
 }
 
@@ -296,6 +310,7 @@ export interface CheckMeta {
   stale_due_to_rate_limit: boolean;
   rate_limit_reset_at: string | null;
   error: string | null;
+  error_i18n?: Message | null;
 }
 
 export interface AppEntry {
@@ -309,6 +324,7 @@ export interface AppEntry {
   latest_version_display: string | null;
   status: AppStatus;
   status_reason: string;
+  status_reason_i18n?: Message | null;
   management: ManagementChannel;
   sources: SourceKind[];
   install_location: string | null;
@@ -324,8 +340,10 @@ export interface AppEntry {
   suggest_checked_at?: string | null;
   suggest_eligible?: boolean;
   disambiguator?: string | null;
+  disambiguator_i18n?: Message | null;
   protected?: boolean;
   modified_warning?: string | null;
+  modified_warning_i18n?: Message | null;
   update_risk?: UpdateRiskInfo;
   installed_at?: string | null;
   first_seen_at?: string | null;
@@ -366,8 +384,10 @@ export interface InventorySnapshot {
   checked_at: string | null;
   min_release_age_days: number;
   winget_error: string | null;
+  winget_error_i18n?: Message | null;
   tool_scan_errors?: ToolScanError[];
   warnings: string[];
+  warnings_i18n?: Message[];
   apps: AppEntry[];
   download_archives?: DownloadArchiveEntry[];
 }
@@ -389,10 +409,14 @@ export interface AppConfig {
   notes?: Record<string, string>;
   origin_hidden?: string[];
   manual_apps?: ManualAppRegistration[];
+  language?: LanguageSetting;
 }
 
 export interface InitialPayload {
   config: AppConfig;
+  /** 설정과 시스템 언어로 정한 실제 표시 언어 */
+  language: Language;
+  system_language: Language;
   snapshot: InventorySnapshot | null;
   summary: ScanSummary | null;
 }
@@ -413,6 +437,7 @@ export interface BatchSuggestProgress {
   app_name: string;
   stage: string;
   message: string;
+  message_i18n?: Message | null;
   waiting_secs: number | null;
   strong_found: number;
 }
@@ -421,6 +446,7 @@ export interface BatchSuggestErrorItem {
   app_id: string;
   app_name: string;
   error: string;
+  error_i18n?: Message | null;
 }
 
 export interface BatchSuggestItem {
@@ -494,13 +520,16 @@ export interface AssetChoice {
   kind: "installer_exe" | "installer_msi" | "portable_zip" | "portable_exe" | "unsupported_archive";
   score: number;
   reason: string;
+  reason_i18n?: Message[];
 }
 
 export interface VerificationInfo {
   kind: VerificationKind;
   expected_sha256: string | null;
   checksum_asset_name: string | null;
+  checksum_asset_name_i18n?: Message | null;
   warning: string | null;
+  warning_i18n?: Message | null;
 }
 
 export interface UpdatePlanItem {
@@ -520,19 +549,24 @@ export interface UpdatePlanItem {
   asset_version_mismatch?: boolean;
   asset_version_not_newer?: boolean;
   asset_version_warning?: string | null;
+  asset_version_warning_i18n?: Message | null;
   installer_format_warning?: string | null;
+  installer_format_warning_i18n?: Message | null;
   block_code?: BlockCode | null;
   blocked_reason?: string | null;
+  blocked_reason_i18n?: Message | null;
   verification: VerificationInfo;
   requires_admin: boolean;
   running_processes: string[];
   can_rollback: boolean;
   owner_changed: boolean;
   owner_change_detail: string | null;
+  owner_change_detail_i18n?: Message | null;
   is_recent: boolean;
   release_age_days: number | null;
   protected: boolean;
   modified_warning: string | null;
+  modified_warning_i18n?: Message | null;
   update_risk?: UpdateRiskInfo;
   fingerprint: string;
 }
@@ -562,6 +596,7 @@ export interface UpdateProgressEvent {
   downloaded_bytes: number;
   total_bytes: number | null;
   message: string;
+  message_i18n?: Message | null;
 }
 
 export type SignerComparison =
@@ -581,7 +616,9 @@ export interface UpdateItemResult {
   outcome: HistoryOutcome;
   block_code?: BlockCode | null;
   reason: string;
+  reason_i18n?: Message | null;
   next_action: string | null;
+  next_action_i18n?: Message | null;
   artifact_name: string | null;
   sha256: string | null;
   signer_comparison: SignerComparison;
@@ -600,6 +637,7 @@ export interface UpdateRunSummary {
   needs_verification: number;
   failed: number;
   history_warnings?: string[];
+  history_warnings_i18n?: Message[];
   results: UpdateItemResult[];
 }
 
@@ -633,7 +671,9 @@ export interface HistoryRecord {
   sha256: string | null;
   outcome: HistoryOutcome;
   message: string;
+  message_i18n?: Message | null;
   next_action: string | null;
+  next_action_i18n?: Message | null;
   backup_id: string | null;
   can_rollback: boolean;
 }
@@ -646,6 +686,7 @@ export interface HistoryPayload {
 export interface RollbackPayload extends CheckPayload {
   backup: BackupRecord;
   history_warning?: string | null;
+  history_warning_i18n?: Message | null;
 }
 
 export interface RegisterAppPayload extends CheckPayload {
@@ -658,7 +699,7 @@ export interface WingetDescriptionUpdate {
   description: UntrustedText;
 }
 
-export interface QaPayload extends InitialPayload {
+export interface QaPayload extends Omit<InitialPayload, "language" | "system_language"> {
   icons?: Record<string, string>;
   qaPlan?: UpdatePlan;
   qaProgress?: UpdateProgressEvent;

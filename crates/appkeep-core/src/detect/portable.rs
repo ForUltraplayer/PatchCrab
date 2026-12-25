@@ -424,10 +424,7 @@ fn build_entry(
 /// 파일을 옮기거나 실행하지 않고 경로만 확인한다.
 pub fn resolve_manual_registration_target(input_path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     if !input_path.exists() {
-        return Err(AppKeepError::InvalidInput(format!(
-            "경로를 찾지 못함: {}",
-            input_path.display()
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(PathNotFound, path = input_path.display())));
     }
     if input_path.is_file() {
         let is_exe = input_path
@@ -436,7 +433,7 @@ pub fn resolve_manual_registration_target(input_path: &Path) -> Result<(PathBuf,
             .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
         if !is_exe {
             return Err(AppKeepError::InvalidInput(
-                "실행 파일(.exe) 또는 폴더만 직접 등록할 수 있음".into(),
+                msg!(RegisterExeOrFolderOnly),
             ));
         }
         return Ok((input_path.to_path_buf(), None));
@@ -459,10 +456,7 @@ pub fn resolve_manual_registration_target(input_path: &Path) -> Result<(PathBuf,
             }
         }
         if exes.is_empty() {
-            return Err(AppKeepError::InvalidInput(format!(
-                "폴더에서 실행 파일(.exe)을 찾지 못함: {}",
-                input_path.display()
-            )));
+            return Err(AppKeepError::InvalidInput(msg!(FolderHasNoExe, path = input_path.display())));
         }
         let folder_name = input_path
             .file_name()
@@ -472,7 +466,7 @@ pub fn resolve_manual_registration_target(input_path: &Path) -> Result<(PathBuf,
         return Ok((chosen, Some(input_path.to_path_buf())));
     }
     Err(AppKeepError::InvalidInput(
-        "실행 파일(.exe) 또는 폴더만 직접 등록할 수 있음".into(),
+        msg!(RegisterExeOrFolderOnly),
     ))
 }
 

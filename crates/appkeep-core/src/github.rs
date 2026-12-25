@@ -1,6 +1,7 @@
 //! @file github.rs
 //! @brief GitHub HTTPS API 클라이언트 · 메모리 전용 토큰 · ETag 조건부 요청 · 1시간 캐시 · 한도 초과 복원
 
+use crate::message::{Message, MessageCode};
 use crate::model::{LookupError, ReleaseAsset, ReleaseInfo, RepoCandidate, UntrustedText};
 use crate::security::cache::{GithubAdvisory, GithubAdvisoryPackage};
 use crate::state::ApiCache;
@@ -120,20 +121,24 @@ pub struct SearchOutcome {
 #[derive(Debug, Clone)]
 pub enum SearchError {
     RateLimited { reset_at: Option<String> },
-    Other(String),
+    Other(Message),
+}
+
+impl SearchError {
+    pub fn message(&self) -> Message {
+        match self {
+            SearchError::RateLimited { reset_at: Some(r) } => {
+                msg!(SearchRateLimitedReset, reset_at = r)
+            }
+            SearchError::RateLimited { reset_at: None } => msg!(SearchRateLimited),
+            SearchError::Other(m) => m.clone(),
+        }
+    }
 }
 
 impl fmt::Display for SearchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SearchError::RateLimited { reset_at: Some(r) } => {
-                write!(f, "GitHub 검색 호출 한도 초과 (초기화: {r})")
-            }
-            SearchError::RateLimited { reset_at: None } => {
-                f.write_str("GitHub 검색 호출 한도 초과")
-            }
-            SearchError::Other(msg) => f.write_str(msg),
-        }
+        self.message().fmt(f)
     }
 }
 
@@ -147,7 +152,7 @@ pub struct RepoCheckOutcome {
     pub from_cache: bool,
     pub stale_due_to_rate_limit: bool,
     pub rate_limit_reset_at: Option<String>,
-    pub error: Option<String>,
+    pub error: Option<Message>,
 }
 
 #[derive(Debug, Clone)]
@@ -304,14 +309,14 @@ impl GitHubClient {
     ) -> crate::Result<Self> {
         if !allow_insecure_for_tests && !api_base.starts_with("https://") {
             return Err(AppKeepError::InvalidInput(
-                "GitHub API 주소는 https://만 허용함".into(),
+                msg!(GithubApiHttpsOnly),
             ));
         }
         let http = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(15))
             .build()
-            .map_err(|e| AppKeepError::GitHub(format!("HTTP 클라이언트 생성 실패: {e}")))?;
+            .map_err(|e| AppKeepError::GitHub(msg!(HttpClientFailed, detail = e)))?;
         Ok(Self {
             http,
             api_base: api_base.trim_end_matches('/').to_string(),
@@ -334,8 +339,9 @@ impl GitHubClient {
         exported
     }
 
-    fn validate_url(&self, raw: &str) -> Result<Url, String> {
-        let parsed = Url::parse(raw).map_err(|e| format!("잘못된 URL: {e}"))?;
+    fn validate_url(&self, raw: &str) -> Result<Url, Message> {
+        let parsed = Url::parse(raw)
+            .map_err(|e| msg!(UrlInvalid, detail = self.sanitize_error(&e.to_string())))?;
         if parsed.scheme() == "https" {
             return Ok(parsed);
         }
@@ -345,11 +351,16 @@ impl GitHubClient {
         {
             return Ok(parsed);
         }
-        Err("보안 정책상 https:// 주소만 허용함".to_string())
+        Err(msg!(UrlHttpsOnly))
     }
 
     fn sanitize_error(&self, msg: &str) -> String {
         sanitize_error_text(msg, self.token.as_ref())
+    }
+
+    /// 네트워크 오류 원문. 토큰은 지운다.
+    fn external_error(&self, e: &reqwest::Error) -> Message {
+        Message::external(self.sanitize_error(&e.to_string()))
     }
 
     async fn get_json_with_redirects(
@@ -359,7 +370,7 @@ impl GitHubClient {
     ) -> Result<HttpFetchResult, HttpFetchError> {
         let mut current = self
             .validate_url(start_url)
-            .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e)))?;
+            .map_err(HttpFetchError::Other)?;
         let origin_host = current.host_str().map(|h| h.to_ascii_lowercase());
 
         for _ in 0..=MAX_REDIRECTS {
@@ -383,7 +394,7 @@ impl GitHubClient {
             let resp = req
                 .send()
                 .await
-                .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e.to_string())))?;
+                .map_err(|e| HttpFetchError::Other(self.external_error(&e)))?;
             let status = resp.status();
             let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
             if header("x-ratelimit-resource").is_none_or(|r| r == "core")
@@ -404,16 +415,14 @@ impl GitHubClient {
 
             if status.is_redirection() {
                 let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
-                    return Err(HttpFetchError::Other(format!(
-                        "리다이렉트 위치 헤더 없음 ({status})"
-                    )));
+                    return Err(HttpFetchError::Other(msg!(RedirectLocationMissingStatus, status = status)));
                 };
                 let next = current
                     .join(loc)
-                    .map_err(|e| HttpFetchError::Other(format!("리다이렉트 URL 오류: {e}")))?;
+                    .map_err(|e| HttpFetchError::Other(msg!(RedirectUrlInvalid, detail = e)))?;
                 current = self
                     .validate_url(next.as_str())
-                    .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e)))?;
+                    .map_err(HttpFetchError::Other)?;
                 continue;
             }
 
@@ -429,7 +438,7 @@ impl GitHubClient {
             }
 
             if !status.is_success() {
-                return Err(HttpFetchError::Other(format!("HTTP {}", status.as_u16())));
+                return Err(HttpFetchError::Other(msg!(HttpStatus, status = status.as_u16())));
             }
 
             let new_etag = resp
@@ -446,7 +455,7 @@ impl GitHubClient {
             let body = resp
                 .text()
                 .await
-                .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e.to_string())))?;
+                .map_err(|e| HttpFetchError::Other(self.external_error(&e)))?;
             return Ok(HttpFetchResult::Ok {
                 body,
                 etag: new_etag,
@@ -455,7 +464,7 @@ impl GitHubClient {
             });
         }
 
-        Err(HttpFetchError::Other("리다이렉트 횟수 초과".into()))
+        Err(HttpFetchError::Other(msg!(RedirectLimit)))
     }
 
     /// 일반 API의 남은 호출 수. 이번 실행에서 응답을 받은 적이 없으면 `None`이다.
@@ -515,7 +524,9 @@ impl GitHubClient {
             }
             Err(HttpFetchError::NotFound) => Err(LookupError::NotFound),
             Err(HttpFetchError::RateLimited { .. }) => Err(LookupError::RateLimited),
-            Err(HttpFetchError::Other(msg)) if msg.starts_with("HTTP ") => Err(LookupError::HttpError),
+            Err(HttpFetchError::Other(m)) if m.code == MessageCode::HttpStatus => {
+                Err(LookupError::HttpError)
+            }
             Err(HttpFetchError::Other(_)) => Err(LookupError::Network),
         }
     }
@@ -525,7 +536,7 @@ impl GitHubClient {
         &self,
         owner: &str,
         slugs: &[String],
-    ) -> Result<Option<ResolvedOwnerRepo>, String> {
+    ) -> Result<Option<ResolvedOwnerRepo>, Message> {
         let now = Utc::now();
         for slug in slugs {
             let cache_key = format!("{owner}/{slug}").to_ascii_lowercase();
@@ -555,7 +566,7 @@ impl GitHubClient {
             match self.get_json_with_redirects(&url, None).await {
                 Ok(HttpFetchResult::Ok { body, .. }) => {
                     let repo: ApiRepoResponse = serde_json::from_str(&body)
-                        .map_err(|e| format!("저장소 응답 파싱 실패: {e}"))?;
+                        .map_err(|e| msg!(RepoResponseUnreadable, detail = e))?;
                     let safe_url = sanitize_html_url(&repo.html_url, &repo.full_name);
                     {
                         let mut guard = self.cache.lock().await;
@@ -590,12 +601,12 @@ impl GitHubClient {
                 }
                 Err(HttpFetchError::RateLimited { reset_at }) => {
                     let msg = match reset_at {
-                        Some(r) => format!("GitHub 호출 한도 초과 (초기화: {r})"),
-                        None => "GitHub 호출 한도 초과".to_string(),
+                        Some(r) => msg!(GithubRateLimitedReset, reset_at = r),
+                        None => msg!(GithubRateLimited),
                     };
                     return Err(msg);
                 }
-                Err(HttpFetchError::Other(e)) => return Err(self.sanitize_error(&e)),
+                Err(HttpFetchError::Other(e)) => return Err(e),
                 Ok(HttpFetchResult::NotModified { .. }) => {}
             }
         }
@@ -688,13 +699,13 @@ impl GitHubClient {
             }
             Err(HttpFetchError::NotFound) => {
                 return RepoCheckOutcome {
-                    error: Some("저장소를 찾지 못함 (HTTP 404)".into()),
+                    error: Some(msg!(RepoNotFound)),
                     checked_at: Some(now.to_rfc3339()),
                     ..RepoCheckOutcome::default()
                 };
             }
             Err(HttpFetchError::Other(e)) => {
-                return error_with_optional_cache(cached.as_ref(), self.sanitize_error(&e), now);
+                return error_with_optional_cache(cached.as_ref(), e, now);
             }
         }
 
@@ -717,7 +728,7 @@ impl GitHubClient {
                     Err(e) => {
                         return error_with_optional_cache(
                             cached.as_ref(),
-                            format!("릴리스 응답 파싱 실패: {e}"),
+                            msg!(ReleaseResponseUnreadable, detail = e),
                             now,
                         );
                     }
@@ -744,7 +755,7 @@ impl GitHubClient {
                     return rate_limited_outcome(cached.as_ref(), reset_at);
                 }
                 Err(HttpFetchError::Other(e)) => {
-                    return error_with_optional_cache(cached.as_ref(), self.sanitize_error(&e), now);
+                    return error_with_optional_cache(cached.as_ref(), e, now);
                 }
             }
         } else {
@@ -755,7 +766,7 @@ impl GitHubClient {
                 }
                 Err(HttpFetchError::NotFound) => (None, None, false),
                 Err(HttpFetchError::Other(e)) => {
-                    return error_with_optional_cache(cached.as_ref(), self.sanitize_error(&e), now);
+                    return error_with_optional_cache(cached.as_ref(), e, now);
                 }
             }
         };
@@ -800,7 +811,7 @@ impl GitHubClient {
         match self.get_json_with_redirects(&list_url, None).await? {
             HttpFetchResult::Ok { body, .. } => {
                 let items: Vec<ApiReleaseResponse> = serde_json::from_str(&body)
-                    .map_err(|e| HttpFetchError::Other(format!("릴리스 목록 파싱 실패: {e}")))?;
+                    .map_err(|e| HttpFetchError::Other(msg!(ReleaseListUnreadable, detail = e)))?;
                 let chosen = items.into_iter().find(|r| {
                     if r.draft {
                         return false;
@@ -835,7 +846,7 @@ impl GitHubClient {
         let history = match self.get_json_with_redirects(&list_url, None).await {
             Ok(HttpFetchResult::Ok { body, .. }) => {
                 let items: Vec<ApiReleaseResponse> = serde_json::from_str(&body)
-                    .map_err(|e| HttpFetchError::Other(format!("릴리스 목록 파싱 실패: {e}")))?;
+                    .map_err(|e| HttpFetchError::Other(msg!(ReleaseListUnreadable, detail = e)))?;
                 let non_draft: Vec<&ApiReleaseResponse> =
                     items.iter().filter(|r| !r.draft).collect();
                 let latest = non_draft
@@ -909,7 +920,7 @@ impl GitHubClient {
             match self.get_json_with_redirects(&url, None).await {
                 Ok(HttpFetchResult::Ok { body, .. }) => {
                     let repo: ApiRepoResponse = serde_json::from_str(&body)
-                        .map_err(|e| HttpFetchError::Other(format!("저장소 응답 파싱 실패: {e}")))?;
+                        .map_err(|e| HttpFetchError::Other(msg!(RepoResponseUnreadable, detail = e)))?;
                     let safe_url = sanitize_html_url(&repo.html_url, &repo.full_name);
                     let (split_owner, _) = crate::split_full_name(&repo.full_name).unwrap_or((owner, ""));
                     let owner_login = repo
@@ -990,7 +1001,7 @@ impl GitHubClient {
             items
         } else {
             let mut url = Url::parse(&format!("{}/search/repositories", self.api_base))
-                .map_err(|e| SearchError::Other(e.to_string()))?;
+                .map_err(|e| SearchError::Other(Message::external(e)))?;
             url.query_pairs_mut()
                 .append_pair("q", &format!("{cleaned} in:name"))
                 .append_pair("sort", "stars")
@@ -1006,7 +1017,7 @@ impl GitHubClient {
                     rate_limit_remaining = rem;
                     rate_limit_reset_at = rst;
                     let parsed: ApiSearchResponse = serde_json::from_str(&body)
-                        .map_err(|e| SearchError::Other(format!("검색 응답 파싱 실패: {e}")))?;
+                        .map_err(|e| SearchError::Other(msg!(SearchResponseUnreadable, detail = e)))?;
                     let items: Vec<SearchItemCache> = parsed
                         .items
                         .into_iter()
@@ -1043,7 +1054,7 @@ impl GitHubClient {
                 }
                 Err(HttpFetchError::NotFound) => Vec::new(),
                 Err(HttpFetchError::Other(e)) => {
-                    return Err(SearchError::Other(self.sanitize_error(&e)));
+                    return Err(SearchError::Other(e));
                 }
                 Ok(HttpFetchResult::NotModified { .. }) => Vec::new(),
             }
@@ -1124,7 +1135,7 @@ impl GitHubClient {
         owner: &str,
         repo: &str,
         tag: &str,
-    ) -> Result<Option<ReleaseInfo>, String> {
+    ) -> Result<Option<ReleaseInfo>, Message> {
         let now = Utc::now();
         let trimmed = tag.trim();
         if trimmed.is_empty() {
@@ -1139,17 +1150,17 @@ impl GitHubClient {
             match self.get_json_with_redirects(&url, None).await {
                 Ok(HttpFetchResult::Ok { body, .. }) => {
                     let parsed: ApiReleaseResponse = serde_json::from_str(&body)
-                        .map_err(|e| format!("태그 릴리스 파싱 실패: {e}"))?;
+                        .map_err(|e| msg!(TagReleaseUnreadable, detail = e))?;
                     return Ok(Some(to_release_info(parsed, now, self.allow_insecure_for_tests)));
                 }
                 Err(HttpFetchError::NotFound) => continue,
                 Err(HttpFetchError::RateLimited { reset_at }) => {
                     return Err(match reset_at {
-                        Some(r) => format!("GitHub 호출 한도 초과 (초기화: {r})"),
-                        None => "GitHub 호출 한도 초과".to_string(),
+                        Some(r) => msg!(GithubRateLimitedReset, reset_at = r),
+                        None => msg!(GithubRateLimited),
                     });
                 }
-                Err(HttpFetchError::Other(e)) => return Err(self.sanitize_error(&e)),
+                Err(HttpFetchError::Other(e)) => return Err(e),
                 Ok(HttpFetchResult::NotModified { .. }) => continue,
             }
         }
@@ -1157,7 +1168,7 @@ impl GitHubClient {
     }
 
     /// HTTPS 텍스트 파일(체크섬 목록 등)을 최대 바이트 상한 내에서 읽는다.
-    pub async fn fetch_text_https(&self, url: &str, max_bytes: usize) -> Result<String, String> {
+    pub async fn fetch_text_https(&self, url: &str, max_bytes: usize) -> Result<String, Message> {
         let mut current = self.validate_url(url)?;
         for _ in 0..=MAX_REDIRECTS {
             let resp = self
@@ -1166,36 +1177,36 @@ impl GitHubClient {
                 .header(USER_AGENT, APP_USER_AGENT)
                 .send()
                 .await
-                .map_err(|e| self.sanitize_error(&e.to_string()))?;
+                .map_err(|e| self.external_error(&e))?;
             let status = resp.status();
             if status.is_redirection() {
                 let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
-                    return Err("리다이렉트 위치 헤더 없음".to_string());
+                    return Err(msg!(RedirectLocationMissing));
                 };
                 let next = current
                     .join(loc)
-                    .map_err(|e| format!("리다이렉트 URL 오류: {e}"))?;
+                    .map_err(|e| msg!(RedirectUrlInvalid, detail = e))?;
                 current = self.validate_url(next.as_str())?;
                 continue;
             }
             if !status.is_success() {
-                return Err(format!("체크섬 파일 응답 오류 (HTTP {})", status.as_u16()));
+                return Err(msg!(ChecksumHttpError, status = status.as_u16()));
             }
             let mut resp = resp;
             let mut buf = Vec::new();
             while let Some(chunk) = resp
                 .chunk()
                 .await
-                .map_err(|e| self.sanitize_error(&e.to_string()))?
+                .map_err(|e| self.external_error(&e))?
             {
                 if buf.len().saturating_add(chunk.len()) > max_bytes {
-                    return Err("체크섬 파일 크기가 상한을 초과함".to_string());
+                    return Err(msg!(ChecksumTooLarge));
                 }
                 buf.extend_from_slice(&chunk);
             }
-            return String::from_utf8(buf).map_err(|_| "체크섬 파일 인코딩 오류".to_string());
+            return String::from_utf8(buf).map_err(|_| msg!(ChecksumEncodingInvalid));
         }
-        Err("체크섬 다운로드 리다이렉트 횟수 초과".to_string())
+        Err(msg!(ChecksumRedirectLimit))
     }
 
     /// 연결되지 않은 프로그램 이름으로 GitHub 저장소 후보를 검색한다(자동 연결하지 않음).
@@ -1203,11 +1214,10 @@ impl GitHubClient {
         &self,
         app_name: &str,
         publisher: Option<&str>,
-    ) -> Result<Vec<RepoCandidate>, String> {
+    ) -> Result<Vec<RepoCandidate>, SearchError> {
         self.search_candidates_detailed(app_name, publisher, None, 5)
             .await
             .map(|o| o.candidates)
-            .map_err(|e| e.to_string())
     }
 }
 
@@ -1249,21 +1259,21 @@ fn evaluate_candidate_match(
             || (version_matched && item.stars >= VERSION_MATCH_MIN_STARS));
 
     let (confidence, reason) = if item.archived && exact_name {
-        (0.25, "보관된 저장소".to_string())
+        (0.25, msg!(MatchArchived))
     } else if exact_name && !has_release && history.is_some() {
-        (0.32, "저장소명 일치하나 릴리스 없음".to_string())
+        (0.32, msg!(MatchNameNoRelease))
     } else if strong_match && publisher_matched && version_matched {
-        (0.97, "저장소명·게시자·설치 버전 일치".to_string())
+        (0.97, msg!(MatchNamePublisherVersion))
     } else if strong_match && publisher_matched {
-        (0.92, "저장소명·게시자 일치".to_string())
+        (0.92, msg!(MatchNamePublisher))
     } else if strong_match && version_matched {
-        (0.86, "저장소명·설치 버전 이력 일치".to_string())
+        (0.86, msg!(MatchNameVersionHistory))
     } else if exact_name {
-        (0.45, "저장소명만 일치 (게시자·설치 버전 미일치)".to_string())
+        (0.45, msg!(MatchNameOnly))
     } else if !norm_app.is_empty() && (norm_repo.contains(norm_app) || norm_app.contains(&norm_repo)) {
-        (0.35, "저장소명 부분 일치".to_string())
+        (0.35, msg!(MatchNamePartial))
     } else {
-        (0.25, "검색어 유사".to_string())
+        (0.25, msg!(MatchQuerySimilar))
     };
 
     RepoCandidate {
@@ -1278,7 +1288,8 @@ fn evaluate_candidate_match(
         publisher_matched,
         version_matched,
         strong_match,
-        match_reason: reason,
+        match_reason: reason.to_string(),
+        match_reason_i18n: Some(reason),
         confidence,
     }
 }
@@ -1296,7 +1307,7 @@ enum HttpFetchResult {
 enum HttpFetchError {
     NotFound,
     RateLimited { reset_at: Option<String> },
-    Other(String),
+    Other(Message),
 }
 
 fn to_release_info(
@@ -1371,7 +1382,7 @@ fn rate_limited_outcome(cached: Option<&CachedRepoEntry>, reset_at: Option<Strin
             from_cache: true,
             stale_due_to_rate_limit: true,
             rate_limit_reset_at: reset_at,
-            error: Some("GitHub API 호출 한도 초과 — 마지막 확인 결과를 표시함".into()),
+            error: Some(msg!(RateLimitedShowingLast)),
         }
     } else {
         RepoCheckOutcome {
@@ -1379,7 +1390,7 @@ fn rate_limited_outcome(cached: Option<&CachedRepoEntry>, reset_at: Option<Strin
             from_cache: false,
             stale_due_to_rate_limit: true,
             rate_limit_reset_at: reset_at,
-            error: Some("GitHub API 호출 한도 초과 (이전 캐시 없음)".into()),
+            error: Some(msg!(RateLimitedNoCache)),
             ..RepoCheckOutcome::default()
         }
     }
@@ -1387,7 +1398,7 @@ fn rate_limited_outcome(cached: Option<&CachedRepoEntry>, reset_at: Option<Strin
 
 fn error_with_optional_cache(
     cached: Option<&CachedRepoEntry>,
-    error: String,
+    error: Message,
     now: DateTime<Utc>,
 ) -> RepoCheckOutcome {
     if let Some(c) = cached {
@@ -1400,7 +1411,7 @@ fn error_with_optional_cache(
             from_cache: true,
             stale_due_to_rate_limit: false,
             rate_limit_reset_at: None,
-            error: Some(format!("{error} (마지막 캐시 표시)")),
+            error: Some(msg!(ErrorShowingCache, detail = error)),
         }
     } else {
         RepoCheckOutcome {

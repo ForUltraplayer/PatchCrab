@@ -1,0 +1,14 @@
+[package]
+name = "appkeep-i18n"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Korean, English and Japanese text for the AppKeep CLI and desktop app"
+
+[dependencies]
+appkeep-core = { path = "../appkeep-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_Globalization"] }

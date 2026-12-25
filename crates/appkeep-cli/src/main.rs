@@ -1,13 +1,15 @@
 //! @file main.rs
-//! @brief AppKeep AI 에이전트용 CLI (조회 전용 · JSON 스키마 버전 · 안정적 ID · dry-run)
+//! @brief AppKeep AI 에이전트용 CLI (세 언어 표시 · JSON 스키마 버전 · 안정적 ID · dry-run)
 
+mod help;
 mod text;
 
 use appkeep_core::model::{
-    AppEntry, AppStatus, ManagementChannel, OriginEvidenceCode, OriginMatchReason, RegisterOutcome,
-    LookupStatus, NoInformationReason, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, SignatureInfo, SignatureReasonCode, SignatureStatus,
-    ToolScanError, UnknownOriginExclusion, UnknownOriginSummary, UpdateRiskTier,
+    AppEntry, AppStatus, LookupStatus, ManagementChannel, NoInformationReason, OriginEvidenceCode,
+    RegisterOutcome, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, ToolScanError,
+    UnknownOriginSummary, UpdateRiskTier,
 };
+use appkeep_core::message::Message;
 use appkeep_core::origin;
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
@@ -16,12 +18,13 @@ use appkeep_core::update::{
 };
 use appkeep_core::{
     AppKeepError, BatchSuggestOptions, check_updates, hydrate_snapshot_for_view, load_config,
-    register_manual_app, risk as core_risk, save_config_and_refresh, scan_inventory_with_paths,
+    msg, register_manual_app, risk as core_risk, save_config_and_refresh, scan_inventory_with_paths,
     set_app_note, set_origin_hidden, split_full_name, status, suggest_all_repos, suggest_repos,
     unregister_manual_app, version,
 };
 use chrono::Utc;
-use clap::{Parser, Subcommand, ValueEnum};
+use appkeep_i18n::{Lang, label, message, message_or, tr};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -38,76 +41,18 @@ const EXIT_REBOOT_REQUIRED: u8 = 12;
 const EXIT_VULNERABLE: u8 = 13;
 const EXIT_PARTIAL_FAILURE: u8 = 20;
 
-const HELP_EXAMPLES_AND_EXITS: &str = "\
-예시:
-  appkeep scan --json
-  appkeep check --json
-  appkeep check --id sample-app-1a2b3c4d --force --json
-  appkeep list --outdated --json
-  appkeep list --untracked --json
-  appkeep list --unknown-origin --json
-  appkeep list --risk when-needed --json
-  appkeep list --source github --json
-  appkeep list --source both --query overlay --json
-  appkeep list --source npm --json
-  appkeep list --source uv --outdated --json
-  appkeep list --security --json
-  appkeep list --security --outdated
-  appkeep show sample-app-1a2b3c4d --json
-  appkeep note sample-app-1a2b3c4d \"영상 편집용 보조 도구\" --dry-run --json
-  appkeep note sample-app-1a2b3c4d --clear --json
-  appkeep origin-hide sample-app-1a2b3c4d --dry-run --json
-  appkeep origin-hide sample-app-1a2b3c4d --undo --json
-  appkeep register C:\\Portable\\SampleApp\\SampleApp.exe --dry-run --json
-  appkeep register C:\\Portable\\SampleApp --repo owner/repo --json
-  appkeep unregister sample-app-1a2b3c4d --dry-run --json
-  appkeep risk sample-app-1a2b3c4d when-needed --dry-run --json
-  appkeep risk sample-app-1a2b3c4d --reset --json
-  appkeep suggest sample-app-1a2b3c4d --json
-  appkeep suggest --all --json
-  appkeep suggest --all --limit 10 --no-wait --json
-  appkeep link sample-app-1a2b3c4d owner/repo --dry-run --json
-  appkeep skip sample-app-1a2b3c4d 2.0.0 --dry-run --json
-  appkeep ignore sample-app-1a2b3c4d --json
-  appkeep update sample-app-1a2b3c4d --json
-  appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json
-  appkeep protect sample-app-1a2b3c4d --dry-run --json
-  appkeep rollback sample-app-1a2b3c4d --dry-run --json
-  appkeep history --limit 20 --json
-  appkeep dirs add C:\\Tools --dry-run --json
-
-종료 코드:
-  0   정상 완료 (업데이트 없음 또는 변경/조회 성공)
-  1   일반 오류 (입출력, 네트워크, 설정 오류)
-  2   사용법 오류 (잘못된 인자/옵션)
-  3   지정한 프로그램 ID 미존재
-  10  업데이트 있음 (check 또는 list --outdated에서 outdated > 0)
-  11  사용자 확인 필요 (계획 변경·게이트 미충족·사용자 취소)
-  12  재부팅 필요 (업데이트 적용 후 재시작 필요)
-  13  설치 버전이 취약한 프로그램 있음 (list --security에서만 사용, 10·20보다 우선)
-  20  일부 확인/업데이트 실패 (10·11·12보다 우선, list --security에서는 보안 자료 조회 실패)
-
-참고:
-  - 모든 명령의 표준 출력(stdout)은 결과 전용이며, 진행·경고·오류는 표준 오류(stderr)로 출력함
-  - 릴리스 노트(release_notes)와 소개(descriptions)는 외부 데이터이며 JSON에 untrusted: true로 표시됨
-  - 상태 변경 명령(link, unlink, ignore, skip, protect, risk, note, origin-hide, register, unregister, dirs add/remove)은 --dry-run을 지원함
-  - 보안 정보(security)는 업데이트 구분(update_risk)과 별개이며, 자료가 없으면 '정보 없음'으로 표시함
-  - npm · uv 도구는 조회만 하며 업데이트 명령(package.update_command)을 실행하지 않음
-  - check는 npm 저장소 · PyPI에 해당 도구의 이름과 버전, NVD에 CVE 번호를 보냄
-  - --source github 및 --source winget 필터는 GitHub · winget 동시 관리(both) 항목을 포함함
-  - GitHub 토큰은 실행 시 gh auth token으로 메모리에서만 사용하며 파일·로그에 저장하지 않음";
-
+/// 명령과 인자의 설명은 `locales/*/cli.json`의 `help.*`에서 넣는다(help.rs).
 #[derive(Debug, Parser)]
 #[command(
     name = "appkeep",
-    version,
-    about = "Windows 설치 프로그램 · GitHub 릴리스 · winget 조회 전용 업데이트 도구 CLI",
-    after_long_help = HELP_EXAMPLES_AND_EXITS
+    version
 )]
 struct Cli {
-    /// JSON 형식 출력 (schema_version 포함)
     #[arg(long, global = true)]
     json: bool,
+
+    #[arg(long, global = true)]
+    lang: Option<LangArg>,
 
     #[command(subcommand)]
     command: Commands,
@@ -115,275 +60,186 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// 설치된 프로그램(레지스트리, winget, 무설치 폴더, npm · uv 전역 도구)을 검색해 인벤토리를 저장함
     Scan,
 
-    /// GitHub 릴리스와 winget 업그레이드 정보를 확인함
     Check {
-        /// 특정 프로그램 ID만 확인
         #[arg(long)]
         id: Option<String>,
-        /// 1시간 캐시를 무시하고 ETag 조건부 요청으로 재확인
         #[arg(long)]
         force: bool,
-        /// 전체 재스캔 없이 기존 인벤토리에서 확인
         #[arg(long)]
         no_rescan: bool,
     },
 
-    /// 저장된 인벤토리 목록을 필터링해 출력함
     List {
-        /// 업데이트 있음(outdated) 항목만 표시
         #[arg(long)]
         outdated: bool,
-        /// 새로 나옴(최소 경과일 미만) 항목만 표시
         #[arg(long)]
         recent: bool,
-        /// 확인 필요(needs_check) 항목만 표시
         #[arg(long)]
         needs_check: bool,
-        /// 최신(up_to_date) 항목만 표시
         #[arg(long)]
         up_to_date: bool,
-        /// 추적하지 않음(untracked) 항목만 표시
         #[arg(long)]
         untracked: bool,
-        /// 무시/건너뜀(ignored) 항목만 표시
         #[arg(long)]
         ignored: bool,
-        /// GitHub 저장소가 연결되지 않은 항목만 표시
         #[arg(long)]
         unlinked: bool,
-        /// 출처 모름 묶음(미연결 중 게임·드라이버·시스템 구성 요소·숨김 제외, 서명 없음 우선 정렬)만 표시
         #[arg(long)]
         unknown_origin: bool,
-        /// 특정 상태 값으로 필터링
         #[arg(long)]
         status: Option<StatusArg>,
-        /// 보안 정보가 있는 항목만 표시 (실제 공격에 쓰임, 취약함, 제작자 표기, 확인 필요 순)
         #[arg(long)]
         security: bool,
-        /// 관리 출처로 필터링 (github·winget은 both 동시 관리 항목을 포함)
         #[arg(long)]
         source: Option<SourceArg>,
-        /// 업데이트 위험 구분으로 필터링 (easy, one-by-one, when-needed)
         #[arg(long)]
         risk: Option<RiskArg>,
-        /// 이름·게시자·저장소·패키지 ID 검색어
         #[arg(long)]
         query: Option<String>,
-        /// 최대 출력 개수
         #[arg(long)]
         limit: Option<usize>,
     },
 
-    /// 프로그램 상세 정보(버전, 출처, 근거, 릴리스 노트)를 출력함
     Show {
-        /// 안정적 프로그램 ID
         id: String,
     },
 
-    /// 미연결 프로그램 이름으로 GitHub 저장소 후보를 검색함(자동 연결하지 않음)
     Suggest {
-        /// 안정적 프로그램 ID (--all과 함께 사용할 수 없음)
         #[arg(required_unless_present = "all", conflicts_with = "all")]
         id: Option<String>,
-        /// 추적하지 않는 검색 대상 프로그램 전체를 한꺼번에 검색함(게임·드라이버·런타임·Windows 구성 요소 제외)
         #[arg(long)]
         all: bool,
-        /// --all 실행 시 최대 검색 개수
         #[arg(long, requires = "all")]
         limit: Option<usize>,
-        /// 이전 검색 기록을 무시하고 다시 검색함
         #[arg(long, requires = "all")]
         force: bool,
-        /// 검색 API 한도에 도달해도 대기하지 않고 부분 저장 후 중단함
         #[arg(long, requires = "all")]
         no_wait: bool,
     },
 
-    /// 프로그램에 GitHub 저장소를 수동 연결함
     Link {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 저장소 주소 (owner/repo)
         repo: String,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 프로그램의 GitHub 저장소 연결을 해제하고 자동 연결을 억제함
     Unlink {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 프로그램을 무시 목록에 추가하거나 해제함
     Ignore {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 무시 해제
         #[arg(long)]
         undo: bool,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 특정 버전을 건너뛰거나 건너뛰기 설정을 해제함
     Skip {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 건너뛸 버전 (생략 시 현재 확인된 최신 버전)
         version: Option<String>,
-        /// 건너뛰기 해제
         #[arg(long)]
         clear: bool,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 선택한 프로그램의 업데이트 계획을 만들거나(--yes 없음) 확인된 계획을 실행함(전체 일괄 옵션 없음)
     Update {
-        /// 업데이트할 프로그램 ID (1개 이상 필수)
         #[arg(required = true)]
         ids: Vec<String>,
-        /// 계획 수립 출력에서 받은 계획 ID (--yes 실행 시 필수)
         #[arg(long)]
         plan: Option<String>,
-        /// 지정한 계획이 현재 상태와 일치할 때만 실제 업데이트를 실행함
         #[arg(long, requires = "plan")]
         yes: bool,
-        /// 사용할 배포 파일 지정 (형식: <id>=<파일명>, 단건일 때 <파일명> 허용)
         #[arg(long)]
         asset: Vec<String>,
-        /// SHA-256 검증 정보가 없는 파일도 진행 허용
         #[arg(long)]
         allow_unverified: bool,
-        /// 저장소 소유자가 변경된 프로그램도 진행 허용
         #[arg(long)]
         allow_owner_change: bool,
-        /// 덮어쓰지 않음으로 보호된 프로그램도 진행 허용
         #[arg(long)]
         allow_protected: bool,
-        /// 최소 경과일 미만(새로 나옴) 릴리스도 진행 허용
         #[arg(long)]
         allow_recent: bool,
-        /// 배포 파일 이름의 버전이 릴리스 버전과 다른 경우도 진행 허용(설치 버전 이하 차단은 우회 불가)
         #[arg(long)]
         allow_version_mismatch: bool,
-        /// 진행 상황을 표준 오류(stderr)에 한 줄 JSON으로 출력
         #[arg(long)]
         progress_json: bool,
     },
 
-    /// 무설치 프로그램의 이전 백업으로 되돌림
     Rollback {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 복원할 백업 ID (생략 시 가장 최근 백업)
         #[arg(long)]
         backup: Option<String>,
-        /// 실제 복원 없이 대상 백업만 확인
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 직접 수정한 프로그램을 '덮어쓰지 않음' 보호 목록에 추가하거나 해제함
     Protect {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 보호 해제
         #[arg(long)]
         undo: bool,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 프로그램의 업데이트 위험 구분 단계를 직접 변경하거나 자동 판정으로 되돌림
     Risk {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 지정할 단계 (easy, one-by-one, when-needed)
         #[arg(required_unless_present = "reset", conflicts_with = "reset")]
         tier: Option<RiskArg>,
-        /// 사용자 지정을 해제하고 자동 판정으로 되돌림
         #[arg(long)]
         reset: bool,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 업데이트 및 되돌리기 기록을 조회함
     History {
-        /// 특정 프로그램 ID로 필터링
         #[arg(long)]
         id: Option<String>,
-        /// 최대 출력 개수
         #[arg(long)]
         limit: Option<usize>,
     },
 
-    /// 무설치(포터블) 탐색 폴더를 관리함
     Dirs {
         #[command(subcommand)]
         action: Option<DirsAction>,
     },
 
-    /// 프로그램의 한 줄 메모(200자 이하)를 저장하거나 삭제함
     Note {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 저장할 한 줄 메모 (200자 이하, --clear와 함께 사용 불가)
         #[arg(required_unless_present = "clear", conflicts_with = "clear")]
         text: Option<String>,
-        /// 저장된 메모 삭제
         #[arg(long)]
         clear: bool,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 출처 모름 묶음에서만 항목을 숨기거나 되돌림(기존 ignore와 분리)
     OriginHide {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 숨김 해제(출처 모름 묶음에 다시 표시)
         #[arg(long)]
         undo: bool,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 실행 파일(.exe) 또는 폴더를 무설치 프로그램으로 직접 등록함(이동·실행 없음)
     Register {
-        /// 등록할 실행 파일 또는 폴더 경로
         path: String,
-        /// 표시 이름 재지정
         #[arg(long)]
         name: Option<String>,
-        /// 등록 직후 연결할 GitHub 저장소 (owner/repo)
         #[arg(long)]
         repo: Option<String>,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// 직접 등록한 무설치 프로그램을 AppKeep 목록에서만 해제함(파일 삭제 없음)
     Unregister {
-        /// 안정적 프로그램 ID
         id: String,
-        /// 실제 저장 없이 변경 내용만 미리 보기
         #[arg(long)]
         dry_run: bool,
     },
@@ -391,20 +247,24 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum DirsAction {
-    /// 등록된 폴더 목록 표시
     List,
-    /// 탐색 폴더 추가
     Add {
         path: String,
         #[arg(long)]
         dry_run: bool,
     },
-    /// 탐색 폴더 제거
     Remove {
         path: String,
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum LangArg {
+    Ko,
+    En,
+    Ja,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -478,10 +338,14 @@ struct ScanOutput {
     scanned_at: String,
     checked_at: Option<String>,
     winget_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    winget_error_i18n: Option<Message>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tool_scan_errors: Vec<ToolScanError>,
     summary: ScanSummary,
     warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings_i18n: Vec<Message>,
     apps: Vec<AppEntry>,
 }
 
@@ -524,7 +388,8 @@ struct SuggestOutput {
 #[derive(Serialize)]
 struct BatchSuggestOutput {
     schema_version: &'static str,
-    privacy_notice: &'static str,
+    privacy_notice: String,
+    privacy_notice_i18n: Message,
     eligible: usize,
     checked_now: usize,
     skipped_cached: usize,
@@ -568,32 +433,46 @@ struct RollbackOutput {
     backup: appkeep_core::update::BackupRecord,
     #[serde(skip_serializing_if = "Option::is_none")]
     history_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_warning_i18n: Option<Message>,
 }
 
 #[derive(Serialize)]
-struct ErrorOutput<'a> {
+struct ErrorOutput {
     schema_version: &'static str,
-    error: &'a str,
+    error: String,
+    error_i18n: Message,
     code: u8,
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let args = std::env::args_os().collect::<Vec<_>>();
+    let words = args.iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    // 설정 파일을 읽지 못하는 경우의 오류는 run에서 알린다.
+    let setting = help::requested_language(&words)
+        .or_else(|| load_config(&AppPaths::resolve()).ok().map(|c| c.language))
+        .unwrap_or_default();
+    let lang = Lang::resolve(setting);
+    let cli = help::localize(Cli::command(), lang)
+        .try_get_matches_from(args)
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+        .unwrap_or_else(|e| e.exit());
     let json = cli.json;
-    match run(cli).await {
+    match run(cli, lang).await {
         Ok(code) => ExitCode::from(code),
         Err(err) => {
             let code = match err {
                 AppKeepError::NotFound(_) => EXIT_NOT_FOUND,
                 _ => EXIT_ERROR,
             };
-            let msg = err.to_string();
-            eprintln!("오류: {msg}");
+            let error_i18n = err.message();
+            eprintln!("{}", tr!(lang, "error_prefix", message = message(lang, &error_i18n)));
             if json {
                 let payload = ErrorOutput {
                     schema_version: SCHEMA_VERSION,
-                    error: &msg,
+                    error: err.to_string(),
+                    error_i18n,
                     code,
                 };
                 if let Ok(text) = serde_json::to_string_pretty(&payload) {
@@ -605,20 +484,20 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(cli: Cli) -> appkeep_core::Result<u8> {
+async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
     let paths = AppPaths::resolve();
     let mut config = load_config(&paths)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
 
     match cli.command {
         Commands::Scan => {
-            eprintln!("설치된 프로그램을 스캔하는 중...");
+            eprintln!("{}", tr!(lang, "scan.started"));
             let (snapshot, warnings) = scan_inventory_with_paths(&paths, &config, Utc::now()).await;
             for w in &warnings {
-                eprintln!("경고: {w}");
+                print_warning(lang, message(lang, w));
             }
             for e in &snapshot.tool_scan_errors {
-                eprintln!("경고: {}", text::tool_scan_error_text(e));
+                print_warning(lang, text::tool_scan_error_text(lang, e));
             }
             inv_store.save(&snapshot)?;
             let mut summary = status::summarize(&snapshot.apps);
@@ -632,23 +511,29 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     schema_version: SCHEMA_VERSION,
                     scanned_at: snapshot.scanned_at,
                     checked_at: snapshot.checked_at,
-                    winget_error: snapshot.winget_error.clone(),
+                    winget_error: snapshot.winget_error,
+                    winget_error_i18n: snapshot.winget_error_i18n,
                     tool_scan_errors: snapshot.tool_scan_errors,
                     summary: summary.clone(),
-                    warnings,
+                    warnings: warnings.iter().map(ToString::to_string).collect(),
+                    warnings_i18n: warnings,
                     apps: snapshot.apps,
                 })?;
             } else {
                 println!(
-                    "스캔 완료: 전체 {}개 (업데이트 있음 {}, 새로 나옴 {}, 확인 필요 {}, 최신 {}, 추적하지 않음 {}, 무시 {}, winget 업그레이드 {})",
-                    summary.total,
-                    summary.outdated,
-                    summary.recent,
-                    summary.needs_check,
-                    summary.up_to_date,
-                    summary.untracked,
-                    summary.ignored,
-                    summary.winget_upgrades
+                    "{}",
+                    tr!(
+                        lang,
+                        "scan.done",
+                        count = summary.total,
+                        outdated = summary.outdated,
+                        recent = summary.recent,
+                        needs_check = summary.needs_check,
+                        up_to_date = summary.up_to_date,
+                        untracked = summary.untracked,
+                        ignored = summary.ignored,
+                        winget = summary.winget_upgrades
+                    )
                 );
             }
             Ok(if list_failed {
@@ -664,7 +549,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             no_rescan,
         } => {
             let existing = inv_store.load()?;
-            let progress = |msg: String| eprintln!("{msg}");
+            let progress = |m: Message| eprintln!("{}", message(lang, &m));
             let (snapshot, summary) = check_updates(
                 &paths,
                 &config,
@@ -675,13 +560,13 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 Some(&progress),
             )
             .await?;
-            for w in &snapshot.warnings {
-                eprintln!("경고: {w}");
+            for (i, w) in snapshot.warnings.iter().enumerate() {
+                print_warning(lang, message_or(lang, snapshot.warnings_i18n.get(i), w));
             }
             for e in &snapshot.tool_scan_errors {
-                eprintln!("경고: {}", text::tool_scan_error_text(e));
+                print_warning(lang, text::tool_scan_error_text(lang, e));
             }
-            warn_security_lookups(&snapshot.apps);
+            warn_security_lookups(lang, &snapshot.apps);
             let apps = if let Some(target_id) = &id {
                 snapshot
                     .apps
@@ -697,13 +582,15 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     scanned_at: snapshot.scanned_at,
                     checked_at: snapshot.checked_at,
                     winget_error: snapshot.winget_error,
+                    winget_error_i18n: snapshot.winget_error_i18n,
                     tool_scan_errors: snapshot.tool_scan_errors,
                     summary: summary.clone(),
                     warnings: snapshot.warnings,
+                    warnings_i18n: snapshot.warnings_i18n,
                     apps,
                 })?;
             } else {
-                print_text_summary(&summary, snapshot.checked_at.as_deref());
+                print_text_summary(lang, &summary, snapshot.checked_at.as_deref());
                 for app in apps.iter().filter(|a| {
                     id.is_some()
                         || matches!(
@@ -711,7 +598,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                             AppStatus::Outdated | AppStatus::Recent | AppStatus::NeedsCheck
                         )
                 }) {
-                    print_app_line(app, false);
+                    print_app_line(lang, app, false);
                 }
             }
             if summary.partial_failures > 0 {
@@ -740,13 +627,13 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             limit,
         } => {
             let mut snapshot = inv_store.load()?.ok_or_else(|| {
-                AppKeepError::InvalidInput("인벤토리가 없음. 먼저 scan 또는 check를 실행하세요".into())
+                AppKeepError::InvalidInput(msg!(CliInventoryRequired))
             })?;
             hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
             let total_in_inventory = snapshot.apps.len();
             let summary = status::summarize(&snapshot.apps);
 
-            let security_lookup_failed = security && warn_security_lookups(&snapshot.apps);
+            let security_lookup_failed = security && warn_security_lookups(lang, &snapshot.apps);
 
             let (base_apps, unknown_origin_summary) = if unknown_origin {
                 let (items, u_sum) =
@@ -881,25 +768,29 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             } else {
                 if let Some(u) = &unknown_origin_summary {
                     println!(
-                        "출처 모름 {}개 (서명 없음 {} · 확인하지 못함 {} · 서명 있음 {}) | 제외 {}개 (게임 {} · 드라이버 {} · 시스템 구성 요소 {} · 출처를 찾지 않음 {})",
-                        u.shown,
-                        u.unsigned,
-                        u.unchecked,
-                        u.signed,
-                        u.excluded_total,
-                        u.excluded_by_reason.game,
-                        u.excluded_by_reason.driver,
-                        u.excluded_by_reason.system_component,
-                        u.excluded_by_reason.hidden_by_user
+                        "{}",
+                        tr!(
+                            lang,
+                            "unknown_origin.summary",
+                            count = u.shown,
+                            unsigned = u.unsigned,
+                            unchecked = u.unchecked,
+                            signed = u.signed,
+                            excluded = u.excluded_total,
+                            game = u.excluded_by_reason.game,
+                            driver = u.excluded_by_reason.driver,
+                            system_component = u.excluded_by_reason.system_component,
+                            hidden = u.excluded_by_reason.hidden_by_user
+                        )
                     );
                 } else {
-                    print_text_summary(&summary, snapshot.checked_at.as_deref());
+                    print_text_summary(lang, &summary, snapshot.checked_at.as_deref());
                 }
                 for app in &filtered {
-                    print_app_line(app, security);
+                    print_app_line(lang, app, security);
                 }
                 if filtered.is_empty() {
-                    println!("조건에 맞는 프로그램이 없음");
+                    println!("{}", tr!(lang, "list.empty"));
                 }
             }
             Ok(match security_exit {
@@ -911,21 +802,21 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
 
         Commands::Show { id } => {
             let mut snapshot = inv_store.load()?.ok_or_else(|| {
-                AppKeepError::InvalidInput("인벤토리가 없음. 먼저 scan 또는 check를 실행하세요".into())
+                AppKeepError::InvalidInput(msg!(CliInventoryRequired))
             })?;
             hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
             let app = snapshot
                 .apps
                 .into_iter()
                 .find(|a| a.id == id)
-                .ok_or_else(|| AppKeepError::NotFound(id))?;
+                .ok_or_else(|| AppKeepError::NotFound(Message::external(id)))?;
             if cli.json {
                 print_json(&ShowOutput {
                     schema_version: SCHEMA_VERSION,
                     app,
                 })?;
             } else {
-                print_app_detail(&app);
+                print_app_detail(lang, &app);
             }
             Ok(EXIT_OK)
         }
@@ -938,19 +829,18 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             no_wait,
         } => {
             if all {
-                const PRIVACY_NOTICE: &str =
-                    "검색 대상 프로그램 이름이 GitHub 검색 API에 전송됨. 자동 연결하지 않으며 사용자가 검토 후 연결해야 함.";
-                eprintln!("참고: {PRIVACY_NOTICE}");
+                let privacy_notice = msg!(CliSuggestPrivacy);
+                eprintln!("{}", tr!(lang, "note_prefix", message = message(lang, &privacy_notice)));
                 let cancel = Arc::new(AtomicBool::new(false));
                 let cancel_sig = Arc::clone(&cancel);
                 let sig_task = tokio::spawn(async move {
                     if tokio::signal::ctrl_c().await.is_ok() {
                         cancel_sig.store(true, Ordering::Relaxed);
-                        eprintln!("중단 요청됨: 지금까지 찾은 결과를 저장하고 종료합니다...");
+                        eprintln!("{}", tr!(lang, "suggest.stopping"));
                     }
                 });
                 let progress = |p: appkeep_core::BatchSuggestProgress| {
-                    eprintln!("{}", p.message);
+                    eprintln!("{}", message(lang, &p.message_i18n));
                 };
                 let opts = BatchSuggestOptions {
                     limit,
@@ -969,7 +859,8 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 if cli.json {
                     print_json(&BatchSuggestOutput {
                         schema_version: SCHEMA_VERSION,
-                        privacy_notice: PRIVACY_NOTICE,
+                        privacy_notice: privacy_notice.to_string(),
+                        privacy_notice_i18n: privacy_notice,
                         eligible: report.eligible,
                         checked_now: report.checked_now,
                         skipped_cached: report.skipped_cached,
@@ -983,18 +874,22 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     })?;
                 } else {
                     println!(
-                        "저장소 후보 검색 완료: 대상 {}개 · 이번 검색 {}개 · 이전 결과 유지 {}개 · 남음 {}개 · 유력 후보 {}개",
-                        report.eligible,
-                        report.checked_now,
-                        report.skipped_cached,
-                        report.remaining,
-                        report.strong_apps_found
+                        "{}",
+                        tr!(
+                            lang,
+                            "suggest.done",
+                            eligible = report.eligible,
+                            checked = report.checked_now,
+                            cached = report.skipped_cached,
+                            remaining = report.remaining,
+                            strong = report.strong_apps_found
+                        )
                     );
                     if report.cancelled {
-                        println!("중단됨: 지금까지 찾은 결과를 저장했으며 다시 실행하면 이어서 검색합니다.");
+                        println!("{}", tr!(lang, "suggest.cancelled"));
                     }
                     if report.rate_limited {
-                        println!("GitHub 검색 한도 도달: 지금까지 찾은 결과를 저장했습니다.");
+                        println!("{}", tr!(lang, "suggest.rate_limited"));
                     }
                     for item in &report.items {
                         if let Some(best) = item.strong_candidates.first() {
@@ -1004,7 +899,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                                 item.id,
                                 best.full_name,
                                 best.stars,
-                                best.match_reason
+                                message_or(lang, best.match_reason_i18n.as_ref(), &best.match_reason)
                             );
                         }
                     }
@@ -1013,7 +908,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             }
 
             let target_id = id.expect("clap requires id when --all is absent");
-            eprintln!("GitHub 저장소 후보를 검색하는 중...");
+            eprintln!("{}", tr!(lang, "suggest.started"));
             let (app, candidates) = suggest_repos(&paths, &target_id).await?;
             if cli.json {
                 print_json(&SuggestOutput {
@@ -1023,9 +918,9 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     candidates,
                 })?;
             } else {
-                println!("{} ({}) 저장소 후보:", app.name, app.id);
+                println!("{}", tr!(lang, "suggest.heading", name = &app.name, id = &app.id));
                 if candidates.is_empty() {
-                    println!("  일치하는 후보가 없음");
+                    println!("  {}", tr!(lang, "suggest.none"));
                 }
                 for c in candidates {
                     println!(
@@ -1033,7 +928,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                         c.full_name,
                         c.stars,
                         c.confidence * 100.0,
-                        c.match_reason
+                        message_or(lang, c.match_reason_i18n.as_ref(), &c.match_reason)
                     );
                 }
             }
@@ -1042,9 +937,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
 
         Commands::Link { id, repo, dry_run } => {
             let Some((owner, name)) = split_full_name(&repo) else {
-                return Err(AppKeepError::InvalidInput(format!(
-                    "저장소 형식은 owner/repo여야 함: {repo}"
-                )));
+                return Err(AppKeepError::InvalidInput(msg!(RepoFormatInvalid, repo = repo)));
             };
             let normalized = format!("{owner}/{name}");
             let app = find_app_in_inventory(&inv_store, &id)?;
@@ -1061,7 +954,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 config.links.insert(app.canonical_key.clone(), normalized.clone());
                 save_config_and_refresh(&paths, &config)?;
             }
-            output_mutation(cli.json, "link", dry_run, Some(app.id), before, after)?;
+            output_mutation(lang, cli.json, "link", dry_run, Some(app.id), before, after)?;
             Ok(EXIT_OK)
         }
 
@@ -1080,7 +973,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 config.unlinked.insert(app.canonical_key.clone());
                 save_config_and_refresh(&paths, &config)?;
             }
-            output_mutation(cli.json, "unlink", dry_run, Some(app.id), before, after)?;
+            output_mutation(lang, cli.json, "unlink", dry_run, Some(app.id), before, after)?;
             Ok(EXIT_OK)
         }
 
@@ -1097,6 +990,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 save_config_and_refresh(&paths, &config)?;
             }
             output_mutation(
+                lang,
                 cli.json,
                 if undo { "unignore" } else { "ignore" },
                 dry_run,
@@ -1126,9 +1020,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     .or_else(|| app.latest_version_raw.clone())
                     .or_else(|| app.latest_version_display.clone())
                     .ok_or_else(|| {
-                        AppKeepError::InvalidInput(
-                            "건너뛸 버전을 지정하세요 (현재 확인된 최신 버전 없음)".into(),
-                        )
+                        AppKeepError::InvalidInput(msg!(CliSkipVersionRequired))
                     })?;
                 let disp = version::display_version(&raw_ver);
                 if !dry_run {
@@ -1140,6 +1032,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 serde_json::json!({ "skipped_version": disp })
             };
             output_mutation(
+                lang,
                 cli.json,
                 if clear { "skip_clear" } else { "skip" },
                 dry_run,
@@ -1158,7 +1051,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                         portable_dirs: config.portable_dirs,
                     })?;
                 } else if config.portable_dirs.is_empty() {
-                    println!("등록된 추가 탐색 폴더가 없음 (기본: %LOCALAPPDATA%\\Programs)");
+                    println!("{}", tr!(lang, "dirs.empty"));
                 } else {
                     for d in config.portable_dirs {
                         println!("{d}");
@@ -1178,7 +1071,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     config.portable_dirs = next;
                     save_config_and_refresh(&paths, &config)?;
                 }
-                output_mutation(cli.json, "dirs_add", dry_run, None, before, after)?;
+                output_mutation(lang, cli.json, "dirs_add", dry_run, None, before, after)?;
                 Ok(EXIT_OK)
             }
             DirsAction::Remove { path, dry_run } => {
@@ -1195,7 +1088,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     config.portable_dirs = next;
                     save_config_and_refresh(&paths, &config)?;
                 }
-                output_mutation(cli.json, "dirs_remove", dry_run, None, before, after)?;
+                output_mutation(lang, cli.json, "dirs_remove", dry_run, None, before, after)?;
                 Ok(EXIT_OK)
             }
         },
@@ -1209,6 +1102,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             let target_note = if clear { None } else { text.as_deref() };
             let (app, before, after) = set_app_note(&paths, &id, target_note, dry_run)?;
             output_mutation(
+                lang,
                 cli.json,
                 if clear { "note_clear" } else { "note_set" },
                 dry_run,
@@ -1222,6 +1116,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
         Commands::OriginHide { id, undo, dry_run } => {
             let (app, before, after) = set_origin_hidden(&paths, &id, !undo, dry_run)?;
             output_mutation(
+                lang,
                 cli.json,
                 if undo { "origin_show" } else { "origin_hide" },
                 dry_run,
@@ -1241,9 +1136,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             let linked_repo = match repo.as_deref() {
                 Some(r) => {
                     let Some((owner, rname)) = split_full_name(r) else {
-                        return Err(AppKeepError::InvalidInput(format!(
-                            "저장소 형식은 owner/repo여야 함: {r}"
-                        )));
+                        return Err(AppKeepError::InvalidInput(msg!(RepoFormatInvalid, repo = r)));
                     };
                     Some(format!("{owner}/{rname}"))
                 }
@@ -1268,14 +1161,15 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     linked_repo,
                 })?;
             } else {
-                let tag = if dry_run { " [미리 보기]" } else { "" };
-                let label = match outcome {
-                    RegisterOutcome::Registered => "등록됨",
-                    RegisterOutcome::AlreadyExists => "이미 목록에 있음",
-                };
-                println!("{label}{tag}: {} ({})", app.name, app.id);
+                println!(
+                    "{}{}: {} ({})",
+                    label(lang, "register", &outcome),
+                    preview_tag(lang, dry_run),
+                    app.name,
+                    app.id
+                );
                 if let Some(r) = linked_repo {
-                    println!("  연결 저장소: {r}");
+                    println!("  {}", tr!(lang, "register.linked_repo", repo = r));
                 }
             }
             Ok(EXIT_OK)
@@ -1284,6 +1178,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
         Commands::Unregister { id, dry_run } => {
             let target = unregister_manual_app(&paths, &id, dry_run)?;
             output_mutation(
+                lang,
                 cli.json,
                 "unregister",
                 dry_run,
@@ -1313,9 +1208,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 } else if ids.len() == 1 {
                     overrides.insert(ids[0].clone(), spec.trim().to_string());
                 } else {
-                    return Err(AppKeepError::InvalidInput(format!(
-                        "여러 프로그램 선택 시 --asset 형식은 <id>=<파일명>이어야 함: {spec}"
-                    )));
+                    return Err(AppKeepError::InvalidInput(msg!(CliAssetFormat, spec = spec)));
                 }
             }
 
@@ -1324,12 +1217,12 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 if cli.json {
                     print_json(&created)?;
                 } else {
-                    println!("업데이트 계획 생성됨: {}", created.plan_id);
+                    println!("{}", tr!(lang, "update.plan_created", plan_id = &created.plan_id));
                     if created.running_as_admin {
-                        println!("주의: 관리자 권한으로 실행 중입니다 — AppKeep을 닫고 일반 권한으로 다시 여는 것을 권장합니다");
+                        println!("{}", tr!(lang, "update.admin_notice"));
                     }
                     if created.fullscreen_active {
-                        println!("참고: 전체 화면 앱(게임 등)이 감지됨 — 설치 창이 위로 뜰 수 있음");
+                        println!("{}", tr!(lang, "update.fullscreen_notice"));
                     }
                     for it in &created.items {
                         let asset_text = it
@@ -1338,31 +1231,40 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                             .map(|a| format!("{} ({} bytes)", a.name, a.size))
                             .unwrap_or_else(|| it.winget_id.clone().unwrap_or_else(|| "-".into()));
                         println!(
-                            "  {} ({}) | {:?} | {} -> {} | {} | 검증: {:?} | 되돌리기: {}",
+                            "  {} ({}) | {} | {} -> {} | {} | {} | {}",
                             it.app_name,
                             it.app_id,
-                            it.method,
+                            label(lang, "method", &it.method),
                             it.from_version.as_deref().unwrap_or("-"),
                             it.to_version.as_deref().unwrap_or("-"),
                             asset_text,
-                            it.verification.kind,
-                            if it.can_rollback { "가능" } else { "보장 안 됨" }
+                            tr!(
+                                lang,
+                                "update.plan_verification",
+                                kind = label(lang, "verification", &it.verification.kind)
+                            ),
+                            if it.can_rollback {
+                                tr!(lang, "update.plan_rollback_yes")
+                            } else {
+                                tr!(lang, "update.plan_rollback_no")
+                            }
                         );
                         if let Some(reason) = &it.blocked_reason {
-                            println!("    차단: {reason}");
+                            let reason = message_or(lang, it.blocked_reason_i18n.as_ref(), reason);
+                            println!("    {}", tr!(lang, "update.blocked", reason = reason));
                         }
                         if let Some(w) = &it.asset_version_warning {
-                            println!("    버전 경고: {w}");
+                            let w = message_or(lang, it.asset_version_warning_i18n.as_ref(), w);
+                            println!("    {}", tr!(lang, "update.version_warning", warning = w));
                         }
                         if let Some(w) = &it.installer_format_warning {
-                            println!("    형식 경고: {w}");
+                            let w = message_or(lang, it.installer_format_warning_i18n.as_ref(), w);
+                            println!("    {}", tr!(lang, "update.format_warning", warning = w));
                         }
                     }
-                    println!(
-                        "실행하려면: appkeep update {} --plan {} --yes",
-                        ids.join(" "),
-                        created.plan_id
-                    );
+                    let command =
+                        format!("appkeep update {} --plan {} --yes", ids.join(" "), created.plan_id);
+                    println!("{}", tr!(lang, "update.run_hint", command = command));
                 }
                 return Ok(EXIT_OK);
             }
@@ -1372,11 +1274,13 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             let req_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
             let plan_set: HashSet<&str> = loaded_plan.items.iter().map(|i| i.app_id.as_str()).collect();
             if req_set != plan_set {
-                eprintln!("오류: 지정한 프로그램 ID가 계획({plan_id})의 대상 목록과 일치하지 않습니다.");
+                let error_i18n = msg!(CliPlanMismatch, plan_id = plan_id);
+                eprintln!("{}", tr!(lang, "error_prefix", message = message(lang, &error_i18n)));
                 if cli.json {
                     print_json(&ErrorOutput {
                         schema_version: SCHEMA_VERSION,
-                        error: "계획 대상 불일치",
+                        error: error_i18n.to_string(),
+                        error_i18n,
                         code: EXIT_CONFIRM_REQUIRED,
                     })?;
                 }
@@ -1388,7 +1292,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             let sig_task = tokio::spawn(async move {
                 if tokio::signal::ctrl_c().await.is_ok() {
                     cancel_sig.store(true, Ordering::Relaxed);
-                    eprintln!("취소 요청됨: 취소 가능한 단계에서 중단합니다...");
+                    eprintln!("{}", tr!(lang, "update.cancelling"));
                 }
             });
             let progress = move |ev: UpdateProgressEvent| {
@@ -1397,7 +1301,12 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                         eprintln!("{line}");
                     }
                 } else {
-                    eprintln!("[{} · {}] {}", ev.app_name, ev.stage, ev.message);
+                    eprintln!(
+                        "[{} · {}] {}",
+                        ev.app_name,
+                        label(lang, "stage", &ev.stage),
+                        message(lang, &ev.message_i18n)
+                    );
                 }
             };
             let run = execute_update_plan(
@@ -1420,31 +1329,45 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 print_json(&run)?;
             } else {
                 println!(
-                    "업데이트 결과 ({}): 성공 {} · 재부팅 필요 {} · 취소 {} · 확인 불가 {} · 실패 {}",
-                    run.plan_id,
-                    run.succeeded,
-                    run.reboot_required,
-                    run.user_cancelled,
-                    run.needs_verification,
-                    run.failed
+                    "{}",
+                    tr!(
+                        lang,
+                        "update.result",
+                        plan_id = &run.plan_id,
+                        succeeded = run.succeeded,
+                        reboot = run.reboot_required,
+                        cancelled = run.user_cancelled,
+                        unverified = run.needs_verification,
+                        failed = run.failed
+                    )
                 );
                 for r in &run.results {
                     println!(
-                        "  {} ({}): {:?} — {}",
-                        r.app_name, r.app_id, r.outcome, r.reason
+                        "  {} ({}): {} — {}",
+                        r.app_name,
+                        r.app_id,
+                        label(lang, "outcome", &r.outcome),
+                        message_or(lang, r.reason_i18n.as_ref(), &r.reason)
                     );
                     if let Some(next) = &r.next_action {
-                        println!("    다음 조치: {next}");
+                        let next = message_or(lang, r.next_action_i18n.as_ref(), next);
+                        println!("    {}", tr!(lang, "update.next_action", action = next));
                     }
                     for p in &r.preserved_config_files {
                         println!(
-                            "    설정 유지: {} (새 기본 파일: {})",
-                            p.relative_path, p.new_default_path
+                            "    {}",
+                            tr!(
+                                lang,
+                                "update.config_kept",
+                                path = &p.relative_path,
+                                new_path = &p.new_default_path
+                            )
                         );
                     }
                 }
-                for w in &run.history_warnings {
-                    println!("경고: {w}");
+                for (i, w) in run.history_warnings.iter().enumerate() {
+                    let w = message_or(lang, run.history_warnings_i18n.get(i), w);
+                    println!("{}", tr!(lang, "warning_prefix", message = w));
                 }
             }
 
@@ -1489,27 +1412,23 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                             .iter()
                             .any(|b| b.backup_id == req_id && b.rolled_back_at.is_some())
                     {
-                        return Err(AppKeepError::InvalidInput(format!(
-                            "이미 되돌리기를 완료한 백업입니다: {req_id}"
-                        )));
+                        return Err(AppKeepError::InvalidInput(msg!(BackupAlreadyUsed, backup_id = req_id)));
                     }
-                    return Err(AppKeepError::NotFound(format!("되돌릴 백업이 없음: {id}")));
+                    return Err(AppKeepError::NotFound(msg!(NoBackupFor, app_id = id)));
                 } else if let Some(req_id) = backup.as_deref() {
                     let found = all
                         .iter()
                         .find(|b| b.backup_id == req_id)
                         .ok_or_else(|| {
-                            AppKeepError::NotFound(format!("되돌릴 백업을 찾지 못함: {req_id}"))
+                            AppKeepError::NotFound(msg!(BackupNotFound, backup_id = req_id))
                         })?;
                     if found.rolled_back_at.is_some() {
-                        return Err(AppKeepError::InvalidInput(format!(
-                            "이미 되돌리기를 완료한 백업입니다: {req_id}"
-                        )));
+                        return Err(AppKeepError::InvalidInput(msg!(BackupAlreadyUsed, backup_id = req_id)));
                     }
                     if found.backup_id != active[0].backup_id {
-                        return Err(AppKeepError::InvalidInput(format!(
-                            "파일 섞임을 막기 위해 가장 최근 백업({})부터 차례로만 되돌릴 수 있습니다.",
-                            active[0].backup_id
+                        return Err(AppKeepError::InvalidInput(msg!(
+                            BackupOrderRequired,
+                            backup_id = &active[0].backup_id
                         )));
                     }
                     found.clone()
@@ -1523,13 +1442,18 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                         app_id: id,
                         backup: target_bk,
                         history_warning: None,
+                        history_warning_i18n: None,
                     })?;
                 } else {
                     println!(
-                        "되돌리기 미리 보기: {} -> {} ({})",
-                        target_bk.app_name,
-                        target_bk.from_version.as_deref().unwrap_or("-"),
-                        target_bk.backup_id
+                        "{}",
+                        tr!(
+                            lang,
+                            "rollback.preview",
+                            name = &target_bk.app_name,
+                            version = target_bk.from_version.as_deref().unwrap_or("-"),
+                            backup_id = &target_bk.backup_id
+                        )
                     );
                 }
                 return Ok(EXIT_OK);
@@ -1543,14 +1467,21 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     app_id: id,
                     backup: outcome.backup,
                     history_warning: outcome.history_warning,
+                    history_warning_i18n: outcome.history_warning_i18n,
                 })?;
             } else {
                 println!(
-                    "되돌리기 완료: {} (백업 {})",
-                    outcome.backup.app_name, outcome.backup.backup_id
+                    "{}",
+                    tr!(
+                        lang,
+                        "rollback.done",
+                        name = &outcome.backup.app_name,
+                        backup_id = &outcome.backup.backup_id
+                    )
                 );
-                if let Some(w) = outcome.history_warning {
-                    println!("경고: {w}");
+                if let Some(w) = &outcome.history_warning {
+                    let w = message_or(lang, outcome.history_warning_i18n.as_ref(), w);
+                    println!("{}", tr!(lang, "warning_prefix", message = w));
                 }
             }
             Ok(EXIT_OK)
@@ -1569,6 +1500,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 save_config_and_refresh(&paths, &config)?;
             }
             output_mutation(
+                lang,
                 cli.json,
                 if undo { "unprotect" } else { "protect" },
                 dry_run,
@@ -1610,6 +1542,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 save_config_and_refresh(&paths, &config)?;
             }
             output_mutation(
+                lang,
                 cli.json,
                 if reset { "risk_reset" } else { "risk_set" },
                 dry_run,
@@ -1635,17 +1568,17 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     entries,
                 })?;
             } else if entries.is_empty() {
-                println!("업데이트 기록이 없습니다.");
+                println!("{}", tr!(lang, "history.empty"));
             } else {
                 for e in entries {
                     println!(
-                        "{} | {} ({}) | {} | {:?} — {}",
+                        "{} | {} ({}) | {} | {} — {}",
                         e.timestamp,
                         e.app_name,
                         e.app_id,
-                        e.method,
-                        e.outcome,
-                        e.message
+                        label(lang, "method", &e.method),
+                        label(lang, "outcome", &e.outcome),
+                        message_or(lang, e.message_i18n.as_ref(), &e.message)
                     );
                 }
             }
@@ -1656,16 +1589,25 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
 
 fn find_app_in_inventory(inv_store: &InventoryStore, id: &str) -> appkeep_core::Result<AppEntry> {
     let snapshot = inv_store.load()?.ok_or_else(|| {
-        AppKeepError::InvalidInput("인벤토리가 없음. 먼저 scan 또는 check를 실행하세요".into())
+        AppKeepError::InvalidInput(msg!(CliInventoryRequired))
     })?;
     snapshot
         .apps
         .into_iter()
         .find(|a| a.id == id)
-        .ok_or_else(|| AppKeepError::NotFound(id.to_string()))
+        .ok_or_else(|| AppKeepError::NotFound(Message::external(id)))
+}
+
+fn preview_tag(lang: Lang, dry_run: bool) -> String {
+    if dry_run { format!(" {}", tr!(lang, "preview_tag")) } else { String::new() }
+}
+
+fn print_warning(lang: Lang, text: String) {
+    eprintln!("{}", tr!(lang, "warning_prefix", message = text));
 }
 
 fn output_mutation(
+    lang: Lang,
     json: bool,
     action: &'static str,
     dry_run: bool,
@@ -1683,7 +1625,7 @@ fn output_mutation(
             after,
         })?;
     } else {
-        let tag = if dry_run { " [미리 보기]" } else { "" };
+        let tag = preview_tag(lang, dry_run);
         let target = target_id.as_deref().unwrap_or("-");
         println!("{action}{tag} ({target}): {before} -> {after}");
     }
@@ -1696,281 +1638,212 @@ fn print_json<T: Serialize>(value: &T) -> appkeep_core::Result<()> {
     Ok(())
 }
 
-fn print_text_summary(summary: &ScanSummary, checked_at: Option<&str>) {
+fn print_text_summary(lang: Lang, summary: &ScanSummary, checked_at: Option<&str>) {
     println!(
-        "업데이트 있음 {} · 새로 나옴 {} · 확인 필요 {} · 최신 {} · 추적하지 않음 {} · 무시 {} (전체 {}, winget 업그레이드 {})",
-        summary.outdated,
-        summary.recent,
-        summary.needs_check,
-        summary.up_to_date,
-        summary.untracked,
-        summary.ignored,
-        summary.total,
-        summary.winget_upgrades
+        "{}",
+        tr!(
+            lang,
+            "summary",
+            outdated = summary.outdated,
+            recent = summary.recent,
+            needs_check = summary.needs_check,
+            up_to_date = summary.up_to_date,
+            untracked = summary.untracked,
+            ignored = summary.ignored,
+            total = summary.total,
+            winget = summary.winget_upgrades
+        )
     );
     if let Some(ts) = checked_at {
-        println!("마지막 확인: {ts}");
+        println!("{}", tr!(lang, "last_checked", time = ts));
     }
 }
 
-fn status_label(status: AppStatus) -> &'static str {
-    match status {
-        AppStatus::Outdated => "업데이트 있음",
-        AppStatus::Recent => "새로 나옴",
-        AppStatus::NeedsCheck => "확인 필요",
-        AppStatus::UpToDate => "최신",
-        AppStatus::Untracked => "추적하지 않음",
-        AppStatus::Ignored => "무시",
+fn name_with_disambiguator(lang: Lang, app: &AppEntry) -> String {
+    match &app.disambiguator {
+        Some(d) => {
+            let d = message_or(lang, app.disambiguator_i18n.as_ref(), d);
+            format!("{} [{d}]", app.name)
+        }
+        None => app.name.clone(),
     }
 }
 
-fn print_app_line(app: &AppEntry, show_security_level: bool) {
-    let inst = app.installed_version_display.as_deref().unwrap_or("-");
-    let latest = app.latest_version_display.as_deref().unwrap_or("-");
-    let owner_note = if app.github.as_ref().is_some_and(|g| g.owner_changed) {
-        " [소유자 변경됨]"
-    } else if app.github.as_ref().is_some_and(|g| g.repo_renamed) {
-        " [저장소 이름 변경됨]"
-    } else {
-        ""
+fn risk_texts(lang: Lang, app: &AppEntry) -> (String, String) {
+    let risk = &app.update_risk;
+    (
+        message(lang, &core_risk::tier_label(risk.tier, risk.unclassified)),
+        message_or(lang, risk.reason_i18n.as_ref(), &risk.reason),
+    )
+}
+
+fn print_app_line(lang: Lang, app: &AppEntry, show_security_level: bool) {
+    let repo_note = match &app.github {
+        Some(g) if g.owner_changed => format!(" [{}]", tr!(lang, "line.owner_changed")),
+        Some(g) if g.repo_renamed => format!(" [{}]", tr!(lang, "line.repo_renamed")),
+        _ => String::new(),
     };
-    let disambig = app
-        .disambiguator
-        .as_deref()
-        .map(|d| format!(" [{d}]"))
-        .unwrap_or_default();
-    let risk_src = if app.update_risk.source == RiskSource::User {
-        " · 직접 지정"
+    let (tier, reason) = risk_texts(lang, app);
+    let risk = if app.update_risk.source == RiskSource::User {
+        tr!(lang, "line.risk_user", tier = tier, reason = reason)
     } else {
-        ""
+        tr!(lang, "line.risk", tier = tier, reason = reason)
     };
     let security_note = if show_security_level {
-        format!(" | 보안: {}", text::security_label(&app.security))
+        let label = text::security_label(lang, &app.security);
+        format!(" | {}", tr!(lang, "line.security", label = label))
     } else if app.security.fixed_by_update.is_some() {
-        " | 보안 수정".to_string()
+        format!(" | {}", tr!(lang, "line.security_fix"))
     } else {
         String::new()
     };
     println!(
-        "[{}] {}{} ({}) | {} -> {} | {:?} | 구분: {}{} ({}){}{}",
-        status_label(app.status),
-        app.name,
-        disambig,
+        "[{}] {} ({}) | {} -> {} | {} | {risk}{security_note}{repo_note}",
+        label(lang, "status", &app.status),
+        name_with_disambiguator(lang, app),
         app.id,
-        inst,
-        latest,
-        app.management,
-        core_risk::tier_label(app.update_risk.tier),
-        risk_src,
-        app.update_risk.reason,
-        security_note,
-        owner_note
+        app.installed_version_display.as_deref().unwrap_or("-"),
+        app.latest_version_display.as_deref().unwrap_or("-"),
+        label(lang, "management", &app.management),
     );
 }
 
 /// 보안 자료 조회 실패를 표준 오류에 알린다. 업데이트 확인 결과와 종료 코드는 바꾸지 않는다.
-fn warn_security_lookups(apps: &[AppEntry]) -> bool {
+fn warn_security_lookups(lang: Lang, apps: &[AppEntry]) -> bool {
     let failed = apps
         .iter()
         .flat_map(|a| &a.security.lookups)
         .filter(|l| l.error.is_some() || l.status == LookupStatus::Failed)
-        .map(|l| text::source_label(l.source))
+        .map(|l| label(lang, "security_source", &l.source))
         .collect::<std::collections::BTreeSet<_>>();
     if !failed.is_empty() {
-        eprintln!(
-            "경고: 보안 자료 일부를 조회하지 못함 ({}). 이전 자료가 있으면 확인 시각과 함께 표시함",
-            failed.iter().copied().collect::<Vec<_>>().join(", ")
-        );
+        let sources = failed.iter().cloned().collect::<Vec<_>>().join(", ");
+        print_warning(lang, tr!(lang, "security.lookups_failed", sources = sources));
     }
     let pending = apps
         .iter()
         .filter(|a| a.security.no_information_reason == Some(NoInformationReason::Pending))
         .count();
     if pending > 0 {
-        eprintln!("참고: 보안 자료 조회가 남은 프로그램 {pending}개는 다음 check에서 이어서 조회함");
+        let text = tr!(lang, "security.lookups_pending", count = pending);
+        eprintln!("{}", tr!(lang, "note_prefix", message = text));
     }
     !failed.is_empty()
 }
 
-fn print_app_detail(app: &AppEntry) {
-    let disambig = app
-        .disambiguator
-        .as_deref()
-        .map(|d| format!(" [{d}]"))
-        .unwrap_or_default();
-    let risk_src = if app.update_risk.source == RiskSource::User {
-        "직접 지정"
+fn print_app_detail(lang: Lang, app: &AppEntry) {
+    println!("{} ({})", name_with_disambiguator(lang, app), app.id);
+    println!(
+        "{}",
+        tr!(
+            lang,
+            "detail.status",
+            status = label(lang, "status", &app.status),
+            reason = text::status_reason_text(lang, app)
+        )
+    );
+    text::print_security(lang, app);
+    let (tier, reason) = risk_texts(lang, app);
+    let source = if app.update_risk.source == RiskSource::User {
+        tr!(lang, "detail.risk_user")
     } else {
-        "자동"
+        tr!(lang, "detail.risk_auto")
     };
-    println!("{}{} ({})", app.name, disambig, app.id);
-    println!("상태: {} — {}", status_label(app.status), text::status_reason_text(app));
-    text::print_security(app);
+    println!("{}", tr!(lang, "detail.risk", tier = tier, source = source, reason = reason));
     println!(
-        "업데이트 구분: {} [{}] — {}",
-        core_risk::tier_label(app.update_risk.tier),
-        risk_src,
-        app.update_risk.reason
+        "{}",
+        tr!(
+            lang,
+            "detail.version",
+            from = app.installed_version_raw.as_deref().unwrap_or("-"),
+            to = app.latest_version_raw.as_deref().unwrap_or("-")
+        )
     );
     println!(
-        "버전: {} -> {}",
-        app.installed_version_raw.as_deref().unwrap_or("-"),
-        app.latest_version_raw.as_deref().unwrap_or("-")
+        "{}",
+        tr!(lang, "detail.management", source = label(lang, "management", &app.management))
     );
-    println!("관리 출처: {:?}", app.management);
-    text::print_package(app);
+    text::print_package(lang, app);
+    let evidence = label(lang, "origin_evidence", &app.origin.evidence_code);
     if let Some(gh) = &app.github {
-        println!("GitHub 저장소: {} ({})", gh.full_name, gh.html_url);
-        if let Some(archived) = gh.archived {
-            println!(
-                "보관 여부: {}",
-                if archived { "보관됨 (archived)" } else { "보관 안 됨" }
-            );
+        println!("{}", tr!(lang, "detail.repo", repo = &gh.full_name, url = &gh.html_url));
+        match gh.archived {
+            Some(true) => println!("{}", tr!(lang, "detail.archived")),
+            Some(false) => println!("{}", tr!(lang, "detail.not_archived")),
+            None => {}
         }
-        if gh.owner_changed || gh.repo_renamed {
-            println!(
-                "변경 감지: {} -> {} (소유자 변경={}, 이름 변경={})",
-                gh.original_full_name.as_deref().unwrap_or("-"),
-                gh.full_name,
-                gh.owner_changed,
-                gh.repo_renamed
-            );
+        let from = gh.original_full_name.as_deref().unwrap_or("-");
+        if gh.owner_changed {
+            println!("{}", tr!(lang, "detail.owner_changed", from = from, to = &gh.full_name));
         }
-        println!("연결 근거: {}", origin_evidence_label(app.origin.evidence_code));
+        if gh.repo_renamed {
+            println!("{}", tr!(lang, "detail.repo_renamed", from = from, to = &gh.full_name));
+        }
+        println!("{}", tr!(lang, "detail.link_evidence", evidence = evidence));
     } else if app.origin.evidence_code != OriginEvidenceCode::None {
-        println!("출처 근거: {}", origin_evidence_label(app.origin.evidence_code));
+        println!("{}", tr!(lang, "detail.origin_evidence", evidence = evidence));
     }
     if let Some(sig) = &app.signature {
-        println!("서명한 회사: {} (서명은 만든 곳을 확인하는 정보)", signature_label(sig));
+        println!("{}", tr!(lang, "detail.signature", signer = text::signature_label(lang, sig)));
     }
-    println!(
-        "설치 날짜: {}",
-        app.installed_at.as_deref().unwrap_or("확인 안 됨")
-    );
-    println!(
-        "처음 발견 날짜: {}",
-        app.first_seen_at
-            .as_deref()
-            .unwrap_or("이 기능이 생긴 뒤부터 기록")
-    );
+    let installed_at = app.installed_at.clone().unwrap_or_else(|| tr!(lang, "detail.unknown"));
+    println!("{}", tr!(lang, "detail.installed_at", date = installed_at));
+    let first_seen =
+        app.first_seen_at.clone().unwrap_or_else(|| tr!(lang, "detail.first_seen_pending"));
+    println!("{}", tr!(lang, "detail.first_seen", date = first_seen));
     if let Some(note) = &app.note {
-        println!("메모: {note}");
+        println!("{}", tr!(lang, "detail.note", note = note));
     }
     if !app.origin_candidates.is_empty() {
-        println!("출처 후보 (미확정):");
+        println!("{}", tr!(lang, "detail.candidates"));
         for cand in &app.origin_candidates {
             let target = cand
                 .github_repo
-                .as_deref()
-                .or(cand.download_site.as_deref())
-                .unwrap_or("알 수 없음");
+                .clone()
+                .or_else(|| cand.download_site.clone())
+                .unwrap_or_else(|| tr!(lang, "detail.unknown_target"));
             let reasons = cand
                 .reasons
                 .iter()
-                .map(format_origin_match_reason)
+                .map(|reason| label(lang, "origin_match", reason))
                 .collect::<Vec<_>>()
                 .join(", ");
             println!("  {} ({}) — {}", cand.file_name, target, reasons);
         }
     }
     for desc in &app.descriptions {
-        let src_label = match desc.source.as_str() {
-            "github_repo_description" => "GitHub 저장소 소개 (외부 원문)",
-            "winget_package_description" => "winget 패키지 설명 (외부 원문)",
-            other => other,
-        };
-        println!("소개 [{src_label}]: {}", desc.content);
+        let source = label(lang, "description_source", &desc.source);
+        println!("{}", tr!(lang, "detail.description", source = source, text = &desc.content));
     }
     if let Some(wg) = &app.winget {
         println!(
-            "winget: {} (설치 {}, 가능 {})",
-            wg.package_id,
-            wg.installed_version.as_deref().unwrap_or("-"),
-            wg.available_version.as_deref().unwrap_or("-")
+            "{}",
+            tr!(
+                lang,
+                "detail.winget",
+                id = &wg.package_id,
+                installed = wg.installed_version.as_deref().unwrap_or("-"),
+                available = wg.available_version.as_deref().unwrap_or("-")
+            )
         );
     }
     if let Some(rel) = &app.release {
+        let date = rel.published_at.as_deref().unwrap_or("-");
         println!(
-            "릴리스: {} ({}, 경과 {}일)",
-            rel.tag_name,
-            rel.published_at.as_deref().unwrap_or("-"),
-            rel.age_days.map(|d| d.to_string()).unwrap_or_else(|| "-".into())
+            "{}",
+            match rel.age_days {
+                Some(days) => tr!(
+                    lang,
+                    "detail.release_age",
+                    tag = &rel.tag_name,
+                    date = date,
+                    count = days
+                ),
+                None => tr!(lang, "detail.release", tag = &rel.tag_name, date = date),
+            }
         );
         if let Some(notes) = &rel.release_notes {
-            println!("--- 릴리스 노트 (외부 미검증 데이터) ---\n{}", notes.content);
+            println!("{}\n{}", tr!(lang, "detail.release_notes"), notes.content);
         }
-    }
-}
-
-fn signature_label(sig: &SignatureInfo) -> String {
-    match sig.status {
-        SignatureStatus::Valid => sig.signer.clone().unwrap_or_else(|| "서명 있음".to_string()),
-        SignatureStatus::Unsigned => "서명 없음".to_string(),
-        SignatureStatus::Unchecked => {
-            let suffix = match sig.reason_code {
-                Some(SignatureReasonCode::NoExecutable) => "실행 파일 없음",
-                Some(SignatureReasonCode::FileMissing) => "파일 없음",
-                Some(SignatureReasonCode::SignatureNotValid) => "서명 상태 미충족",
-                Some(SignatureReasonCode::VerifyError) => "확인 오류",
-                Some(SignatureReasonCode::UnsupportedPlatform) => "미지원 환경",
-                None => "",
-            };
-            if suffix.is_empty() {
-                "확인하지 못함".to_string()
-            } else {
-                format!("확인하지 못함 ({suffix})")
-            }
-        }
-    }
-}
-
-fn origin_evidence_label(code: OriginEvidenceCode) -> &'static str {
-    match code {
-        OriginEvidenceCode::UserManual => "직접 연결",
-        OriginEvidenceCode::RegistryUrl => "설치 정보 주소",
-        OriginEvidenceCode::RegistryOwnerUrl => "설치 정보 제작자 주소",
-        OriginEvidenceCode::ZoneIdentifier => "실행 파일 다운로드 출처",
-        OriginEvidenceCode::DownloadsZoneIdentifier => "이전 다운로드 파일 출처",
-        OriginEvidenceCode::WingetPackage => "winget 패키지",
-        OriginEvidenceCode::SiteZoneIdentifier => "다운로드 사이트 기록 (미확정)",
-        OriginEvidenceCode::SiteRegistryUrl => "설치 정보 사이트 주소 (미확정)",
-        OriginEvidenceCode::OriginRecordCandidate => "출처 기록 후보 (미확정)",
-        OriginEvidenceCode::NpmGlobalFolder => "npm 전역 설치 폴더",
-        OriginEvidenceCode::UvToolReceipt => "uv 도구 설치 기록",
-        OriginEvidenceCode::None => "기록 없음",
-    }
-}
-
-fn format_origin_match_reason(reason: &OriginMatchReason) -> String {
-    match reason {
-        OriginMatchReason::ArchiveInnerExeAndVersion {
-            file_name,
-            inner_exe,
-            version,
-        } => format!("{file_name} 내부 실행 파일({inner_exe}) 및 버전({version}) 일치"),
-        OriginMatchReason::ArchiveInnerExe {
-            file_name,
-            inner_exe,
-        } => format!("{file_name} 내부 실행 파일({inner_exe}) 일치"),
-        OriginMatchReason::FolderNameExact {
-            file_name,
-            folder_name,
-        } => format!("폴더 이름({folder_name})과 파일 이름({file_name}) 일치"),
-        OriginMatchReason::FileNameAndVersion { file_name, version } => {
-            format!("파일 이름({file_name}) 및 버전({version}) 일치")
-        }
-        OriginMatchReason::FileNameNormalized { file_name } => {
-            format!("파일 이름({file_name}) 일치")
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn exclusion_label(reason: UnknownOriginExclusion) -> &'static str {
-    match reason {
-        UnknownOriginExclusion::Game => "게임",
-        UnknownOriginExclusion::Driver => "드라이버",
-        UnknownOriginExclusion::SystemComponent => "시스템 구성 요소",
-        UnknownOriginExclusion::HiddenByUser => "출처를 찾지 않음",
     }
 }

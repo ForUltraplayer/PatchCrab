@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FilePlus2, FolderPlus } from "lucide-react";
 import { isTauriRuntime, pickExecutableFile, pickFolder } from "../api.ts";
+import { t } from "../i18n.ts";
 
 interface RegisterAppDialogProps {
   open: boolean;
@@ -68,7 +69,7 @@ export function RegisterAppDialog({
     let invalid = false;
 
     if (!cleanedPath) {
-      setPathError("실행 파일(.exe) 또는 폴더 경로를 선택하거나 입력하세요.");
+      setPathError(t("register.path_required"));
       invalid = true;
     } else {
       setPathError(null);
@@ -79,7 +80,7 @@ export function RegisterAppDialog({
         /^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(cleanedRepo) ||
         /^https:\/\/github\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+/.test(cleanedRepo);
       if (!repoOk) {
-        setRepoError("owner/repo 또는 https://github.com/owner/repo 형식으로 입력하세요.");
+        setRepoError(t("common.repo_format"));
         invalid = true;
       } else {
         setRepoError(null);
@@ -108,10 +109,10 @@ export function RegisterAppDialog({
       }}
     >
       <h1 id="register-app-title" className="m-0 font-semibold" style={{ fontSize: 16 }}>
-        무설치 프로그램 직접 등록
+        {t("register.title")}
       </h1>
       <p className="m-0 mt-1.5 mb-4" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-        파일을 옮기거나 실행하지 않고 위치만 기억합니다. 등록 해제 시에도 파일은 삭제되지 않습니다.
+        {t("register.hint")}
       </p>
 
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5" style={{ fontSize: 13 }}>
@@ -128,7 +129,7 @@ export function RegisterAppDialog({
             }}
           >
             <FilePlus2 aria-hidden="true" size={14} />
-            <span>실행 파일(.exe) 고르기</span>
+            <span>{t("register.pick_exe")}</span>
           </button>
           <button
             type="button"
@@ -142,13 +143,13 @@ export function RegisterAppDialog({
             }}
           >
             <FolderPlus aria-hidden="true" size={14} />
-            <span>폴더 고르기</span>
+            <span>{t("register.pick_folder")}</span>
           </button>
         </div>
 
         <div className="space-y-1">
           <label htmlFor="register-path-input" className="block font-medium">
-            실행 파일 또는 폴더 경로 <span aria-hidden="true">*</span>
+            {t("register.path")} <span aria-hidden="true">*</span>
           </label>
           <input
             ref={pathInputRef}
@@ -172,7 +173,7 @@ export function RegisterAppDialog({
                 e.preventDefault();
               }
             }}
-            placeholder="예: C:\Portable\SampleTool\SampleTool.exe"
+            placeholder={t("register.path_placeholder")}
             className="h-9 w-full rounded-md px-3 outline-none"
             style={{
               fontSize: 13,
@@ -182,7 +183,7 @@ export function RegisterAppDialog({
             }}
           />
           <p id="register-path-hint" className="m-0" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-            창에 실행 파일이나 폴더를 끌어다 놓아도 이 경로가 채워집니다. 이미 찾은 프로그램이면 중복으로 만들지 않습니다.
+            {t("register.path_hint")}
           </p>
           {pathError && (
             <p id="register-path-error" role="alert" className="m-0" style={{ fontSize: 12, color: "var(--a-check)" }}>
@@ -193,7 +194,7 @@ export function RegisterAppDialog({
 
         <div className="space-y-1">
           <label htmlFor="register-name-input" className="block font-medium">
-            표시 이름 (선택)
+            {t("register.name")}
           </label>
           <input
             id="register-name-input"
@@ -206,7 +207,7 @@ export function RegisterAppDialog({
                 e.preventDefault();
               }
             }}
-            placeholder="비워 두면 실행 파일 정보나 폴더 이름 사용"
+            placeholder={t("register.name_placeholder")}
             className="h-9 w-full rounded-md px-3 outline-none"
             style={{
               fontSize: 13,
@@ -219,7 +220,7 @@ export function RegisterAppDialog({
 
         <div className="space-y-1">
           <label htmlFor="register-repo-input" className="block font-medium">
-            GitHub 저장소 연결 (선택)
+            {t("register.repo")}
           </label>
           <input
             id="register-repo-input"
@@ -240,7 +241,7 @@ export function RegisterAppDialog({
                 e.preventDefault();
               }
             }}
-            placeholder="예: owner/repo"
+            placeholder={t("common.repo_placeholder")}
             className="h-9 w-full rounded-md px-3 outline-none"
             style={{
               fontSize: 13,
@@ -250,7 +251,7 @@ export function RegisterAppDialog({
             }}
           />
           <p id="register-repo-hint" className="m-0" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-            등록 후 나중에 연결해도 됩니다.
+            {t("register.repo_hint")}
           </p>
           {repoError && (
             <p id="register-repo-error" role="alert" className="m-0" style={{ fontSize: 12, color: "var(--a-check)" }}>
@@ -270,7 +271,7 @@ export function RegisterAppDialog({
               color: "var(--a-ink)",
             }}
           >
-            취소
+            {t("common.cancel")}
           </button>
           <button
             type="submit"
@@ -282,7 +283,7 @@ export function RegisterAppDialog({
               border: 0,
             }}
           >
-            {busy ? "등록 중..." : "등록하기"}
+            {busy ? t("register.submitting") : t("register.submit")}
           </button>
         </div>
       </form>

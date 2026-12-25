@@ -4,8 +4,9 @@
  */
 import { useEffect, useRef } from "react";
 import { RotateCcw } from "lucide-react";
-import { formatDateShort, formatDisplayVersionForUi, formatTimeShort } from "../format.ts";
-import type { BackupRecord, HistoryOutcome, HistoryRecord } from "../types.ts";
+import { formatDateTime, formatDisplayVersionForUi, outcomeLabel } from "../format.ts";
+import { messageText, t } from "../i18n.ts";
+import type { BackupRecord, HistoryRecord } from "../types.ts";
 
 interface HistoryDialogProps {
   open: boolean;
@@ -14,23 +15,6 @@ interface HistoryDialogProps {
   busy: boolean;
   onClose: () => void;
   onRollback: (appId: string, backupId: string) => Promise<void>;
-}
-
-function outcomeText(o: HistoryOutcome): { label: string; color: string } {
-  switch (o) {
-    case "succeeded":
-      return { label: "완료", color: "var(--a-accent)" };
-    case "reboot_required":
-      return { label: "재부팅 필요", color: "var(--a-recent)" };
-    case "user_cancelled":
-      return { label: "취소됨", color: "var(--a-ink-muted)" };
-    case "needs_verification":
-      return { label: "확인 불가", color: "var(--a-recent)" };
-    case "rolled_back":
-      return { label: "되돌림", color: "var(--a-ink-muted)" };
-    case "failed":
-      return { label: "실패", color: "var(--a-check)" };
-  }
 }
 
 export function HistoryDialog({
@@ -81,10 +65,10 @@ export function HistoryDialog({
           className="m-0 font-semibold"
           style={{ fontSize: 16, outline: "none" }}
         >
-          업데이트 기록 · 되돌리기
+          {t("history.title")}
         </h1>
         <p className="m-0 mt-1" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-          무설치 프로그램은 보관된 백업으로 되돌릴 수 있습니다. 설치형과 winget은 되돌리기를 보장하지 않습니다.
+          {t("history.hint")}
         </p>
       </div>
 
@@ -94,12 +78,12 @@ export function HistoryDialog({
             className="flex h-36 items-center justify-center"
             style={{ fontSize: 14, color: "var(--a-ink-muted)" }}
           >
-            아직 업데이트 기록이 없습니다.
+            {t("history.empty")}
           </div>
         ) : (
           <ul className="m-0 list-none p-0">
             {entries.map((entry) => {
-              const meta = outcomeText(entry.outcome);
+              const meta = outcomeLabel(entry.outcome);
               const latestActiveBackupId = backupsByApp[entry.app_id]?.[0]?.backup_id ?? null;
               const canRollbackThis =
                 Boolean(entry.backup_id) && entry.backup_id === latestActiveBackupId;
@@ -124,7 +108,7 @@ export function HistoryDialog({
                         className="tabular-nums"
                         style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
                       >
-                        {formatDateShort(entry.timestamp)} {formatTimeShort(entry.timestamp)}
+                        {formatDateTime(entry.timestamp)}
                       </span>
                     </div>
                     <div
@@ -136,11 +120,13 @@ export function HistoryDialog({
                       {entry.artifact_name ? ` · ${entry.artifact_name}` : ""}
                     </div>
                     <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-                      {entry.message}
+                      {messageText(entry.message_i18n, entry.message)}
                     </div>
                     {entry.next_action && (
                       <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-                        다음 조치: {entry.next_action}
+                        {t("common.next_action", {
+                          action: messageText(entry.next_action_i18n, entry.next_action),
+                        })}
                       </div>
                     )}
                   </div>
@@ -159,7 +145,7 @@ export function HistoryDialog({
                       }}
                     >
                       <RotateCcw aria-hidden="true" size={12} />
-                      <span>되돌리기</span>
+                      <span>{t("common.roll_back")}</span>
                     </button>
                   )}
                 </li>
@@ -187,7 +173,7 @@ export function HistoryDialog({
             color: "var(--a-ink)",
           }}
         >
-          닫기
+          {t("common.close")}
         </button>
       </div>
     </dialog>

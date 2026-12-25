@@ -111,6 +111,16 @@ body {
   word-break: keep-all;
 }
 
+/* Pretendard에는 일본어 한자가 없어 글자마다 글꼴이 섞인다. 일본어는 일본어 글꼴을 먼저 쓴다. */
+:root:lang(ja) {
+  font-family: "Yu Gothic UI", "Meiryo UI", "Meiryo", "Noto Sans JP", "Segoe UI", system-ui, sans-serif;
+}
+
+:lang(ja) body {
+  word-break: normal;
+  line-break: strict;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -145,7 +155,7 @@ body {
   --ak-col-risk: 108px;
   --ak-col-source: 92px;
   --ak-col-ver: 172px;
-  --ak-col-age: 44px;
+  --ak-col-age: 66px;
   display: grid;
   grid-template-columns:
     22px
@@ -195,7 +205,7 @@ body {
   .ak-row-btn {
     --ak-col-risk: 108px;
     --ak-col-ver: 162px;
-    --ak-col-age: 42px;
+    --ak-col-age: 66px;
     grid-template-columns:
       22px
       minmax(0, 1fr)
@@ -219,6 +229,26 @@ body {
       var(--ak-col-risk)
       var(--ak-col-ver);
     column-gap: 8px;
+  }
+}
+
+/* 영어는 영향 이름표("Medium impact · You")가 길다. 위의 폭별 값보다 우선한다. */
+:lang(en) .ak-row-btn {
+  --ak-col-risk: 138px;
+}
+
+/* 넓힌 만큼 이름 칸이 좁아지므로 영어는 출처 칸을 먼저 접는다. 출처는 상세와 위쪽 탭에 있다. */
+@container list-pane (640px < inline-size <= 780px) {
+  :lang(en) .ak-col-source {
+    display: none;
+  }
+  :lang(en) .ak-row-btn {
+    grid-template-columns:
+      22px
+      minmax(0, 1fr)
+      var(--ak-col-risk)
+      var(--ak-col-ver)
+      var(--ak-col-age);
   }
 }
 

@@ -5,37 +5,33 @@
 import { ShieldAlert } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
 import {
-  APPLICABILITY_LABEL,
-  FIX_STATE_LABEL,
-  NEEDS_CHECK_LABEL,
-  SECURITY_SOURCE_LABEL,
-  SEVERITY_LABEL,
-  RISK_TIER_LABEL,
   describeSecurity,
-  formatDateShort,
+  formatDateTime,
   formatSecurityLookup,
-  formatTimeShort,
   getAppRisk,
   isConfirmedVulnerable,
+  riskReasonText,
+  riskTierLabel,
   safeHttpsUrl,
 } from "../format.ts";
+import { t } from "../i18n.ts";
 import type { AppEntry, SecurityFinding } from "../types.ts";
 
 function FindingRow({ finding }: { finding: SecurityFinding }) {
   const href = safeHttpsUrl(finding.url);
   const ids = [...new Set([finding.id, ...finding.cve_ids, ...finding.ghsa_ids])];
   const rows = [
-    ["제목 (외부 원문)", finding.title?.content],
-    ["취약한 버전 (외부 원문)", finding.vulnerable_range?.content],
-    ["수정된 버전", finding.fixed_versions.join(", ")],
-    ["업데이트", finding.applicability === "affected" ? FIX_STATE_LABEL[finding.fix_state] : null],
-    ["확인이 필요한 이유", finding.needs_check_reason ? NEEDS_CHECK_LABEL[finding.needs_check_reason] : null],
+    [t("security.finding_title"), finding.title?.content],
+    [t("security.finding_range"), finding.vulnerable_range?.content],
+    [t("security.finding_fixed"), finding.fixed_versions.join(", ")],
+    [t("security.finding_update"), finding.applicability === "affected" ? t(`fix_state.${finding.fix_state}`) : null],
+    [t("security.finding_reason"), finding.needs_check_reason ? t(`needs_check.${finding.needs_check_reason}`) : null],
     [
-      "자료",
+      t("security.finding_source"),
       [
-        SECURITY_SOURCE_LABEL[finding.source],
+        t(`security_source.${finding.source}`),
         finding.checked_at
-          ? `${formatDateShort(finding.checked_at)} ${formatTimeShort(finding.checked_at)} 확인`
+          ? t("security.checked_at", { time: formatDateTime(finding.checked_at) })
           : null,
       ]
         .filter(Boolean)
@@ -47,9 +43,9 @@ function FindingRow({ finding }: { finding: SecurityFinding }) {
       <div className="font-medium break-all">{ids.join(" · ")}</div>
       <div style={{ color: "var(--a-ink-muted)" }}>
         {[
-          `심각도 ${SEVERITY_LABEL[finding.severity]}`,
-          APPLICABILITY_LABEL[finding.applicability],
-          finding.known_exploited ? "실제 공격에 쓰임 (CISA KEV)" : null,
+          t("security.severity", { severity: t(`severity.${finding.severity}`) }),
+          t(`applicability.${finding.applicability}`),
+          finding.known_exploited ? t("security.known_exploited") : null,
         ]
           .filter(Boolean)
           .join(" · ")}
@@ -76,7 +72,7 @@ function FindingRow({ finding }: { finding: SecurityFinding }) {
           className="mt-1 inline-block underline underline-offset-2"
           style={{ fontSize: 12, color: "var(--a-ink)" }}
         >
-          {finding.id} 원문 열기
+          {t("security.open_original", { id: finding.id })}
         </a>
       )}
     </li>
@@ -91,7 +87,7 @@ export function SecurityNotice({ app }: { app: AppEntry }) {
   const risk = getAppRisk(app);
   return (
     <section
-      aria-label="보안 정보"
+      aria-label={t("security.section")}
       className="mt-4 rounded-md px-3.5 py-3"
       style={{
         backgroundColor: confirmed ? "var(--a-error-bg)" : "var(--a-surface)",
@@ -117,14 +113,16 @@ export function SecurityNotice({ app }: { app: AppEntry }) {
       ))}
       {info.fixed_by_update && risk.tier === "when_needed" && (
         <p className="m-0 mt-1" style={{ color: "var(--a-ink-muted)" }}>
-          업데이트 구분은 '{RISK_TIER_LABEL[risk.tier]}'입니다({risk.reason}). 자동으로 선택하지
-          않으므로 직접 골라 업데이트하세요.
+          {t("security.high_impact", {
+            tier: riskTierLabel(risk.tier, risk.unclassified),
+            reason: riskReasonText(risk),
+          })}
         </p>
       )}
       {(info.findings.length > 0 || info.lookups.length > 0) && (
         <details key={app.id} className="mt-2">
           <summary className="cursor-pointer" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
-            {info.findings.length > 0 ? `근거 ${info.findings.length}건` : "조회한 자료"}
+            {info.findings.length > 0 ? t("security.evidence_count", { count: info.findings.length }) : t("security.lookups")}
           </summary>
           <ul className="m-0 mt-2 list-none p-0">
             {info.findings.map((f) => (

@@ -6,9 +6,10 @@ use crate::detect::registry::RegistryRawEntry;
 use crate::detect::tool_command::ToolRawEntry;
 use crate::detect::winget::{self, WingetRawEntry};
 use crate::detect::zone::{self, DownloadsOrigin};
+use crate::message::Message;
 use crate::model::{
     AppConfig, AppEntry, AppStatus, CheckMeta, InstallerKind, LinkEvidence, ManagementChannel,
-    OriginSummary, OwnerUrlHint, PackageManager, RepoLink, SourceKind, WingetInfo, stable_app_id,
+    OriginSummary, OwnerUrlHint, PackageManager, RepoLink, SourceKind, WingetInfo, sentence, stable_app_id,
 };
 use crate::origin;
 use crate::split_full_name;
@@ -86,6 +87,7 @@ pub fn merge_sources(
             latest_version_display: None,
             status: AppStatus::NeedsCheck,
             status_reason: String::new(),
+            status_reason_i18n: None,
             management: if github.is_some() {
                 ManagementChannel::Github
             } else {
@@ -107,8 +109,10 @@ pub fn merge_sources(
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: crate::model::UpdateRiskInfo::default(),
             installed_at: reg.install_date,
             first_seen_at: None,
@@ -215,6 +219,7 @@ pub fn merge_sources(
                 latest_version_display: None,
                 status: AppStatus::NeedsCheck,
                 status_reason: String::new(),
+                status_reason_i18n: None,
                 management: ManagementChannel::Winget,
                 sources: vec![SourceKind::Winget],
                 install_location: w.installed_location,
@@ -232,8 +237,10 @@ pub fn merge_sources(
                 suggest_checked_at: None,
                 suggest_eligible: false,
                 disambiguator: None,
+                disambiguator_i18n: None,
                 protected: false,
                 modified_warning: None,
+                modified_warning_i18n: None,
                 update_risk: crate::model::UpdateRiskInfo::default(),
                 installed_at: None,
                 first_seen_at: None,
@@ -365,6 +372,7 @@ pub fn merge_sources(
             latest_version_display: None,
             status: AppStatus::NeedsCheck,
             status_reason: String::new(),
+            status_reason_i18n: None,
             management: if github.is_some() {
                 ManagementChannel::Github
             } else {
@@ -386,8 +394,10 @@ pub fn merge_sources(
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: crate::model::UpdateRiskInfo::default(),
             installed_at: None,
             first_seen_at: None,
@@ -451,6 +461,7 @@ pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, con
             latest_version_display: None,
             status: AppStatus::NeedsCheck,
             status_reason: String::new(),
+            status_reason_i18n: None,
             management: ManagementChannel::Unmanaged,
             sources: vec![source],
             install_location: Some(path),
@@ -468,8 +479,10 @@ pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, con
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: crate::model::UpdateRiskInfo::default(),
             installed_at: None,
             first_seen_at: None,
@@ -524,7 +537,7 @@ fn is_generic_parent_dir(norm_path: &str) -> bool {
 /// 동일한 표시 이름을 가진 별도 설치 항목에 구분용 짧은 한국어 보조 표시를 부여한다.
 pub fn assign_disambiguators(apps: &mut [AppEntry]) {
     for app in apps.iter_mut() {
-        app.disambiguator = None;
+        (app.disambiguator, app.disambiguator_i18n) = (None, None);
     }
     let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, app) in apps.iter().enumerate() {
@@ -537,17 +550,17 @@ pub fn assign_disambiguators(apps: &mut [AppEntry]) {
         if indices.len() < 2 {
             continue;
         }
-        let base_labels: Vec<String> = indices
+        let base_labels: Vec<Message> = indices
             .iter()
             .map(|&i| build_disambiguator_base(&apps[i]))
             .collect();
-        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let mut counts: HashMap<String, usize> = HashMap::new();
         for lbl in &base_labels {
-            *counts.entry(lbl.as_str()).or_insert(0) += 1;
+            *counts.entry(lbl.to_string()).or_insert(0) += 1;
         }
         for (pos, &idx) in indices.iter().enumerate() {
             let base = &base_labels[pos];
-            if counts.get(base.as_str()).copied().unwrap_or(0) > 1 {
+            let label = if counts.get(&base.to_string()).copied().unwrap_or(0) > 1 {
                 let extra = apps[idx]
                     .install_location
                     .as_deref()
@@ -555,26 +568,27 @@ pub fn assign_disambiguators(apps: &mut [AppEntry]) {
                     .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
                     .map(|s| s.to_string())
                     .or_else(|| apps[idx].installed_version_display.clone());
-                apps[idx].disambiguator = Some(match extra {
-                    Some(e) if !e.is_empty() => format!("{base} · {e}"),
+                match extra {
+                    Some(e) if !e.is_empty() => msg!(InstallWithExtra, base = base, extra = e),
                     _ => base.clone(),
-                });
+                }
             } else {
-                apps[idx].disambiguator = Some(base.clone());
-            }
+                base.clone()
+            };
+            (apps[idx].disambiguator, apps[idx].disambiguator_i18n) = sentence(Some(label));
         }
     }
 }
 
-fn build_disambiguator_base(app: &AppEntry) -> String {
+fn build_disambiguator_base(app: &AppEntry) -> Message {
     if app.sources == [SourceKind::Portable] {
         let folder = app
             .install_location
             .as_deref()
             .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
         return match folder {
-            Some(f) if !f.is_empty() => format!("무설치 · {f}"),
-            _ => "무설치".to_string(),
+            Some(f) if !f.is_empty() => msg!(InstallPortableFolder, folder = f),
+            _ => msg!(InstallPortable),
         };
     }
     if let ([SourceKind::Npm | SourceKind::Uv], Some(pkg)) = (app.sources.as_slice(), &app.package) {
@@ -583,26 +597,26 @@ fn build_disambiguator_base(app: &AppEntry) -> String {
             PackageManager::Uv => "uv",
         };
         return match app.install_location.as_deref() {
-            Some(path) => format!("{label} · {path}"),
-            None => label.to_string(),
+            Some(path) => Message::external(format_args!("{label} · {path}")),
+            None => Message::external(label),
         };
     }
     if let Some(arp) = app.registry_arp_id.as_deref() {
         let lower = arp.to_ascii_lowercase();
         if lower.contains("steam app ") {
-            return "Steam".to_string();
+            return Message::external("Steam");
         }
         if lower.contains(r"\user\") {
-            return "사용자 설치".to_string();
+            return msg!(InstallUser);
         }
         if lower.contains(r"\machine\") {
-            return "시스템 설치".to_string();
+            return msg!(InstallSystem);
         }
     }
     if app.sources == [SourceKind::Winget] {
-        return "winget".to_string();
+        return Message::external("winget");
     }
-    "설치됨".to_string()
+    msg!(InstallGeneric)
 }
 
 /// 사용자 수동 연결, 자동 연결 해제, 무시, 버전 건너뛰기를 앱 항목에 반영한다.

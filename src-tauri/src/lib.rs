@@ -2,8 +2,9 @@
 //! @brief Tauri v2 IPC 명령 · appkeep-core 연결 · 비활성 검증 창 옵션
 
 use appkeep_core::detect::zone::{self, GitHubUrlMatch};
+use appkeep_core::message::Message;
 use appkeep_core::model::{
-    AppConfig, AppEntry, InventorySnapshot, RegisterOutcome, RepoCandidate, ScanSummary,
+    AppConfig, AppEntry, InventorySnapshot, LanguageSetting, RegisterOutcome, RepoCandidate, ScanSummary,
     UpdateRiskTier,
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
@@ -15,12 +16,13 @@ use appkeep_core::update::{
 use appkeep_core::{
     BatchSuggestOptions, BatchSuggestReport, WingetDescriptionUpdate, check_updates,
     fetch_single_winget_description, hydrate_snapshot_for_view, icons,
-    link_repos_batch as core_link_repos_batch, load_config,
+    link_repos_batch as core_link_repos_batch, load_config, msg,
     register_manual_app as core_register_manual_app, save_config_and_refresh,
     set_app_note as core_set_app_note, set_origin_hidden as core_set_origin_hidden,
     split_full_name, status, suggest_all_repos, suggest_repos as core_suggest_repos,
     unregister_manual_app as core_unregister_manual_app, version,
 };
+use appkeep_i18n::{Lang, tr};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -54,6 +56,8 @@ struct RollbackPayload {
     backup: BackupRecord,
     #[serde(skip_serializing_if = "Option::is_none")]
     history_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_warning_i18n: Option<Message>,
 }
 
 #[derive(Serialize)]
@@ -78,6 +82,10 @@ struct BatchSuggestPayload {
 #[derive(Serialize)]
 struct InitialPayload {
     config: AppConfig,
+    /// 설정과 시스템 언어로 정한 실제 표시 언어
+    language: Lang,
+    /// 설정이 "시스템 언어"일 때 쓰는 언어(설정 화면 안내용)
+    system_language: Lang,
     snapshot: Option<InventorySnapshot>,
     summary: Option<ScanSummary>,
 }
@@ -112,17 +120,18 @@ fn summarize_snapshot(snapshot: &InventorySnapshot) -> ScanSummary {
 }
 
 #[tauri::command]
-fn load_initial_state() -> Result<InitialPayload, String> {
+fn load_initial_state() -> Result<InitialPayload, Message> {
     let paths = AppPaths::resolve();
-    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    let config = load_config(&paths)?;
     let mut snapshot = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?;
+        .load()?;
     if let Some(snap) = snapshot.as_mut() {
         hydrate_snapshot_for_view(&paths, &config, snap);
     }
     let summary = snapshot.as_ref().map(summarize_snapshot);
     Ok(InitialPayload {
+        language: Lang::resolve(config.language),
+        system_language: Lang::system(),
         config,
         snapshot,
         summary,
@@ -134,12 +143,11 @@ async fn run_check(
     force: bool,
     rescan: bool,
     only_id: Option<String>,
-) -> Result<CheckPayload, String> {
+) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    let config = load_config(&paths)?;
     let existing = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?;
+        .load()?;
     let (snapshot, summary) = check_updates(
         &paths,
         &config,
@@ -149,17 +157,15 @@ async fn run_check(
         rescan,
         None,
     )
-    .await
-    .map_err(|e| e.to_string())?;
+    .await?;
     Ok(CheckPayload { snapshot, summary })
 }
 
 #[tauri::command]
-async fn get_app_icons(app_ids: Vec<String>) -> Result<HashMap<String, String>, String> {
+async fn get_app_icons(app_ids: Vec<String>) -> Result<HashMap<String, String>, Message> {
     let paths = AppPaths::resolve();
     let snapshot = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?;
+        .load()?;
     let Some(snap) = snapshot else {
         return Ok(HashMap::new());
     };
@@ -183,19 +189,17 @@ async fn get_app_icons(app_ids: Vec<String>) -> Result<HashMap<String, String>, 
         out
     })
     .await
-    .map_err(|e| format!("아이콘 로드 작업 실패: {e}"))
+    .map_err(|e| msg!(DesktopIconFailed, detail = e))
 }
 
 #[tauri::command]
-async fn suggest_repos(app_id: String) -> Result<SuggestPayload, String> {
+async fn suggest_repos(app_id: String) -> Result<SuggestPayload, Message> {
     let paths = AppPaths::resolve();
     let (_, candidates) = core_suggest_repos(&paths, &app_id)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let snapshot = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopInventoryMissing))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(SuggestPayload {
         snapshot,
@@ -209,13 +213,13 @@ async fn run_batch_suggest(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, BatchSuggestState>,
     force: bool,
-) -> Result<BatchSuggestPayload, String> {
+) -> Result<BatchSuggestPayload, Message> {
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut slot = state
             .cancel_flag
             .lock()
-            .map_err(|_| "검색 상태 잠금 실패".to_string())?;
+            .map_err(|_| msg!(DesktopSearchStateLocked))?;
         if let Some(prev) = slot.replace(Arc::clone(&cancel)) {
             prev.store(true, Ordering::Relaxed);
         }
@@ -242,7 +246,7 @@ async fn run_batch_suggest(
         *slot = None;
     }
 
-    let (snapshot, summary, report) = result.map_err(|e| e.to_string())?;
+    let (snapshot, summary, report) = result?;
     Ok(BatchSuggestPayload {
         snapshot,
         summary,
@@ -262,19 +266,18 @@ fn cancel_batch_suggest(state: tauri::State<'_, BatchSuggestState>) -> bool {
 }
 
 #[tauri::command]
-async fn link_repos_batch(links: Vec<BatchLinkInput>) -> Result<CheckPayload, String> {
+async fn link_repos_batch(links: Vec<BatchLinkInput>) -> Result<CheckPayload, Message> {
     let mut normalized = Vec::with_capacity(links.len());
     for item in links {
         normalized.push((item.app_id, parse_repo_input(&item.repo)?));
     }
     let paths = AppPaths::resolve();
     let (snapshot, summary) = core_link_repos_batch(&paths, &normalized)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     Ok(CheckPayload { snapshot, summary })
 }
 
-fn parse_repo_input(raw: &str) -> Result<String, String> {
+fn parse_repo_input(raw: &str) -> Result<String, Message> {
     let trimmed = raw.trim();
     if let Some((owner, repo)) = split_full_name(trimmed) {
         return Ok(format!("{owner}/{repo}"));
@@ -282,100 +285,92 @@ fn parse_repo_input(raw: &str) -> Result<String, String> {
     if let Some(GitHubUrlMatch::Repo { owner, repo, .. }) = zone::extract_github_url(trimmed) {
         return Ok(format!("{owner}/{repo}"));
     }
-    Err("저장소 형식은 owner/repo 또는 https://github.com/owner/repo여야 합니다.".to_string())
+    Err(msg!(DesktopRepoFormat))
 }
 
 #[tauri::command]
-async fn link_repo(app_id: String, repo: String) -> Result<CheckPayload, String> {
+async fn link_repo(app_id: String, repo: String) -> Result<CheckPayload, Message> {
     let normalized = parse_repo_input(&repo)?;
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut config = load_config(&paths)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     let snap = inv_store
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "먼저 새로 확인을 실행하세요.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopCheckRequired))?;
     let app = snap
         .apps
         .iter()
         .find(|a| a.id == app_id)
-        .ok_or_else(|| format!("프로그램 ID를 찾지 못함: {app_id}"))?;
+        .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
 
     config.unlinked.remove(&app.canonical_key);
     config.links.insert(app.canonical_key.clone(), normalized);
-    let refreshed = save_config_and_refresh(&paths, &config)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 갱신하지 못했습니다.".to_string())?;
+    let refreshed = save_config_and_refresh(&paths, &config)?
+        .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
 
     let (snapshot, summary) =
         check_updates(&paths, &config, Some(refreshed), Some(&app_id), true, false, None)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
     Ok(CheckPayload { snapshot, summary })
 }
 
 #[tauri::command]
-fn unlink_repo(app_id: String) -> Result<CheckPayload, String> {
+fn unlink_repo(app_id: String) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "먼저 새로 확인을 실행하세요.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopCheckRequired))?;
     let app = snap
         .apps
         .iter()
         .find(|a| a.id == app_id)
-        .ok_or_else(|| format!("프로그램 ID를 찾지 못함: {app_id}"))?;
+        .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
 
     config.links.remove(&app.canonical_key);
     config.unlinked.insert(app.canonical_key.clone());
-    let snapshot = save_config_and_refresh(&paths, &config)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 갱신하지 못했습니다.".to_string())?;
+    let snapshot = save_config_and_refresh(&paths, &config)?
+        .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
 }
 
 #[tauri::command]
-fn set_ignored(app_id: String, ignored: bool) -> Result<CheckPayload, String> {
+fn set_ignored(app_id: String, ignored: bool) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "먼저 새로 확인을 실행하세요.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopCheckRequired))?;
     let app = snap
         .apps
         .iter()
         .find(|a| a.id == app_id)
-        .ok_or_else(|| format!("프로그램 ID를 찾지 못함: {app_id}"))?;
+        .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
 
     if ignored {
         config.ignored.insert(app.canonical_key.clone());
     } else {
         config.ignored.remove(&app.canonical_key);
     }
-    let snapshot = save_config_and_refresh(&paths, &config)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 갱신하지 못했습니다.".to_string())?;
+    let snapshot = save_config_and_refresh(&paths, &config)?
+        .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
 }
 
 #[tauri::command]
-fn set_skipped_version(app_id: String, skip_version: Option<String>) -> Result<CheckPayload, String> {
+fn set_skipped_version(app_id: String, skip_version: Option<String>) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "먼저 새로 확인을 실행하세요.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopCheckRequired))?;
     let app = snap
         .apps
         .iter()
         .find(|a| a.id == app_id)
-        .ok_or_else(|| format!("프로그램 ID를 찾지 못함: {app_id}"))?;
+        .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
 
     match skip_version {
         Some(v) if !v.trim().is_empty() => {
@@ -387,9 +382,8 @@ fn set_skipped_version(app_id: String, skip_version: Option<String>) -> Result<C
             config.skipped_versions.remove(&app.canonical_key);
         }
     }
-    let snapshot = save_config_and_refresh(&paths, &config)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 갱신하지 못했습니다.".to_string())?;
+    let snapshot = save_config_and_refresh(&paths, &config)?
+        .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
 }
@@ -402,9 +396,10 @@ fn update_settings(
     show_download_archives: Option<bool>,
     backup_max_count: Option<usize>,
     backup_max_mb: Option<u64>,
-) -> Result<InitialPayload, String> {
+    language: Option<LanguageSetting>,
+) -> Result<InitialPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut config = load_config(&paths)?;
     config.min_release_age_days = min_release_age_days.min(90);
     config.include_prerelease = include_prerelease;
     config.portable_dirs = portable_dirs
@@ -421,9 +416,14 @@ fn update_settings(
     if let Some(max_mb) = backup_max_mb {
         config.backup_max_mb = max_mb.clamp(64, 51200);
     }
-    let snapshot = save_config_and_refresh(&paths, &config).map_err(|e| e.to_string())?;
+    if let Some(language) = language {
+        config.language = language;
+    }
+    let snapshot = save_config_and_refresh(&paths, &config)?;
     let summary = snapshot.as_ref().map(summarize_snapshot);
     Ok(InitialPayload {
+        language: Lang::resolve(config.language),
+        system_language: Lang::system(),
         config,
         snapshot,
         summary,
@@ -434,11 +434,11 @@ fn update_settings(
 async fn prepare_update_plan(
     app_ids: Vec<String>,
     asset_overrides: HashMap<String, String>,
-) -> Result<UpdatePlan, String> {
+) -> Result<UpdatePlan, Message> {
     let paths = AppPaths::resolve();
     core_prepare_update_plan(&paths, &app_ids, &asset_overrides)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(Message::from)
 }
 
 #[tauri::command]
@@ -447,13 +447,13 @@ async fn execute_update_plan(
     state: tauri::State<'_, UpdateRunState>,
     plan_id: String,
     options: UpdateExecuteOptions,
-) -> Result<UpdateRunPayload, String> {
+) -> Result<UpdateRunPayload, Message> {
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut slot = state
             .cancel_flag
             .lock()
-            .map_err(|_| "실행 상태 잠금 실패".to_string())?;
+            .map_err(|_| msg!(DesktopRunStateLocked))?;
         if let Some(prev) = slot.replace(Arc::clone(&cancel)) {
             prev.store(true, Ordering::Relaxed);
         }
@@ -469,11 +469,10 @@ async fn execute_update_plan(
         *slot = None;
     }
 
-    let run = result.map_err(|e| e.to_string())?;
+    let run = result?;
     let snapshot = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopInventoryMissing))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(UpdateRunPayload {
         snapshot,
@@ -494,61 +493,57 @@ fn cancel_update_run(state: tauri::State<'_, UpdateRunState>) -> bool {
 }
 
 #[tauri::command]
-fn rollback_app(app_id: String, backup_id: Option<String>) -> Result<RollbackPayload, String> {
+fn rollback_app(app_id: String, backup_id: Option<String>) -> Result<RollbackPayload, Message> {
     let paths = AppPaths::resolve();
-    let outcome = core_rollback_app(&paths, &app_id, backup_id.as_deref())
-        .map_err(|e| e.to_string())?;
+    let outcome = core_rollback_app(&paths, &app_id, backup_id.as_deref())?;
     let snapshot = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopInventoryMissing))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(RollbackPayload {
         snapshot,
         summary,
         backup: outcome.backup,
         history_warning: outcome.history_warning,
+        history_warning_i18n: outcome.history_warning_i18n,
     })
 }
 
 #[tauri::command]
-fn set_protected(app_id: String, protected: bool) -> Result<CheckPayload, String> {
+fn set_protected(app_id: String, protected: bool) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "먼저 새로 확인을 실행하세요.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopCheckRequired))?;
     let app = snap
         .apps
         .iter()
         .find(|a| a.id == app_id)
-        .ok_or_else(|| format!("프로그램 ID를 찾지 못함: {app_id}"))?;
+        .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
     if protected {
         config.protected.insert(app.canonical_key.clone());
     } else {
         config.protected.remove(&app.canonical_key);
     }
-    let snapshot = save_config_and_refresh(&paths, &config)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 갱신하지 못했습니다.".to_string())?;
+    let snapshot = save_config_and_refresh(&paths, &config)?
+        .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
 }
 
 #[tauri::command]
-fn set_risk_override(app_id: String, tier: Option<UpdateRiskTier>) -> Result<CheckPayload, String> {
+fn set_risk_override(app_id: String, tier: Option<UpdateRiskTier>) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "먼저 새로 확인을 실행하세요.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopCheckRequired))?;
     let app = snap
         .apps
         .iter()
         .find(|a| a.id == app_id)
-        .ok_or_else(|| format!("프로그램 ID를 찾지 못함: {app_id}"))?;
+        .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
     match tier {
         Some(t) => {
             config.risk_overrides.insert(app.canonical_key.clone(), t);
@@ -557,36 +552,33 @@ fn set_risk_override(app_id: String, tier: Option<UpdateRiskTier>) -> Result<Che
             config.risk_overrides.remove(&app.canonical_key);
         }
     }
-    let snapshot = save_config_and_refresh(&paths, &config)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 갱신하지 못했습니다.".to_string())?;
+    let snapshot = save_config_and_refresh(&paths, &config)?
+        .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
 }
 
 #[tauri::command]
-fn set_app_note(app_id: String, note: Option<String>) -> Result<CheckPayload, String> {
+fn set_app_note(app_id: String, note: Option<String>) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    core_set_app_note(&paths, &app_id, note.as_deref(), false).map_err(|e| e.to_string())?;
-    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    core_set_app_note(&paths, &app_id, note.as_deref(), false)?;
+    let config = load_config(&paths)?;
     let mut snapshot = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopInventoryMissing))?;
     hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
 }
 
 #[tauri::command]
-fn set_origin_hidden(app_id: String, hidden: bool) -> Result<CheckPayload, String> {
+fn set_origin_hidden(app_id: String, hidden: bool) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    core_set_origin_hidden(&paths, &app_id, hidden, false).map_err(|e| e.to_string())?;
-    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    core_set_origin_hidden(&paths, &app_id, hidden, false)?;
+    let config = load_config(&paths)?;
     let mut snapshot = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopInventoryMissing))?;
     hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
@@ -597,22 +589,20 @@ async fn register_manual_app(
     path: String,
     name: Option<String>,
     repo: Option<String>,
-) -> Result<RegisterAppPayload, String> {
+) -> Result<RegisterAppPayload, Message> {
     let normalized_repo = match repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Some(parse_repo_input(raw)?),
         None => None,
     };
     let paths = AppPaths::resolve();
-    let (outcome, app) = core_register_manual_app(&paths, Path::new(&path), name.as_deref(), false)
-        .map_err(|e| e.to_string())?;
+    let (outcome, app) = core_register_manual_app(&paths, Path::new(&path), name.as_deref(), false)?;
     if let Some(repo_full) = normalized_repo {
         let _ = link_repo(app.id.clone(), repo_full).await?;
     }
-    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    let config = load_config(&paths)?;
     let mut snapshot = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopInventoryMissing))?;
     hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
     let updated_app = snapshot
         .apps
@@ -630,14 +620,13 @@ async fn register_manual_app(
 }
 
 #[tauri::command]
-fn unregister_manual_app(app_id: String) -> Result<CheckPayload, String> {
+fn unregister_manual_app(app_id: String) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    core_unregister_manual_app(&paths, &app_id, false).map_err(|e| e.to_string())?;
-    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    core_unregister_manual_app(&paths, &app_id, false)?;
+    let config = load_config(&paths)?;
     let mut snapshot = InventoryStore::new(paths.inventory_path())
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+        .load()?
+        .ok_or_else(|| msg!(DesktopInventoryMissing))?;
     hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
@@ -646,22 +635,21 @@ fn unregister_manual_app(app_id: String) -> Result<CheckPayload, String> {
 #[tauri::command]
 async fn fetch_winget_description(
     app_id: String,
-) -> Result<Option<WingetDescriptionUpdate>, String> {
+) -> Result<Option<WingetDescriptionUpdate>, Message> {
     let paths = AppPaths::resolve();
     fetch_single_winget_description(&paths, &app_id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(Message::from)
 }
 
 #[tauri::command]
 fn load_update_history(
     app_id: Option<String>,
     limit: Option<usize>,
-) -> Result<HistoryPayload, String> {
+) -> Result<HistoryPayload, Message> {
     let paths = AppPaths::resolve();
     let mut entries = HistoryStore::new(paths.history_path())
-        .load()
-        .map_err(|e| e.to_string())?;
+        .load()?;
     if let Some(id) = &app_id {
         entries.retain(|e| &e.app_id == id);
     }
@@ -684,10 +672,10 @@ fn load_update_history(
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
-    let parsed = Url::parse(url.trim()).map_err(|_| "올바르지 않은 주소입니다.".to_string())?;
+fn open_external_url(url: String) -> Result<(), Message> {
+    let parsed = Url::parse(url.trim()).map_err(|_| msg!(DesktopUrlInvalid))?;
     if parsed.scheme() != "https" {
-        return Err("보안상 https 주소만 열 수 있습니다.".to_string());
+        return Err(msg!(DesktopHttpsOnly));
     }
     #[cfg(windows)]
     {
@@ -712,14 +700,14 @@ fn open_external_url(url: String) -> Result<(), String> {
             )
         };
         if (res as isize) <= 32 {
-            return Err("기본 브라우저로 주소를 열지 못했습니다.".to_string());
+            return Err(msg!(DesktopBrowserFailed));
         }
         Ok(())
     }
     #[cfg(not(windows))]
     {
         let _ = parsed;
-        Err("Windows에서만 지원되는 동작입니다.".to_string())
+        Err(msg!(DesktopWindowsOnly))
     }
 }
 
@@ -730,8 +718,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let no_activate = std::env::var("APPKEEP_NO_ACTIVATE").ok().as_deref() == Some("1");
+            let setting = load_config(&AppPaths::resolve()).map(|c| c.language).unwrap_or_default();
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("AppKeep")
+                .title(tr!(Lang::resolve(setting), "app_name"))
                 .inner_size(1200.0, 760.0)
                 .min_inner_size(640.0, 520.0)
                 .visible(!no_activate)

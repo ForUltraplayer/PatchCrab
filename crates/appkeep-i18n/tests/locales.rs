@@ -1,0 +1,483 @@
+//! @file locales.rs
+//! @brief 언어 파일의 키 · 자리표시 일치, 코드 값의 문장 유무, 화면과 CLI 코드에 남은 한국어 문장 검사
+
+use appkeep_core::message::MessageCode;
+use appkeep_core::model::*;
+use appkeep_core::update::backup::HistoryOutcome;
+use appkeep_core::update::runner::{UpdateMethod, VerificationKind};
+use appkeep_i18n::Entry;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+const LANGS: [&str; 3] = ["ko", "en", "ja"];
+
+type Catalog = BTreeMap<String, Entry>;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn load(lang: &str, files: &[&str]) -> Catalog {
+    files
+        .iter()
+        .flat_map(|file| {
+            let path = root().join("locales").join(lang).join(format!("{file}.json"));
+            serde_json::from_str::<Catalog>(&std::fs::read_to_string(&path).unwrap())
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        })
+        .collect()
+}
+
+fn texts(entry: &Entry) -> Vec<&str> {
+    match entry {
+        Entry::Text(text) => vec![text],
+        Entry::Plural { one, other, .. } => vec![one, other],
+    }
+}
+
+/// 제품 이름 `{app}`은 어느 문장에나 쓸 수 있으므로 비교에서 뺀다.
+fn placeholders(text: &str) -> BTreeSet<&str> {
+    text.split('{')
+        .skip(1)
+        .filter_map(|part| part.split_once('}'))
+        .map(|(name, _)| name)
+        .filter(|name| *name != "app")
+        .collect()
+}
+
+fn has_hangul(text: &str) -> bool {
+    text.chars().any(|c| matches!(c, '가'..='힣' | 'ㄱ'..='ㅣ' | '\u{1100}'..='\u{11ff}'))
+}
+
+#[test]
+fn three_languages_have_the_same_keys() {
+    for file in ["shared", "cli", "ui"] {
+        let ko = load("ko", &[file]).into_keys().collect::<BTreeSet<_>>();
+        for lang in ["en", "ja"] {
+            let other = load(lang, &[file]).into_keys().collect::<BTreeSet<_>>();
+            let missing = ko.difference(&other).collect::<Vec<_>>();
+            let extra = other.difference(&ko).collect::<Vec<_>>();
+            assert!(missing.is_empty() && extra.is_empty(), "{lang}/{file}: 빠짐 {missing:?}, 남음 {extra:?}");
+        }
+    }
+}
+
+#[test]
+fn texts_are_filled_and_use_the_same_placeholders() {
+    let mut problems = Vec::new();
+    for file in ["shared", "cli", "ui"] {
+        let ko = load("ko", &[file]);
+        for lang in LANGS {
+            for (key, entry) in load(lang, &[file]) {
+                let used = texts(&entry).into_iter().flat_map(placeholders).collect::<BTreeSet<_>>();
+                let expected = texts(&ko[&key]).into_iter().flat_map(placeholders).collect::<BTreeSet<_>>();
+                if used != expected {
+                    problems.push(format!("{lang}/{file} {key}: 자리표시 {used:?} != {expected:?}"));
+                }
+                for text in texts(&entry) {
+                    if text.trim().is_empty() {
+                        problems.push(format!("{lang}/{file} {key}: 빈 값"));
+                    }
+                    // 언어 선택 칸에서는 언어 이름을 그 언어로 적는다.
+                    if lang != "ko" && key != "language.ko" && has_hangul(text) {
+                        problems.push(format!("{lang}/{file} {key}: 한국어가 남음 {text}"));
+                    }
+                }
+                if let Entry::Plural { by, .. } = &entry {
+                    let by = by.as_deref().unwrap_or("count");
+                    if !expected.contains(by) {
+                        problems.push(format!("{lang}/{file} {key}: 단수 · 복수 기준 {by}이 문장에 없음"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// 변형을 빠뜨리면 컴파일되지 않는 목록.
+macro_rules! all {
+    ($ty:ident { $($name:ident),+ $(,)? }) => {{
+        #[allow(dead_code)]
+        fn exhaustive(value: $ty) {
+            match value { $($ty::$name => (),)+ }
+        }
+        codes(&[$($ty::$name),+])
+    }};
+}
+
+fn codes<T: Serialize>(values: &[T]) -> Vec<String> {
+    values
+        .iter()
+        .map(|v| serde_json::to_value(v).unwrap().as_str().unwrap().to_string())
+        .collect()
+}
+
+/// 값이 딸린 변형은 이름만 필요하므로 빠짐없는 `match`로 코드를 적는다.
+fn origin_match_code(reason: &OriginMatchReason) -> &'static str {
+    match reason {
+        OriginMatchReason::ArchiveInnerExeAndVersion { .. } => "archive_inner_exe_and_version",
+        OriginMatchReason::ArchiveInnerExe { .. } => "archive_inner_exe",
+        OriginMatchReason::FolderNameExact { .. } => "folder_name_exact",
+        OriginMatchReason::FileNameAndVersion { .. } => "file_name_and_version",
+        OriginMatchReason::FileNameNormalized { .. } => "file_name_normalized",
+    }
+}
+
+fn link_evidence_code(evidence: &LinkEvidence) -> &'static str {
+    match evidence {
+        LinkEvidence::UserManual => "user_manual",
+        LinkEvidence::RegistryUrl { .. } => "registry_url",
+        LinkEvidence::RegistryOwnerUrl { .. } => "registry_owner_url",
+        LinkEvidence::ZoneIdentifier { .. } => "zone_identifier",
+        LinkEvidence::DownloadsZoneIdentifier { .. } => "downloads_zone_identifier",
+    }
+}
+
+#[test]
+fn every_core_code_has_text_in_every_language() {
+    let s = String::new;
+    let origin_match = [
+        OriginMatchReason::ArchiveInnerExeAndVersion { file_name: s(), inner_exe: s(), version: s() },
+        OriginMatchReason::ArchiveInnerExe { file_name: s(), inner_exe: s() },
+        OriginMatchReason::FolderNameExact { file_name: s(), folder_name: s() },
+        OriginMatchReason::FileNameAndVersion { file_name: s(), version: s() },
+        OriginMatchReason::FileNameNormalized { file_name: s() },
+    ]
+    .iter()
+    .map(|r| {
+        assert_eq!(serde_json::to_value(r).unwrap()["code"], origin_match_code(r));
+        origin_match_code(r).to_string()
+    })
+    .collect::<Vec<_>>();
+    let link_evidence = [
+        LinkEvidence::UserManual,
+        LinkEvidence::RegistryUrl { field: s(), url: s() },
+        LinkEvidence::RegistryOwnerUrl { field: s(), url: s() },
+        LinkEvidence::ZoneIdentifier { file_path: s(), url: s() },
+        LinkEvidence::DownloadsZoneIdentifier { archive_path: s(), url: s() },
+    ]
+    .iter()
+    .map(|e| {
+        assert_eq!(serde_json::to_value(e).unwrap()["kind"], link_evidence_code(e));
+        link_evidence_code(e).to_string()
+    })
+    .collect::<Vec<_>>();
+    let no_information = all!(NoInformationReason { NotCovered, NoData, Failed, Pending });
+    let severity = all!(Severity { Unknown, Low, Medium, High, Critical });
+    let package_manager = all!(PackageManager { Npm, Uv });
+    let command_unavailable = all!(CommandUnavailable { CustomInstallOptions, UnsafeText });
+    // `package_not_public`은 설치 출처 판정(`package_origin`)의 문장을 쓴다.
+    let status_code = all!(StatusCode {
+        SecurityFixNoWait,
+        PackageUpdateAvailable,
+        PackageRecent,
+        PackageUpToDate,
+        PackageNotPublic,
+        PackageNotChecked,
+        PackageCheckFailed,
+        PackageVersionUnreadable,
+    })
+    .into_iter()
+    .filter(|code| code != "package_not_public")
+    .collect::<Vec<_>>();
+
+    // 화면과 CLI가 함께 쓰는 묶음
+    let shared = [
+        ("status", all!(AppStatus { Outdated, Recent, NeedsCheck, UpToDate, Untracked, Ignored })),
+        ("status_code", status_code),
+        ("management", all!(ManagementChannel { Github, Winget, Both, Unmanaged, Npm, Uv })),
+        ("management", package_manager.clone()),
+        ("registry", package_manager),
+        ("severity", severity),
+        ("security.no_information", no_information),
+        ("security_source", all!(SecuritySource { NpmAdvisory, Pypi, GithubAdvisory, CisaKev, Nvd })),
+        ("lookup_status", all!(LookupStatus { Found, NoData, Failed, Pending })),
+        (
+            "lookup_error",
+            all!(LookupError {
+                Network,
+                Timeout,
+                RateLimited,
+                HttpError,
+                NotFound,
+                InvalidResponse,
+                TooLarge,
+            }),
+        ),
+        ("fix_state", all!(FixState { FixedByUpdate, NotFixedByUpdate, Unknown })),
+        ("applicability", all!(Applicability { Affected, NeedsCheck })),
+        (
+            "needs_check",
+            all!(NeedsCheckReason {
+                RangeUnreadable,
+                InstalledVersionUnreadable,
+                OtherPackage,
+                NoVersionData,
+            }),
+        ),
+        (
+            "package_origin",
+            all!(PackageOrigin {
+                PublicRegistry,
+                Unconfirmed,
+                Git,
+                LocalPath,
+                DirectUrl,
+                OtherIndex,
+                VersionNotFound,
+                Unreadable,
+            }),
+        ),
+        ("tool_scan_error", all!(ToolScanErrorCode { CommandFailed, Timeout, InvalidOutput })),
+        ("exclusion", all!(UnknownOriginExclusion { Game, Driver, SystemComponent, HiddenByUser })),
+        ("signature", all!(SignatureStatus { Valid, Unsigned, Unchecked })),
+        (
+            "signature_reason",
+            all!(SignatureReasonCode {
+                NoExecutable,
+                FileMissing,
+                SignatureNotValid,
+                VerifyError,
+                UnsupportedPlatform,
+            }),
+        ),
+        (
+            "origin_evidence",
+            all!(OriginEvidenceCode {
+                UserManual,
+                RegistryUrl,
+                RegistryOwnerUrl,
+                ZoneIdentifier,
+                DownloadsZoneIdentifier,
+                WingetPackage,
+                SiteZoneIdentifier,
+                SiteRegistryUrl,
+                OriginRecordCandidate,
+                NpmGlobalFolder,
+                UvToolReceipt,
+                None,
+            }),
+        ),
+        ("origin_evidence", link_evidence),
+        ("origin_match", origin_match),
+        ("method", all!(UpdateMethod { Winget, GithubInstaller, GithubPortable })),
+        (
+            "outcome",
+            all!(HistoryOutcome {
+                Succeeded,
+                RebootRequired,
+                UserCancelled,
+                NeedsVerification,
+                Failed,
+                RolledBack,
+            }),
+        ),
+        ("verification", all!(VerificationKind { GithubDigest, ChecksumFile, None })),
+        ("core", codes(MessageCode::ALL)),
+    ];
+    let cli_only = [
+        ("register", all!(RegisterOutcome { Registered, AlreadyExists })),
+        ("package.no_command", command_unavailable.clone()),
+        // 나머지 두 단계는 심각도를 함께 넣는 `security.vulnerable`과 `security.no_information`을 쓴다.
+        (
+            "security",
+            all!(SecurityLevel {
+                KnownExploited,
+                Vulnerable,
+                MakerStatedFix,
+                AdvisoryNeedsCheck,
+                NoInformation,
+            })
+            .into_iter()
+            .filter(|code| code != "no_information")
+            .collect(),
+        ),
+    ];
+    let ui_only = [("command.unavailable", command_unavailable)];
+
+    let mut missing = Vec::new();
+    for lang in LANGS {
+        for (file, own) in [("cli", &cli_only[..]), ("ui", &ui_only[..])] {
+            let catalog = load(lang, &["shared", file]);
+            missing.extend(
+                shared
+                    .iter()
+                    .chain(own)
+                    .flat_map(|(group, codes)| codes.iter().map(move |code| format!("{group}.{code}")))
+                    .filter(|key| !catalog.contains_key(key))
+                    .map(|key| format!("{lang}/{file}: {key}")),
+            );
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+/// 화면 문장이 쓰는 값은 핵심 코드가 실제로 넘기는 값이어야 한다. 호환 문장의 자리표시가 그 목록이다.
+#[test]
+fn core_texts_use_only_params_the_core_sends() {
+    let ko = load("ko", &["shared"]);
+    let problems = MessageCode::ALL
+        .iter()
+        .flat_map(|code| {
+            let sent = placeholders(code.compat_template());
+            let key = format!("core.{}", code.as_str());
+            texts(&ko[&key])
+                .into_iter()
+                .flat_map(placeholders)
+                // 이 코드는 기존 JSON 문장에 없던 계획 ID를 함께 넘긴다.
+                .filter(|name| !sent.contains(name) && (key.as_str(), *name) != ("core.cli_plan_mismatch", "plan_id"))
+                .map(|name| format!("{key}: {{{name}}}"))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// 주석을 지운다. 문자열 안의 `//`와 `/*`는 주석이 아니다.
+fn strip_comments(source: &str, rust: bool) -> String {
+    let c = source.chars().collect::<Vec<_>>();
+    let at = |i: usize| c.get(i).copied().unwrap_or('\0');
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        // 원시 문자열 r"..." · r#"..."#
+        let hashes = c[i..].iter().skip(1).take_while(|ch| **ch == '#').count();
+        let raw = rust
+            && c[i] == 'r'
+            && at(i + 1 + hashes) == '"'
+            && (i == 0 || !(at(i - 1).is_alphanumeric() || at(i - 1) == '_'));
+        // Rust의 '는 글자 하나일 때만 따옴표이고 나머지는 수명 표기이다.
+        let quoted = c[i] == '"'
+            || (!rust && matches!(c[i], '\'' | '`'))
+            || (rust && c[i] == '\'' && (at(i + 1) == '\\' || at(i + 2) == '\''));
+        if raw {
+            let end = format!("\"{}", "#".repeat(hashes)).chars().collect::<Vec<_>>();
+            let body = i + 2 + hashes;
+            let close = (body..c.len()).find(|j| c[*j..].starts_with(&end)).unwrap_or(c.len());
+            out.extend(&c[i..close]);
+            i = close + end.len();
+        } else if quoted {
+            let quote = c[i];
+            out.push(quote);
+            i += 1;
+            while i < c.len() && c[i] != quote && (rust || quote == '`' || c[i] != '\n') {
+                let step = if c[i] == '\\' { 2 } else { 1 };
+                out.extend(&c[i..(i + step).min(c.len())]);
+                i += step;
+            }
+            out.push(quote);
+            i += 1;
+        } else if c[i] == '/' && at(i + 1) == '/' && (rust || i == 0 || at(i - 1).is_whitespace()) {
+            i = (i..c.len()).find(|j| c[*j] == '\n').unwrap_or(c.len());
+        } else if c[i] == '/' && at(i + 1) == '*' {
+            let close = (i + 2..c.len()).find(|j| c[*j..].starts_with(&['*', '/'])).unwrap_or(c.len());
+            out.extend(c[i..close.min(c.len())].iter().filter(|ch| **ch == '\n'));
+            i = close + 2;
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn sources(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .flat_map(|path| if path.is_dir() { sources(&path) } else { vec![path] })
+        .filter(|path| path.extension().is_some_and(|e| e == "rs" || e == "ts" || e == "tsx"))
+        .collect()
+}
+
+/// 화면과 CLI의 소스에서 주석과 시험 코드를 뺀 내용
+fn user_facing_sources() -> Vec<(PathBuf, String)> {
+    let files = ["src", "src-tauri/src", "crates/appkeep-cli/src", "crates/appkeep-i18n/src"]
+        .iter()
+        .flat_map(|dir| sources(&root().join(dir)))
+        .map(|path| {
+            let rust = path.extension().is_some_and(|e| e == "rs");
+            let source = strip_comments(&std::fs::read_to_string(&path).unwrap(), rust);
+            let shipped = source.split("#[cfg(test)]").next().unwrap_or_default().to_string();
+            (path, shipped)
+        })
+        .collect::<Vec<_>>();
+    assert!(files.len() > 15, "소스를 찾지 못함: {}개", files.len());
+    files
+}
+
+#[test]
+fn no_korean_text_outside_locales() {
+    let left = user_facing_sources()
+        .iter()
+        .flat_map(|(path, source)| {
+            source
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| has_hangul(line))
+                .map(|(i, line)| format!("{}:{} {}", path.display(), i + 1, line.trim()))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert!(left.is_empty(), "번역을 거치지 않은 문장:\n{}", left.join("\n"));
+}
+
+#[test]
+fn comment_stripper_keeps_strings_and_drops_comments() {
+    let ts = "const a = \"https://x 문자열\"; // 주석\n/* 여러\n줄 */ <p>본문</p> `틀 ${a}`";
+    let kept = strip_comments(ts, false);
+    assert!(["문자열", "본문", "틀"].iter().all(|w| kept.contains(w)), "{kept}");
+    assert!(["주석", "여러", "줄"].iter().all(|w| !kept.contains(w)), "{kept}");
+    let rs = "fn f<'a>(c: char) { r#\"원시 \" // 안\"#; '\"'; \"끝\\\" // 안\" } /// 설명\n";
+    let kept = strip_comments(rs, true);
+    assert!(kept.contains("원시") && kept.contains("끝") && !kept.contains("설명"), "{kept}");
+}
+
+/// 쓰지 않는 키가 쌓이지 않도록, 코드에 이름이 있거나 코드 값으로 찾는 묶음에 든 키만 둔다.
+#[test]
+fn every_key_is_used_and_every_used_key_exists() {
+    let files = user_facing_sources();
+    let of = |ts: bool| {
+        files
+            .iter()
+            .filter(|(path, _)| path.extension().is_some_and(|e| e == "rs") != ts)
+            .map(|(_, source)| source.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (ts, rs) = (of(true), of(false));
+    let group = |key: &str| key.rsplit_once('.').map_or(String::new(), |(g, _)| g.to_string());
+    let in_ts = |key: &str| ts.contains(&format!("\"{key}\"")) || ts.contains(&format!("`{}.${{", group(key)));
+    let in_rs = |key: &str| {
+        rs.contains(&format!("\"{key}\"")) || rs.contains(&format!("lang, \"{}\"", group(key)))
+    };
+    // 핵심 코드의 문장과 도움말은 코드 값과 명령 이름으로 찾는다.
+    let by_code = |key: &str| key.starts_with("core.") || key.starts_with("help.") || key == "app_name";
+    let unused = [("ui", true, false), ("cli", false, true), ("shared", true, true)]
+        .into_iter()
+        .flat_map(|(file, screen, cli)| {
+            load("ko", &[file])
+                .into_keys()
+                .filter(|key| !by_code(key) && !(screen && in_ts(key)) && !(cli && in_rs(key)))
+                .map(|key| format!("{file}: {key}"))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert!(unused.is_empty(), "쓰지 않는 키:\n{}", unused.join("\n"));
+
+    // 화면 쪽은 tsc가 키 이름을 검사하므로 Rust 쪽만 확인한다.
+    let cli = load("ko", &["shared", "cli"]);
+    let absent = rs
+        .split("tr!(")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(',')?.1.trim_start().strip_prefix('"')?.split_once('"'))
+        .map(|(key, _)| key)
+        .filter(|key| !cli.contains_key(*key))
+        .collect::<Vec<_>>();
+    assert!(absent.is_empty(), "언어 파일에 없는 키: {absent:?}");
+}
