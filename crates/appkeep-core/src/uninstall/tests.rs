@@ -353,8 +353,11 @@ async fn refuses_to_run_when_open_or_changed_after_the_plan() {
 }
 
 /// 휴지통의 `$I` 파일에는 원래 경로가 적혀 있고, 같은 이름의 `$R`이 옮긴 파일이다.
+/// 임시 폴더가 `RUNNER~1` 같은 짧은 이름이어도 `$I`에는 긴 이름이 적히므로 긴 이름으로 바꿔 비교한다.
 #[cfg(windows)]
 fn restore_from_recycle_bin(original: &Path) -> bool {
+    let folder = original.parent().unwrap().canonicalize().unwrap();
+    let recorded = recycle::plain_path(&folder).join(original.file_name().unwrap());
     let drive = original.to_string_lossy()[..2].to_string();
     let bins = fs::read_dir(format!(r"{drive}\$Recycle.Bin")).unwrap().flatten();
     for info in bins.flat_map(|b| fs::read_dir(b.path()).into_iter().flatten().flatten()) {
@@ -368,7 +371,7 @@ fn restore_from_recycle_bin(original: &Path) -> bool {
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|c| *c != 0)
             .collect();
-        if String::from_utf16_lossy(&units) == original.to_string_lossy() {
+        if String::from_utf16_lossy(&units) == recorded.to_string_lossy() {
             fs::rename(info.path().with_file_name(format!("$R{suffix}")), original).unwrap();
             fs::remove_file(info.path()).unwrap();
             return true;
@@ -420,13 +423,18 @@ fn keeps_failed_queries_apart_from_removed_winget_apps() {
     assert_eq!(outcome(1, Ok(false)), HistoryOutcome::Failed);
 }
 
+#[cfg(windows)]
 #[test]
 fn does_not_recycle_where_windows_would_delete_for_good() {
     let check = |path: &str, bytes, longest| recycle::check_available(Path::new(path), bytes, longest).is_ok();
     assert!(check(r"C:\sample.exe", 1, 13));
     assert!(!check(r"\\server\share\sample.exe", 1, 26));
-    assert!(!check(r"C:\sample.exe", u64::MAX, 13));
     assert!(!check(r"C:\sample", 1, 260));
+    // 새 사용자 계정에는 용량 기록이 없을 수 있어 이 PC의 설정을 읽지 않고 비교만 시험한다.
+    let mb = 1024 * 1024;
+    assert!(recycle::exceeds_capacity(Some(10), 10 * mb + 1));
+    assert!(!recycle::exceeds_capacity(Some(10), 10 * mb));
+    assert!(!recycle::exceeds_capacity(None, u64::MAX));
 }
 
 #[test]

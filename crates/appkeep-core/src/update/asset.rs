@@ -181,12 +181,46 @@ fn is_non_windows_asset(lower: &str) -> bool {
     if is_checksum_file_name(lower) {
         return true;
     }
-    let has_win_marker = lower.contains("win") || lower.ends_with(".msi") || lower.ends_with(".exe");
+    // `darwin`에도 `win`이 들어 있다.
+    let has_win_marker = lower.replace("darwin", "").contains("win")
+        || lower.ends_with(".msi")
+        || lower.ends_with(".exe");
     let non_win_os = [
         "linux", "darwin", "macos", "osx", "android", "freebsd", "openbsd", "netbsd", "solaris",
         "musl", "ubuntu", "debian", "fedora", "archlinux", "ios",
     ];
-    !has_win_marker && non_win_os.iter().any(|os| lower.contains(os))
+    let is_mac = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "mac" | "mac64" | "macarm64" | "macx64"));
+    !has_win_marker && (is_mac || non_win_os.iter().any(|os| lower.contains(os)))
+}
+
+/// 배포 파일 이름에 적힌 CPU 구조.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileArch {
+    Arm64,
+    Arm32,
+    X64,
+    X86,
+}
+
+fn file_arch(lower: &str) -> Option<FileArch> {
+    let has = |marks: &[&str]| marks.iter().any(|m| lower.contains(m));
+    if has(&["arm64", "aarch64"]) {
+        Some(FileArch::Arm64)
+    } else if has(&["armv7"]) {
+        Some(FileArch::Arm32)
+    } else if has(&["x64", "x86_64", "amd64", "win64"]) {
+        Some(FileArch::X64)
+    } else if has(&["x86", "win32", "ia32", "i686", "i386"]) {
+        Some(FileArch::X86)
+    } else {
+        None
+    }
+}
+
+fn is_arm64_host(host_arch: &str) -> bool {
+    host_arch.eq_ignore_ascii_case("aarch64") || host_arch.eq_ignore_ascii_case("arm64")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,20 +343,15 @@ pub fn has_only_non_executable_windows_archives(
     if is_portable_install {
         return false;
     }
-    let target_is_arm64 = host_arch.eq_ignore_ascii_case("aarch64")
-        || host_arch.eq_ignore_ascii_case("arm64");
     assets.iter().any(|a| {
         let lower = a.name.to_ascii_lowercase();
         if is_non_windows_asset(&lower) {
             return false;
         }
-        let is_arm = lower.contains("arm64") || lower.contains("aarch64") || lower.contains("armv7");
-        let is_x64 = lower.contains("x64")
-            || lower.contains("x86_64")
-            || lower.contains("amd64")
-            || lower.contains("win64");
-        if (!target_is_arm64 && is_arm) || (target_is_arm64 && is_x64 && !is_arm) {
-            return false;
+        match file_arch(&lower) {
+            Some(FileArch::Arm32) => return false,
+            Some(FileArch::Arm64) if !is_arm64_host(host_arch) => return false,
+            _ => {}
         }
         matches!(
             classify_asset(&lower),
@@ -355,6 +384,7 @@ fn classify_asset(lower: &str) -> Option<AssetKind> {
 }
 
 /// 현재 프로그램과 OS·아키텍처·설치 방식·설치 형식에 맞는 Windows 자산을 점수화해 고른다.
+/// ARM64 PC에서는 ARM64 파일이 하나도 없을 때만 x64 파일을 후보에 넣는다(Windows 11이 에뮬레이션으로 실행).
 /// 반환: `(추천 자산, 전체 후보 목록, 사용자 선택 필요 여부)`
 pub fn select_assets_for_app(
     app: &AppEntry,
@@ -363,10 +393,8 @@ pub fn select_assets_for_app(
 ) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
     let is_portable_install = app.sources == [SourceKind::Portable];
     let current_kind = infer_installer_kind(app);
-    let target_is_arm64 = host_arch.eq_ignore_ascii_case("aarch64")
-        || host_arch.eq_ignore_ascii_case("arm64");
 
-    let mut choices = Vec::new();
+    let mut usable = Vec::new();
     for a in assets {
         let lower = a.name.to_ascii_lowercase();
         if is_non_windows_asset(&lower) {
@@ -390,21 +418,16 @@ pub fn select_assets_for_app(
             continue;
         }
 
-        let is_arm = lower.contains("arm64") || lower.contains("aarch64") || lower.contains("armv7");
-        let is_x64 = lower.contains("x64")
-            || lower.contains("x86_64")
-            || lower.contains("amd64")
-            || lower.contains("win64");
-        let is_x86 = (lower.contains("x86") && !lower.contains("x86_64"))
-            || lower.contains("win32")
-            || lower.contains("ia32")
-            || lower.contains("i686")
-            || lower.contains("i386");
+        let arch = file_arch(&lower);
+        usable.push((a, lower, kind, arch));
+    }
 
-        if !target_is_arm64 && is_arm {
-            continue;
-        }
-        if target_is_arm64 && is_x64 && !is_arm {
+    let arm64_host = is_arm64_host(host_arch);
+    let use_arm64 = arm64_host && usable.iter().any(|(.., arch)| *arch == Some(FileArch::Arm64));
+    let mut choices = Vec::new();
+    for (a, lower, kind, arch) in usable {
+        let other_arch = if use_arm64 { FileArch::X64 } else { FileArch::Arm64 };
+        if arch == Some(FileArch::Arm32) || arch == Some(other_arch) {
             continue;
         }
 
@@ -415,15 +438,20 @@ pub fn select_assets_for_app(
             score += 15;
             reasons.push(Message::external("Windows"));
         }
-        if target_is_arm64 && is_arm {
-            score += 40;
-            reasons.push(Message::external("ARM64"));
-        } else if !target_is_arm64 && is_x64 {
-            score += 40;
-            reasons.push(Message::external("x64"));
-        } else if !target_is_arm64 && is_x86 {
-            score -= 30;
-            reasons.push(Message::external("x86"));
+        match arch {
+            Some(FileArch::Arm64) => {
+                score += 40;
+                reasons.push(Message::external("ARM64"));
+            }
+            Some(FileArch::X64) => {
+                score += 40;
+                reasons.push(if arm64_host { msg!(AssetX64OnArm64) } else { Message::external("x64") });
+            }
+            Some(FileArch::X86) => {
+                score -= 30;
+                reasons.push(Message::external("x86"));
+            }
+            Some(FileArch::Arm32) | None => {}
         }
         if lower.contains("debug") || lower.contains("symbols") {
             score -= 60;
@@ -622,6 +650,46 @@ mod tests {
             select_assets_for_app(&dummy_app(vec![SourceKind::Registry]), &tied, "x86_64");
         assert_eq!(list.len(), 2);
         assert!(needs_sel);
+    }
+
+    #[test]
+    fn arm64_prefers_native_files_and_falls_back_to_x64() {
+        let pick = |source: SourceKind, names: &[&str], host: &str| {
+            let assets: Vec<_> = names.iter().map(|n| asset(n)).collect();
+            let (best, list, needs) = select_assets_for_app(&dummy_app(vec![source]), &assets, host);
+            let names: Vec<_> = list.into_iter().map(|c| c.name).collect();
+            (best.map(|b| (b.name, b.reason_i18n[1].clone())), names, needs)
+        };
+        let both = ["Demo-win-x64-setup.exe", "Demo-win-x86-setup.exe", "Demo-win-arm64-setup.exe"];
+        let (best, list, needs) = pick(SourceKind::Registry, &both, "aarch64");
+        assert_eq!(best, Some(("Demo-win-arm64-setup.exe".into(), Message::external("ARM64"))));
+        assert_eq!(list, ["Demo-win-arm64-setup.exe", "Demo-win-x86-setup.exe"]);
+        assert!(!needs);
+
+        // ARM64 파일이 없으면 x64 PC와 같은 순서로 고르고 이유에 표시한다.
+        let (best, list, _) = pick(SourceKind::Registry, &both[..2], "aarch64");
+        assert_eq!(best, Some(("Demo-win-x64-setup.exe".into(), msg!(AssetX64OnArm64))));
+        assert_eq!(list, both[..2]);
+
+        // 받을 수 없는 형식의 ARM64 파일만 있으면 x64 설치 파일을 고른다.
+        let zip_arm = ["Demo-win-arm64.zip", "Demo-win-x64-setup.exe"];
+        assert_eq!(pick(SourceKind::Registry, &zip_arm, "aarch64").1, zip_arm[1..]);
+
+        // macOS용(darwin) 파일과 32비트 ARM 파일은 고르지 않는다.
+        let mac = ["demo-darwin-arm64.zip", "demo-win-armv7.zip", "demo-win-x64.zip"];
+        assert_eq!(pick(SourceKind::Portable, &mac, "aarch64").1, mac[2..]);
+        assert_eq!(pick(SourceKind::Portable, &["demo-darwin-x64.zip", "demo-win-x64.zip"], "x86_64").1, mac[2..]);
+
+        // Electron 앱은 macOS 파일 이름에 `mac`만 쓴다. 제품 이름 속의 mac은 운영체제로 보지 않는다.
+        let electron = ["App-1.0.0-arm64-mac.zip", "App-1.0.0-mac.zip", "App-1.0.0-x64-win.zip"];
+        assert_eq!(pick(SourceKind::Portable, &electron, "aarch64").1, electron[2..]);
+        assert_eq!(pick(SourceKind::Portable, &electron, "x86_64").1, electron[2..]);
+        assert_eq!(pick(SourceKind::Portable, &["Emacs-arm64.zip"], "aarch64").1, ["Emacs-arm64.zip"]);
+
+        // x64 PC에서는 ARM64 파일을 고르지 않는다.
+        assert_eq!(pick(SourceKind::Registry, &both[2..], "x86_64").0, None);
+        assert!(has_only_non_executable_windows_archives(&[asset("Demo-win-x64.zip")], false, "aarch64"));
+        assert!(!has_only_non_executable_windows_archives(&[asset("Demo-win-arm64.zip")], false, "x86_64"));
     }
 
     #[test]

@@ -292,6 +292,7 @@
   "core.error_showing_cache": "{detail} (前回の結果を表示)",
   "core.http_status": "HTTP {status}",
   "core.asset_generic_windows": "一般的な Windows 用ファイル",
+  "core.asset_x64_on_arm64": "x64 · ARM64 用ファイルなし",
   "core.asset_msi_installer": "MSI インストーラー",
   "core.asset_installer": "インストーラー",
   "core.asset_executable": "実行ファイル",

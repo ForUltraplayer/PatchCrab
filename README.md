@@ -10,6 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4" alt="Windows 10/11 x64">
+  <img src="https://img.shields.io/badge/ARM64-Windows%2011%20%EC%8B%9C%ED%97%98%ED%8C%90-lightgrey" alt="Windows 11 ARM64 시험판">
   <img src="https://img.shields.io/badge/Built%20with-Tauri%20v2%20%C2%B7%20Rust-orange" alt="Tauri v2 · Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License"></a>
 </p>
@@ -57,10 +58,13 @@ AppKeep은 GitHub 릴리스로 직접 받은 프로그램, 무설치 프로그�
 
 | 항목 | 내용 |
 |---|---|
-| 운영체제 | Windows 10/11 (x64) |
+| 운영체제 | Windows 10/11 (x64)<br>Windows 11 (ARM64, 시험판) |
 | 필수 런타임 | Windows WebView2 런타임 |
 | 설정 경로 | `%APPDATA%\AppKeep\config.json` |
 | 데이터 경로 | `%LOCALAPPDATA%\AppKeep` (`APPKEEP_DATA_DIR`로 재정의 가능) |
+
+> [!NOTE]
+> **ARM64는 시험판입니다.** GitHub Actions의 Windows 11 ARM64 가상 머신에서 빌드, 자동 테스트, CLI 실행, 창 표시까지 확인했습니다. 사람이 실제 ARM64 PC에서 사용해 본 적은 없으며, 프로그램 업데이트와 삭제를 끝까지 실행해 보지도 않았습니다. 확인한 범위는 [docs/design.md](docs/design.md#지원-플랫폼)에 있습니다.
 
 ## 빠른 시작
 
@@ -164,7 +168,9 @@ appkeep uninstall sample-app-1a2b3c4d --json
 
 ## 소스에서 빌드
 
-Rust 1.85+ (edition 2024), Node.js 20+(`npm test`는 22.18+), Windows WebView2 런타임이 필요합니다.
+Rust 1.97+ (edition 2024), Node.js 20+(`npm test`는 22.18+), Windows WebView2 런타임이 필요합니다.
+
+ARM64 PC에서는 같은 명령으로 ARM64용 실행 파일을 만듭니다. Visual Studio의 ARM64용 MSVC 빌드 도구와 `clang`(LLVM)이 추가로 필요하며, `clang`은 PATH에 있어야 합니다.
 
 ```powershell
 # (선택) 병렬 빌드 수와 출력 폴더 분리
