@@ -39,9 +39,13 @@ As an optional indicator, it marks a row with `Security fix` only when an availa
 
 - **Unified multi-source detection**: Scans HKLM 64/32-bit and HKCU uninstall entries, winget packages, `%LOCALAPPDATA%\Programs` plus user-added portable folders, global npm packages, and uv tools. Entries managed by both winget and GitHub are merged into a single row.
 - **Evidence-based linking & rename tracking**: Links a GitHub repository only on exact evidence (registry URL, resolved owner URL, NTFS `Zone.Identifier`, or `Downloads` archive stream). Name-similar repositories are shown only as user-confirmed candidates. Tracks GitHub 301/302 transfers and renames.
+- **Confirmed winget IDs**: When winget lists an app under another name and doesn't recognize it, AppKeep finds packages with the same name, compares them with the installed app, and checks for updates only with the ID you confirm.
+- **Version detection by file hash**: A portable file without version information gets its version from the linked repository when its SHA-256 matches a release file. The match is shown as evidence.
 - **Verified selective updates & portable rollback**: Pins `winget` upgrades to the planned `--version`, launches GitHub installers visibly with `Zone.Identifier` preserved, and protects portable updates with SHA-256 verification, Authenticode signer checks, user-config preservation (`new-defaults`), backups, and subset-only rollback on failure.
-- **Update impact tiers & `Unknown source` view**: Categorizes apps as `Low impact`, `Medium impact`, `High impact`, or `Unknown impact` with manual overrides. Includes an `Unknown source` view sorted with unsigned binaries first, searchable single-line notes (up to 200 chars), and drag-and-drop `Add app`.
-- **npm & uv lookup with copyable commands**: Shows installed version, latest version, and publish date for global tools in the same list. AppKeep never updates npm or uv tools directly; it provides an exact-version command to copy.
+- **Update impact filter & `Unknown source` view**: Shows each app as `Low impact`, `Medium impact`, `High impact`, or `Unknown impact` (you can change it), and lets you filter by impact and use `Select all`. `High impact` is left out of `Select all` unless `High` is the only filter you turned on. Includes an `Unknown source` view sorted with unsigned binaries first, searchable single-line notes (up to 200 chars), and drag-and-drop `Add app`.
+- **Downloaded files kept apart**: Installers and older executables left in the Downloads folder are folded into `Downloaded files`, so they aren't mistaken for installed apps. AppKeep never moves or deletes them.
+- **npm & uv tool updates**: Shows installed version, latest version, and publish date for global tools in the same list and updates them together with other apps. It installs the exact version shown and can roll back by reinstalling the previous one. Only tools installed from the public npm registry or PyPI are updated.
+- **Uninstall**: Runs the registered uninstaller, Windows Installer, or winget, or moves a portable app to the Recycle Bin. You review one app at a time, and AppKeep then checks whether it is really gone.
 - **Confirmed security-fix indicator (secondary feature)**: Labels `Security fix` only when an available update resolves a confirmed vulnerability and floats those entries to the top of `Update available`. The detail pane shows the reason and collapsible `Evidence` (IDs, severity, vulnerable range, fixed version, source, check time, link).
 - **Offline-first UI & agent-friendly CLI**: Renders with locally bundled assets (Pretendard subset woff2 and `lucide-react`) with no CDN or webfont requests. The shared-core `appkeep` CLI supports `--json` (`schema_version: "2.0"`), `--dry-run`, and structured exit codes.
 - **Korean, English, and Japanese support**: Both the desktop app and CLI support Korean, English, and Japanese. They follow your Windows display language by default (falling back to English for other languages), and you can switch in `Settings` → `Language` or with CLI `--lang`. Repository descriptions, release notes, security advisory titles, and winget output stay in their original text.
@@ -64,8 +68,11 @@ No prebuilt release binaries are published yet. Follow [Building from Source](#b
 | Task | Action |
 |---|---|
 | Scan and check updates | Click `Check for updates` in the top bar on first launch |
-| Selective update | Check `Update available` or `Just released` items → bottom bar `Review updates` → verify method, file, checks, and rollback before running |
-| npm · uv tools | Open the `npm · uv` tab → select a tool with an update → click `Copy command` → run it in your terminal, then click `Check for updates` |
+| Selective update | Check `Update available` or `Just released` items (or `Select all`) → bottom bar `Review updates` → verify method, file, checks, and rollback before running |
+| Filter by impact | Turn on `Low`, `Medium`, `High`, or `Unknown` next to the source tabs (more than one is fine) |
+| npm · uv tools | Open the `npm · uv` tab → check a tool with an update → `Review updates` → verify the command and install location before running |
+| Confirm a winget ID | Select an app that isn't linked → `Find winget ID` in the details → read the version and any caution → `Confirm this ID` |
+| Uninstall an app | Select an app → `Uninstall...` at the bottom of the details (also in the right-click menu) → review the method, location, and undo option before running |
 | Security-fix evidence | Select an entry marked `Security fix` → read the reason at the top of the detail pane → expand `Evidence` |
 | Manual registration & unknown source | Click `Add app` or drag and drop an exe/folder (never moves, runs, or deletes files); inspect signature states under `Unknown source` |
 | Change display language | Open `Settings` → `Language`, choose Korean, English, or Japanese, then click `Save` (applies to CLI too; use `--lang` for a single run) |
@@ -99,6 +106,9 @@ appkeep show sample-app-1a2b3c4d --json
 # Create an update plan, then execute with plan_id (no "update all" flag)
 appkeep update sample-app-1a2b3c4d --json
 appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json
+
+# Review an uninstall plan (running it needs the plan ID and --yes)
+appkeep uninstall sample-app-1a2b3c4d --json
 ```
 
 See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--lang` rules, JSON `_i18n` code fields, exit codes, `schema_version` history, and data storage paths.
@@ -130,8 +140,10 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 
 - **No security information does not mean there are no vulnerabilities.** Not covered, no data, lookup failed, and pending are reported separately.
 - **Checksum (SHA-256) verification catches file corruption and transit tampering only; it does not prevent attacks from a compromised publisher account or a malicious release uploaded directly.**
-- **Targets never updated directly**: AppKeep does not update global npm or uv tools. Copy the exact-version command and run it in your terminal.
-- Security information and update impact tiers (`Low impact`, `Medium impact`, `High impact`, `Unknown impact`) are independent. `High impact` apps are excluded from `Select all` even for a security fix.
+- **Install scripts of npm and uv tools**: A package's install scripts may run during an update. Tools installed from another registry, git, or a local folder are not updated.
+- **Uninstall limits**: Settings and saved files may remain, and AppKeep does not look for leftover folders. Only portable apps moved to the Recycle Bin can be restored. Drivers, runtimes, and Windows components are blocked.
+- **winget ID limits**: winget matches by name, so a preview package (Beta, Nightly) can also match. Confirming the wrong one may switch your app to that edition on the next update, so such matches carry a caution.
+- Security information and update impact tiers (`Low impact`, `Medium impact`, `High impact`, `Unknown impact`) are independent. `High impact` apps are excluded from `Select all` even for a security fix (unless `High` is the only impact filter turned on).
 - A maker calling a release a security fix never triggers `Security fix` or shortens the 3-day `Just released` waiting period.
 - See [docs/security-data.md](docs/security-data.md) (Korean) for remaining limits (dependencies not scanned, 9 supported winget products, latest 100 GitHub advisories, npm GHSA/origin caveats).
 
@@ -151,7 +163,7 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 
 ## Building from Source
 
-Requires Rust 1.85+ (edition 2024), Node.js 20+, and the Windows WebView2 Runtime.
+Requires Rust 1.85+ (edition 2024), Node.js 20+ (22.18+ for `npm test`), and the Windows WebView2 Runtime.
 
 ```powershell
 # (Optional) Limit parallel build jobs and separate build output
@@ -165,6 +177,7 @@ cargo build --workspace
 
 # Run automated tests
 cargo test --workspace
+npm test
 
 # Build release binaries
 cargo build --release -p appkeep-cli

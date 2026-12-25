@@ -2828,7 +2828,7 @@ mod tests {
             vec![],
         );
         assert_eq!(unverified.outcome, HistoryOutcome::NeedsVerification);
-        assert!(unverified.reason.contains("체크섬 검증"));
+        assert!(unverified.reason.contains("해시 검증 정보도 없어"));
 
         // 4. PE 버전 없음 + 검증 완료 + SHA-256 불일치 -> 확인 필요
         let mismatch = classify_portable_post_verify(
@@ -2845,6 +2845,6 @@ mod tests {
             vec![],
         );
         assert_eq!(mismatch.outcome, HistoryOutcome::NeedsVerification);
-        assert!(mismatch.reason.contains("일치하지 않아"));
+        assert!(mismatch.reason.contains("배포 파일과 달라"));
     }
 }

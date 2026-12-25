@@ -728,7 +728,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
     .await
     .unwrap();
     assert_eq!(rb_fail_run.failed, 1);
-    assert!(rb_fail_run.results[0].reason.contains("자동 복원 실패"));
+    assert!(rb_fail_run.results[0].reason.contains("자동 복원도 실패"));
     assert!(rb_fail_run.results[0].backup_id.is_some());
     assert!(rb_fail_run.results[0].can_rollback);
     assert!(rb_fail_run.results[0]
@@ -1165,7 +1165,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
     assert!(
         r5.results[0]
             .reason
-            .contains("설치가 끝나지 않음(취소했거나 실패함")
+            .contains("설치가 완료되지 않았습니다. 취소되었거나 실패했습니다")
     );
 }
 
@@ -2361,7 +2361,7 @@ Available Upgrades:
             res.results[0]
                 .next_action
                 .as_deref()
-                .is_some_and(|s| s.contains("AppKeep을 닫은 뒤 일반 권한으로 다시 열")),
+                .is_some_and(|s| s.contains("앱을 닫고 일반 권한으로 다시 연")),
             "next_action={:?}",
             res.results[0].next_action
         );

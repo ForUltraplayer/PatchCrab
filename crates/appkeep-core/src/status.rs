@@ -871,7 +871,7 @@ mod tests {
         game.install_location = Some(r"D:\Steam\steamapps\common\SampleGame".into());
         evaluate_app(&mut game, 3, now);
         assert_eq!(game.status, AppStatus::Untracked);
-        assert_eq!(game.status_reason, "게임 런처 설치 항목");
+        assert_eq!(game.status_reason, "게임 런처로 설치된 프로그램");
         let s = summarize(&[game.clone()]);
         assert_eq!(s.needs_check, 0);
         assert_eq!(s.untracked, 1);

@@ -2133,7 +2133,7 @@ mod tests {
             .candidates;
         assert_eq!(look.len(), 1);
         assert!(!look[0].strong_match);
-        assert!(look[0].match_reason.contains("미일치"));
+        assert!(look[0].match_reason.contains("불일치"));
     }
 
     #[tokio::test]

@@ -10,13 +10,15 @@
 - 같은 프로그램은 실행할 때마다 동일한 안정적 `id`를 유지함
 - 대화형 입력을 기다리지 않으며 종료 코드로 결과를 구분함
 - 외부 릴리스 노트(`release.release_notes`), 소개(`descriptions`), 보안 공지 원문은 JSON에 `untrusted: true`와 경고 문구를 함께 담아 반환함
-- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `origin-hide`, `register`, `unregister`, `dirs add`, `dirs remove`)은 모두 `--dry-run`을 지원함
+- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `origin-hide`, `received-show`, `register`, `unregister`, `dirs add`, `dirs remove`)은 모두 `--dry-run`을 지원함
 - `show` · `list` JSON에 출처 요약(`origin`), 서명(`signature`), 설치 날짜(`installed_at`), 최초 발견일(`first_seen_at`), 메모(`note`), 외부 소개(`descriptions`), 출처 후보(`origin_candidates`), 숨김(`origin_hidden`), 직접 등록(`manual_registered`), 보관 여부(`github.archived`)를 포함함
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음
 - `--source github` · `--source winget` 필터는 GitHub · winget 동시 관리(`both`) 항목을 포함함(`--source both`는 기존 호환 유지)
-- npm · uv 도구에는 `update`를 실행할 수 없으며, `show`의 `package.update_command`에 적힌 명령을 사용자가 직접 실행함
-- `list --security`는 보안 정보가 있는 항목만 실제 공격에 쓰임, 취약함, 제작자가 적음, 확인 필요 순서로 표시하며 `security.fixed_by_update`가 있으면 받을 수 있는 업데이트로 해결되는 취약점임
-- 업데이트 구분(`update_risk`)은 `easy`(영향 작음) · `one_by_one`(영향 보통) · `when_needed`(영향 큼) 3단계, 판정 이유, 주체(`auto` · `user`)를 `list` · `show` JSON에 포함함
+- npm · uv 도구도 `update`로 업데이트하며 `show`의 `package.update_command`와 같은 명령을 실행함. 이 값이 없는 도구(다른 출처, 옮길 수 없는 설치 옵션)는 실행할 수 없음
+- `uninstall`은 계획만 표시하고, 계획 ID와 `--yes`를 함께 넣어야 실행함. 한 번에 하나만 삭제함
+- 다운로드 폴더에 남은 설치 파일과 이전 실행 파일은 `received_file`이 있으며, `summary`의 개수와 상태 · 출처 · 영향 필터 결과에서 빠지고 `summary.received_files`로만 셈
+- `list --security`는 보안 정보가 있는 항목만 실제 공격에 악용됨, 취약함, 제작자가 적음, 확인 필요 순서로 표시하며 `security.fixed_by_update`가 있으면 받을 수 있는 업데이트로 해결되는 취약점임
+- 업데이트 영향(`update_risk`)은 `easy`(영향 작음) · `one_by_one`(영향 보통) · `when_needed`(영향 큼) 3단계, 판정 이유, 주체(`auto` · `user`)를 `list` · `show` JSON에 포함함
 - 미분류 프로그램은 JSON에서 `tier`가 `one_by_one`이고 `unclassified`가 `true`이며, 화면과 CLI에 `영향 모름`으로 표시함
 - 드라이브 루트(예: `C:\`)를 탐색 폴더에 추가하면 실제 시스템 경로(`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`)를 제외하며, 해당 경로 안의 하위 폴더를 직접 추가한 경우에는 탐색함
 
@@ -29,10 +31,10 @@
 | `2` | 사용법 오류(잘못된 인자/옵션) |
 | `3` | 지정한 프로그램 ID 미존재 |
 | `10` | 업데이트 있음(`check` 또는 `list --outdated`에서 `outdated > 0`) |
-| `11` | 사용자 확인 필요(계획 불일치 · 안전 게이트 미충족 · 사용자 취소) |
-| `12` | 재부팅 필요(업데이트 적용 후 PC 재시작 필요) |
-| `13` | 설치 버전 취약 프로그램 존재(`list --security` 전용 · `10` · `20`보다 우선) |
-| `20` | 일부 확인/업데이트 실패(`10` · `11` · `12`보다 우선 · `list --security` 시 보안 자료 조회 실패) |
+| `11` | 직접 확인 필요(계획 불일치 · 필요한 확인 옵션 없음 · 취소됨 · `uninstall`에서 삭제할 수 없는 프로그램) |
+| `12` | PC 다시 시작 필요(업데이트 · 삭제 마무리) |
+| `13` | 설치된 버전이 취약한 프로그램 존재(`list --security` 전용 · `10` · `20`보다 우선) |
+| `20` | 일부 확인/업데이트/삭제 실패 또는 결과 확인 필요(`10` · `11` · `12`보다 우선 · `list --security` 시 보안 자료 조회 실패) |
 
 - 보안 자료 조회가 실패해도 `check`의 업데이트 확인은 계속하며 종료 코드를 바꾸지 않음
 - 실패한 보안 자료 이름은 표준 오류(stderr)에 출력함
@@ -43,23 +45,25 @@
 
 | 명령 | 인자 · 옵션 | 설명 |
 |---|---|---|
-| `scan` | 없음 | 레지스트리 · winget · 무설치 폴더 · npm/uv 전역 도구 탐색 및 인벤토리 저장(네트워크 미호출) |
-| `check` | `--id <ID>` · `--force` · `--no-rescan` | GitHub 릴리스 · winget 업그레이드 · 보안 자료 확인(`--force` 시 1시간 캐시 무시 및 ETag 조건부 재확인, `--no-rescan` 시 재스캔 생략) |
-| `list` | `--outdated` · `--recent` · `--needs-check` · `--up-to-date` · `--untracked` · `--ignored` · `--unlinked` · `--unknown-origin` · `--status <값>` · `--security` · `--source <값>` · `--risk <값>` · `--query <검색어>` · `--limit <N>` | 저장된 인벤토리 필터링 출력(`--query`는 이름 · 게시자 · 저장소 · 패키지 ID · 메모 검색, `--unknown-origin`은 서명 없음 우선 정렬) |
-| `show` | `<id>` | 상세 정보(버전 · 업데이트 구분 · 출처 근거 · 소유자 변경 · 서명 · 메모 · 소개 · 릴리스 노트 원문) 조회 |
-| `suggest` | `<id>` 또는 `--all` · `--limit <N>` · `--force` · `--no-wait` | 미연결 프로그램 이름으로 GitHub 저장소 후보 검색(자동 연결 없음 · `--all`은 게임/드라이버/런타임/Windows 구성 요소 제외, 부분 저장 · 재개 지원, `--no-wait` 시 한도 도달 즉시 부분 저장 후 중단) |
-| `link` | `<id> <owner/repo>` · `--dry-run` | GitHub 저장소 수동 연결 |
-| `unlink` | `<id>` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제 |
+| `scan` | 없음 | 레지스트리 · winget · 무설치 폴더 · npm/uv 전역 도구 탐색 및 프로그램 목록 저장(확정한 winget ID는 winget으로 조회) |
+| `check` | `--id <ID>` · `--force` · `--no-rescan` | GitHub 릴리스 · winget 업데이트 · 보안 자료 확인(`--force` 시 1시간 동안 보관한 이전 확인 결과를 쓰지 않고 ETag 조건부 재확인, `--no-rescan` 시 프로그램 탐색 생략) |
+| `list` | `--outdated` · `--recent` · `--needs-check` · `--up-to-date` · `--untracked` · `--ignored` · `--unlinked` · `--unknown-origin` · `--status <값>` · `--security` · `--source <값>` · `--risk <값>` · `--received` · `--query <검색어>` · `--limit <N>` | 저장된 프로그램 목록 필터링 출력(`--received`는 받은 파일만 표시, `--query`는 이름 · 게시자 · 저장소 · 패키지 ID · 메모 검색, `--unknown-origin`은 서명 없음 우선 정렬) |
+| `show` | `<id>` | 상세 정보(버전 · 업데이트 영향 · 출처 근거 · 소유자 변경 · 서명 · 메모 · 소개 · 릴리스 노트 원문) 조회 |
+| `suggest` | `<id>` 또는 `--all` · `--winget` · `--limit <N>` · `--force` · `--no-wait` | 미연결 프로그램 이름으로 GitHub 저장소 후보 검색(자동 연결 없음 · `--all`은 게임/드라이버/런타임/Windows 구성 요소 제외, 부분 저장 · 재개 지원, `--no-wait` 시 한도 도달 즉시 부분 저장 후 중단)<br>`<id> --winget`은 같은 이름의 winget 패키지를 최대 12개까지 설치된 프로그램과 대조하여 표시 |
+| `link` | `<id> [owner/repo]` · `--package <이름>` · `--winget <ID>` · `--dry-run` | GitHub 저장소 수동 연결<br>`--package`는 한 저장소에 패키지가 여럿일 때 비교할 패키지 선택(저장소 생략 시 패키지만 변경)<br>`--winget`은 설치된 프로그램과 일치할 때만 ID 확정(저장소 · `--package`와 함께 사용 불가) |
+| `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 확정한 winget ID만, `--package`는 선택한 패키지만 취소 |
 | `ignore` | `<id>` · `--undo` · `--dry-run` | 프로그램 무시 목록 추가 또는 해제(`--undo`) |
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
-| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치 버전 이하 차단은 우회 불가) |
-| `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램 백업 복원(가장 최근 백업부터 순서대로만 복원 가능) |
-| `protect` | `<id>` · `--undo` · `--dry-run` | 직접 수정한 프로그램의 `덮어쓰지 않음` 보호 추가 또는 해제(`--undo`) |
-| `risk` | `<id> [<tier> \| --reset]` · `--dry-run` | 업데이트 구분 단계 수동 지정 또는 자동 판정 복원(`--reset`) |
-| `history` | `--id <ID>` · `--limit <N>` | 업데이트 및 되돌리기 기록 조회 |
-| `dirs` | `list`(기본) · `add <path> [--dry-run]` · `remove <path> [--dry-run]` | 무설치(포터블) 탐색 폴더 조회 · 추가 · 제거 |
+| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가) |
+| `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램은 백업 복원, npm · uv 도구는 이전 버전 재설치(가장 최근 백업부터 순서대로만 가능) |
+| `protect` | `<id>` · `--undo` · `--dry-run` | 직접 수정한 프로그램의 `덮어쓰기 방지` 설정 또는 해제(`--undo`) |
+| `risk` | `<id> [<tier> \| --reset]` · `--dry-run` | 업데이트 영향 수동 지정 또는 자동 판정 복원(`--reset`) |
+| `history` | `--id <ID>` · `--limit <N>` | 업데이트 · 되돌리기 · 삭제 기록 조회 |
+| `dirs` | `list`(기본) · `add <path> [--dry-run]` · `remove <path> [--dry-run]` | 무설치 프로그램 탐색 폴더 조회 · 추가 · 제거 |
 | `note` | `<id> [<text> \| --clear]` · `--dry-run` | 한 줄 메모(200자 이하) 저장 또는 삭제(`--clear`) |
 | `origin-hide` | `<id>` · `--undo` · `--dry-run` | 출처 모름 묶음에서만 숨김 또는 해제(`--undo` · 기존 `ignore`와 분리) |
+| `received-show` | `<id>` · `--undo` · `--dry-run` | 받은 파일을 프로그램 목록에 표시하거나 되돌림(`--undo` · 파일 미이동) |
+| `uninstall` | `<id>` · `--plan <plan_id>` · `--yes` | 기본은 실행하지 않고 삭제 계획 발급 · `--plan`과 `--yes` 지정 시 계획이 현재 상태와 같을 때만 실행하고 실제로 없어졌는지 확인 |
 | `register` | `<path>` · `--name <이름>` · `--repo <owner/repo>` · `--dry-run` | 실행 파일(`.exe`) 또는 폴더를 무설치 프로그램으로 직접 등록(파일 미이동 · 미실행 · 미삭제, 중복 시 기존 항목 반환) |
 | `unregister` | `<id>` · `--dry-run` | 직접 등록한 무설치 프로그램을 AppKeep 목록에서만 해제(파일 삭제 없음) |
 
@@ -69,7 +73,7 @@
 |---|---|---|
 | `--status` | `outdated` · `recent` · `needs-check` · `up-to-date` · `untracked` · `ignored` | `list` 상태 필터 |
 | `--source` | `github` · `winget` · `both` · `unmanaged` · `npm` · `uv` | `github` · `winget`은 `both` 포함 |
-| `--risk` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통 · 모름) · `when-needed` 또는 `when_needed`(영향 큼) | 밑줄 형식 별칭 허용 |
+| `--risk` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통 · 모름) · `when-needed` 또는 `when_needed`(영향 큼) · `unknown`(영향 모름만) | 밑줄 형식 별칭 허용 |
 | `risk <tier>` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통) · `when-needed` 또는 `when_needed`(영향 큼) | 밑줄 형식 별칭 허용 |
 
 ## 실행 예시
@@ -78,13 +82,13 @@
 - 예시의 ID(`sample-app-1a2b3c4d`)와 계획 ID(`plan-0123456789ab`)는 실제 `scan` · `update` 출력 값으로 바꾸어 실행함
 
 ```powershell
-# 설치된 프로그램 전체 스캔 (네트워크 미호출)
+# 설치된 프로그램 전체 검색
 appkeep scan --json
 
-# GitHub 릴리스 및 winget 업그레이드 확인
+# GitHub 릴리스 및 winget 업데이트 확인
 appkeep check --json
 
-# 특정 프로그램만 캐시 무시하고 재확인
+# 특정 프로그램만 이전 확인 결과를 쓰지 않고 재확인
 appkeep check --id sample-app-1a2b3c4d --force --no-rescan --json
 
 # 업데이트 있음 항목만 필터링 (전체 목록 미출력)
@@ -96,9 +100,10 @@ appkeep list --untracked --json
 # 출처 모름 묶음(게임·드라이버·시스템 구성 요소·숨김 제외, 서명 없음 우선 정렬) 필터링
 appkeep list --unknown-origin --json
 
-# 출처·업데이트 구분·검색어·개수 제한 필터링
+# 출처·업데이트 영향·검색어·개수 제한 필터링
 appkeep list --source github --json
 appkeep list --risk when-needed --json
+appkeep list --risk unknown --outdated --json
 appkeep list --source both --query overlay --limit 10 --json
 
 # npm · uv 전역 도구 필터링
@@ -109,7 +114,7 @@ appkeep list --source uv --outdated --json
 appkeep list --security --json
 appkeep list --security --outdated --json
 
-# 상세 정보(버전, 업데이트 구분, 출처 근거, 소유자 변경, 릴리스 노트 원문) 조회
+# 상세 정보(버전, 업데이트 영향, 출처 근거, 소유자 변경, 릴리스 노트 원문) 조회
 appkeep show sample-app-1a2b3c4d --json
 
 # 한 줄 메모(200자 이하) 저장 · 삭제 (검색 --query에 포함)
@@ -125,7 +130,7 @@ appkeep register "C:\Portable\SampleApp\SampleApp.exe" --name "SampleApp" --dry-
 appkeep register "C:\Portable\SampleApp" --repo owner/repo --json
 appkeep unregister sample-app-1a2b3c4d --dry-run --json
 
-# 업데이트 구분 직접 변경 · 자동 판정 복원
+# 업데이트 영향 직접 변경 · 자동 판정 복원
 appkeep risk sample-app-1a2b3c4d when-needed --dry-run --json
 appkeep risk sample-app-1a2b3c4d when-needed --json
 appkeep risk sample-app-1a2b3c4d --reset --json
@@ -141,6 +146,22 @@ appkeep suggest --all --limit 10 --no-wait --json
 appkeep link sample-app-1a2b3c4d owner/repo --dry-run --json
 appkeep link sample-app-1a2b3c4d owner/repo --json
 
+# 한 저장소에 패키지가 여럿일 때 비교할 패키지 선택 · 취소
+appkeep link sample-app-1a2b3c4d owner/repo --package "@scope/name" --json
+appkeep link sample-app-1a2b3c4d --package "@scope/name" --json
+appkeep unlink sample-app-1a2b3c4d --package --json
+
+# winget ID 후보 확인 → 확정 → 취소 (일치하지 않는 ID는 저장하지 않음)
+appkeep suggest sample-app-1a2b3c4d --winget --json
+appkeep link sample-app-1a2b3c4d --winget Publisher.SampleApp --dry-run --json
+appkeep link sample-app-1a2b3c4d --winget Publisher.SampleApp --json
+appkeep unlink sample-app-1a2b3c4d --winget --json
+
+# 받은 파일(다운로드 폴더에 남은 설치 파일 · 이전 파일) 확인 · 목록에 표시 · 되돌리기
+appkeep list --received --json
+appkeep received-show sample-app-1a2b3c4d --json
+appkeep received-show sample-app-1a2b3c4d --undo --json
+
 # 저장소 연결 해제(자동 연결 억제), 무시, 특정 버전 건너뛰기
 appkeep unlink sample-app-1a2b3c4d --dry-run --json
 appkeep ignore sample-app-1a2b3c4d --json
@@ -148,7 +169,7 @@ appkeep ignore sample-app-1a2b3c4d --undo --json
 appkeep skip sample-app-1a2b3c4d 2.0.0 --json
 appkeep skip sample-app-1a2b3c4d --clear --json
 
-# 무설치(포터블) 탐색 폴더 조회·추가·제거
+# 무설치 프로그램 탐색 폴더 조회·추가·제거
 appkeep dirs list --json
 appkeep dirs add "C:\Tools" --dry-run --json
 appkeep dirs remove "C:\Tools" --dry-run --json
@@ -163,12 +184,47 @@ appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-jso
 # 선택 확인 게이트 옵션(필요한 경우에만 지정)
 # --allow-unverified --allow-owner-change --allow-protected --allow-recent --allow-version-mismatch
 
-# 직접 수정한 프로그램 보호 · 해제 · 무설치 백업 되돌리기 · 기록 조회
+# 직접 수정한 프로그램의 덮어쓰기 방지 · 해제 · 되돌리기 · 기록 조회
 appkeep protect sample-app-1a2b3c4d --dry-run --json
 appkeep protect sample-app-1a2b3c4d --json
 appkeep rollback sample-app-1a2b3c4d --dry-run --json
 appkeep rollback sample-app-1a2b3c4d --backup backup-0123456789ab --dry-run --json
 appkeep history --id sample-app-1a2b3c4d --limit 20 --json
+```
+
+## 삭제 절차
+
+1. `appkeep uninstall <id> --json`을 실행하면 아무것도 지우지 않고 계획을 돌려줌
+2. `block_code`가 있으면 삭제할 수 없는 프로그램이며 종료 코드 `11`로 끝남. 이유는 `blocked_reason`에 있음
+3. `method`, `command`, `target_path`, `files`, `can_restore`, `autostart`, `running_processes`를 확인함
+4. `running_processes`가 있으면 해당 프로그램을 직접 닫음. AppKeep은 강제로 끝내지 않음
+5. `appkeep uninstall <id> --plan <plan_id> --yes --json`을 실행함. 계획을 만든 뒤 파일이나 버전이 바뀌었으면 실행하지 않으므로 1번부터 다시 함
+6. 제거 프로그램 창이 열리면 안내에 따라 진행함. `Ctrl+C`를 누르면 열린 창은 그대로 두고 기다리기만 멈춤
+7. 결과의 `outcome`과 종료 코드를 확인함
+
+| `method` | 실행 내용 | 되돌리기 |
+|---|---|---|
+| `registered` | 등록된 제거 프로그램을 창이 보이게 실행 | 불가 |
+| `msi` | `msiexec /x <제품 코드>` | 불가 |
+| `winget` | `winget uninstall --id <ID> --exact` | 불가 |
+| `recycle_bin` | 실행 파일 또는 프로그램 폴더를 휴지통으로 이동 | 휴지통에서 복원 |
+| `tool_command` | 실행하지 않음. `command`를 복사해 터미널에서 실행 | — |
+
+| `outcome` | 뜻 | 종료 코드 |
+|---|---|---|
+| `uninstalled` | 없어진 것을 확인함 | `0` |
+| `user_cancelled` | 취소되어 삭제하지 않음 | `11` |
+| `reboot_required` | PC를 다시 시작해야 끝남. 아직 목록에 있음 | `12` |
+| `needs_verification` | 끝났거나 기다리기를 멈췄으나 없어진 것을 확인하지 못함. `check`를 다시 실행해 확인 | `20` |
+| `failed` | 실행하지 못했거나 실패함 | `20` |
+
+- 제거 프로그램이 먼저 끝나고 하위 프로세스가 남으면 최대 10분까지 기다린 뒤 `needs_verification`으로 끝남
+- 받은 파일, 드라이버, 런타임, Windows 구성 요소, 제거 금지로 등록된 프로그램, AppKeep 자신은 삭제할 수 없음
+- 설정과 저장 파일은 남을 수 있음. 삭제한 뒤 남은 자동 시작 항목은 `remaining_autostart`에 표시하고 지우지 않음
+
+```powershell
+appkeep uninstall sample-app-1a2b3c4d --json
+appkeep uninstall sample-app-1a2b3c4d --plan uninstall-20260101000000-0123456789ab --yes --json
 ```
 
 ## 언어 선택
@@ -190,7 +246,7 @@ appkeep --lang en help update
 
 ## JSON 문장 필드와 코드 필드
 
-- JSON의 문장 필드는 화면 언어나 `--lang`과 관계없이 항상 한국어임(기존 문장을 읽는 에이전트 호환 유지)
+- JSON의 문장 필드는 화면 언어나 `--lang`과 관계없이 항상 한국어임. 문장은 판이 바뀌면 달라질 수 있으므로 판단에는 코드를 사용함
 - 문장 필드 옆의 `<필드>_i18n`에 코드(`code`)와 값(`params`)이 있으며, 프로그램에서 판단할 때는 문장 대신 코드를 사용함
 - `params`의 값이 다시 `code`와 `params`를 가진 객체일 수 있음
 - 이전 버전이 저장한 자료에는 `_i18n` 필드가 없으며, 이때는 저장된 한국어 문장을 그대로 표시함
@@ -199,7 +255,7 @@ appkeep --lang en help update
 | 위치 | 추가 필드 |
 |---|---|
 | 프로그램 | `status_reason_i18n` · `disambiguator_i18n` · `modified_warning_i18n` |
-| 업데이트 구분(`update_risk`) | `unclassified` · `reason_i18n` · `auto_reason_i18n` |
+| 업데이트 영향(`update_risk`) | `unclassified` · `reason_i18n` · `auto_reason_i18n` |
 | 저장소 후보 | `match_reason_i18n` |
 | 확인 정보(`check_meta`) | `error_i18n` |
 | 목록 전체 | `winget_error_i18n` · `warnings_i18n`(배열) |
@@ -217,7 +273,7 @@ appkeep show missing-00000000 --json
 ```json
 {
   "schema_version": "2.0",
-  "error": "잘못된 입력: 인벤토리가 없음. 먼저 scan 또는 check를 실행하세요",
+  "error": "잘못된 입력: 저장된 프로그램 목록이 없습니다. 먼저 scan 또는 check를 실행하세요.",
   "error_i18n": {
     "code": "error_invalid_input",
     "params": { "detail": { "code": "cli_inventory_required" } }
@@ -234,14 +290,15 @@ appkeep show missing-00000000 --json
 | `1.1 → 1.2` | 일괄 검색 메타(`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`) | 신규 추가 |
 | `1.2 → 2.0` | 자산 · 보호 · 보관함 메타(`release.assets`, `protected`, `modified_warning`, `download_archives`), 설정(`protected`, `show_download_archives`, `backup_max_*`) | 기존 1.x JSON 하위 호환 유지 |
 | `2.0` 내 추가 필드 | 도구 정보(`package`), 보안 정보(`security`), 상태 사유 코드(`status_code`), 도구 목록 조회 실패(`tool_scan_errors`), `summary.known_exploited`, `summary.vulnerable`, `management` · `sources` · `origin.kind`의 `npm` · `uv` 값 | 버전 번호 · 기존 필드 의미 유지 · npm/uv 도구는 `status_reason` 빈 문자열, `status_code`로 사유 전달 |
-| `2.0` 내 다국어 · 구분 추가 필드 | 문장 필드 옆 `<필드>_i18n`(코드 · 값), `update_risk.unclassified`, 설정 `language`(`system` · `ko` · `en` · `ja`) | 버전 번호 · 기존 한국어 문장 필드 유지 |
+| `2.0` 내 다국어 · 영향 추가 필드 | 문장 필드 옆 `<필드>_i18n`(코드 · 값), `update_risk.unclassified`, 설정 `language`(`system` · `ko` · `en` · `ja`) | 버전 번호 · 기존 한국어 문장 필드 유지 |
+| `2.0` 내 7차 추가 필드 | 프로그램: `version_evidence`(버전 확인 근거) · `downloads_file` · `received_file` · `received_copies` · `no_update_file`<br>저장소 · 릴리스: `github.package` · `github.packages` · `release.file_version`<br>winget: `winget.confirmed_match`(`matched` · `not_matched` · `check_failed`)<br>요약: `summary.received_files`(받은 파일은 `summary.total` 등 다른 개수에서 제외)<br>계획: `method`의 `npm` · `uv` 값, `command` · `install_location`, `block_code`의 `admin_required` 값<br>백업 · 기록: `backup.reinstall`, `outcome`의 `uninstalled` 값<br>설정: `winget_ids` · `link_packages` · `received_shown` | 버전 번호 · 기존 필드 의미 유지 |
 
 ## 데이터 저장 위치
 
 | 구분 | 기본 경로 | 테스트/격리 재정의 |
 |---|---|---|
 | 설정 (`config.json`) | `%APPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
-| 인벤토리 (`inventory.json`) · 출처 기록 (`origin-records.json`) · 캐시 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 무설치 버전 기록 (`portable-versions.json`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
+| 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 무설치 버전 기록 (`portable-versions.json`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
 
 - GitHub 토큰은 실행할 때 `gh auth token`으로 받아 메모리에서만 사용하며 위 파일과 로그에 남기지 않음
 - `gh` CLI가 없거나 로그인되지 않은 상태에서도 비인증 모드로 동작함

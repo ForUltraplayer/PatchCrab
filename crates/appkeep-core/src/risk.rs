@@ -1337,7 +1337,7 @@ mod tests {
         );
         let (t, r) = classify_auto_risk(&zero_minor);
         assert_eq!(t, UpdateRiskTier::OneByOne);
-        assert_eq!(r.to_string(), "0.x 마이너 변경: 0.15 → 0.18");
+        assert_eq!(r.to_string(), "0.x 부 버전 변경: 0.15 → 0.18");
 
         let zero_patch = sample_app(
             "Sample Utility",
@@ -1402,7 +1402,7 @@ mod tests {
             app.update_risk.auto_reason.as_deref(),
             Some("단독 유틸리티 앱")
         );
-        assert!(app.update_risk.reason.contains("사용자 직접 지정"));
+        assert!(app.update_risk.reason.contains("직접 지정"));
         assert!(!app.update_risk.reason.contains("안전"));
 
         evaluate_app_risk(&mut app, None);

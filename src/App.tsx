@@ -1367,7 +1367,7 @@ export function App() {
       className="flex h-full flex-col"
       style={{ backgroundColor: "var(--a-bg)", color: "var(--a-ink)" }}
     >
-      {/* 상단 바: 검색, 새로 확인, 설정만 유지 · 좁은 창/고배율에서 자연스럽게 줄바꿈 */}
+      {/* 상단 바: 검색, 업데이트 확인, 설정만 유지 · 좁은 창/고배율에서 자연스럽게 줄바꿈 */}
       <header
         className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5"
         style={{

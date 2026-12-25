@@ -97,6 +97,36 @@ fn texts_are_filled_and_use_the_same_placeholders() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// `docs/glossary.md`의 "쓰지 않는 말". 다른 낱말의 일부로 걸리지 않는 형태만 넣는다.
+const RETIRED_TERMS: [&str; 23] = [
+    "새로 확인", "업데이트 구분", "새로 나옴", "덮어쓰지 않음", "출처를 찾지 않음", "출처 검색 제외", "설치 버전",
+    "현재 버전", "설치본", "막힌", "사용자 범위", "인벤토리", "캐시", "포터블", "재부팅", "호출 한도", "유력 후보",
+    "유력 저장소", "별 수", "Downloads", "업그레이드", "실제 공격에 쓰임", "사용자가 ",
+];
+
+#[test]
+fn korean_texts_do_not_use_retired_terms_or_varying_particles() {
+    let in_files = ["shared", "cli", "ui"]
+        .into_iter()
+        .flat_map(|file| load("ko", &[file]).into_iter().map(move |(key, entry)| (format!("{file}: {key}"), entry)))
+        .flat_map(|(key, entry)| texts(&entry).into_iter().map(|t| (key.clone(), t.to_string())).collect::<Vec<_>>());
+    let in_code = MessageCode::ALL
+        .iter()
+        .map(|code| (format!("message.rs: {}", code.as_str()), code.compat_template().to_string()));
+    let problems = in_files
+        .chain(in_code)
+        .filter(|(_, text)| {
+            RETIRED_TERMS.iter().any(|term| text.contains(term))
+                // 받침에 따라 달라지는 조사는 바뀌는 값 바로 뒤에 쓰지 않는다.
+                || ["{app}", "{manager}"].iter().any(|slot| {
+                    text.split(slot).skip(1).any(|rest| rest.starts_with(['이', '가', '은', '는', '을', '를']))
+                })
+        })
+        .map(|(key, text)| format!("{key}: {text}"))
+        .collect::<Vec<_>>();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// 변형을 빠뜨리면 컴파일되지 않는 목록.
 macro_rules! all {
     ($ty:ident { $($name:ident),+ $(,)? }) => {{

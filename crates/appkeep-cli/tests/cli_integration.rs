@@ -1124,7 +1124,7 @@ fn cli_security_and_tool_source_filters() {
     let vuln = run(&["show", "npm-vuln-00000001"]);
     let text = String::from_utf8_lossy(&vuln.stdout);
     for part in [
-        "설치 버전이 취약함 (심각도 심각)",
+        "설치된 버전이 취약함 (심각도 심각)",
         "GHSA-5555-6666-7777",
         "업데이트로 해결되지 않음",
         "출처: npm 공개 저장소",
@@ -1134,7 +1134,7 @@ fn cli_security_and_tool_source_filters() {
     }
     let git = run(&["show", "uv-git-00000003"]);
     let text = String::from_utf8_lossy(&git.stdout);
-    assert!(text.contains("출처가 PyPI가 아님 (git)"), "{text}");
+    assert!(text.contains("PyPI 출처가 아님 (git)"), "{text}");
     assert!(text.contains("정보 없음 (조회 대상 아님)"), "{text}");
     let failed = run(&["show", "uv-fail-00000004"]);
     let text = String::from_utf8_lossy(&failed.stdout);

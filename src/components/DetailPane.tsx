@@ -516,7 +516,7 @@ export function DetailPane({
         </div>
       )}
 
-      {/* 호출 한도 / 개별 확인 오류 안내 */}
+      {/* 요청 한도 / 개별 확인 오류 안내 */}
       {(app.check_meta.stale_due_to_rate_limit || app.check_meta.error) && (
         <div
           className="mt-4 flex items-start gap-2.5 py-2.5 pl-3 pr-3"
@@ -723,7 +723,7 @@ export function DetailPane({
         )}
       </div>
 
-      {/* 업데이트 구분 및 직접 변경 */}
+      {/* 업데이트 영향 및 직접 변경 */}
       <div
         className="mt-4 flex flex-col gap-2.5 rounded-md px-3.5 py-3"
         style={{
