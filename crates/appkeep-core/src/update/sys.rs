@@ -342,6 +342,7 @@ pub fn run_uninstaller(
     child_limit: Duration,
     stop: &AtomicBool,
     is_gone: impl Fn() -> bool,
+    on_root: impl Fn(u32, Option<u64>),
 ) -> UninstallerRun {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
     let existing: HashSet<u32> = process_ids().into_iter().map(|(pid, _)| pid).collect();
@@ -352,7 +353,9 @@ pub fn run_uninstaller(
     };
     let show = if hidden { SW_HIDE } else { SW_SHOWNORMAL };
     let outcome = run_via_shell_execute(file_path, parameters, show, |root| {
-        family.add_root(root, process_started_at(root));
+        let started_at = process_started_at(root);
+        on_root(root, started_at);
+        family.add_root(root, started_at);
         refresh(&mut family);
         !stop.load(Ordering::Relaxed)
     });
@@ -386,6 +389,7 @@ pub fn run_uninstaller(
     _child_limit: Duration,
     _stop: &AtomicBool,
     _is_gone: impl Fn() -> bool,
+    _on_root: impl Fn(u32, Option<u64>),
 ) -> UninstallerRun {
     UninstallerRun {
         outcome: ShellExecOutcome::Failed(msg!(InstallerWindowsOnly)),
@@ -443,7 +447,12 @@ pub struct ProcessWatch {
     family: ProcessFamily,
     /// 프로그램 폴더(끝에 `\\`를 붙인 소문자)
     dir: Option<String>,
+    /// 도중에 꺼졌을 때 아직 실행 중인지 확인할 수 있게 알린다.
+    on_root: Option<OnRoot>,
 }
+
+/// 새로 추적하는 프로세스의 ID와 시작 시각을 받는 함수
+pub type OnRoot = std::sync::Arc<dyn Fn(u32, Option<u64>) + Send + Sync>;
 
 #[cfg(windows)]
 impl ProcessWatch {
@@ -452,11 +461,20 @@ impl ProcessWatch {
             existing: process_ids().into_iter().map(|(pid, _)| pid).collect(),
             family: ProcessFamily::default(),
             dir: program_dir.map(|d| format!("{}\\", normalize_win_path(&d.to_string_lossy()))),
+            on_root: None,
         }
     }
 
+    pub fn with_on_root(self, on_root: OnRoot) -> Self {
+        Self { on_root: Some(on_root), ..self }
+    }
+
     pub fn add_root(&mut self, pid: u32) {
-        self.family.add_root(pid, process_started_at(pid));
+        let started_at = process_started_at(pid);
+        if let Some(tell) = &self.on_root {
+            tell(pid, started_at);
+        }
+        self.family.add_root(pid, started_at);
     }
 
     pub fn refresh(&mut self) {
@@ -506,6 +524,10 @@ impl ProcessWatch {
         Self
     }
 
+    pub fn with_on_root(self, _on_root: OnRoot) -> Self {
+        self
+    }
+
     pub fn add_root(&mut self, _pid: u32) {}
 
     pub fn refresh(&mut self) {}
@@ -513,6 +535,18 @@ impl ProcessWatch {
     pub fn is_busy(&self) -> bool {
         false
     }
+}
+
+/// 그때 시작한 프로세스가 지금도 실행 중인지 확인한다.
+/// 끝난 프로세스도 누가 핸들을 쥐고 있으면 시작 시각을 읽을 수 있어, 실행 중인 목록에도 있어야 한다.
+#[cfg(windows)]
+pub(crate) fn is_still_running(pid: u32, started_at: u64) -> bool {
+    process_ids().iter().any(|(id, _)| *id == pid) && process_started_at(pid) == Some(started_at)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_still_running(_pid: u32, _started_at: u64) -> bool {
+    false
 }
 
 /// 프로세스를 시작한 시각(100나노초 단위). 권한이 없으면 `None`이다.

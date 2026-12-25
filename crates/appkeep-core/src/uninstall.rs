@@ -1,6 +1,8 @@
 //! @file uninstall.rs
 //! @brief 프로그램 하나의 삭제 계획 · 실행 · 실제로 없어졌는지 확인
 
+use crate::diagnostics::log::{Event, ItemFinished, RunKind};
+use crate::diagnostics::run::Recorder;
 use crate::detect::{pe_version, portable, registry, tool_command, winget};
 use crate::message::Message;
 use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, SCHEMA_VERSION, SourceKind, sentence};
@@ -16,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod autostart;
 mod recycle;
@@ -233,9 +235,12 @@ pub async fn execute_uninstall_with(
         return Err(AppKeepError::InvalidInput(msg!(UninstallNoMethod)));
     };
 
+    let rec = Arc::new(Recorder::start(paths, RunKind::Uninstall, 1, Some(plan_id)));
+    rec.item(&app, method_name(method), None);
+    rec.stage(&app.id, "apply");
     let (outcome, reason, next) = match target {
-        Target::Program { exe, params } => run_registered(&app, exe, params, runtime).await?,
-        Target::Winget { package_id } => run_winget(&package_id).await,
+        Target::Program { exe, params } => run_registered(&app, exe, params, runtime, &rec).await?,
+        Target::Winget { package_id } => run_winget(&app, &package_id, &rec).await,
         Target::Recycle { path } => {
             let moved = path.clone();
             let result = tokio::task::spawn_blocking(move || recycle::move_to_recycle_bin(&moved))
@@ -250,7 +255,19 @@ pub async fn execute_uninstall_with(
     if removed {
         forget_app(paths, &app)?;
     }
-    let history_warning = record_history(paths, &app, method, outcome, &reason, next.as_ref());
+    rec.log.write(&Event::ItemFinished(ItemFinished {
+        app_id: rec.id(&app.id),
+        method: None,
+        outcome,
+        block_code: None,
+        install_state: None,
+        state_basis: None,
+        exit_code: rec.exit_code(),
+        version_after: None,
+        reason: Some(&reason),
+    }));
+    let history_warning = record_history(paths, &app, method, outcome, &reason, next.as_ref(), &rec);
+    rec.finish(None, 0);
     let (next_action, next_action_i18n) = sentence(next);
     let (history_warning, history_warning_i18n) = sentence(history_warning);
     Ok(UninstallResult {
@@ -675,18 +692,33 @@ fn find_autostart(app: &AppEntry) -> Vec<AutostartEntry> {
 type Outcome = (HistoryOutcome, Message, Option<Message>);
 
 /// 제거 프로그램을 화면이 보이게 실행하고, 끝난 뒤 제거 목록에서 없어졌는지 확인한다.
-async fn run_registered(app: &AppEntry, exe: PathBuf, params: String, runtime: UninstallRuntime) -> Result<Outcome> {
+async fn run_registered(
+    app: &AppEntry,
+    exe: PathBuf,
+    params: String,
+    runtime: UninstallRuntime,
+    rec: &Arc<Recorder>,
+) -> Result<Outcome> {
     let arp_id = app.registry_arp_id.clone().unwrap_or_default();
     let read_info = Arc::clone(&runtime.read_info);
     let is_gone = move || read_info(&arp_id).is_none();
     let check = is_gone.clone();
     let params = (!params.is_empty()).then_some(params);
+    let program = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let args: Vec<String> = params.iter().cloned().collect();
+    let (started, children) = (Instant::now(), rec.clone());
     let run = tokio::task::spawn_blocking(move || {
         let (hidden, limit) = (runtime.hide_window, runtime.child_wait_limit);
-        sys::run_uninstaller(&exe, params.as_deref(), hidden, limit, &runtime.stop_waiting, check)
+        let on_root = |pid, started_at| children.child(pid, started_at);
+        sys::run_uninstaller(&exe, params.as_deref(), hidden, limit, &runtime.stop_waiting, check, on_root)
     })
     .await
     .map_err(|e| AppKeepError::Command(msg!(AsyncTaskFailed, detail = e)))?;
+    let exit_code = match &run.outcome {
+        ShellExecOutcome::Exited(code) if !run.still_running => Some(*code),
+        _ => None,
+    };
+    rec.command(&app.id, &program, &args, exit_code, started);
     if run.still_running && !is_gone() {
         return Ok((
             HistoryOutcome::NeedsVerification,
@@ -731,11 +763,14 @@ fn classify_registered(run: ShellExecOutcome, gone: bool) -> Outcome {
     }
 }
 
-async fn run_winget(package_id: &str) -> Outcome {
+async fn run_winget(app: &AppEntry, package_id: &str, rec: &Recorder) -> Outcome {
+    let started = Instant::now();
     let code = match winget::uninstall_id(package_id).await {
         Ok(code) => code,
         Err(e) => return (HistoryOutcome::Failed, e, Some(msg!(NextCheckWinget))),
     };
+    let args = ["uninstall", "--id", package_id, "--exact"].map(String::from);
+    rec.command(&app.id, "winget", &args, code, started);
     let remaining = winget::query_installed_id(package_id, None).await;
     classify_winget(code, remaining.map(|entries| entries.is_empty()))
 }
@@ -804,6 +839,15 @@ fn forget_app(paths: &AppPaths, app: &AppEntry) -> Result<()> {
     Ok(())
 }
 
+fn method_name(method: UninstallMethod) -> &'static str {
+    match method {
+        UninstallMethod::Registered => "uninstall_registered",
+        UninstallMethod::Msi => "uninstall_msi",
+        UninstallMethod::Winget => "uninstall_winget",
+        UninstallMethod::RecycleBin | UninstallMethod::ToolCommand => "uninstall_recycle_bin",
+    }
+}
+
 fn record_history(
     paths: &AppPaths,
     app: &AppEntry,
@@ -811,20 +855,15 @@ fn record_history(
     outcome: HistoryOutcome,
     reason: &Message,
     next: Option<&Message>,
+    rec: &Recorder,
 ) -> Option<Message> {
     let now = Utc::now();
-    let method = match method {
-        UninstallMethod::Registered => "uninstall_registered",
-        UninstallMethod::Msi => "uninstall_msi",
-        UninstallMethod::Winget => "uninstall_winget",
-        UninstallMethod::RecycleBin | UninstallMethod::ToolCommand => "uninstall_recycle_bin",
-    };
     let saved = HistoryStore::new(paths.history_path()).append(HistoryRecord {
         history_id: format!("hist-{}", now.timestamp_millis()),
         app_id: app.id.clone(),
         app_name: app.name.clone(),
         timestamp: now.to_rfc3339(),
-        method: method.into(),
+        method: method_name(method).into(),
         from_version: app.installed_version_raw.clone(),
         to_version: None,
         artifact_name: None,
@@ -838,9 +877,12 @@ fn record_history(
         can_rollback: false,
         install_state: None,
         state_basis: None,
-        exit_code: None,
+        exit_code: rec.exit_code(),
         installer_exit_code: None,
         reinstall_command: None,
+        run_id: Some(rec.run_id.clone()),
+        version_after: None,
+        winget_log: None,
     });
     match saved {
         Ok(Some(path)) => Some(msg!(HistoryCorruptPreserved, path = path)),

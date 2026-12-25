@@ -4,6 +4,7 @@
 #[macro_use]
 pub mod message;
 pub mod detect;
+pub mod diagnostics;
 pub mod github;
 pub mod icons;
 pub mod model;
@@ -19,6 +20,7 @@ pub mod version;
 
 use chrono::{DateTime, Utc};
 use detect::winget_link;
+use diagnostics::log::{Event, Log};
 use github::{GitHubClient, ReleaseFileMatch, RepoCheckOutcome, SearchError};
 use message::{Message, MessageCode};
 use model::{
@@ -323,7 +325,36 @@ pub async fn check_updates(
     check_updates_with_filter(paths, config, existing, single.as_ref(), force, rescan, on_progress).await
 }
 
+/// 확인의 시작과 끝을 로그에 남긴다.
 async fn check_updates_with_filter(
+    paths: &AppPaths,
+    config: &AppConfig,
+    existing: Option<InventorySnapshot>,
+    only_ids: Option<&HashSet<String>>,
+    force: bool,
+    rescan: bool,
+    on_progress: Option<&(dyn Fn(Message) + Send + Sync)>,
+) -> Result<(InventorySnapshot, ScanSummary)> {
+    let log = Log::new(paths);
+    log.write(&Event::CheckStarted { force, rescan, only: only_ids.map_or(0, HashSet::len) });
+    let started = std::time::Instant::now();
+    let result = run_check(paths, config, existing, only_ids, force, rescan, on_progress).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok((snapshot, summary)) => log.write(&Event::CheckFinished {
+            elapsed_ms,
+            apps: snapshot.apps.len(),
+            outdated: summary.outdated,
+            rate_limited: snapshot.apps.iter().any(|a| a.check_meta.stale_due_to_rate_limit),
+            winget_error: snapshot.winget_error_i18n.as_ref(),
+            warnings: &snapshot.warnings_i18n,
+        }),
+        Err(e) => log.write(&Event::CheckFailed { elapsed_ms, reason: e.message() }),
+    }
+    result
+}
+
+async fn run_check(
     paths: &AppPaths,
     mut config: &AppConfig,
     existing: Option<InventorySnapshot>,

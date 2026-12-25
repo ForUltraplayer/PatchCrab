@@ -49,6 +49,8 @@ const EXAMPLES: &[&str] = &[
     "uninstall sample-app-1a2b3c4d --json",
     "uninstall sample-app-1a2b3c4d --plan uninstall-20260101000000-0123456789ab --yes --json",
     "history --limit 20 --json",
+    "diagnose sample-app-1a2b3c4d --json",
+    "diagnose sample-app-1a2b3c4d --out C:\\Temp\\appkeep.zip",
     "dirs add C:\\Tools --dry-run --json",
 ];
 const EXIT_CODES: &[u8] = &[0, 1, 2, 3, 10, 11, 12, 13, 20];

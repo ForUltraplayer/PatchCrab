@@ -1,6 +1,7 @@
 //! @file run_lock.rs
 //! @brief 앱과 CLI를 통틀어 업데이트 · 삭제 · 되돌리기를 한 번에 하나만 실행하게 하는 파일 잠금
 
+use crate::diagnostics::run;
 use crate::state::AppPaths;
 use crate::{AppKeepError, Result};
 use std::fs::{self, File, TryLockError};
@@ -13,8 +14,17 @@ pub struct RunLock {
 }
 
 impl RunLock {
-    /// 다른 창이나 명령이 실행 중이면 [`AppKeepError::Busy`]이다.
+    /// 다른 창이나 명령이 실행 중이거나, 앱이 꺼진 뒤에도 그때의 설치 프로그램이 실행 중이면 [`AppKeepError::Busy`]이다.
     pub fn acquire(paths: &AppPaths) -> Result<Self> {
+        let lock = Self::acquire_for_recovery(paths)?;
+        if run::has_live_installer(paths) {
+            return Err(AppKeepError::Busy(msg!(InterruptedStillRunning)));
+        }
+        Ok(lock)
+    }
+
+    /// 도중에 꺼진 실행을 확인할 때만 쓴다. 남아 있는 설치 프로그램은 부른 쪽에서 확인한다.
+    pub(crate) fn acquire_for_recovery(paths: &AppPaths) -> Result<Self> {
         let path = paths.run_lock_path();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;

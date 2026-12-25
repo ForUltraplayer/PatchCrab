@@ -81,6 +81,9 @@ pub struct CachedRepoEntry {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// 진단 파일에 이름을 적어도 되는지 정할 때만 쓴다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
     /// 최근 릴리스 태그(`<패키지 이름>@<버전>`)에 나온 패키지 이름
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tag_packages: Vec<String>,
@@ -255,6 +258,8 @@ struct ApiRepoResponse {
     updated_at: Option<String>,
     #[serde(default)]
     archived: bool,
+    #[serde(default)]
+    private: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -697,6 +702,7 @@ impl GitHubClient {
             mut etag_repo,
             mut repo_description,
             mut archived,
+            mut private,
         ) = match cached.as_ref() {
             Some(c) => (
                 c.full_name.clone(),
@@ -704,6 +710,7 @@ impl GitHubClient {
                 c.etag_repo.clone(),
                 c.description.clone(),
                 c.archived,
+                c.private,
             ),
             None => (
                 format!("{owner}/{repo}"),
@@ -711,11 +718,16 @@ impl GitHubClient {
                 None,
                 None,
                 None,
+                None,
             ),
         };
 
         match self
-            .get_json_with_redirects(&repo_url, cached.as_ref().and_then(|c| c.etag_repo.as_deref()))
+            // 공개 여부를 저장하지 않던 때의 값이면 바뀐 것이 없어도 한 번은 내용을 다시 받는다.
+            .get_json_with_redirects(
+                &repo_url,
+                cached.as_ref().filter(|c| c.private.is_some()).and_then(|c| c.etag_repo.as_deref()),
+            )
             .await
         {
             Ok(HttpFetchResult::Ok { body, etag, .. }) => {
@@ -725,6 +737,7 @@ impl GitHubClient {
                     etag_repo = etag;
                     repo_description = parsed.description.filter(|d| !d.trim().is_empty());
                     archived = Some(parsed.archived);
+                    private = parsed.private.or(Some(false));
                 }
             }
             Ok(HttpFetchResult::NotModified { etag }) => {
@@ -865,6 +878,7 @@ impl GitHubClient {
             include_prerelease,
             description: repo_description.clone(),
             archived,
+            private,
             tag_packages: tag_packages.clone(),
         };
         self.cache.lock().await.repos.insert(cache_key, entry);

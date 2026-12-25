@@ -4,6 +4,7 @@
 //! 창에 `WM_CLOSE`를 한 번만 보내고 기다린다. 닫히지 않아도 강제 종료로 넘어가지 않는다.
 //! 창이 없는 트레이 프로그램에는 요청할 표준 방법이 없어 보내지 않고, 트레이에서 끝내도록 안내한다.
 
+use crate::diagnostics::log::{Event, Log};
 use crate::detect::pe_version::is_helper_exe;
 use crate::message::Message;
 use crate::state::{AppPaths, InventoryStore};
@@ -58,6 +59,19 @@ pub struct CloseOutcome {
     pub reopen_path: Option<String>,
 }
 
+impl CloseOutcome {
+    /// 로그에는 프로세스의 이름만 적는다.
+    pub fn log_event(&self, forced: bool) -> Event<'_> {
+        Event::Close {
+            app_id: &self.app_id,
+            forced,
+            closed: self.closed,
+            close_block: self.close_block,
+            remaining: self.remaining.iter().map(|p| p.name.as_str()).collect(),
+        }
+    }
+}
+
 /// 프로그램 하나에 닫기를 요청하고 닫힐 때까지 기다린다. `stop`이 참이 되면 기다리기만 멈춘다.
 pub fn close_app(
     paths: &AppPaths,
@@ -66,7 +80,7 @@ pub fn close_app(
     stop: &dyn Fn() -> bool,
     on_progress: &dyn Fn(CloseProgress),
 ) -> Result<CloseOutcome> {
-    with_scope(paths, app_id, |scope| request_close(scope, limit, stop, on_progress))
+    logged(paths, false, with_scope(paths, app_id, |scope| request_close(scope, limit, stop, on_progress)))
 }
 
 /// 명령줄용. 닫히지 않으면 `force`일 때만 강제로 끝낸다. 멈추라고 했거나 전체 상한이 지났으면 강제로 끝내지 않는다.
@@ -77,7 +91,7 @@ pub fn close_app_or_force(
     stop: &dyn Fn() -> bool,
     on_progress: &dyn Fn(CloseProgress),
 ) -> Result<CloseOutcome> {
-    with_scope(paths, app_id, |scope| request_or_force(scope, force, CLI_TOTAL_LIMIT, stop, on_progress))
+    logged(paths, force, with_scope(paths, app_id, |scope| request_or_force(scope, force, CLI_TOTAL_LIMIT, stop, on_progress)))
 }
 
 pub(crate) fn request_or_force(
@@ -99,7 +113,14 @@ pub(crate) fn request_or_force(
 
 /// 사용자가 확인한 프로세스만 강제로 끝낸다. 그사이 바뀐 프로세스는 건드리지 않는다.
 pub fn force_close_app(paths: &AppPaths, app_id: &str, confirmed: &[RunningProcess]) -> Result<CloseOutcome> {
-    with_scope(paths, app_id, |scope| force_close(scope, confirmed))
+    logged(paths, true, with_scope(paths, app_id, |scope| force_close(scope, confirmed)))
+}
+
+fn logged(paths: &AppPaths, forced: bool, outcome: Result<CloseOutcome>) -> Result<CloseOutcome> {
+    if let Ok(outcome) = &outcome {
+        Log::new(paths).write(&outcome.log_event(forced));
+    }
+    outcome
 }
 
 /// 닫았던 프로그램을 연다. 업데이트로 실행 파일의 위치가 바뀌었으면 다시 읽은 목록의 위치를 쓴다.

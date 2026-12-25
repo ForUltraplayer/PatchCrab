@@ -140,6 +140,15 @@ pub struct HistoryRecord {
     pub installer_exit_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reinstall_command: Option<String>,
+    /// 로그에서 같은 실행의 줄을 찾는 값
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// 실행한 뒤 다시 읽은 버전. `to_version`은 읽지 못하면 목표 버전이라 둘을 구분할 수 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_after: Option<String>,
+    /// 보관한 winget 로그 사본의 파일 이름(`logs\winget` 아래)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winget_log: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1291,6 +1300,9 @@ mod tests {
                 exit_code: None,
                 installer_exit_code: None,
                 reinstall_command: None,
+                run_id: None,
+                version_after: None,
+                winget_log: None,
             })
             .unwrap();
         assert!(corrupt_path.is_some());

@@ -279,5 +279,17 @@
   "help.note_line.sent_data": "check は npm レジストリ · PyPI にツールの名前とバージョン、NVD に CVE 番号を送信",
   "help.note_line.both": "--source github と --source winget は両方で管理する項目 (both) を含む",
   "help.note_line.token": "GitHub トークンは gh auth token で取得してメモリ内でのみ使用し、ファイル・ログには保存しない",
-  "help.values": "値: {values}"
+  "help.values": "値: {values}",
+  "diagnose.apps": "含めたアプリ: {names}",
+  "diagnose.no_apps": "最近失敗したアプリがないため、PC とアプリの情報のみを含む",
+  "diagnose.file": "{name} ({size} バイト)",
+  "diagnose.redacted": "伏せた個人情報と秘密の値: {count} か所",
+  "diagnose.not_saved": "保存していません。保存するには --out <ファイル.zip> を指定してください。",
+  "diagnose.saved": "診断ファイルを保存しました: {path}",
+  "diagnose.not_sent": "このファイルは自動送信されません。共有する前に内容を確認してください。",
+  "interrupted.notice": "前回完了しなかった処理があります。{name}: {message}",
+  "help.diagnose": "問題の報告に添付する診断ファイル (ZIP) を作成。既定では最近失敗したアプリの情報のみを含み、--out がなければ内容の一覧だけを表示",
+  "help.diagnose.id": "含めるアプリの ID",
+  "help.diagnose.out": "保存先のファイル (.zip)",
+  "help.diagnose.all_apps": "インストール済みの全アプリの概要も含める"
 }

@@ -80,6 +80,11 @@ fn winget_cache_dir() -> PathBuf {
     std::env::temp_dir().join(r"WinGet\cache\V2_M\Microsoft.Winget.Source_8wekyb3d8bbwe")
 }
 
+/// 저장된 패키지 정보가 있는지. 없으면 공식 저장소에서 읽으므로 네트워크가 있어야 한다.
+pub fn has_local_cache() -> bool {
+    winget_cache_dir().is_dir()
+}
+
 /// `manifests/a/Acme/Sample/1.2.0`. 경로를 벗어나거나 주소를 바꾸는 글자가 있으면 `None`이다.
 fn manifest_dir(package_id: &str, version: &str) -> Option<String> {
     let safe_version = !version.is_empty()

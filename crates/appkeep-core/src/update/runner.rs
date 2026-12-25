@@ -1,6 +1,9 @@
 //! @file runner.rs
 //! @brief 업데이트 계획 수립 · 지문 대조 · 단계별 실행(취소 가능/불가) · 사후 버전 재확인 · 되돌리기
 
+use crate::diagnostics::log::{Event, ItemFinished, RunKind};
+use crate::diagnostics::run::Recorder;
+use crate::diagnostics::winget_log;
 use crate::github::GitHubClient;
 use crate::message::{Message, Param};
 use crate::detect::registry::{self, RegistryRawEntry};
@@ -456,6 +459,9 @@ pub struct UpdateItemResult {
     pub network_failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_change: Option<ScopeChange>,
+    /// 보관한 winget 로그 사본의 파일 이름
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winget_log: Option<String>,
     /// 삭제된 프로그램을 다시 설치하는 명령
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reinstall_command: Option<String>,
@@ -487,6 +493,9 @@ impl UpdateItemResult {
 pub struct UpdateRunSummary {
     pub schema_version: String,
     pub plan_id: String,
+    /// 로그에서 이 실행의 줄을 찾는 값
+    #[serde(default)]
+    pub run_id: String,
     pub total: usize,
     pub succeeded: usize,
     pub reboot_required: usize,
@@ -533,6 +542,8 @@ pub struct UpdateRuntime {
     pub mock_shell_exec_show_hidden: bool,
     pub mock_running_as_admin: Option<bool>,
     pub mock_other_account: Option<bool>,
+    /// winget이 로그를 쓰는 폴더. 가짜 winget을 쓰면서 지정하지 않으면 로그를 찾지 않는다.
+    pub winget_log_dir: Option<PathBuf>,
     pub zip_limits: Option<ZipLimits>,
     /// 실제 제거 목록 대신 읽을 값
     pub read_registry: Option<ReadRegistry>,
@@ -550,11 +561,11 @@ pub type ReadFreeDisk = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 pub type ReadRegistry = Arc<dyn Fn() -> Vec<RegistryRawEntry> + Send + Sync>;
 
 impl UpdateRuntime {
-    fn winget_exe(&self) -> String {
+    pub(crate) fn winget_exe(&self) -> String {
         self.winget_exe.clone().unwrap_or_else(sys::resolve_winget_exe)
     }
 
-    fn registry(&self) -> Vec<RegistryRawEntry> {
+    pub(crate) fn registry(&self) -> Vec<RegistryRawEntry> {
         self.read_registry.as_ref().map_or_else(registry::scan_registry, |read| read())
     }
 
@@ -1203,6 +1214,7 @@ pub async fn execute_update_plan_with_runtime(
     let history = HistoryStore::new(paths.history_path());
 
     let _awake = KeepAwake::start();
+    let rec = Arc::new(Recorder::start(paths, RunKind::Update, plan.items.len(), Some(&plan.plan_id)));
     let mut results: Vec<UpdateItemResult> = Vec::new();
     let mut not_run = Vec::new();
     let mut history_warnings = Vec::new();
@@ -1239,6 +1251,7 @@ pub async fn execute_update_plan_with_runtime(
         let sizes = |items: &[UpdatePlanItem]| -> u64 { items.iter().filter_map(|i| i.selected_asset.as_ref()).map(|a| a.size).sum() };
         let (received_before, run_total_bytes) = (sizes(&plan.items[..index]), sizes(&plan.items));
         let emit = |stage: &str, cancellable: bool, dl: u64, total: Option<u64>, msg: Message| {
+            rec.stage(&item.app_id, stage);
             if let Some(cb) = on_progress {
                 cb(UpdateProgressEvent {
                     app_id: item.app_id.clone(),
@@ -1285,6 +1298,8 @@ pub async fn execute_update_plan_with_runtime(
         };
         let app = snapshot.apps[app_idx].clone();
 
+        rec.item(&app, &method_name(item.method), item.to_version.as_deref());
+
         // 1. 사전 검사 (취소 가능)
         emit(
             "preflight",
@@ -1307,7 +1322,7 @@ pub async fn execute_update_plan_with_runtime(
                 None,
                 Vec::new(),
             );
-            record_history_nonfatal(&history, &res, &mut history_warnings);
+            record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
             results.push(res);
             continue;
         }
@@ -1357,7 +1372,7 @@ pub async fn execute_update_plan_with_runtime(
                 None,
                 Vec::new(),
             );
-            record_history_nonfatal(&history, &res, &mut history_warnings);
+            record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
             results.push(res);
             continue;
         }
@@ -1375,7 +1390,9 @@ pub async fn execute_update_plan_with_runtime(
                     emit("close", false, 0, None, msg!(ProgressCloseAnswer, name = &app.name));
                 }
             };
-            close::request_or_force(&scope, options.force_close, close::CLI_TOTAL_LIMIT, &stopped, &on_wait);
+            let closed =
+                close::request_or_force(&scope, options.force_close, close::CLI_TOTAL_LIMIT, &stopped, &on_wait);
+            rec.log.write(&closed.log_event(options.force_close));
             gate = check_safety_gates(item, &scope, options, runtime);
         }
         if let Some((code, msg, next)) = gate {
@@ -1392,16 +1409,16 @@ pub async fn execute_update_plan_with_runtime(
                 None,
                 Vec::new(),
             );
-            record_history_nonfatal(&history, &res, &mut history_warnings);
+            record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
             results.push(res);
             continue;
         }
 
         let res = match item.method {
-            UpdateMethod::Winget => run_winget_update(item, &scope, &known_entries, runtime, &emit).await,
-            UpdateMethod::Npm | UpdateMethod::Uv => run_tool_update(paths, &config, item, &app, &emit).await,
+            UpdateMethod::Winget => run_winget_update(paths, &rec, item, &scope, &known_entries, runtime, &emit).await,
+            UpdateMethod::Npm | UpdateMethod::Uv => run_tool_update(paths, &rec, &config, item, &app, &emit).await,
             UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable => {
-                run_github_update(paths, item, &scope, &known_entries, cancel.clone(), runtime, &emit).await
+                run_github_update(paths, &rec, item, &scope, &known_entries, cancel.clone(), runtime, &emit).await
             }
         };
 
@@ -1442,7 +1459,7 @@ pub async fn execute_update_plan_with_runtime(
             );
             inventory_dirty = true;
         }
-        record_history_nonfatal(&history, &res, &mut history_warnings);
+        record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
         results.push(res);
     }
 
@@ -1451,9 +1468,11 @@ pub async fn execute_update_plan_with_runtime(
     }
 
     let counts = OutcomeCounts::of(&results);
+    rec.finish(Some(counts), not_run.len());
     Ok(UpdateRunSummary {
         schema_version: SCHEMA_VERSION.to_string(),
         plan_id: plan.plan_id,
+        run_id: rec.run_id.clone(),
         total: results.len() + not_run.len(),
         succeeded: counts.succeeded,
         reboot_required: counts.reboot_required,
@@ -1723,6 +1742,7 @@ fn check_safety_gates(
 
 async fn run_tool_update<F>(
     paths: &AppPaths,
+    rec: &Recorder,
     config: &AppConfig,
     item: &UpdatePlanItem,
     app: &AppEntry,
@@ -1772,7 +1792,7 @@ where
         None,
         msg!(ProgressToolRun, manager = manager, name = &pkg.name, version = target),
     );
-    let run = match tool::install_version(app, pkg, target).await {
+    let run = match tool::install_version(app, pkg, target, rec).await {
         Ok(run) => run,
         Err(e) => return failed(e, msg!(NextToolRetry)),
     };
@@ -1822,6 +1842,8 @@ where
 }
 
 async fn run_winget_update<F>(
+    paths: &AppPaths,
+    rec: &Arc<Recorder>,
     item: &UpdatePlanItem,
     scope: &RunningScope<'_>,
     known_entries: &HashSet<String>,
@@ -1886,7 +1908,11 @@ where
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let mut watch = RunWatch::start(scope, known_entries, runtime);
+    let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    let log_dir = runtime.winget_log_dir.clone().or_else(|| winget_log::system_dir().filter(|_| runtime.winget_exe.is_none()));
+    let logs = winget_log::Before::read(log_dir);
+    let started = Instant::now();
+    let mut watch = RunWatch::start(scope, known_entries, runtime, rec);
     let (code, output) = match run_watched(cmd, &mut watch.processes).await {
         Ok(done) => done,
         Err(e) => {
@@ -1902,6 +1928,19 @@ where
     let failed = |block, reason, next| result(HistoryOutcome::Failed, block, reason, Some(next));
     let kind = sys::classify_winget_exit_code(code);
     let installer_exit_code = winget_code::installer_exit_code(&output);
+    let log_name = format!("{}-{}", rec.run_id, app_file_name(pkg_id));
+    let winget_log = (code != 0)
+        .then(|| logs.save_excerpt(paths, rec.log.redactor(), &log_name, "upgrade", pkg_id))
+        .flatten();
+    rec.log.write(&Event::Command {
+        app_id: &item.app_id,
+        program: "winget",
+        args: &args,
+        exit_code: Some(code),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        installer_exit_code: installer_exit_code.as_deref(),
+        winget_log: winget_log.as_deref(),
+    });
     // 성공했을 때의 출력에는 이 줄이 없다.
     let installer_exit = installer_exit_code.as_deref().and_then(|c| c.parse::<i32>().ok());
     let installer_failed = |code: i32| installer_exit == Some(code);
@@ -1998,6 +2037,7 @@ where
         exit_code: Some(code),
         installer_exit_code,
         network_failed: winget_code::is_network_failure(code),
+        winget_log,
         ..attempt
     };
     let settled = settle(item, scope.app, known_entries, runtime, &mut watch, ended_well, emit).await;
@@ -2048,6 +2088,7 @@ async fn run_watched(mut cmd: Command, watch: &mut ProcessWatch) -> std::io::Res
 #[allow(clippy::too_many_arguments)]
 async fn run_github_update<F>(
     paths: &AppPaths,
+    rec: &Arc<Recorder>,
     item: &UpdatePlanItem,
     scope: &RunningScope<'_>,
     known_entries: &HashSet<String>,
@@ -2110,12 +2151,15 @@ where
         msg!(ProgressDownload, file = &sel.name),
     );
     let received = AtomicU64::new(0);
+    let (retries, resumed) = (AtomicU64::new(0), AtomicU64::new(0));
+    let started = Instant::now();
     let on_event = |event: DownloadEvent| match event {
         DownloadEvent::Progress { bytes, total } => {
             received.store(bytes, Ordering::Relaxed);
             emit("download", true, bytes, total, msg!(ProgressDownload, file = &sel.name));
         }
         DownloadEvent::Retry { attempt, max, wait, resumable, failure } => {
+            retries.store(u64::from(attempt), Ordering::Relaxed);
             let kept = if resumable { received.load(Ordering::Relaxed) } else { 0 };
             let message = msg!(
                 ProgressDownloadRetry,
@@ -2127,9 +2171,9 @@ where
             );
             emit("download", true, kept, Some(sel.size), message);
         }
-        DownloadEvent::Resumed { .. } => {}
+        DownloadEvent::Resumed { .. } => drop(resumed.fetch_add(1, Ordering::Relaxed)),
     };
-    let dl = match download::download_file_with_sha256(
+    let downloaded = download::download_file_with_sha256(
         &sel.download_url,
         &download_path,
         runtime.allow_insecure_localhost,
@@ -2137,8 +2181,18 @@ where
         &runtime.download,
         Some(&on_event),
     )
-    .await
-    {
+    .await;
+    rec.log.write(&Event::Download {
+        app_id: &item.app_id,
+        file: &sel.name,
+        url: &sel.download_url,
+        bytes: downloaded.as_ref().map_or_else(|_| received.load(Ordering::Relaxed), |d| d.bytes),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        retries: retries.load(Ordering::Relaxed) as u32,
+        resumed: resumed.load(Ordering::Relaxed) as u32,
+        failure: downloaded.as_ref().err().map(|f| &f.message),
+    });
+    let dl = match downloaded {
         Ok(d) => d,
         Err(failure) => {
             let cancelled = failure.kind == FailureKind::Cancelled;
@@ -2199,6 +2253,12 @@ where
 
     let mut signer_cmp =
         verify::compare_signers(app.executable_path.as_deref().map(Path::new), &dl.file_path);
+    rec.log.write(&Event::Verified {
+        app_id: &item.app_id,
+        sha256: &dl.sha256,
+        expected_sha256: item.verification.expected_sha256.as_deref(),
+        signer: &serde_json::to_value(&signer_cmp).unwrap_or_default(),
+    });
     if matches!(
         signer_cmp,
         SignerComparison::Mismatch { .. } | SignerComparison::UnsignedNew { .. }
@@ -2651,7 +2711,8 @@ where
                 msg!(ProgressInstallerOpen),
             );
 
-            let mut watch = RunWatch::start(scope, known_entries, runtime);
+            let started = Instant::now();
+            let mut watch = RunWatch::start(scope, known_entries, runtime, rec);
             // 받은 파일은 실행한 뒤 지우므로 버전을 미리 읽는다.
             let file_version = crate::detect::pe_version::read_pe_metadata(&dl.file_path)
                 .and_then(|m| m.best_version())
@@ -2717,6 +2778,15 @@ where
                 ShellExecOutcome::Exited(code) => Some(*code),
                 _ => None,
             };
+            rec.log.write(&Event::Command {
+                app_id: &item.app_id,
+                program: &sel.name,
+                args: &[],
+                exit_code,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                installer_exit_code: None,
+                winget_log: None,
+            });
             let (attempt, ended_well) = match exec_outcome {
                 ShellExecOutcome::UserCancelled => (
                     result(
@@ -2799,7 +2869,13 @@ struct RunWatch {
 }
 
 impl RunWatch {
-    fn start(scope: &RunningScope<'_>, known_entries: &HashSet<String>, runtime: &UpdateRuntime) -> Self {
+    fn start(
+        scope: &RunningScope<'_>,
+        known_entries: &HashSet<String>,
+        runtime: &UpdateRuntime,
+        rec: &Arc<Recorder>,
+    ) -> Self {
+        let rec = rec.clone();
         let program_dir = scope.program_dir();
         let entries = runtime.mock_reprobed_version.is_none().then(|| runtime.registry());
         let missing_before = scope.app.sources.contains(&SourceKind::Registry)
@@ -2807,7 +2883,8 @@ impl RunWatch {
                 .as_ref()
                 .is_some_and(|e| install_state::probe_registered(scope.app, known_entries, e).0 == Probe::Gone);
         Self {
-            processes: ProcessWatch::start(program_dir.as_deref()),
+            processes: ProcessWatch::start(program_dir.as_deref())
+                .with_on_root(Arc::new(move |pid, started_at| rec.child(pid, started_at))),
             program_dir,
             missing_before,
             entries_before: entries.map(|e| e.iter().map(|e| e.arp_id.to_ascii_lowercase()).collect()),
@@ -2984,6 +3061,10 @@ fn conclude(
 /// 지워진 프로그램을 원래와 같은 범위로 다시 설치하는 명령. 실행하지 않고 보여 주기만 한다.
 fn reinstall_command(item: &UpdatePlanItem, app: &AppEntry) -> Option<String> {
     let id = item.winget_id.as_deref().filter(|_| item.method == UpdateMethod::Winget)?;
+    Some(winget_reinstall_command(id, app))
+}
+
+pub(crate) fn winget_reinstall_command(id: &str, app: &AppEntry) -> String {
     let scope = app
         .winget
         .as_ref()
@@ -2992,7 +3073,17 @@ fn reinstall_command(item: &UpdatePlanItem, app: &AppEntry) -> Option<String> {
         .filter(|s| s == "user" || s == "machine")
         .map(|s| format!(" --scope {s}"))
         .unwrap_or_default();
-    Some(format!("winget install --id {id} --exact{scope}"))
+    format!("winget install --id {id} --exact{scope}")
+}
+
+/// 기록과 로그에 쓰는 업데이트 방식의 이름
+fn method_name(method: UpdateMethod) -> String {
+    format!("{method:?}").to_lowercase()
+}
+
+/// 파일 이름에 쓸 수 있는 글자만 남긴다.
+fn app_file_name(id: &str) -> String {
+    id.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).take(80).collect()
 }
 
 /// 설치는 끝났으나 버전이 그대로일 때, 제작자가 올린 설치 파일 자체에 이전 버전이 적혀 있는지 알려 준다.
@@ -3233,6 +3324,7 @@ fn make_result(
         installer_exit_code: None,
         network_failed: false,
         scope_change: None,
+        winget_log: None,
         reinstall_command: None,
         block_code,
         reason: reason.to_string(),
@@ -3250,16 +3342,18 @@ fn make_result(
 
 fn record_history_nonfatal(
     store: &HistoryStore,
+    rec: &Recorder,
     res: &UpdateItemResult,
     warnings: &mut Vec<Message>,
 ) {
+    rec.log.write(&Event::ItemFinished(ItemFinished { app_id: rec.id(&res.app_id), ..res.into() }));
     let now = Utc::now();
     match store.append(HistoryRecord {
         history_id: format!("hist-{}", now.timestamp_millis()),
         app_id: res.app_id.clone(),
         app_name: res.app_name.clone(),
         timestamp: now.to_rfc3339(),
-        method: format!("{:?}", res.method).to_lowercase(),
+        method: method_name(res.method),
         from_version: res.from_version.clone(),
         to_version: res.verified_version.clone().or_else(|| res.to_version.clone()),
         artifact_name: res.artifact_name.clone(),
@@ -3276,6 +3370,9 @@ fn record_history_nonfatal(
         exit_code: res.exit_code,
         installer_exit_code: res.installer_exit_code.clone(),
         reinstall_command: res.reinstall_command.clone(),
+        run_id: Some(rec.run_id.clone()),
+        version_after: res.verified_version.clone(),
+        winget_log: res.winget_log.clone(),
     }) {
         Ok(Some(corrupt_path)) => warnings.push(msg!(HistoryCorruptPreserved, path = corrupt_path)),
         Ok(None) => {}
@@ -3295,15 +3392,35 @@ fn normalize_path_cmp(raw: &str) -> String {
 /// 백업 종류에 맞게 되돌린다. npm · uv 도구는 이전 버전을 다시 설치하고, 나머지는 백업한 파일을 되돌린다.
 pub async fn rollback_any(_lock: &RunLock, paths: &AppPaths, app_id: &str, backup_id: Option<&str>) -> Result<RollbackOutcome> {
     let latest = backup::list_active_backups_for_app(&paths.backups_dir(), app_id).into_iter().next();
-    match latest {
+    let apps = InventoryStore::new(paths.inventory_path()).load()?.map(|s| s.apps).unwrap_or_default();
+    let rec = Recorder::start(paths, RunKind::Rollback, 1, None);
+    if let Some(app) = apps.iter().find(|a| a.id == app_id) {
+        rec.item(app, "rollback", latest.as_ref().and_then(|b| b.from_version.as_deref()));
+        rec.stage(app_id, "apply");
+    }
+    let outcome = match latest {
         Some(record) if record.reinstall.is_some() && backup_id.is_none_or(|id| id == record.backup_id) => {
-            rollback_tool(paths, record).await
+            rollback_tool(paths, record, &rec).await
         }
         _ => rollback_app(paths, app_id, backup_id),
-    }
+    };
+    let reason = outcome.as_ref().map_or_else(|e| e.message(), |_| msg!(RolledBack));
+    rec.log.write(&Event::ItemFinished(ItemFinished {
+        app_id: rec.id(app_id),
+        method: None,
+        outcome: if outcome.is_ok() { HistoryOutcome::RolledBack } else { HistoryOutcome::Failed },
+        block_code: None,
+        install_state: None,
+        state_basis: None,
+        exit_code: None,
+        version_after: None,
+        reason: Some(&reason),
+    }));
+    rec.finish(None, 0);
+    outcome
 }
 
-async fn rollback_tool(paths: &AppPaths, mut record: BackupRecord) -> Result<RollbackOutcome> {
+async fn rollback_tool(paths: &AppPaths, mut record: BackupRecord, rec: &Recorder) -> Result<RollbackOutcome> {
     let apps = InventoryStore::new(paths.inventory_path())
         .load()?
         .map(|s| s.apps)
@@ -3333,7 +3450,7 @@ async fn rollback_tool(paths: &AppPaths, mut record: BackupRecord) -> Result<Rol
             updated = target.updated_to
         )));
     }
-    let run = tool::install_version(&app, pkg, &target.version)
+    let run = tool::install_version(&app, pkg, &target.version, rec)
         .await
         .map_err(AppKeepError::Command)?;
     let installed = run.installed_version.unwrap_or_default();
@@ -3549,6 +3666,9 @@ fn finish_rollback(paths: &AppPaths, backup: BackupRecord) -> RollbackOutcome {
         exit_code: None,
         installer_exit_code: None,
         reinstall_command: None,
+        run_id: None,
+        version_after: None,
+        winget_log: None,
     }) {
         Ok(Some(corrupt)) => Some(msg!(HistoryCorruptPreserved, path = corrupt)),
         Ok(None) => None,

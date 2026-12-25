@@ -1,14 +1,17 @@
 //! @file tool.rs
 //! @brief npm · uv 전역 도구를 정확한 버전으로 설치 · 재확인 · 이전 버전 재설치
 
+use crate::diagnostics::run::Recorder;
 use crate::detect::tool_command::{self, ToolRawEntry, ToolScan};
 use crate::detect::{npm, uv};
 use crate::message::Message;
 use crate::model::{AppEntry, PackageInfo, PackageManager};
 use crate::state::normalize_exe_path_key;
+use crate::update::sys;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Instant;
 use tokio::process::Command;
 
 #[cfg(windows)]
@@ -59,7 +62,12 @@ pub async fn read_installed(app: &AppEntry) -> Result<Option<ToolRawEntry>, Mess
 }
 
 /// 표시한 명령과 같은 인자로 실행하고, 종료 코드와 관계없이 실제 설치 버전을 다시 읽는다.
-pub async fn install_version(app: &AppEntry, pkg: &PackageInfo, version: &str) -> Result<ToolInstallOutcome, Message> {
+pub async fn install_version(
+    app: &AppEntry,
+    pkg: &PackageInfo,
+    version: &str,
+    rec: &Recorder,
+) -> Result<ToolInstallOutcome, Message> {
     let manager = manager_name(pkg.manager);
     let args = tool_command::install_args(pkg, version).ok_or_else(|| msg!(ToolUpdateUnavailable, name = &pkg.name))?;
     let exe = find_manager(pkg.manager).ok_or_else(|| msg!(ToolManagerMissing, manager = manager))?;
@@ -67,17 +75,23 @@ pub async fn install_version(app: &AppEntry, pkg: &PackageInfo, version: &str) -
     cmd.args(&args)
         .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
         .env("NO_COLOR", "1")
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // 현재 폴더의 프로젝트 설정(.npmrc, uv.toml)이 섞이지 않게 한다.
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| msg!(ToolLaunchFailed, manager = manager, detail = e))?;
+    let launch_failed = |e: std::io::Error| msg!(ToolLaunchFailed, manager = manager, detail = e);
+    let started = Instant::now();
+    let child = cmd.spawn().map_err(launch_failed)?;
+    if let Some(pid) = child.id() {
+        rec.child(pid, sys::process_started_at(pid));
+    }
+    let output = child.wait_with_output().await.map_err(launch_failed)?;
+    rec.command(&app.id, manager, &args, output.status.code(), started);
     Ok(ToolInstallOutcome {
         installed_version: read_installed(app).await?.and_then(|e| e.version),
         exit_code: output.status.code(),

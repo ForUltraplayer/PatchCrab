@@ -303,5 +303,17 @@
   "help.note_line.sent_data": "check sends tool names and versions to the npm registry and PyPI, and CVE numbers to NVD",
   "help.note_line.both": "The --source github and --source winget filters include apps managed by both",
   "help.note_line.token": "The GitHub token is read with gh auth token, kept in memory only and never saved to files or logs",
-  "help.values": "values: {values}"
+  "help.values": "values: {values}",
+  "diagnose.apps": "Apps included: {names}",
+  "diagnose.no_apps": "No recent failures, so only PC and app information is included",
+  "diagnose.file": "{name} ({size} bytes)",
+  "diagnose.redacted": "Personal details and secrets hidden: {count}",
+  "diagnose.not_saved": "Nothing was saved. Add --out <file.zip> to save it.",
+  "diagnose.saved": "Saved the diagnostics file: {path}",
+  "diagnose.not_sent": "The file isn't sent anywhere. Check what's in it before you share it.",
+  "interrupted.notice": "The last run didn't finish. {name}: {message}",
+  "help.diagnose": "Create a diagnostics file (ZIP) to attach to a problem report. Includes only recently failed apps by default; without --out it only lists the contents",
+  "help.diagnose.id": "App ID to include",
+  "help.diagnose.out": "File to save (.zip)",
+  "help.diagnose.all_apps": "Also include a summary of every installed app"
 }

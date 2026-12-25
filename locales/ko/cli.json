@@ -279,5 +279,17 @@
   "help.note_line.sent_data": "check는 npm 저장소와 PyPI에 해당 도구의 이름과 버전을, NVD에 CVE 번호를 보냅니다.",
   "help.note_line.both": "--source github와 --source winget에는 GitHub와 winget 둘 다에 있는(both) 항목이 포함됩니다.",
   "help.note_line.token": "GitHub 토큰은 실행할 때 gh auth token으로 읽어 메모리에서만 쓰고 파일이나 로그에 저장하지 않습니다.",
-  "help.values": "값: {values}"
+  "help.values": "값: {values}",
+  "diagnose.apps": "자료를 넣은 프로그램: {names}",
+  "diagnose.no_apps": "최근에 실패한 프로그램이 없어 PC와 앱의 정보만 넣음",
+  "diagnose.file": "{name} ({size}바이트)",
+  "diagnose.redacted": "가린 개인 정보와 비밀 값: {count}곳",
+  "diagnose.not_saved": "저장하지 않았습니다. 저장하려면 --out <파일.zip>을 지정하세요.",
+  "diagnose.saved": "진단 파일을 저장했습니다: {path}",
+  "diagnose.not_sent": "이 파일은 자동으로 보내지 않습니다. 보내기 전에 내용을 확인하세요.",
+  "interrupted.notice": "지난번에 끝나지 않은 작업이 있습니다. {name}: {message}",
+  "help.diagnose": "문제를 제보할 때 붙이는 진단 파일(ZIP) 만들기. 기본은 최근에 실패한 프로그램의 자료만 넣고, --out이 없으면 들어갈 내용만 표시",
+  "help.diagnose.id": "자료를 넣을 프로그램 ID",
+  "help.diagnose.out": "저장할 파일(.zip)",
+  "help.diagnose.all_apps": "설치된 전체 프로그램의 요약도 넣기"
 }

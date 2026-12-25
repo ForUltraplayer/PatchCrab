@@ -4,6 +4,7 @@
 mod help;
 mod text;
 
+use appkeep_core::diagnostics::{bundle, log::install_panic_hook, run::recover};
 use appkeep_core::model::{
     AppEntry, AppStatus, InstallScope, LookupStatus, ManagementChannel, NoInformationReason, OriginEvidenceCode,
     RegisterOutcome, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, ToolScanError,
@@ -28,7 +29,7 @@ use appkeep_i18n::{Lang, label, message, message_or, tr};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,6 +63,14 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     Scan,
+
+    Diagnose {
+        id: Option<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        all_apps: bool,
+    },
 
     Check {
         #[arg(long)]
@@ -436,6 +445,15 @@ struct RegisterOutput {
 }
 
 #[derive(Serialize)]
+struct DiagnoseOutput {
+    schema_version: &'static str,
+    /// 저장한 파일. `--out`이 없으면 저장하지 않으므로 없다.
+    path: Option<String>,
+    #[serde(flatten)]
+    bundle: bundle::Bundle,
+}
+
+#[derive(Serialize)]
 struct ShowOutput {
     schema_version: &'static str,
     app: AppEntry,
@@ -520,6 +538,7 @@ struct ErrorOutput {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    install_panic_hook(AppPaths::resolve());
     let args = std::env::args_os().collect::<Vec<_>>();
     let words = args.iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
     // 설정 파일을 읽지 못하는 경우의 오류는 run에서 알린다.
@@ -559,6 +578,19 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
     let paths = AppPaths::resolve();
+    // 목록을 읽거나 바꾸는 명령에서만 확인한다. 조회 명령은 파일을 바꾸지 않아야 한다.
+    let changes = matches!(
+        cli.command,
+        Commands::Scan
+            | Commands::Check { .. }
+            | Commands::Update { yes: true, .. }
+            | Commands::Uninstall { yes: true, .. }
+            | Commands::Rollback { dry_run: false, .. }
+    );
+    if changes && let Some(found) = recover(&paths).await {
+        let reason = message(lang, &found.message_i18n);
+        eprintln!("{}", tr!(lang, "interrupted.notice", name = &found.app_name, message = reason));
+    }
     let mut config = load_config(&paths)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
 
@@ -1819,6 +1851,44 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 EXIT_OK
             };
             Ok(exit_code)
+        }
+
+        Commands::Diagnose { id, out, all_apps } => {
+            let language = serde_json::to_value(lang)?;
+            let options = bundle::Options {
+                app_id: id.as_deref(),
+                all_apps,
+                language: language.as_str().unwrap_or_default(),
+            };
+            let made = bundle::build(&paths, &options).await?;
+            let saved = match &out {
+                Some(path) => {
+                    made.write(path)?;
+                    Some(std::path::absolute(path).unwrap_or_else(|_| path.clone()).display().to_string())
+                }
+                None => None,
+            };
+            if cli.json {
+                print_json(&DiagnoseOutput { schema_version: SCHEMA_VERSION, path: saved, bundle: made })?;
+                return Ok(EXIT_OK);
+            }
+            if made.apps.is_empty() {
+                println!("{}", tr!(lang, "diagnose.no_apps"));
+            } else {
+                println!("{}", tr!(lang, "diagnose.apps", names = made.apps.join(", ")));
+            }
+            for file in &made.files {
+                println!("  {}", tr!(lang, "diagnose.file", name = &file.name, size = file.bytes));
+            }
+            println!("{}", tr!(lang, "diagnose.redacted", count = made.redactions));
+            match saved {
+                Some(path) => {
+                    println!("{}", tr!(lang, "diagnose.saved", path = path));
+                    println!("{}", tr!(lang, "diagnose.not_sent"));
+                }
+                None => println!("{}", tr!(lang, "diagnose.not_saved")),
+            }
+            Ok(EXIT_OK)
         }
 
         Commands::Rollback {

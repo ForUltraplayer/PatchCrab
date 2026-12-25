@@ -7,7 +7,7 @@ use appkeep_core::model::{
 };
 use appkeep_core::state::InventoryStore;
 use chrono::Utc;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// 시스템 언어와 관계없이 한국어 문구로 확인한다.
 fn command(bin: &str) -> Command {
@@ -1311,7 +1311,7 @@ fn cli_language_option_changes_text_but_not_json_sentences() {
     assert_eq!(error["error_i18n"]["code"], "error_not_found", "{json}");
 }
 
-/// 네트워크와 실제 전역 폴더를 쓰지 않도록 PATH 앞에 두는 가짜 npm. `fail.flag`가 있으면 아무것도 바꾸지 않고 실패한다.
+/// 네트워크와 실제 전역 폴더를 쓰지 않도록 PATH 앞에 두는 가짜 npm. `fail.flag`가 있으면 아무것도 바꾸지 않고 실패하고, `slow.flag`가 있으면 1분 동안 끝나지 않는다.
 #[cfg(windows)]
 struct FakeNpm {
     dir: tempfile::TempDir,
@@ -1335,6 +1335,7 @@ impl FakeNpm {
             "@echo off\r\n\
              if \"%1\"==\"config\" (type \"%~dp0config.json\" & exit /b 0)\r\n\
              echo %*>>\"%~dp0calls.log\"\r\n\
+             if exist \"%~dp0slow.flag\" ping -n 60 127.0.0.1 >nul\r\n\
              if exist \"%~dp0fail.flag\" (echo npm error network 1>&2 & exit /b 7)\r\n\
              for /f \"tokens=1,2 delims=@\" %%a in (\"%3\") do (\r\n\
              echo {\"name\":\"%%a\",\"version\":\"%%b\"}>\"%~dp0..\\prefix\\node_modules\\%%a\\package.json\"\r\n\
@@ -1383,16 +1384,16 @@ impl FakeNpm {
         std::fs::write(self.package_dir(name).join("package.json"), json).unwrap();
     }
 
-    fn run(&self, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+    fn command(&self, args: &[&str]) -> Command {
         let system = std::env::var("SystemRoot").unwrap();
         let path = format!(r"{};{system}\System32", self.dir.path().join("bin").display());
-        let out = command(env!("CARGO_BIN_EXE_appkeep"))
-            .env("APPKEEP_DATA_DIR", self.dir.path().join("data"))
-            .env("PATH", path)
-            .args(args)
-            .arg("--json")
-            .output()
-            .unwrap();
+        let mut cmd = command(env!("CARGO_BIN_EXE_appkeep"));
+        cmd.env("APPKEEP_DATA_DIR", self.dir.path().join("data")).env("PATH", path).args(args).arg("--json");
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+        let out = self.command(args).output().unwrap();
         (out.status.code(), serde_json::from_slice(&out.stdout).unwrap())
     }
 
@@ -1673,4 +1674,66 @@ fn cli_refuses_to_run_while_the_app_holds_the_lock() {
     drop(lock);
     let (code, run) = npm.execute(&[id], plan_id);
     assert_eq!((code, run["succeeded"].as_u64()), (Some(0), Some(1)), "{run}");
+}
+
+/// 업데이트 도중에 프로세스를 강제로 끝낸 뒤, 다음 명령이 그 사실을 알리고 결과를 확인하는지 본다.
+#[cfg(windows)]
+#[test]
+fn cli_reports_an_update_that_was_killed() {
+    let npm = FakeNpm::new(&[("npm", "1.0.0"), ("demo-cli", "1.0.0")]);
+    let id = "demo-cli-0000";
+    let plan = npm.run(&["update", id]).1;
+    let slow = npm.dir.path().join("bin").join("slow.flag");
+    std::fs::write(&slow, b"").unwrap();
+    let mut run = npm.command(&["update", id, "--plan", plan["plan_id"].as_str().unwrap(), "--yes"]);
+    let mut run = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let marker = npm.dir.path().join("data").join("running.json");
+    let child = || {
+        let text = std::fs::read_to_string(&marker).ok()?;
+        serde_json::from_str::<serde_json::Value>(&text).ok()?["children"][0][0].as_u64()
+    };
+    let started = std::time::Instant::now();
+    let child = loop {
+        if let Some(pid) = child() {
+            break pid.to_string();
+        }
+        assert!(started.elapsed().as_secs() < 30, "설치 명령이 시작되지 않음");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    run.kill().unwrap();
+    run.wait().unwrap();
+
+    // 되돌릴 것이 없는 명령이지만 실행 전에 끊긴 실행을 확인한다. 잠금은 프로세스가 끝나면서 풀렸다.
+    let next = || {
+        let out = npm.command(&["rollback", id]).output().unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let first = next();
+    assert!(first.contains("프로그램이 실행 중입니다"), "{first}");
+    assert_eq!(npm.run(&["history"]).1["entries"].as_array().unwrap().len(), 0);
+    let killed = Command::new("taskkill").args(["/T", "/F", "/PID", &child]).output().unwrap();
+    assert!(killed.status.success());
+    let second = next();
+    assert!(second.contains("demo-cli") && second.contains("업데이트 도중에 앱이 꺼져"), "{second}");
+    let history = npm.run(&["history"]).1;
+    let record = &history["entries"][0];
+    assert_eq!((&record["outcome"], &record["install_state"]), (&"needs_verification".into(), &"kept".into()), "{history}");
+    assert!(!next().contains("앱이 꺼"));
+}
+
+#[cfg(windows)]
+#[test]
+fn cli_makes_a_diagnostics_file_only_where_asked() {
+    let npm = FakeNpm::new(&[("npm", "1.0.0"), ("demo-cli", "1.0.0")]);
+    std::fs::write(npm.dir.path().join("bin").join("fail.flag"), b"").unwrap();
+    npm.update(&["demo-cli-0000"]);
+    let target = npm.dir.path().join("진단 자료.zip");
+    let (code, preview) = npm.run(&["diagnose"]);
+    assert_eq!((code, &preview["path"], &preview["apps"][0]), (Some(0), &serde_json::Value::Null, &"demo-cli".into()), "{preview}");
+    assert!(!target.exists());
+    let (code, saved) = npm.run(&["diagnose", "demo-cli-0000", "--out", target.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{saved}");
+    assert!(target.is_file() && saved["files"].as_array().unwrap().iter().any(|f| f["name"] == "log.jsonl"));
+    assert_eq!(npm.run(&["diagnose", "--out", "x.txt"]).0, Some(1));
+    assert_eq!(npm.run(&["diagnose", "missing-00000000"]).0, Some(3));
 }
