@@ -257,6 +257,7 @@ message_codes! {
     HttpStatus => "HTTP {status}",
     // 배포 파일
     AssetGenericWindows => "일반 Windows용 파일",
+    AssetX64OnArm64 => "x64 · ARM64용 파일 없음",
     AssetMsiInstaller => "MSI 설치 파일",
     AssetInstaller => "설치 파일",
     AssetExecutable => "실행 파일",

@@ -305,6 +305,7 @@
   "core.error_showing_cache": "{detail} (showing the last result)",
   "core.http_status": "HTTP {status}",
   "core.asset_generic_windows": "General Windows file",
+  "core.asset_x64_on_arm64": "x64 · no ARM64 file",
   "core.asset_msi_installer": "MSI installer",
   "core.asset_installer": "Installer",
   "core.asset_executable": "Program file",
