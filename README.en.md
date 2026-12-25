@@ -37,7 +37,12 @@ These third-party DESIGN.md files analyze public marketing sites and are used on
 - Provides a batch review dialog listing strong candidates side-by-side (app, publisher, repo, stars, latest release) with every checkbox unchecked by default.
 - Uses HTTPS only, memory-only tokens from `gh auth token` (fallback to unauthenticated mode), ETag conditional requests, 1-hour caching, and stale-cache fallback on rate limits.
 - Treats unexpected `winget` output formats as explicit errors (`winget_error`, `needs_check`, CLI exit code `20`) rather than empty/up-to-date results.
-- Renders release notes safely as plain text without HTML/script execution and opens `https://` links only.
+- Renders release notes and external descriptions safely as plain text without HTML/script/link execution and opens `https://` links only.
+- Records `Zone.Identifier` provenance for `exe`, `msi`, `msix`, `zip`, and `7z` files in `Downloads` and user-configured portable directories during scans only (no background watcher; strips URL userinfo/query/fragment; caches SHA-256 and archive inner `.exe` lists by size and mtime; preserves records after file deletion).
+- Keeps download-record matches strictly as unconfirmed candidates; only user-confirmed links are used for updates (existing registry URL and executable `Zone.Identifier` auto-links are preserved).
+- Displays structured origin metadata in the detail pane (origin and evidence, Authenticode signer as origin verification info distinguishing `valid`/`unsigned`/`unchecked`, install date, AppKeep first-seen date, external GitHub/winget descriptions marked `untrusted: true`, and last release date plus `archived` status without labeling old releases as discontinued).
+- Provides an `Unknown Origin` view that excludes games, drivers, system components, and user-hidden entries with expandable counts/reasons, keeps signed entries ranked last (`unsigned` -> `unchecked` -> `valid`), and supports per-app single-line notes (<= 200 chars, searchable) and non-destructive manual portable registration/unregistration (file/folder picker or drag-and-drop; never moves, runs, or deletes files).
+- Never reads browser download history or browsing history.
 - Executes user-selected updates only (no auto-update, scheduled tasks, or "update all" flag): prefers `winget` pinned to the planned `--version` with official `returnCodes.md` exit classification; runs GitHub installers visibly via `ShellExecuteExW` with `Zone.Identifier` preserved (never guessing silent flags) and neutral messaging for unknown non-zero exit codes; updates portable apps with free-space checks, pre-persisted overwrite/add manifests, exact executable name matching, user-config preservation (`new-defaults`), subset-only rollback preserving post-update user data, and explicit rollback-failure paths.
 - Uses cache format versioning (`format_version: 2`) to refetch legacy entries lacking `assets`, matches existing installer kind (MSI/EXE) with cross-format warnings, hard-blocks non-executable `.zip` archives/zero-asset releases/non-newer installer filenames, verifies downloads via GitHub `digest` or release checksum files, compares Authenticode signers for both direct installers and extracted ZIP main executables, blocks zip path traversal/symlinks/bombs, guards rollbacks with running-process/path checks and pre-rollback snapshots, preserves corrupt `history.json` files without blocking update results, and protects each app's latest backup during pruning inside the canonical backup root.
 - **Security caveat:** Checksum verification catches corruption and transit tampering only; it does not prevent attacks from a compromised publisher account.
@@ -67,8 +72,9 @@ Launch the desktop app:
   - `1.0` -> `1.1`: added `untracked` status, `summary.untracked`, and candidate fields (`owner`, `latest_release_date`, `strong_match`).
   - `1.1` -> `1.2`: added batch-suggest metadata (`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`).
   - `1.2` -> `2.0`: added Phase 2 asset/protection/archive fields (`release.assets`, `protected`, `modified_warning`, `download_archives`, config `protected`/`show_download_archives`/`backup_max_*`).
-- Untrusted GitHub release notes live under `release.release_notes` with `untrusted: true`.
-- Mutating commands (`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `dirs add/remove`) support `--dry-run`.
+- Untrusted GitHub release notes (`release.release_notes`) and repository/package descriptions (`descriptions`) include `untrusted: true` and a warning string.
+- `show` and `list` JSON expose `origin`, `signature`, `installed_at`, `first_seen_at`, `note`, `descriptions`, `origin_candidates`, `origin_hidden`, `manual_registered`, and `github.archived`.
+- Mutating commands (`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `origin-hide`, `register`, `unregister`, `dirs add/remove`) support `--dry-run`.
 - `--source github` and `--source winget` include dual-managed (`both`) entries (`--source both` stays for compatibility).
 - Update risk tiers (`update_risk`): `easy`, `one_by_one`, `when_needed`, with one-line reason and source (`auto` / `user`); unknown apps default to `one_by_one` (`분류 정보 없음`).
 - When a drive root (e.g. `C:\`) is added to portable scan directories, real system paths (`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`) are excluded unless a subfolder inside them is added explicitly.
@@ -79,6 +85,14 @@ appkeep scan --json
 appkeep check --json
 appkeep list --outdated --json
 appkeep list --untracked --json
+appkeep list --unknown-origin --json
+appkeep note <id> "one-line note" --dry-run --json
+appkeep note <id> --clear --json
+appkeep origin-hide <id> --dry-run --json
+appkeep origin-hide <id> --undo --json
+appkeep register "C:\Portable\SampleApp\SampleApp.exe" --dry-run --json
+appkeep register "C:\Portable\SampleApp" --repo owner/repo --json
+appkeep unregister <id> --dry-run --json
 appkeep list --source github --json
 appkeep list --risk when-needed --json
 appkeep list --source both --query overlay --json
@@ -101,7 +115,7 @@ appkeep rollback <id> --dry-run --json
 appkeep history --limit 20 --json
 ```
 
-Data is stored under `%APPDATA%\AppKeep` (config) and `%LOCALAPPDATA%\AppKeep` (inventory, cache, icon cache), overridable via `APPKEEP_DATA_DIR`.
+Data is stored under `%APPDATA%\AppKeep` (config) and `%LOCALAPPDATA%\AppKeep` (inventory, `origin-records.json`, cache, icon cache), overridable via `APPKEEP_DATA_DIR`.
 
 ## License
 

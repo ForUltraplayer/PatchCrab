@@ -5,6 +5,7 @@ pub mod detect;
 pub mod github;
 pub mod icons;
 pub mod model;
+pub mod origin;
 pub mod risk;
 pub mod state;
 pub mod status;
@@ -14,12 +15,13 @@ pub mod version;
 use chrono::{DateTime, Utc};
 use github::{GitHubClient, RepoCheckOutcome, SearchError};
 use model::{
-    AppConfig, AppEntry, AppStatus, InventorySnapshot, LinkEvidence, RepoCandidate, RepoLink,
-    SCHEMA_VERSION, ScanSummary,
+    AppConfig, AppEntry, AppStatus, InventorySnapshot, LinkEvidence, ManualAppRegistration,
+    RegisterOutcome, RepoCandidate, RepoLink, SCHEMA_VERSION, ScanSummary, UntrustedText,
 };
 use serde::{Deserialize, Serialize};
 use state::{AppPaths, CacheStore, ConfigStore, InventoryStore};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
@@ -27,6 +29,8 @@ use tokio::sync::Semaphore;
 
 pub const DEFAULT_MIN_RELEASE_AGE_DAYS: u32 = 3;
 pub const DEFAULT_CACHE_TTL_SECS: i64 = 3600;
+const WINGET_DESC_CACHE_TTL_SECS: i64 = 7 * 24 * 3600;
+const WINGET_DESC_BATCH_LIMIT: usize = 15;
 const GITHUB_CONCURRENCY: usize = 6;
 
 #[derive(Debug, Error)]
@@ -68,14 +72,49 @@ pub async fn scan_inventory_with_paths(
     }
 
     let portable_dirs = detect::portable::effective_portable_dirs(&config.portable_dirs);
+    let origin_store = origin::OriginRecordStore::new(paths.origin_records_path());
+    let origin_load = origin_store.load_or_recover_for_write(now);
+    let mut origin_data = origin_load.data;
+    let can_save_origin = origin_load.can_save;
+    if let Some(w) = origin_load.warning {
+        warnings.push(w);
+    }
+    let mut origin_scan_dirs = Vec::new();
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let dl = Path::new(&profile).join("Downloads");
+        if dl.is_dir() {
+            origin_scan_dirs.push((dl, 0usize));
+        }
+    }
+    for (dir, _depth) in &portable_dirs {
+        // 사용자 지정 탐색 폴더(기본 Programs 제외 여부는 portable_dirs의 포함 목록으로 동일하게 사용)
+        let is_default_programs = std::env::var("LOCALAPPDATA")
+            .ok()
+            .is_some_and(|local| {
+                let def = Path::new(&local).join("Programs");
+                def.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy())
+            });
+        if !is_default_programs {
+            origin_scan_dirs.push((dir.clone(), 2usize));
+        }
+    }
+    let _collect_stats = origin::collect_origin_records_in(&origin_scan_dirs, &mut origin_data, now);
+
     let applied_versions = state::PortableVersionStore::new(paths.portable_versions_path())
         .load()
         .unwrap_or_default();
-    let portable_apps = detect::portable::scan_portable_dirs_with_versions(
+    let mut portable_apps = detect::portable::scan_portable_dirs_with_versions(
         &portable_dirs,
         &downloads_map,
         &applied_versions,
     );
+    for manual in &config.manual_apps {
+        portable_apps.push(detect::portable::build_manual_portable_entry(
+            manual,
+            &downloads_map,
+            &applied_versions,
+        ));
+    }
 
     let mut apps = detect::merge::merge_sources(
         registry_apps,
@@ -94,8 +133,24 @@ pub async fn scan_inventory_with_paths(
         }
     }
 
+    let now_rfc3339 = now.to_rfc3339();
     for app in &mut apps {
+        let seen = origin_data
+            .first_seen_apps
+            .entry(app.canonical_key.clone())
+            .or_insert_with(|| now_rfc3339.clone());
+        app.first_seen_at = Some(seen.clone());
+        app.origin_candidates = origin::match_origin_candidates(app, &origin_data.records);
+    }
+    origin::populate_signatures_with_cache(&mut apps, &mut origin_data.signature_cache, false);
+    for app in &mut apps {
+        app.origin = origin::compute_origin_summary(app);
+        app.unknown_origin_exclusion =
+            origin::compute_unknown_origin_exclusion(app, &config.origin_hidden);
         status::evaluate_app(app, config.min_release_age_days, now);
+    }
+    if can_save_origin && let Err(err) = origin_store.save(&origin_data) {
+        warnings.push(format!("출처 기록 저장 실패: {err}"));
     }
     risk::apply_risk_to_apps(&mut apps, config);
     sort_apps(&mut apps);
@@ -157,6 +212,24 @@ async fn check_updates_with_filter(
                     if app.release.is_none() && same_repo(&app.github, &old.github) {
                         app.release = old.release.clone();
                         app.check_meta = old.check_meta.clone();
+                    }
+                    if app.descriptions.is_empty() && !old.descriptions.is_empty() {
+                        for desc in &old.descriptions {
+                            let same_gh = desc.source == "github_repo_description"
+                                && same_repo(&app.github, &old.github);
+                            let same_wg = desc.source == "winget_package_description"
+                                && app.winget.as_ref().map(|w| w.package_id.as_str())
+                                    == old.winget.as_ref().map(|w| w.package_id.as_str());
+                            if same_gh || same_wg {
+                                upsert_description(&mut app.descriptions, desc.clone());
+                            }
+                        }
+                    }
+                    if let (Some(curr_gh), Some(old_gh)) = (&mut app.github, &old.github)
+                        && same_repo(&Some(curr_gh.clone()), &Some(old_gh.clone()))
+                        && curr_gh.archived.is_none()
+                    {
+                        curr_gh.archived = old_gh.archived;
                     }
                     if app.candidates.is_empty() && !old.candidates.is_empty() && app.github.is_none() {
                         app.candidates = old.candidates.clone();
@@ -271,7 +344,22 @@ async fn check_updates_with_filter(
                 link,
                 release_outcome,
             } => {
-                app.github = Some(link);
+                let mut updated_link = link;
+                if release_outcome.archived.is_some() {
+                    updated_link.archived = release_outcome.archived;
+                }
+                if let Some(desc) = release_outcome
+                    .repo_description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    upsert_description(
+                        &mut app.descriptions,
+                        UntrustedText::github_repo_description(desc.to_string()),
+                    );
+                }
+                app.github = Some(updated_link);
                 apply_release_outcome(app, release_outcome, now);
                 if app.check_meta.stale_due_to_rate_limit {
                     rate_limited_seen = true;
@@ -322,7 +410,89 @@ async fn check_updates_with_filter(
     snapshot.warnings = dedup_warnings(extra_warnings);
 
     // 캐시와 인벤토리를 영속화한다(토큰은 절대 포함되지 않음).
-    let cache_snapshot = client.export_cache().await;
+    let mut cache_snapshot = client.export_cache().await;
+    // winget 패키지 설명은 캐시에서 먼저 채우고, 미캐시 항목은 소수만 시간 제한 내에 보강한다.
+    let mut pending_winget_ids = Vec::new();
+    for app in &snapshot.apps {
+        if let Some(ids) = only_ids
+            && !ids.contains(&app.id)
+        {
+            continue;
+        }
+        let Some(pkg_id) = app
+            .winget
+            .as_ref()
+            .map(|w| w.package_id.as_str())
+            .filter(|id| detect::winget::is_catalog_package_id(id))
+        else {
+            continue;
+        };
+        let key = pkg_id.to_ascii_lowercase();
+        let cached_fresh = cache_snapshot
+            .winget_descriptions
+            .get(&key)
+            .is_some_and(|c| is_rfc3339_fresh(&c.fetched_at, now, WINGET_DESC_CACHE_TTL_SECS));
+        if !cached_fresh && !pending_winget_ids.iter().any(|x: &String| x.eq_ignore_ascii_case(pkg_id)) {
+            pending_winget_ids.push(pkg_id.to_string());
+        }
+    }
+    if only_ids.is_none() {
+        pending_winget_ids.truncate(WINGET_DESC_BATCH_LIMIT);
+    }
+    if !pending_winget_ids.is_empty() {
+        let wg_sem = Arc::new(Semaphore::new(4));
+        let mut wg_handles = Vec::new();
+        for pkg_id in pending_winget_ids {
+            let sem_ref = Arc::clone(&wg_sem);
+            wg_handles.push(tokio::spawn(async move {
+                let _permit = sem_ref.acquire().await.ok()?;
+                let desc = tokio::time::timeout(
+                    std::time::Duration::from_secs(6),
+                    detect::winget::fetch_winget_description(&pkg_id),
+                )
+                .await
+                .ok()
+                .flatten();
+                Some((pkg_id, desc))
+            }));
+        }
+        for h in wg_handles {
+            if let Ok(Some((pkg_id, desc))) = h.await {
+                cache_snapshot.winget_descriptions.insert(
+                    pkg_id.to_ascii_lowercase(),
+                    state::CachedWingetDescription {
+                        description: desc,
+                        fetched_at: now.to_rfc3339(),
+                    },
+                );
+            }
+        }
+    }
+    for app in &mut snapshot.apps {
+        if let Some(pkg_id) = app
+            .winget
+            .as_ref()
+            .map(|w| w.package_id.as_str())
+            .filter(|id| !id.is_empty())
+            && let Some(cached) = cache_snapshot
+                .winget_descriptions
+                .get(&pkg_id.to_ascii_lowercase())
+            && let Some(desc) = cached
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            upsert_description(
+                &mut app.descriptions,
+                UntrustedText::winget_package_description(desc.to_string()),
+            );
+        }
+        app.origin = origin::compute_origin_summary(app);
+        app.unknown_origin_exclusion =
+            origin::compute_unknown_origin_exclusion(app, &config.origin_hidden);
+    }
+
     cache_store.save(&cache_snapshot)?;
     InventoryStore::new(paths.inventory_path()).save(&snapshot)?;
 
@@ -366,6 +536,7 @@ async fn check_single_app(
                 original_full_name: None,
                 owner_changed: false,
                 repo_renamed: false,
+                archived: None,
                 evidence: LinkEvidence::RegistryOwnerUrl {
                     field,
                     url: owner_url,
@@ -925,6 +1096,424 @@ pub fn save_config_and_refresh(
     Ok(None)
 }
 
+fn upsert_description(list: &mut Vec<UntrustedText>, item: UntrustedText) {
+    if let Some(pos) = list.iter().position(|existing| existing.source == item.source) {
+        list[pos] = item;
+    } else {
+        list.push(item);
+    }
+}
+
+fn is_rfc3339_fresh(ts: &str, now: DateTime<Utc>, ttl_secs: i64) -> bool {
+    DateTime::parse_from_rfc3339(ts)
+        .is_ok_and(|dt| (now - dt.with_timezone(&Utc)).num_seconds() < ttl_secs)
+}
+
+/// 구버전 또는 미채움 `inventory.json`을 읽기 전용으로 보강해 뷰(CLI/GUI)에 제공한다.
+/// `origin-records.json`과 `cache.json`의 기존 캐시를 읽어 메모·숨김·서명·출처 후보·요약을 반영한다.
+pub fn hydrate_snapshot_for_view(
+    paths: &AppPaths,
+    config: &AppConfig,
+    snapshot: &mut InventorySnapshot,
+) {
+    let mut origin_data =
+        origin::OriginRecordStore::new(paths.origin_records_path()).load_readonly();
+    let cache = CacheStore::new(paths.cache_path())
+        .load()
+        .unwrap_or_default();
+    let manual_keys: HashSet<String> = config
+        .manual_apps
+        .iter()
+        .map(|m| {
+            format!(
+                "portable:{}",
+                state::normalize_exe_path_key(&m.executable_path)
+            )
+        })
+        .collect();
+
+    for app in &mut snapshot.apps {
+        detect::merge::apply_config_overrides(app, config);
+        if manual_keys.contains(&app.canonical_key) {
+            app.manual_registered = true;
+        }
+        if app.first_seen_at.is_none()
+            && let Some(seen) = origin_data.first_seen_apps.get(&app.canonical_key)
+        {
+            app.first_seen_at = Some(seen.clone());
+        }
+        if app.origin_candidates.is_empty() && !origin_data.records.is_empty() {
+            app.origin_candidates = origin::match_origin_candidates(app, &origin_data.records);
+        }
+        if let Some(pkg_id) = app
+            .winget
+            .as_ref()
+            .map(|w| w.package_id.as_str())
+            .filter(|id| !id.is_empty())
+            && !app
+                .descriptions
+                .iter()
+                .any(|d| d.source == "winget_package_description")
+            && let Some(cached) = cache
+                .winget_descriptions
+                .get(&pkg_id.to_ascii_lowercase())
+            && let Some(desc) = cached
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            upsert_description(
+                &mut app.descriptions,
+                UntrustedText::winget_package_description(desc.to_string()),
+            );
+        }
+        if let Some(gh) = &mut app.github
+            && let Some(cached) = cache.repos.get(&gh.full_name.to_ascii_lowercase())
+        {
+            if gh.archived.is_none() {
+                gh.archived = cached.archived;
+            }
+            if !app
+                .descriptions
+                .iter()
+                .any(|d| d.source == "github_repo_description")
+                && let Some(desc) = cached
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                upsert_description(
+                    &mut app.descriptions,
+                    UntrustedText::github_repo_description(desc.to_string()),
+                );
+            }
+        }
+    }
+
+    origin::populate_signatures_with_cache(&mut snapshot.apps, &mut origin_data.signature_cache, true);
+    for app in &mut snapshot.apps {
+        app.origin = origin::compute_origin_summary(app);
+    }
+    risk::apply_risk_to_apps(&mut snapshot.apps, config);
+}
+
+/// 프로그램의 한 줄 메모(200자 이하)를 저장하거나 삭제한다.
+pub fn set_app_note(
+    paths: &AppPaths,
+    app_id: &str,
+    note: Option<&str>,
+    dry_run: bool,
+) -> Result<(AppEntry, Option<String>, Option<String>)> {
+    let mut config = load_config(paths)?;
+    let inv_store = InventoryStore::new(paths.inventory_path());
+    let snap = inv_store
+        .load()?
+        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요".into()))?;
+    let app = snap
+        .apps
+        .into_iter()
+        .find(|a| a.id == app_id)
+        .ok_or_else(|| AppKeepError::NotFound(app_id.to_string()))?;
+
+    let normalized = match note {
+        Some(raw) => model::normalize_note(raw)?,
+        None => None,
+    };
+    let before = config.notes.get(&app.canonical_key).cloned();
+    if !dry_run {
+        match &normalized {
+            Some(text) => {
+                config.notes.insert(app.canonical_key.clone(), text.clone());
+            }
+            None => {
+                config.notes.remove(&app.canonical_key);
+            }
+        }
+        save_config_and_refresh(paths, &config)?;
+    }
+    Ok((app, before, normalized))
+}
+
+/// 출처 모름 묶음에서만 항목을 숨기거나 다시 표시한다(기존 `ignored`와 분리).
+pub fn set_origin_hidden(
+    paths: &AppPaths,
+    app_id: &str,
+    hidden: bool,
+    dry_run: bool,
+) -> Result<(AppEntry, bool, bool)> {
+    let mut config = load_config(paths)?;
+    let inv_store = InventoryStore::new(paths.inventory_path());
+    let snap = inv_store
+        .load()?
+        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요".into()))?;
+    let app = snap
+        .apps
+        .into_iter()
+        .find(|a| a.id == app_id)
+        .ok_or_else(|| AppKeepError::NotFound(app_id.to_string()))?;
+
+    let before = config.origin_hidden.contains(&app.canonical_key);
+    if !dry_run {
+        if hidden {
+            config.origin_hidden.insert(app.canonical_key.clone());
+        } else {
+            config.origin_hidden.remove(&app.canonical_key);
+        }
+        save_config_and_refresh(paths, &config)?;
+    }
+    Ok((app, before, hidden))
+}
+
+/// 실행 파일 또는 폴더를 무설치 프로그램으로 직접 등록한다.
+/// 파일을 옮기거나 실행하지 않으며, 이미 찾은 프로그램이면 새로 만들지 않고 기존 항목을 반환한다.
+pub fn register_manual_app(
+    paths: &AppPaths,
+    input_path: &Path,
+    custom_name: Option<&str>,
+    dry_run: bool,
+) -> Result<(RegisterOutcome, AppEntry)> {
+    let (exe_path, install_dir) = detect::portable::resolve_manual_registration_target(input_path)?;
+    let exe_str = exe_path.to_string_lossy().to_string();
+    let exe_key = state::normalize_exe_path_key(&exe_str);
+    let canonical_key = format!("portable:{exe_key}");
+    let install_location = install_dir.map(|d| d.to_string_lossy().to_string());
+    let mut config = load_config(paths)?;
+    let inv_store = InventoryStore::new(paths.inventory_path());
+    let now = Utc::now();
+    let mut snapshot = inv_store.load()?.unwrap_or_else(|| InventorySnapshot {
+        schema_version: SCHEMA_VERSION.to_string(),
+        scanned_at: now.to_rfc3339(),
+        checked_at: None,
+        min_release_age_days: config.min_release_age_days,
+        winget_error: None,
+        warnings: Vec::new(),
+        apps: Vec::new(),
+        download_archives: Vec::new(),
+    });
+
+    if let Some(existing) = snapshot.apps.iter().find(|a| {
+        a.canonical_key == canonical_key
+            || a.executable_path
+                .as_deref()
+                .is_some_and(|ep| state::normalize_exe_path_key(ep) == exe_key)
+    }) {
+        return Ok((RegisterOutcome::AlreadyExists, existing.clone()));
+    }
+
+    let cleaned_name = custom_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let reg = ManualAppRegistration {
+        executable_path: exe_str,
+        install_location,
+        name: cleaned_name,
+        registered_at: now.to_rfc3339(),
+    };
+    let applied = state::PortableVersionStore::new(paths.portable_versions_path())
+        .load()
+        .unwrap_or_default();
+    let raw = detect::portable::build_manual_portable_entry(&reg, &HashMap::new(), &applied);
+    let mut built = detect::merge::merge_sources(vec![], vec![], vec![raw], &HashMap::new(), &config)
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppKeepError::InvalidInput("직접 등록 항목 생성 실패".into()))?;
+    built.manual_registered = true;
+    built.first_seen_at = Some(now.to_rfc3339());
+
+    let origin_store = origin::OriginRecordStore::new(paths.origin_records_path());
+    let (mut origin_data, can_save_origin) = if dry_run {
+        (origin_store.load_readonly(), false)
+    } else {
+        let loaded = origin_store.load_or_recover_for_write(now);
+        (loaded.data, loaded.can_save)
+    };
+    built.origin_candidates = origin::match_origin_candidates(&built, &origin_data.records);
+    let mut one = vec![built];
+    origin::populate_signatures_with_cache(&mut one, &mut origin_data.signature_cache, false);
+    let mut entry = one.pop().expect("single item");
+    entry.origin = origin::compute_origin_summary(&entry);
+    entry.unknown_origin_exclusion =
+        origin::compute_unknown_origin_exclusion(&entry, &config.origin_hidden);
+    status::evaluate_app(&mut entry, config.min_release_age_days, now);
+    let user_risk = config.risk_overrides.get(&entry.canonical_key).copied();
+    risk::evaluate_app_risk(&mut entry, user_risk);
+
+    if !dry_run {
+        if !config
+            .manual_apps
+            .iter()
+            .any(|m| state::normalize_exe_path_key(&m.executable_path) == exe_key)
+        {
+            config.manual_apps.push(reg);
+        }
+        origin_data
+            .first_seen_apps
+            .entry(entry.canonical_key.clone())
+            .or_insert_with(|| now.to_rfc3339());
+        if can_save_origin {
+            let _ = origin_store.save(&origin_data);
+        }
+        ConfigStore::new(paths.config_path()).save(&config)?;
+        snapshot.apps.push(entry.clone());
+        detect::merge::assign_disambiguators(&mut snapshot.apps);
+        sort_apps(&mut snapshot.apps);
+        inv_store.save(&snapshot)?;
+    }
+
+    Ok((RegisterOutcome::Registered, entry))
+}
+
+/// 직접 등록한 무설치 프로그램을 AppKeep 목록에서만 해제한다(디스크 파일은 삭제하지 않음).
+pub fn unregister_manual_app(
+    paths: &AppPaths,
+    app_id: &str,
+    dry_run: bool,
+) -> Result<AppEntry> {
+    let mut config = load_config(paths)?;
+    let inv_store = InventoryStore::new(paths.inventory_path());
+    let mut snapshot = inv_store
+        .load()?
+        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요".into()))?;
+    let idx = snapshot
+        .apps
+        .iter()
+        .position(|a| a.id == app_id)
+        .ok_or_else(|| AppKeepError::NotFound(app_id.to_string()))?;
+    let target = snapshot.apps[idx].clone();
+    let exe_key = target
+        .executable_path
+        .as_deref()
+        .map(state::normalize_exe_path_key);
+    let in_manual = config.manual_apps.iter().any(|m| {
+        let mk = state::normalize_exe_path_key(&m.executable_path);
+        exe_key.as_deref() == Some(mk.as_str()) || target.canonical_key == format!("portable:{mk}")
+    });
+    if !in_manual && !target.manual_registered {
+        return Err(AppKeepError::InvalidInput(
+            "직접 등록한 무설치 프로그램만 등록 해제할 수 있음".into(),
+        ));
+    }
+
+    if !dry_run {
+        config.manual_apps.retain(|m| {
+            let mk = state::normalize_exe_path_key(&m.executable_path);
+            exe_key.as_deref() != Some(mk.as_str())
+                && target.canonical_key != format!("portable:{mk}")
+        });
+        ConfigStore::new(paths.config_path()).save(&config)?;
+        snapshot.apps.remove(idx);
+        detect::merge::assign_disambiguators(&mut snapshot.apps);
+        inv_store.save(&snapshot)?;
+    }
+
+    Ok(target)
+}
+
+/// 단건 winget 패키지 설명 조회 결과(대상 프로그램 ID와 외부 원문).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WingetDescriptionUpdate {
+    pub app_id: String,
+    pub description: UntrustedText,
+}
+
+/// 선택된 winget 프로그램의 설명을 캐시 우선으로 1건 조회해 저장한다(실패 시 기존 상태 유지).
+/// 조회 대기 중 끝난 다른 저장(메모 · 업데이트 확인 · 재스캔)을 덮어쓰지 않도록
+/// 응답 수신 뒤 캐시와 인벤토리를 다시 읽고 대상 항목만 갱신한다.
+pub async fn fetch_single_winget_description(
+    paths: &AppPaths,
+    app_id: &str,
+) -> Result<Option<WingetDescriptionUpdate>> {
+    fetch_single_winget_description_with(paths, app_id, |pkg_id| async move {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            detect::winget::fetch_winget_description(&pkg_id),
+        )
+        .await
+        .ok()
+        .flatten()
+    })
+    .await
+}
+
+async fn fetch_single_winget_description_with<F, Fut>(
+    paths: &AppPaths,
+    app_id: &str,
+    fetcher: F,
+) -> Result<Option<WingetDescriptionUpdate>>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
+    let inv_store = InventoryStore::new(paths.inventory_path());
+    let cache_store = CacheStore::new(paths.cache_path());
+
+    let (pkg_id, cached_fresh) = {
+        let Some(snapshot) = inv_store.load()? else {
+            return Ok(None);
+        };
+        let Some(pkg_id) = snapshot
+            .apps
+            .iter()
+            .find(|a| a.id == app_id)
+            .and_then(|a| a.winget.as_ref())
+            .map(|w| w.package_id.clone())
+            .filter(|id| detect::winget::is_catalog_package_id(id))
+        else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        let cache = cache_store.load().unwrap_or_default();
+        let key = pkg_id.to_ascii_lowercase();
+        let fresh = cache
+            .winget_descriptions
+            .get(&key)
+            .filter(|c| is_rfc3339_fresh(&c.fetched_at, now, WINGET_DESC_CACHE_TTL_SECS))
+            .map(|c| c.description.clone());
+        (pkg_id, fresh)
+    };
+
+    let (should_write_cache, desc, fetched_at) = match cached_fresh {
+        Some(cached_desc) => (false, cached_desc, String::new()),
+        None => {
+            let fetched = fetcher(pkg_id.clone()).await;
+            (true, fetched, Utc::now().to_rfc3339())
+        }
+    };
+
+    if should_write_cache && let Ok(mut fresh_cache) = cache_store.load() {
+        fresh_cache.winget_descriptions.insert(
+            pkg_id.to_ascii_lowercase(),
+            state::CachedWingetDescription {
+                description: desc.clone(),
+                fetched_at,
+            },
+        );
+        let _ = cache_store.save(&fresh_cache);
+    }
+
+    let Some(trimmed) = desc.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+
+    let Some(mut fresh_snapshot) = inv_store.load()? else {
+        return Ok(None);
+    };
+    let Some(target) = fresh_snapshot.apps.iter_mut().find(|a| a.id == app_id) else {
+        return Ok(None);
+    };
+    let item = UntrustedText::winget_package_description(trimmed.to_string());
+    upsert_description(&mut target.descriptions, item.clone());
+    inv_store.save(&fresh_snapshot)?;
+
+    Ok(Some(WingetDescriptionUpdate {
+        app_id: app_id.to_string(),
+        description: item,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -965,6 +1554,17 @@ mod tests {
             protected: false,
             modified_warning: None,
             update_risk: model::UpdateRiskInfo::default(),
+            installed_at: None,
+            first_seen_at: None,
+            signature: None,
+            origin: model::OriginSummary::default(),
+            origin_site: None,
+            origin_candidates: vec![],
+            note: None,
+            descriptions: vec![],
+            origin_hidden: false,
+            unknown_origin_exclusion: None,
+            manual_registered: false,
             check_meta: CheckMeta::default(),
         }
     }
@@ -1113,5 +1713,164 @@ mod tests {
         assert_eq!(second_report.checked_now, 1);
         assert_eq!(second_report.remaining, 0);
         assert_eq!(second_report.strong_apps_found, 2);
+    }
+
+    #[test]
+    fn manual_register_unregister_and_note_preserve_files_and_dedup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(tmp.path().join("data"));
+        let app_dir = tmp.path().join("MyPortable");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        let exe = app_dir.join("SoloTool.exe");
+        std::fs::write(&exe, b"MZ-fake-portable").unwrap();
+
+        // 파일 직접 등록 (dry_run 먼저 확인)
+        let (dry_outcome, _) = register_manual_app(&paths, &exe, None, true).unwrap();
+        assert_eq!(dry_outcome, RegisterOutcome::Registered);
+        assert!(!paths.config_path().exists());
+
+        let (outcome, registered) = register_manual_app(&paths, &exe, None, false).unwrap();
+        assert_eq!(outcome, RegisterOutcome::Registered);
+        assert!(registered.manual_registered);
+        assert!(exe.is_file());
+
+        // 같은 폴더 또는 같은 exe를 다시 등록하면 새로 만들지 않고 기존 항목 반환
+        let (dup_outcome, dup_app) = register_manual_app(&paths, &app_dir, None, false).unwrap();
+        assert_eq!(dup_outcome, RegisterOutcome::AlreadyExists);
+        assert_eq!(dup_app.id, registered.id);
+
+        // 메모 저장(한 줄 정규화), 201자 거부, 삭제
+        let (_, before, after) = set_app_note(&paths, &registered.id, Some("테스트\n메모"), false).unwrap();
+        assert_eq!(before, None);
+        assert_eq!(after.as_deref(), Some("테스트 메모"));
+        let over = "가".repeat(201);
+        assert!(set_app_note(&paths, &registered.id, Some(&over), false).is_err());
+
+        // 등록 해제 시 인벤토리·설정에서만 빠지고 원본 파일은 그대로 남는다.
+        unregister_manual_app(&paths, &registered.id, false).unwrap();
+        assert!(exe.is_file());
+        let snap = InventoryStore::new(paths.inventory_path()).load().unwrap().unwrap();
+        assert!(snap.apps.is_empty());
+    }
+
+    #[tokio::test]
+    async fn winget_description_fetch_preserves_concurrent_note_check_and_cache_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(tmp.path().to_path_buf());
+        let inv_store = InventoryStore::new(paths.inventory_path());
+        let cache_store = CacheStore::new(paths.cache_path());
+
+        let mut app_a = untracked_entry("widget-11111111", "Widget", "Example Org", "1.0.0");
+        app_a.management = ManagementChannel::Winget;
+        app_a.sources = vec![SourceKind::Winget];
+        app_a.winget = Some(model::WingetInfo {
+            package_id: "Example.Widget".into(),
+            installed_version: Some("1.0.0".into()),
+            available_version: None,
+            source: Some("winget".into()),
+            local_identifier: None,
+            installed_scope: None,
+            installer_category: None,
+        });
+        let app_b = untracked_entry("other-22222222", "Other", "Other Org", "2.0.0");
+
+        let now = Utc::now().to_rfc3339();
+        inv_store
+            .save(&InventorySnapshot {
+                schema_version: SCHEMA_VERSION.into(),
+                scanned_at: now.clone(),
+                checked_at: None,
+                min_release_age_days: 3,
+                winget_error: None,
+                warnings: vec![],
+                apps: vec![app_a.clone(), app_b.clone()],
+                download_archives: vec![],
+            })
+            .unwrap();
+
+        let mut initial_cache = ApiCache::default();
+        initial_cache.repos.insert(
+            "org/initial".into(),
+            github::CachedRepoEntry {
+                full_name: "org/initial".into(),
+                html_url: "https://github.com/org/initial".into(),
+                archived: Some(false),
+                description: Some("Initial repo".into()),
+                repo_fetched_at: Some(now.clone()),
+                ..Default::default()
+            },
+        );
+        cache_store.save(&initial_cache).unwrap();
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (proceed_tx, proceed_rx) = tokio::sync::oneshot::channel::<()>();
+        let paths_task = paths.clone();
+        let app_a_id = app_a.id.clone();
+        let task = tokio::spawn(async move {
+            fetch_single_winget_description_with(&paths_task, &app_a_id, |_pkg_id| async move {
+                let _ = started_tx.send(());
+                let _ = proceed_rx.await;
+                Some("Fetched winget summary".to_string())
+            })
+            .await
+        });
+
+        // Wait until the winget lookup is in flight.
+        started_rx.await.unwrap();
+
+        // Simulate concurrent note save, check result save, and cache write.
+        set_app_note(&paths, &app_a.id, Some("동시 저장 메모"), false).unwrap();
+        let mut concurrent_snap = inv_store.load().unwrap().unwrap();
+        let checked_ts = Utc::now().to_rfc3339();
+        concurrent_snap.checked_at = Some(checked_ts.clone());
+        concurrent_snap.apps[0].check_meta.checked_at = Some(checked_ts.clone());
+        concurrent_snap.apps[1].status = AppStatus::Outdated;
+        inv_store.save(&concurrent_snap).unwrap();
+
+        let mut concurrent_cache = cache_store.load().unwrap();
+        concurrent_cache.repos.insert(
+            "org/concurrent".into(),
+            github::CachedRepoEntry {
+                full_name: "org/concurrent".into(),
+                html_url: "https://github.com/org/concurrent".into(),
+                archived: Some(false),
+                description: Some("Concurrent repo".into()),
+                repo_fetched_at: Some(checked_ts.clone()),
+                ..Default::default()
+            },
+        );
+        cache_store.save(&concurrent_cache).unwrap();
+
+        // Release lookup and verify both sides survived.
+        proceed_tx.send(()).unwrap();
+        let update = task.await.unwrap().unwrap().expect("expected description update");
+        assert_eq!(update.app_id, app_a.id);
+        assert_eq!(update.description.source, "winget_package_description");
+        assert_eq!(update.description.content, "Fetched winget summary");
+
+        let final_snap = inv_store.load().unwrap().unwrap();
+        assert_eq!(final_snap.checked_at.as_deref(), Some(checked_ts.as_str()));
+        let final_a = final_snap.apps.iter().find(|a| a.id == app_a.id).unwrap();
+        assert_eq!(final_a.note.as_deref(), Some("동시 저장 메모"));
+        assert_eq!(
+            final_a.check_meta.checked_at.as_deref(),
+            Some(checked_ts.as_str())
+        );
+        assert!(final_a.descriptions.iter().any(|d| {
+            d.source == "winget_package_description" && d.content == "Fetched winget summary"
+        }));
+        let final_b = final_snap.apps.iter().find(|a| a.id == app_b.id).unwrap();
+        assert_eq!(final_b.status, AppStatus::Outdated);
+
+        let final_cache = cache_store.load().unwrap();
+        assert!(final_cache.repos.contains_key("org/initial"));
+        assert!(final_cache.repos.contains_key("org/concurrent"));
+        assert_eq!(
+            final_cache
+                .winget_descriptions
+                .get("example.widget")
+                .and_then(|c| c.description.as_deref()),
+            Some("Fetched winget summary")
+        );
     }
 }

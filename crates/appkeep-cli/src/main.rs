@@ -2,22 +2,27 @@
 //! @brief AppKeep AI 에이전트용 CLI (조회 전용 · JSON 스키마 버전 · 안정적 ID · dry-run)
 
 use appkeep_core::model::{
-    AppEntry, AppStatus, ManagementChannel, RiskSource, SCHEMA_VERSION, ScanSummary, UpdateRiskTier,
+    AppEntry, AppStatus, ManagementChannel, OriginEvidenceCode, OriginMatchReason, RegisterOutcome,
+    RiskSource, SCHEMA_VERSION, ScanSummary, SignatureInfo, SignatureReasonCode, SignatureStatus,
+    UnknownOriginExclusion, UnknownOriginSummary, UpdateRiskTier,
 };
+use appkeep_core::origin;
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
     BlockCode, HistoryOutcome, HistoryStore, PlanStore, UpdateExecuteOptions, UpdateProgressEvent,
     backup as update_backup, execute_update_plan, prepare_update_plan, rollback_app,
 };
 use appkeep_core::{
-    AppKeepError, BatchSuggestOptions, check_updates, load_config, risk as core_risk,
-    save_config_and_refresh, scan_inventory_with_paths, split_full_name, status,
-    suggest_all_repos, suggest_repos, version,
+    AppKeepError, BatchSuggestOptions, check_updates, hydrate_snapshot_for_view, load_config,
+    register_manual_app, risk as core_risk, save_config_and_refresh, scan_inventory_with_paths,
+    set_app_note, set_origin_hidden, split_full_name, status, suggest_all_repos, suggest_repos,
+    unregister_manual_app, version,
 };
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,10 +42,18 @@ const HELP_EXAMPLES_AND_EXITS: &str = "\
   appkeep check --id sample-app-1a2b3c4d --force --json
   appkeep list --outdated --json
   appkeep list --untracked --json
+  appkeep list --unknown-origin --json
   appkeep list --risk when-needed --json
   appkeep list --source github --json
   appkeep list --source both --query overlay --json
   appkeep show sample-app-1a2b3c4d --json
+  appkeep note sample-app-1a2b3c4d \"영상 편집용 보조 도구\" --dry-run --json
+  appkeep note sample-app-1a2b3c4d --clear --json
+  appkeep origin-hide sample-app-1a2b3c4d --dry-run --json
+  appkeep origin-hide sample-app-1a2b3c4d --undo --json
+  appkeep register C:\\Portable\\SampleApp\\SampleApp.exe --dry-run --json
+  appkeep register C:\\Portable\\SampleApp --repo owner/repo --json
+  appkeep unregister sample-app-1a2b3c4d --dry-run --json
   appkeep risk sample-app-1a2b3c4d when-needed --dry-run --json
   appkeep risk sample-app-1a2b3c4d --reset --json
   appkeep suggest sample-app-1a2b3c4d --json
@@ -68,8 +81,8 @@ const HELP_EXAMPLES_AND_EXITS: &str = "\
 
 참고:
   - 모든 명령의 표준 출력(stdout)은 결과 전용이며, 진행·경고·오류는 표준 오류(stderr)로 출력함
-  - 릴리스 노트(release_notes)는 외부 데이터이며 JSON에 untrusted: true로 표시됨
-  - 상태 변경 명령(link, unlink, ignore, skip, protect, risk, dirs add/remove)은 --dry-run을 지원함
+  - 릴리스 노트(release_notes)와 소개(descriptions)는 외부 데이터이며 JSON에 untrusted: true로 표시됨
+  - 상태 변경 명령(link, unlink, ignore, skip, protect, risk, note, origin-hide, register, unregister, dirs add/remove)은 --dry-run을 지원함
   - --source github 및 --source winget 필터는 GitHub · winget 동시 관리(both) 항목을 포함함
   - GitHub 토큰은 실행 시 gh auth token으로 메모리에서만 사용하며 파일·로그에 저장하지 않음";
 
@@ -130,6 +143,9 @@ enum Commands {
         /// GitHub 저장소가 연결되지 않은 항목만 표시
         #[arg(long)]
         unlinked: bool,
+        /// 출처 모름 묶음(미연결 중 게임·드라이버·시스템 구성 요소·숨김 제외, 서명 없음 우선 정렬)만 표시
+        #[arg(long)]
+        unknown_origin: bool,
         /// 특정 상태 값으로 필터링
         #[arg(long)]
         status: Option<StatusArg>,
@@ -306,6 +322,57 @@ enum Commands {
         #[command(subcommand)]
         action: Option<DirsAction>,
     },
+
+    /// 프로그램의 한 줄 메모(200자 이하)를 저장하거나 삭제함
+    Note {
+        /// 안정적 프로그램 ID
+        id: String,
+        /// 저장할 한 줄 메모 (200자 이하, --clear와 함께 사용 불가)
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        text: Option<String>,
+        /// 저장된 메모 삭제
+        #[arg(long)]
+        clear: bool,
+        /// 실제 저장 없이 변경 내용만 미리 보기
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// 출처 모름 묶음에서만 항목을 숨기거나 되돌림(기존 ignore와 분리)
+    OriginHide {
+        /// 안정적 프로그램 ID
+        id: String,
+        /// 숨김 해제(출처 모름 묶음에 다시 표시)
+        #[arg(long)]
+        undo: bool,
+        /// 실제 저장 없이 변경 내용만 미리 보기
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// 실행 파일(.exe) 또는 폴더를 무설치 프로그램으로 직접 등록함(이동·실행 없음)
+    Register {
+        /// 등록할 실행 파일 또는 폴더 경로
+        path: String,
+        /// 표시 이름 재지정
+        #[arg(long)]
+        name: Option<String>,
+        /// 등록 직후 연결할 GitHub 저장소 (owner/repo)
+        #[arg(long)]
+        repo: Option<String>,
+        /// 실제 저장 없이 변경 내용만 미리 보기
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// 직접 등록한 무설치 프로그램을 AppKeep 목록에서만 해제함(파일 삭제 없음)
+    Unregister {
+        /// 안정적 프로그램 ID
+        id: String,
+        /// 실제 저장 없이 변경 내용만 미리 보기
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -405,7 +472,19 @@ struct ListOutput {
     total_in_inventory: usize,
     returned: usize,
     summary: ScanSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unknown_origin: Option<UnknownOriginSummary>,
     apps: Vec<AppEntry>,
+}
+
+#[derive(Serialize)]
+struct RegisterOutput {
+    schema_version: &'static str,
+    dry_run: bool,
+    outcome: RegisterOutcome,
+    app: AppEntry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_repo: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -621,6 +700,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             untracked,
             ignored,
             unlinked,
+            unknown_origin,
             status: status_arg,
             source,
             risk,
@@ -630,9 +710,17 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             let mut snapshot = inv_store.load()?.ok_or_else(|| {
                 AppKeepError::InvalidInput("인벤토리가 없음. 먼저 scan 또는 check를 실행하세요".into())
             })?;
-            core_risk::apply_risk_to_apps(&mut snapshot.apps, &config);
+            hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
             let total_in_inventory = snapshot.apps.len();
             let summary = status::summarize(&snapshot.apps);
+
+            let (base_apps, unknown_origin_summary) = if unknown_origin {
+                let (items, u_sum) =
+                    origin::classify_unknown_origin(&snapshot.apps, &config.origin_hidden);
+                (items, Some(u_sum))
+            } else {
+                (snapshot.apps, None)
+            };
 
             let mut status_filters = Vec::new();
             if outdated {
@@ -658,10 +746,9 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             }
             let src_filter = source.map(ManagementChannel::from);
             let risk_filter = risk.map(UpdateRiskTier::from);
-            let q_lower = query.map(|q| q.to_ascii_lowercase());
+            let q_lower = query.map(|q| q.to_lowercase());
 
-            let mut filtered: Vec<AppEntry> = snapshot
-                .apps
+            let mut filtered: Vec<AppEntry> = base_apps
                 .into_iter()
                 .filter(|app| {
                     if !status_filters.is_empty() && !status_filters.contains(&app.status) {
@@ -704,10 +791,12 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                             .as_ref()
                             .map(|w| w.package_id.to_lowercase())
                             .unwrap_or_default();
+                        let hay_note = app.note.as_deref().unwrap_or("").to_lowercase();
                         if !hay_name.contains(q)
                             && !hay_pub.contains(q)
                             && !hay_repo.contains(q)
                             && !hay_wg.contains(q)
+                            && !hay_note.contains(q)
                         {
                             return false;
                         }
@@ -728,10 +817,26 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     total_in_inventory,
                     returned: filtered.len(),
                     summary,
+                    unknown_origin: unknown_origin_summary,
                     apps: filtered,
                 })?;
             } else {
-                print_text_summary(&summary, snapshot.checked_at.as_deref());
+                if let Some(u) = &unknown_origin_summary {
+                    println!(
+                        "출처 모름 {}개 (서명 없음 {} · 확인하지 못함 {} · 서명 있음 {}) | 제외 {}개 (게임 {} · 드라이버 {} · 시스템 구성 요소 {} · 출처를 찾지 않음 {})",
+                        u.shown,
+                        u.unsigned,
+                        u.unchecked,
+                        u.signed,
+                        u.excluded_total,
+                        u.excluded_by_reason.game,
+                        u.excluded_by_reason.driver,
+                        u.excluded_by_reason.system_component,
+                        u.excluded_by_reason.hidden_by_user
+                    );
+                } else {
+                    print_text_summary(&summary, snapshot.checked_at.as_deref());
+                }
                 for app in &filtered {
                     print_app_line(app);
                 }
@@ -750,7 +855,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             let mut snapshot = inv_store.load()?.ok_or_else(|| {
                 AppKeepError::InvalidInput("인벤토리가 없음. 먼저 scan 또는 check를 실행하세요".into())
             })?;
-            core_risk::apply_risk_to_apps(&mut snapshot.apps, &config);
+            hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
             let app = snapshot
                 .apps
                 .into_iter()
@@ -1036,6 +1141,100 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 Ok(EXIT_OK)
             }
         },
+
+        Commands::Note {
+            id,
+            text,
+            clear,
+            dry_run,
+        } => {
+            let target_note = if clear { None } else { text.as_deref() };
+            let (app, before, after) = set_app_note(&paths, &id, target_note, dry_run)?;
+            output_mutation(
+                cli.json,
+                if clear { "note_clear" } else { "note_set" },
+                dry_run,
+                Some(app.id),
+                serde_json::json!({ "note": before }),
+                serde_json::json!({ "note": after }),
+            )?;
+            Ok(EXIT_OK)
+        }
+
+        Commands::OriginHide { id, undo, dry_run } => {
+            let (app, before, after) = set_origin_hidden(&paths, &id, !undo, dry_run)?;
+            output_mutation(
+                cli.json,
+                if undo { "origin_show" } else { "origin_hide" },
+                dry_run,
+                Some(app.id),
+                serde_json::json!({ "origin_hidden": before }),
+                serde_json::json!({ "origin_hidden": after }),
+            )?;
+            Ok(EXIT_OK)
+        }
+
+        Commands::Register {
+            path,
+            name,
+            repo,
+            dry_run,
+        } => {
+            let linked_repo = match repo.as_deref() {
+                Some(r) => {
+                    let Some((owner, rname)) = split_full_name(r) else {
+                        return Err(AppKeepError::InvalidInput(format!(
+                            "저장소 형식은 owner/repo여야 함: {r}"
+                        )));
+                    };
+                    Some(format!("{owner}/{rname}"))
+                }
+                None => None,
+            };
+            let (outcome, app) =
+                register_manual_app(&paths, Path::new(&path), name.as_deref(), dry_run)?;
+            if !dry_run
+                && let Some(ref repo_full) = linked_repo
+            {
+                let mut cfg = load_config(&paths)?;
+                cfg.unlinked.remove(&app.canonical_key);
+                cfg.links.insert(app.canonical_key.clone(), repo_full.clone());
+                save_config_and_refresh(&paths, &cfg)?;
+            }
+            if cli.json {
+                print_json(&RegisterOutput {
+                    schema_version: SCHEMA_VERSION,
+                    dry_run,
+                    outcome,
+                    app,
+                    linked_repo,
+                })?;
+            } else {
+                let tag = if dry_run { " [미리 보기]" } else { "" };
+                let label = match outcome {
+                    RegisterOutcome::Registered => "등록됨",
+                    RegisterOutcome::AlreadyExists => "이미 목록에 있음",
+                };
+                println!("{label}{tag}: {} ({})", app.name, app.id);
+                if let Some(r) = linked_repo {
+                    println!("  연결 저장소: {r}");
+                }
+            }
+            Ok(EXIT_OK)
+        }
+
+        Commands::Unregister { id, dry_run } => {
+            let target = unregister_manual_app(&paths, &id, dry_run)?;
+            output_mutation(
+                cli.json,
+                "unregister",
+                dry_run,
+                Some(target.id),
+                serde_json::json!({ "manual_registered": true }),
+                serde_json::json!({ "manual_registered": false, "files_deleted": false }),
+            )?;
+            Ok(EXIT_OK)
+        }
 
         Commands::Update {
             ids,
@@ -1530,6 +1729,12 @@ fn print_app_detail(app: &AppEntry) {
     println!("관리 출처: {:?}", app.management);
     if let Some(gh) = &app.github {
         println!("GitHub 저장소: {} ({})", gh.full_name, gh.html_url);
+        if let Some(archived) = gh.archived {
+            println!(
+                "보관 여부: {}",
+                if archived { "보관됨 (archived)" } else { "보관 안 됨" }
+            );
+        }
         if gh.owner_changed || gh.repo_renamed {
             println!(
                 "변경 감지: {} -> {} (소유자 변경={}, 이름 변경={})",
@@ -1539,7 +1744,50 @@ fn print_app_detail(app: &AppEntry) {
                 gh.repo_renamed
             );
         }
-        println!("연결 근거: {:?}", gh.evidence);
+        println!("연결 근거: {}", origin_evidence_label(app.origin.evidence_code));
+    } else if app.origin.evidence_code != OriginEvidenceCode::None {
+        println!("출처 근거: {}", origin_evidence_label(app.origin.evidence_code));
+    }
+    if let Some(sig) = &app.signature {
+        println!("서명한 회사: {} (서명은 만든 곳을 확인하는 정보)", signature_label(sig));
+    }
+    println!(
+        "설치 날짜: {}",
+        app.installed_at.as_deref().unwrap_or("확인 안 됨")
+    );
+    println!(
+        "처음 발견 날짜: {}",
+        app.first_seen_at
+            .as_deref()
+            .unwrap_or("이 기능이 생긴 뒤부터 기록")
+    );
+    if let Some(note) = &app.note {
+        println!("메모: {note}");
+    }
+    if !app.origin_candidates.is_empty() {
+        println!("출처 후보 (미확정):");
+        for cand in &app.origin_candidates {
+            let target = cand
+                .github_repo
+                .as_deref()
+                .or(cand.download_site.as_deref())
+                .unwrap_or("알 수 없음");
+            let reasons = cand
+                .reasons
+                .iter()
+                .map(format_origin_match_reason)
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("  {} ({}) — {}", cand.file_name, target, reasons);
+        }
+    }
+    for desc in &app.descriptions {
+        let src_label = match desc.source.as_str() {
+            "github_repo_description" => "GitHub 저장소 소개 (외부 원문)",
+            "winget_package_description" => "winget 패키지 설명 (외부 원문)",
+            other => other,
+        };
+        println!("소개 [{src_label}]: {}", desc.content);
     }
     if let Some(wg) = &app.winget {
         println!(
@@ -1559,5 +1807,76 @@ fn print_app_detail(app: &AppEntry) {
         if let Some(notes) = &rel.release_notes {
             println!("--- 릴리스 노트 (외부 미검증 데이터) ---\n{}", notes.content);
         }
+    }
+}
+
+fn signature_label(sig: &SignatureInfo) -> String {
+    match sig.status {
+        SignatureStatus::Valid => sig.signer.clone().unwrap_or_else(|| "서명 있음".to_string()),
+        SignatureStatus::Unsigned => "서명 없음".to_string(),
+        SignatureStatus::Unchecked => {
+            let suffix = match sig.reason_code {
+                Some(SignatureReasonCode::NoExecutable) => "실행 파일 없음",
+                Some(SignatureReasonCode::FileMissing) => "파일 없음",
+                Some(SignatureReasonCode::SignatureNotValid) => "서명 상태 미충족",
+                Some(SignatureReasonCode::VerifyError) => "확인 오류",
+                Some(SignatureReasonCode::UnsupportedPlatform) => "미지원 환경",
+                None => "",
+            };
+            if suffix.is_empty() {
+                "확인하지 못함".to_string()
+            } else {
+                format!("확인하지 못함 ({suffix})")
+            }
+        }
+    }
+}
+
+fn origin_evidence_label(code: OriginEvidenceCode) -> &'static str {
+    match code {
+        OriginEvidenceCode::UserManual => "직접 연결",
+        OriginEvidenceCode::RegistryUrl => "설치 정보 주소",
+        OriginEvidenceCode::RegistryOwnerUrl => "설치 정보 제작자 주소",
+        OriginEvidenceCode::ZoneIdentifier => "실행 파일 다운로드 출처",
+        OriginEvidenceCode::DownloadsZoneIdentifier => "이전 다운로드 파일 출처",
+        OriginEvidenceCode::WingetPackage => "winget 패키지",
+        OriginEvidenceCode::SiteZoneIdentifier => "다운로드 사이트 기록 (미확정)",
+        OriginEvidenceCode::SiteRegistryUrl => "설치 정보 사이트 주소 (미확정)",
+        OriginEvidenceCode::OriginRecordCandidate => "출처 기록 후보 (미확정)",
+        OriginEvidenceCode::None => "기록 없음",
+    }
+}
+
+fn format_origin_match_reason(reason: &OriginMatchReason) -> String {
+    match reason {
+        OriginMatchReason::ArchiveInnerExeAndVersion {
+            file_name,
+            inner_exe,
+            version,
+        } => format!("{file_name} 내부 실행 파일({inner_exe}) 및 버전({version}) 일치"),
+        OriginMatchReason::ArchiveInnerExe {
+            file_name,
+            inner_exe,
+        } => format!("{file_name} 내부 실행 파일({inner_exe}) 일치"),
+        OriginMatchReason::FolderNameExact {
+            file_name,
+            folder_name,
+        } => format!("폴더 이름({folder_name})과 파일 이름({file_name}) 일치"),
+        OriginMatchReason::FileNameAndVersion { file_name, version } => {
+            format!("파일 이름({file_name}) 및 버전({version}) 일치")
+        }
+        OriginMatchReason::FileNameNormalized { file_name } => {
+            format!("파일 이름({file_name}) 일치")
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn exclusion_label(reason: UnknownOriginExclusion) -> &'static str {
+    match reason {
+        UnknownOriginExclusion::Game => "게임",
+        UnknownOriginExclusion::Driver => "드라이버",
+        UnknownOriginExclusion::SystemComponent => "시스템 구성 요소",
+        UnknownOriginExclusion::HiddenByUser => "출처를 찾지 않음",
     }
 }

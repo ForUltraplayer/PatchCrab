@@ -61,8 +61,20 @@ pub fn classify_auto_risk(app: &AppEntry) -> (UpdateRiskTier, String) {
         .as_deref()
         .unwrap_or("")
         .to_ascii_lowercase();
+    let gh_repo = app
+        .github
+        .as_ref()
+        .map(|g| g.full_name.to_ascii_lowercase())
+        .unwrap_or_default();
+    let gh_orig = app
+        .github
+        .as_ref()
+        .and_then(|g| g.original_full_name.as_deref())
+        .unwrap_or("")
+        .to_ascii_lowercase();
 
-    let (base_tier, base_reason) = classify_by_metadata(app, &wg_id, &name, &publisher, &arp);
+    let (base_tier, base_reason) =
+        classify_by_metadata(app, &wg_id, &name, &publisher, &arp, &gh_repo, &gh_orig);
 
     if base_tier == UpdateRiskTier::Easy
         && let (Some(inst), Some(latest)) = (
@@ -296,6 +308,8 @@ fn classify_by_metadata(
     name: &str,
     publisher: &str,
     arp: &str,
+    gh_repo: &str,
+    gh_orig: &str,
 ) -> (UpdateRiskTier, &'static str) {
     let norm_name = normalize_easy_title(name);
 
@@ -518,6 +532,7 @@ fn classify_by_metadata(
                 "v2ray",
                 "sing-box",
                 "goodbyedpi",
+                "dpigate",
                 "zapret",
                 "vanguard",
                 "defender",
@@ -541,7 +556,13 @@ fn classify_by_metadata(
         &["moonlight", "moonlight game streaming", "sunshine"],
     ) || has_phrase(publisher, "lizardbyte");
 
+    let is_tailremote = gh_repo == "lewisorton/tailremote"
+        || gh_orig == "lewisorton/tailremote"
+        || matches_id_prefix(wg_id, &["lewisorton.tailremote"])
+        || has_phrase(name, "tailremote");
+
     if is_moonlight_or_sunshine
+        || is_tailremote
         || matches_id_prefix(
             wg_id,
             &[
@@ -1148,7 +1169,50 @@ mod tests {
             protected: false,
             modified_warning: None,
             update_risk: UpdateRiskInfo::default(),
+            installed_at: None,
+            first_seen_at: None,
+            signature: None,
+            origin: crate::model::OriginSummary::default(),
+            origin_site: None,
+            origin_candidates: vec![],
+            note: None,
+            descriptions: vec![],
+            origin_hidden: false,
+            unknown_origin_exclusion: None,
+            manual_registered: false,
             check_meta: CheckMeta::default(),
+        }
+    }
+
+    #[test]
+    fn classifies_tailremote_and_dpigate_as_when_needed_without_partial_matches() {
+        let mut tailremote = sample_app("TailRemote", Some("Example"), None, Some("1.0.0"), Some("1.1.0"));
+        assert_eq!(classify_auto_risk(&tailremote), (UpdateRiskTier::WhenNeeded, "원격 접속 서비스".to_string()));
+
+        tailremote.name = "Custom Remote Utility".into();
+        tailremote.github = Some(crate::model::RepoLink {
+            owner: "LewisOrton".into(),
+            repo: "tailremote".into(),
+            full_name: "LewisOrton/tailremote".into(),
+            html_url: "https://github.com/LewisOrton/tailremote".into(),
+            original_full_name: None,
+            owner_changed: false,
+            repo_renamed: false,
+            archived: None,
+            evidence: crate::model::LinkEvidence::UserManual,
+        });
+        assert_eq!(classify_auto_risk(&tailremote), (UpdateRiskTier::WhenNeeded, "원격 접속 서비스".to_string()));
+
+        let dpigate = sample_app("DPIGate", Some("Example"), None, Some("1.0.0"), Some("1.1.0"));
+        assert_eq!(classify_auto_risk(&dpigate), (UpdateRiskTier::WhenNeeded, "보안·네트워크 필터".to_string()));
+
+        for unrelated in ["High DPI Tool", "Gateway Manager", "Tail Viewer", "Remote Helper"] {
+            let app = sample_app(unrelated, Some("Example"), None, Some("1.0.0"), Some("1.1.0"));
+            assert_eq!(
+                classify_auto_risk(&app),
+                (UpdateRiskTier::OneByOne, "분류 정보 없음".to_string()),
+                "unexpected match for {unrelated}"
+            );
         }
     }
 

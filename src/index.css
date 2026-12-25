@@ -246,6 +246,7 @@ body {
 }
 
 dialog:modal {
+  margin: auto;
   overscroll-behavior: contain;
 }
 

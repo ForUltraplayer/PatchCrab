@@ -4,6 +4,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   BatchLinkInput,
@@ -13,6 +14,7 @@ import type {
   HistoryPayload,
   InitialPayload,
   QaPayload,
+  RegisterAppPayload,
   RollbackPayload,
   SuggestPayload,
   UpdateExecuteOptions,
@@ -21,6 +23,7 @@ import type {
   UpdateRunPayload,
   UpdateRunSummary,
   UpdateRiskTier,
+  WingetDescriptionUpdate,
 } from "./types.ts";
 
 export function isTauriRuntime(): boolean {
@@ -293,4 +296,64 @@ export async function pickFolder(): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const result = await open({ directory: true, multiple: false });
   return typeof result === "string" ? result : null;
+}
+
+export async function pickExecutableFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const result = await open({
+    directory: false,
+    multiple: false,
+    filters: [{ name: "실행 파일", extensions: ["exe"] }],
+  });
+  return typeof result === "string" ? result : null;
+}
+
+export async function setAppNote(appId: string, note: string | null): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 메모를 저장할 수 있습니다.");
+  }
+  return invoke<CheckPayload>("set_app_note", { appId, note });
+}
+
+export async function setOriginHidden(appId: string, hidden: boolean): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 출처 모름 표시 상태를 바꿀 수 있습니다.");
+  }
+  return invoke<CheckPayload>("set_origin_hidden", { appId, hidden });
+}
+
+export async function registerManualApp(
+  path: string,
+  name: string | null,
+  repo: string | null,
+): Promise<RegisterAppPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 프로그램을 직접 등록할 수 있습니다.");
+  }
+  return invoke<RegisterAppPayload>("register_manual_app", { path, name, repo });
+}
+
+export async function unregisterManualApp(appId: string): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 직접 등록을 해제할 수 있습니다.");
+  }
+  return invoke<CheckPayload>("unregister_manual_app", { appId });
+}
+
+export async function fetchWingetDescription(
+  appId: string,
+): Promise<WingetDescriptionUpdate | null> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 패키지 설명을 불러올 수 있습니다.");
+  }
+  return invoke<WingetDescriptionUpdate | null>("fetch_winget_description", { appId });
+}
+
+export async function listenFileDrop(
+  handler: (event: DragDropEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return getCurrentWebview().onDragDropEvent((event) => {
+    handler(event.payload);
+  });
 }

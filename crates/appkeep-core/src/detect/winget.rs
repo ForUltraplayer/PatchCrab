@@ -320,6 +320,75 @@ pub async fn scan_winget() -> (Vec<WingetRawEntry>, Option<String>) {
     (combine_winget_lists(all_entries, upgrade_entries), error)
 }
 
+/// `winget show --id <id> --exact --output-locale en-US` 출력에서 패키지 설명 원문을 추출한다.
+pub fn parse_winget_show_description(output: &str) -> Option<String> {
+    let mut lines = output.lines().peekable();
+    let mut short_desc: Option<String> = None;
+
+    while let Some(raw_line) = lines.next() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.starts_with([' ', '\t']) {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key_trimmed = key.trim();
+        if key_trimmed != "Description" && key_trimmed != "Short Description" {
+            continue;
+        }
+        let mut parts = Vec::new();
+        let first = value.trim();
+        if !first.is_empty() {
+            parts.push(first.to_string());
+        }
+        while let Some(next_raw) = lines.peek() {
+            let next_line = next_raw.trim_end_matches('\r');
+            if next_line.trim().is_empty() {
+                lines.next();
+                continue;
+            }
+            if next_line.starts_with([' ', '\t']) {
+                parts.push(next_line.trim().to_string());
+                lines.next();
+            } else {
+                break;
+            }
+        }
+        let combined = parts.join("\n").trim().to_string();
+        if combined.is_empty() {
+            continue;
+        }
+        if key_trimmed == "Description" {
+            return Some(combined);
+        }
+        if short_desc.is_none() {
+            short_desc = Some(combined);
+        }
+    }
+    short_desc
+}
+
+/// winget 카탈로그 패키지의 소개 원문을 조회한다(실패 시 업데이트 확인을 막지 않고 `None` 반환).
+pub async fn fetch_winget_description(package_id: &str) -> Option<String> {
+    if !is_catalog_package_id(package_id) {
+        return None;
+    }
+    let output = run_winget(&[
+        "show",
+        "--id",
+        package_id,
+        "--exact",
+        "--output-locale",
+        "en-US",
+        "--disable-interactivity",
+        "--accept-source-agreements",
+    ])
+    .await
+    .ok()?;
+    parse_winget_show_description(&output)
+}
+
 async fn run_winget(args: &[&str]) -> Result<String, String> {
     let exe = resolve_winget_exe();
     let mut cmd = Command::new(&exe);
@@ -430,6 +499,29 @@ Installed Location: \"C:\\Program Files\\Plain Tool\"
         assert_eq!(merged[1].available_version, None);
         assert_eq!(merged[2].id, "Acme.AppB");
         assert_eq!(merged[2].available_version.as_deref(), Some("3.0.0"));
+    }
+
+    #[test]
+    fn parses_winget_show_description_single_and_multiline() {
+        let single = "Found Tool [Acme.Tool]\nVersion: 1.0\nDescription: A compact utility.\nHomepage: https://example.org\n";
+        assert_eq!(
+            parse_winget_show_description(single).as_deref(),
+            Some("A compact utility.")
+        );
+
+        let multi = "Found Tool [Acme.Tool]\nDescription:\n  First line.\n  Second line.\nLicense: MIT\n";
+        assert_eq!(
+            parse_winget_show_description(multi).as_deref(),
+            Some("First line.\nSecond line.")
+        );
+
+        let short_only = "Found Tool [Acme.Tool]\nShort Description: Short text.\nTags:\n  cli\n";
+        assert_eq!(
+            parse_winget_show_description(short_only).as_deref(),
+            Some("Short text.")
+        );
+
+        assert_eq!(parse_winget_show_description("Found Tool [Acme.Tool]\nVersion: 1.0\n"), None);
     }
 
     #[test]

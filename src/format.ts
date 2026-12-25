@@ -7,6 +7,11 @@ import type {
   AppStatus,
   LinkEvidence,
   ManagementChannel,
+  OriginEvidenceCode,
+  OriginMatchReason,
+  SignatureInfo,
+  SignatureStatus,
+  UnknownOriginExclusion,
   UpdateRiskInfo,
   UpdateRiskTier,
 } from "./types.ts";
@@ -186,4 +191,115 @@ export function safeHttpsUrl(raw: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+export const SIGNATURE_EXPLANATION = "서명은 만든 곳을 확인하는 정보입니다.";
+
+export function formatSignatureStatus(sig?: SignatureInfo | null): {
+  status: SignatureStatus;
+  label: string;
+  detail: string | null;
+} {
+  if (!sig) {
+    return { status: "unchecked", label: "확인하지 못함", detail: null };
+  }
+  if (sig.status === "valid") {
+    return {
+      status: "valid",
+      label: sig.signer?.trim() || "서명 있음",
+      detail: null,
+    };
+  }
+  if (sig.status === "unsigned") {
+    return { status: "unsigned", label: "서명 없음", detail: null };
+  }
+  const detailMap: Record<string, string> = {
+    no_executable: "확인할 실행 파일 경로 없음",
+    file_missing: "실행 파일을 찾지 못함",
+    signature_not_valid: "서명 상태를 확인하지 못함",
+    verify_error: "검증 중 오류 발생",
+    unsupported_platform: "이 환경에서는 서명 확인 미지원",
+  };
+  return {
+    status: "unchecked",
+    label: "확인하지 못함",
+    detail: sig.reason_code ? detailMap[sig.reason_code] ?? null : null,
+  };
+}
+
+export function formatOriginEvidence(code?: OriginEvidenceCode): string {
+  switch (code) {
+    case "user_manual":
+      return "직접 연결한 저장소";
+    case "registry_url":
+      return "설치 정보에 적힌 주소";
+    case "registry_owner_url":
+      return "설치 정보에 적힌 제작자 주소";
+    case "zone_identifier":
+      return "실행 파일 다운로드 출처";
+    case "downloads_zone_identifier":
+      return "다운로드 파일 출처";
+    case "winget_package":
+      return "winget 패키지 목록";
+    case "site_zone_identifier":
+      return "다운로드 파일에 남은 사이트 주소 (미확정)";
+    case "site_registry_url":
+      return "설치 정보에 적힌 사이트 주소 (미확정)";
+    case "origin_record_candidate":
+      return "저장된 다운로드 기록 후보 (미확정)";
+    default:
+      return "기록 없음";
+  }
+}
+
+export function formatOriginMatchReason(reason: OriginMatchReason): string {
+  switch (reason.code) {
+    case "archive_inner_exe_and_version":
+      return `${reason.file_name} 내부 실행 파일(${reason.inner_exe}) 및 버전(${reason.version}) 일치`;
+    case "archive_inner_exe":
+      return `${reason.file_name} 내부 실행 파일(${reason.inner_exe}) 일치`;
+    case "folder_name_exact":
+      return `설치 폴더(${reason.folder_name})와 파일 이름(${reason.file_name}) 일치`;
+    case "file_name_and_version":
+      return `파일 이름(${reason.file_name}) 및 버전(${reason.version}) 일치`;
+    case "file_name_normalized":
+      return `파일 이름(${reason.file_name}) 일치`;
+  }
+}
+
+export function formatDescriptionSource(source: string): string {
+  switch (source) {
+    case "github_repo_description":
+      return "GitHub 저장소 소개 (외부 원문)";
+    case "winget_package_description":
+      return "winget 패키지 설명 (외부 원문)";
+    default:
+      return "외부 원문";
+  }
+}
+
+export function formatUnknownOriginExclusion(reason: UnknownOriginExclusion): string {
+  switch (reason) {
+    case "game":
+      return "게임";
+    case "driver":
+      return "드라이버";
+    case "system_component":
+      return "시스템 구성 요소";
+    case "hidden_by_user":
+      return "출처를 찾지 않음";
+  }
+}
+
+export function formatArchivedStatus(archived?: boolean | null): string | null {
+  if (archived === true) return "보관됨 (archived)";
+  if (archived === false) return "보관 안 됨";
+  return null;
+}
+
+export function signatureSortRank(app: AppEntry): number {
+  const st = app.signature?.status;
+  if (st === "unsigned") return 0;
+  if (st === "valid") return 2;
+  return 1;
 }

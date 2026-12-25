@@ -1,0 +1,291 @@
+/**
+ * @file RegisterAppDialog.tsx
+ * @brief 실행 파일 또는 폴더를 무설치 프로그램으로 직접 등록하는 네이티브 대화상자
+ */
+import { useEffect, useRef, useState } from "react";
+import { FilePlus2, FolderPlus } from "lucide-react";
+import { isTauriRuntime, pickExecutableFile, pickFolder } from "../api.ts";
+
+interface RegisterAppDialogProps {
+  open: boolean;
+  initialPath?: string;
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (path: string, name: string | null, repo: string | null) => Promise<void>;
+}
+
+export function RegisterAppDialog({
+  open,
+  initialPath = "",
+  busy,
+  onClose,
+  onSubmit,
+}: RegisterAppDialogProps) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const pathInputRef = useRef<HTMLInputElement>(null);
+  const [pathValue, setPathValue] = useState(initialPath);
+  const [nameValue, setNameValue] = useState("");
+  const [repoValue, setRepoValue] = useState("");
+  const [pathError, setPathError] = useState<string | null>(null);
+  const [repoError, setRepoError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open) {
+      setPathValue(initialPath);
+      setNameValue("");
+      setRepoValue("");
+      setPathError(null);
+      setRepoError(null);
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [open, initialPath]);
+
+  const handlePickExe = async () => {
+    const picked = await pickExecutableFile();
+    if (picked) {
+      setPathValue(picked);
+      setPathError(null);
+    }
+  };
+
+  const handlePickFolder = async () => {
+    const picked = await pickFolder();
+    if (picked) {
+      setPathValue(picked);
+      setPathError(null);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedPath = pathValue.trim().replace(/^"|"$/g, "");
+    const cleanedRepo = repoValue.trim();
+    const cleanedName = nameValue.trim();
+    let invalid = false;
+
+    if (!cleanedPath) {
+      setPathError("실행 파일(.exe) 또는 폴더 경로를 선택하거나 입력하세요.");
+      invalid = true;
+    } else {
+      setPathError(null);
+    }
+
+    if (cleanedRepo) {
+      const repoOk =
+        /^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(cleanedRepo) ||
+        /^https:\/\/github\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+/.test(cleanedRepo);
+      if (!repoOk) {
+        setRepoError("owner/repo 또는 https://github.com/owner/repo 형식으로 입력하세요.");
+        invalid = true;
+      } else {
+        setRepoError(null);
+      }
+    } else {
+      setRepoError(null);
+    }
+
+    if (invalid) {
+      if (!cleanedPath) pathInputRef.current?.focus();
+      return;
+    }
+    await onSubmit(cleanedPath, cleanedName || null, cleanedRepo || null);
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="register-app-title"
+      onClose={onClose}
+      className="w-full max-w-lg rounded-lg p-5"
+      style={{
+        backgroundColor: "var(--a-surface)",
+        border: "1px solid var(--a-border-strong)",
+        color: "var(--a-ink)",
+      }}
+    >
+      <h1 id="register-app-title" className="m-0 font-semibold" style={{ fontSize: 16 }}>
+        무설치 프로그램 직접 등록
+      </h1>
+      <p className="m-0 mt-1.5 mb-4" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
+        파일을 옮기거나 실행하지 않고 위치만 기억합니다. 등록 해제 시에도 파일은 삭제되지 않습니다.
+      </p>
+
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5" style={{ fontSize: 13 }}>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={!isTauriRuntime() || busy}
+            onClick={() => void handlePickExe()}
+            className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-3 disabled:cursor-not-allowed disabled:opacity-50"
+            style={{
+              backgroundColor: "var(--a-bg)",
+              border: "1px solid var(--a-border-strong)",
+              color: "var(--a-ink)",
+            }}
+          >
+            <FilePlus2 aria-hidden="true" size={14} />
+            <span>실행 파일(.exe) 고르기</span>
+          </button>
+          <button
+            type="button"
+            disabled={!isTauriRuntime() || busy}
+            onClick={() => void handlePickFolder()}
+            className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-3 disabled:cursor-not-allowed disabled:opacity-50"
+            style={{
+              backgroundColor: "var(--a-bg)",
+              border: "1px solid var(--a-border-strong)",
+              color: "var(--a-ink)",
+            }}
+          >
+            <FolderPlus aria-hidden="true" size={14} />
+            <span>폴더 고르기</span>
+          </button>
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor="register-path-input" className="block font-medium">
+            실행 파일 또는 폴더 경로 <span aria-hidden="true">*</span>
+          </label>
+          <input
+            ref={pathInputRef}
+            id="register-path-input"
+            name="path"
+            type="text"
+            autoFocus
+            required
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            value={pathValue}
+            aria-invalid={pathError ? "true" : undefined}
+            aria-describedby={pathError ? "register-path-error" : "register-path-hint"}
+            onChange={(e) => {
+              setPathValue(e.target.value);
+              if (pathError) setPathError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                e.preventDefault();
+              }
+            }}
+            placeholder="예: C:\Portable\SampleTool\SampleTool.exe"
+            className="h-9 w-full rounded-md px-3 outline-none"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-bg)",
+              border: `1px solid ${pathError ? "var(--a-check)" : "var(--a-border-strong)"}`,
+              color: "var(--a-ink)",
+            }}
+          />
+          <p id="register-path-hint" className="m-0" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+            창에 실행 파일이나 폴더를 끌어다 놓아도 이 경로가 채워집니다. 이미 찾은 프로그램이면 중복으로 만들지 않습니다.
+          </p>
+          {pathError && (
+            <p id="register-path-error" role="alert" className="m-0" style={{ fontSize: 12, color: "var(--a-check)" }}>
+              {pathError}
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor="register-name-input" className="block font-medium">
+            표시 이름 (선택)
+          </label>
+          <input
+            id="register-name-input"
+            name="name"
+            type="text"
+            value={nameValue}
+            onChange={(e) => setNameValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                e.preventDefault();
+              }
+            }}
+            placeholder="비워 두면 실행 파일 정보나 폴더 이름 사용"
+            className="h-9 w-full rounded-md px-3 outline-none"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-bg)",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-ink)",
+            }}
+          />
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor="register-repo-input" className="block font-medium">
+            GitHub 저장소 연결 (선택)
+          </label>
+          <input
+            id="register-repo-input"
+            name="repo"
+            type="text"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            value={repoValue}
+            aria-invalid={repoError ? "true" : undefined}
+            aria-describedby={repoError ? "register-repo-error" : "register-repo-hint"}
+            onChange={(e) => {
+              setRepoValue(e.target.value);
+              if (repoError) setRepoError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                e.preventDefault();
+              }
+            }}
+            placeholder="예: owner/repo"
+            className="h-9 w-full rounded-md px-3 outline-none"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-bg)",
+              border: `1px solid ${repoError ? "var(--a-check)" : "var(--a-border)"}`,
+              color: "var(--a-ink)",
+            }}
+          />
+          <p id="register-repo-hint" className="m-0" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+            등록 후 나중에 연결해도 됩니다.
+          </p>
+          {repoError && (
+            <p id="register-repo-error" role="alert" className="m-0" style={{ fontSize: 12, color: "var(--a-check)" }}>
+              {repoError}
+            </p>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 cursor-pointer rounded-md px-3"
+            style={{
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-ink)",
+            }}
+          >
+            취소
+          </button>
+          <button
+            type="submit"
+            disabled={busy}
+            className="h-8 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
+            style={{
+              backgroundColor: "var(--a-accent)",
+              color: "var(--a-accent-text)",
+              border: 0,
+            }}
+          >
+            {busy ? "등록 중..." : "등록하기"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

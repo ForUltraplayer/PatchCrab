@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  FolderPlus,
   History,
   RefreshCw,
   Search,
@@ -20,26 +21,32 @@ import {
   cancelBatchSuggest,
   cancelUpdateRun,
   executeUpdatePlan,
+  fetchWingetDescription,
   getAppIcons,
   getQaExtras,
   isTauriRuntime,
   linkRepo,
   linkReposBatch,
   listenBatchSuggestProgress,
+  listenFileDrop,
   listenUpdateProgress,
   loadInitialState,
   loadUpdateHistory,
   openExternalUrl,
   prepareUpdatePlan,
+  registerManualApp,
   rollbackApp,
   runBatchSuggest,
   runCheck,
+  setAppNote,
   setIgnored,
+  setOriginHidden,
   setProtected,
   setRiskOverride,
   setSkippedVersion,
   suggestRepos,
   unlinkRepo,
+  unregisterManualApp,
   updateSettings,
 } from "./api.ts";
 import { AppIcon } from "./components/AppIcon.tsx";
@@ -47,6 +54,7 @@ import { BatchReviewDialog } from "./components/BatchReviewDialog.tsx";
 import { DetailPane, RiskGlyph, StatusGlyph } from "./components/DetailPane.tsx";
 import { HistoryDialog } from "./components/HistoryDialog.tsx";
 import { LinkRepoDialog } from "./components/LinkRepoDialog.tsx";
+import { RegisterAppDialog } from "./components/RegisterAppDialog.tsx";
 import { SettingsDialog, type ThemePreference } from "./components/SettingsDialog.tsx";
 import { UpdateModal, type UpdateModalStage } from "./components/UpdateModal.tsx";
 import { VersionDiff } from "./components/VersionDiff.tsx";
@@ -55,12 +63,15 @@ import {
   RISK_TIER_LABEL,
   STATUS_LABEL,
   formatAgeDays,
+  formatSignatureStatus,
   formatTimeShort,
+  formatUnknownOriginExclusion,
   getAppRisk,
   managementLabel,
   repoChangeLabel,
   riskTierColors,
   safeHttpsUrl,
+  signatureSortRank,
 } from "./format.ts";
 import type {
   AppConfig,
@@ -73,6 +84,7 @@ import type {
   InventorySnapshot,
   ManagementChannel,
   ScanSummary,
+  UnknownOriginExclusion,
   UpdateExecuteOptions,
   UpdatePlan,
   UpdateProgressEvent,
@@ -80,7 +92,7 @@ import type {
   UpdateRunSummary,
 } from "./types.ts";
 
-type SourceFilter = "all" | "github" | "winget" | "unmanaged";
+type SourceFilter = "all" | "github" | "winget" | "unmanaged" | "unknown_origin";
 
 function matchesSourceFilter(management: ManagementChannel, filter: SourceFilter): boolean {
   if (filter === "all") return true;
@@ -109,6 +121,9 @@ const DEFAULT_CONFIG: AppConfig = {
   backup_max_count: 3,
   backup_max_mb: 1024,
   risk_overrides: {},
+  notes: {},
+  origin_hidden: [],
+  manual_apps: [],
 };
 
 const SOURCE_TABS: Array<{ key: SourceFilter; label: string }> = [
@@ -116,6 +131,7 @@ const SOURCE_TABS: Array<{ key: SourceFilter; label: string }> = [
   { key: "github", label: "GitHub" },
   { key: "winget", label: "winget" },
   { key: "unmanaged", label: "미연결" },
+  { key: "unknown_origin", label: "출처 모름" },
 ];
 
 function applyThemePreference(pref: ThemePreference) {
@@ -151,6 +167,9 @@ export function App() {
   const qaHistoryParam = params.get("qaHistory") === "1";
   const qaSelectCount = Number(params.get("qaSelect") ?? "0") || 0;
   const qaShowArchivesParam = params.get("qaShowArchives") === "1";
+  const initialTabParam = params.get("tab") as SourceFilter | null;
+  const qaRegisterParam = params.get("qaRegister") === "1";
+  const expandExcludedParam = params.get("expandExcluded") === "1";
 
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [snapshot, setSnapshot] = useState<InventorySnapshot | null>(null);
@@ -185,9 +204,18 @@ export function App() {
   );
 
   const [query, setQuery] = useState("");
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>(
+    initialTabParam &&
+      ["all", "github", "winget", "unmanaged", "unknown_origin"].includes(initialTabParam)
+      ? initialTabParam
+      : "all",
+  );
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectParam);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(Boolean(initialSelectParam));
+  const [registerOpen, setRegisterOpen] = useState(qaRegisterParam);
+  const [registerInitialPath, setRegisterInitialPath] = useState("");
+  const [dragHover, setDragHover] = useState(false);
+  const [focusNoteSignal, setFocusNoteSignal] = useState(0);
   const [expandedGroups, setExpandedGroups] = useState<Record<AppStatus, boolean>>({
     outdated: true,
     recent: true,
@@ -312,6 +340,7 @@ export function App() {
   useEffect(() => {
     let unlistenBatch: (() => void) | undefined;
     let unlistenUpdate: (() => void) | undefined;
+    let unlistenDrop: (() => void) | undefined;
     void listenBatchSuggestProgress((p) => {
       setBatchProgress(p);
     }).then((fn) => {
@@ -321,6 +350,22 @@ export function App() {
       setUpdateProgress(p);
     }).then((fn) => {
       unlistenUpdate = fn;
+    });
+    void listenFileDrop((ev) => {
+      if (ev.type === "enter" || ev.type === "over") {
+        setDragHover(true);
+      } else if (ev.type === "leave") {
+        setDragHover(false);
+      } else if (ev.type === "drop") {
+        setDragHover(false);
+        const firstPath = ev.paths[0];
+        if (firstPath) {
+          setRegisterInitialPath(firstPath);
+          setRegisterOpen(true);
+        }
+      }
+    }).then((fn) => {
+      unlistenDrop = fn;
     });
     void loadUpdateHistory(undefined, 50)
       .then((hist) => {
@@ -333,6 +378,7 @@ export function App() {
     return () => {
       unlistenBatch?.();
       unlistenUpdate?.();
+      unlistenDrop?.();
     };
   }, []);
 
@@ -352,19 +398,79 @@ export function App() {
     apps.filter((a) => a.suggest_eligible && !a.suggest_checked_at).length;
   const suggestDoneCount = Math.max(0, suggestEligibleCount - suggestPendingCount);
 
+  const unknownOriginData = useMemo(() => {
+    const shown: AppEntry[] = [];
+    const excluded: Array<{ app: AppEntry; reason: UnknownOriginExclusion }> = [];
+    const counts = { game: 0, driver: 0, system_component: 0, hidden_by_user: 0 };
+    let unsigned = 0;
+    let unchecked = 0;
+    let signed = 0;
+
+    for (const a of apps) {
+      if (a.github || a.winget || a.ignored) continue;
+      const reason = a.unknown_origin_exclusion ?? null;
+      if (reason) {
+        counts[reason] += 1;
+        excluded.push({ app: a, reason });
+        continue;
+      }
+      const st = a.signature?.status;
+      if (st === "unsigned") unsigned += 1;
+      else if (st === "valid") signed += 1;
+      else unchecked += 1;
+      shown.push(a);
+    }
+
+    shown.sort((a, b) => {
+      const diff = signatureSortRank(a) - signatureSortRank(b);
+      if (diff !== 0) return diff;
+      const nameCmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      return nameCmp !== 0 ? nameCmp : a.id.localeCompare(b.id);
+    });
+    const reasonRank: Record<string, number> = {
+      game: 0,
+      driver: 1,
+      system_component: 2,
+      hidden_by_user: 3,
+    };
+    excluded.sort((a, b) => {
+      const rankDiff =
+        (reasonRank[a.reason ?? "hidden_by_user"] ?? 9) -
+        (reasonRank[b.reason ?? "hidden_by_user"] ?? 9);
+      return rankDiff !== 0
+        ? rankDiff
+        : a.app.name.toLowerCase().localeCompare(b.app.name.toLowerCase());
+    });
+    const hiddenItems = excluded.filter((e) => e.reason === "hidden_by_user");
+    const ruleExcludedItems = excluded.filter((e) => e.reason !== "hidden_by_user");
+    return {
+      shown,
+      counts,
+      unsigned,
+      unchecked,
+      signed,
+      hiddenItems,
+      ruleExcludedItems,
+    };
+  }, [apps]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return apps.filter((a) => {
-      if (!matchesSourceFilter(a.management, sourceFilter)) return false;
+    const base =
+      sourceFilter === "unknown_origin"
+        ? unknownOriginData.shown
+        : apps.filter((a) => matchesSourceFilter(a.management, sourceFilter));
+    return base.filter((a) => {
       if (!q) return true;
       return (
         a.name.toLowerCase().includes(q) ||
         (a.publisher?.toLowerCase().includes(q) ?? false) ||
         (a.github?.full_name.toLowerCase().includes(q) ?? false) ||
-        (a.winget?.package_id.toLowerCase().includes(q) ?? false)
+        (a.winget?.package_id.toLowerCase().includes(q) ?? false) ||
+        (a.note?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [apps, query, sourceFilter]);
+  }, [apps, query, sourceFilter, unknownOriginData.shown]);
 
   const grouped = useMemo(
     () =>
@@ -376,18 +482,54 @@ export function App() {
   );
 
   const visibleApps = useMemo(
-    () => grouped.flatMap((g) => (expandedGroups[g.status] ? g.items : [])),
-    [grouped, expandedGroups],
+    () =>
+      sourceFilter === "unknown_origin"
+        ? filtered
+        : grouped.flatMap((g) => (expandedGroups[g.status] ? g.items : [])),
+    [sourceFilter, filtered, grouped, expandedGroups],
   );
 
   const selected = useMemo(
     () =>
-      filtered.find((a) => a.id === selectedId) ??
+      apps.find((a) => a.id === selectedId) ??
       visibleApps[0] ??
       filtered[0] ??
       null,
-    [filtered, visibleApps, selectedId],
+    [apps, visibleApps, filtered, selectedId],
   );
+
+  // 선택된 winget 항목에 패키지 설명이 없으면 캐시 우선 백그라운드 조회를 1회 수행한다.
+  const queriedWingetDescRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!selected || !isTauriRuntime()) return;
+    if (!selected.winget?.package_id) return;
+    if (selected.descriptions?.some((d) => d.source === "winget_package_description")) return;
+    if (queriedWingetDescRef.current.has(selected.id)) return;
+    queriedWingetDescRef.current.add(selected.id);
+    void fetchWingetDescription(selected.id)
+      .then((res) => {
+        if (!res) return;
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          let changed = false;
+          const nextApps = prev.apps.map((it) => {
+            if (it.id !== res.app_id) return it;
+            changed = true;
+            const current = it.descriptions ?? [];
+            const idx = current.findIndex((d) => d.source === res.description.source);
+            const descriptions =
+              idx >= 0
+                ? current.map((d, i) => (i === idx ? res.description : d))
+                : [...current, res.description];
+            return { ...it, descriptions };
+          });
+          return changed ? { ...prev, apps: nextApps } : prev;
+        });
+      })
+      .catch(() => {
+        // 설명 조회 실패는 화면 사용을 막지 않음
+      });
+  }, [selected]);
 
   // 현재 펼쳐진 묶음의 아이콘을 배치로 불러온다.
   const loadedIconIdsRef = useRef<Set<string>>(new Set());
@@ -616,6 +758,122 @@ export function App() {
       const res = await setSkippedVersion(app.id, next);
       applyCheckResult(res);
       flash(next ? `${next} 버전을 건너뜁니다.` : "버전 건너뛰기를 해제했습니다.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveNote = async (app: AppEntry, nextNote: string | null) => {
+    setErrorMsg(null);
+    if (!isTauriRuntime()) {
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              apps: prev.apps.map((it) =>
+                it.id === app.id ? { ...it, note: nextNote } : it,
+              ),
+            }
+          : prev,
+      );
+      flash(nextNote ? "메모를 저장했습니다." : "메모를 삭제했습니다.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await setAppNote(app.id, nextNote);
+      applyCheckResult(res);
+      flash(nextNote ? "메모를 저장했습니다." : "메모를 삭제했습니다.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleOriginHidden = async (app: AppEntry) => {
+    const nextHidden = !app.origin_hidden;
+    setErrorMsg(null);
+    if (!isTauriRuntime()) {
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              apps: prev.apps.map((it) =>
+                it.id === app.id
+                  ? {
+                      ...it,
+                      origin_hidden: nextHidden,
+                      unknown_origin_exclusion: nextHidden
+                        ? (it.unknown_origin_exclusion ?? "hidden_by_user")
+                        : it.unknown_origin_exclusion === "hidden_by_user"
+                          ? null
+                          : it.unknown_origin_exclusion,
+                    }
+                  : it,
+              ),
+            }
+          : prev,
+      );
+      flash(nextHidden ? "출처 모름 묶음에서 숨겼습니다." : "출처 모름 묶음에 다시 표시합니다.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await setOriginHidden(app.id, nextHidden);
+      applyCheckResult(res);
+      flash(nextHidden ? "출처 모름 묶음에서 숨겼습니다." : "출처 모름 묶음에 다시 표시합니다.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRegisterManual = async (
+    path: string,
+    name: string | null,
+    repo: string | null,
+  ) => {
+    if (!isTauriRuntime()) {
+      setRegisterOpen(false);
+      flash("데스크톱 앱에서 실제 등록이 저장됩니다.");
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await registerManualApp(path, name, repo);
+      applyCheckResult(res);
+      setRegisterOpen(false);
+      setRegisterInitialPath("");
+      setSelectedId(res.app.id);
+      if (window.innerWidth < 840) setMobileDetailOpen(true);
+      flash(
+        res.outcome === "already_exists"
+          ? "이미 목록에 있는 프로그램이어서 해당 항목을 열었습니다."
+          : "무설치 프로그램을 등록했습니다.",
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnregisterManual = async (app: AppEntry) => {
+    setErrorMsg(null);
+    if (!isTauriRuntime()) {
+      flash("데스크톱 앱에서 등록을 해제할 수 있습니다.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await unregisterManualApp(app.id);
+      applyCheckResult(res);
+      flash("등록을 해제했습니다(파일은 삭제되지 않음).");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -977,6 +1235,23 @@ export function App() {
           <button
             type="button"
             onClick={() => {
+              setRegisterInitialPath("");
+              setRegisterOpen(true);
+            }}
+            className="ak-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-ink)",
+            }}
+          >
+            <FolderPlus aria-hidden="true" size={14} />
+            <span>직접 등록</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               void refreshHistory();
               setHistoryOpen(true);
             }}
@@ -1140,6 +1415,8 @@ export function App() {
             >
               {SOURCE_TABS.map((tab) => {
                 const active = sourceFilter === tab.key;
+                const badgeCount =
+                  tab.key === "unknown_origin" ? unknownOriginData.shown.length : null;
                 return (
                   <button
                     key={tab.key}
@@ -1147,7 +1424,7 @@ export function App() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => setSourceFilter(tab.key)}
-                    className="ak-transition h-7 shrink-0 cursor-pointer rounded-md px-2.5 font-medium whitespace-nowrap"
+                    className="ak-transition inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2.5 font-medium whitespace-nowrap"
                     style={{
                       fontSize: 13,
                       border: 0,
@@ -1155,7 +1432,15 @@ export function App() {
                       color: active ? "var(--a-ink)" : "var(--a-ink-muted)",
                     }}
                   >
-                    {tab.label}
+                    <span>{tab.label}</span>
+                    {badgeCount !== null && (
+                      <span
+                        className="tabular-nums font-normal"
+                        style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
+                      >
+                        {badgeCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1312,6 +1597,253 @@ export function App() {
             )}
 
             <div ref={listScrollRef} className="app-scroll min-h-0 flex-1 overflow-y-auto">
+              {sourceFilter === "unknown_origin" ? (
+                <div>
+                  <div
+                    className="px-4 py-2.5"
+                    style={{
+                      backgroundColor: "var(--a-surface-subtle)",
+                      borderBottom: "1px solid var(--a-border)",
+                      fontSize: 13,
+                    }}
+                  >
+                    <div className="tabular-nums font-semibold">
+                      출처 모름 {unknownOriginData.shown.length}개
+                    </div>
+                    <p
+                      className="m-0 mt-0.5 tabular-nums"
+                      style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
+                    >
+                      서명 없음 {unknownOriginData.unsigned} · 확인하지 못함{" "}
+                      {unknownOriginData.unchecked} · 서명 있음 {unknownOriginData.signed} (유효 서명은 제외하지 않고 아래에 정렬)
+                    </p>
+                  </div>
+
+                  {filtered.length > 0 ? (
+                    <ul className="m-0 list-none p-0">
+                      {filtered.map((item) => {
+                        const active = selected?.id === item.id;
+                        const sig = formatSignatureStatus(item.signature);
+                        const hasCand = (item.origin_candidates?.length ?? 0) > 0;
+                        return (
+                          <li
+                            key={item.id}
+                            className="ak-row px-4 py-2.5"
+                            data-active={active ? "true" : "false"}
+                            style={{ borderBottom: "1px solid var(--a-border)" }}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                data-app-id={item.id}
+                                onClick={() => {
+                                  setSelectedId(item.id);
+                                  if (window.innerWidth < 840) setMobileDetailOpen(true);
+                                }}
+                                className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 border-0 bg-transparent p-0 text-left"
+                                style={{ color: "var(--a-ink)" }}
+                              >
+                                <AppIcon name={item.name} dataUri={icons[item.id]} size={24} />
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate font-medium" style={{ fontSize: 14 }}>
+                                      {item.name}
+                                    </span>
+                                    <span
+                                      className="rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
+                                      style={{
+                                        fontSize: 11,
+                                        backgroundColor:
+                                          sig.status === "unsigned"
+                                            ? "var(--a-banner-bg)"
+                                            : "var(--a-surface-subtle)",
+                                        color:
+                                          sig.status === "unsigned"
+                                            ? "var(--a-recent)"
+                                            : sig.status === "valid"
+                                              ? "var(--a-ink)"
+                                              : "var(--a-ink-muted)",
+                                        border: "1px solid var(--a-border)",
+                                      }}
+                                    >
+                                      {sig.label}
+                                    </span>
+                                    {hasCand && (
+                                      <span
+                                        className="rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
+                                        style={{
+                                          fontSize: 11,
+                                          backgroundColor: "var(--a-accent-soft)",
+                                          color: "var(--a-accent)",
+                                        }}
+                                      >
+                                        후보 있음
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div
+                                    className="truncate"
+                                    style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
+                                  >
+                                    {item.publisher || "게시자 확인 안 됨"}
+                                    {item.note ? ` · 메모: ${item.note}` : ""}
+                                  </div>
+                                </div>
+                              </button>
+                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setLinkDialogApp(item)}
+                                  className="ak-transition h-7 cursor-pointer rounded-md px-2 font-medium disabled:opacity-50"
+                                  style={{
+                                    fontSize: 12,
+                                    backgroundColor: "var(--a-accent-soft)",
+                                    border: 0,
+                                    color: "var(--a-accent)",
+                                  }}
+                                >
+                                  저장소 연결
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setSelectedId(item.id);
+                                    setFocusNoteSignal((n) => n + 1);
+                                    if (window.innerWidth < 840) setMobileDetailOpen(true);
+                                  }}
+                                  className="ak-transition h-7 cursor-pointer rounded-md px-2 disabled:opacity-50"
+                                  style={{
+                                    fontSize: 12,
+                                    backgroundColor: "var(--a-surface)",
+                                    border: "1px solid var(--a-border)",
+                                    color: "var(--a-ink)",
+                                  }}
+                                >
+                                  메모
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleToggleOriginHidden(item)}
+                                  className="ak-transition h-7 cursor-pointer rounded-md px-2 disabled:opacity-50"
+                                  style={{
+                                    fontSize: 12,
+                                    backgroundColor: "transparent",
+                                    border: "1px solid var(--a-border)",
+                                    color: "var(--a-ink-muted)",
+                                  }}
+                                >
+                                  출처를 찾지 않음
+                                </button>
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <div
+                      className="flex h-32 items-center justify-center p-4"
+                      style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+                    >
+                      표시할 출처 모름 항목이 없습니다.
+                    </div>
+                  )}
+
+                  {unknownOriginData.ruleExcludedItems.length > 0 && (
+                    <details
+                      open={expandExcludedParam}
+                      style={{ borderBottom: "1px solid var(--a-border)" }}
+                    >
+                      <summary
+                        className="cursor-pointer px-4 py-2.5 font-medium tabular-nums"
+                        style={{
+                          fontSize: 13,
+                          backgroundColor: "var(--a-surface-subtle)",
+                          color: "var(--a-ink-muted)",
+                        }}
+                      >
+                        제외됨 {unknownOriginData.ruleExcludedItems.length}개 (게임{" "}
+                        {unknownOriginData.counts.game} · 드라이버{" "}
+                        {unknownOriginData.counts.driver} · 시스템 구성 요소{" "}
+                        {unknownOriginData.counts.system_component})
+                      </summary>
+                      <ul className="m-0 list-none p-0">
+                        {unknownOriginData.ruleExcludedItems.map(({ app: ex, reason }) => (
+                          <li
+                            key={ex.id}
+                            className="flex items-center justify-between gap-2 px-4 py-2"
+                            style={{ borderTop: "1px solid var(--a-border)", fontSize: 13 }}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate">{ex.name}</div>
+                              <div
+                                className="truncate"
+                                style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
+                              >
+                                {ex.publisher || "게시자 확인 안 됨"}
+                              </div>
+                            </div>
+                            <span
+                              className="shrink-0 rounded px-1.5 py-0.5 whitespace-nowrap"
+                              style={{
+                                fontSize: 11,
+                                backgroundColor: "var(--a-surface-subtle)",
+                                color: "var(--a-ink-muted)",
+                              }}
+                            >
+                              {reason ? formatUnknownOriginExclusion(reason) : ""}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+
+                  {unknownOriginData.hiddenItems.length > 0 && (
+                    <details style={{ borderBottom: "1px solid var(--a-border)" }}>
+                      <summary
+                        className="cursor-pointer px-4 py-2.5 font-medium tabular-nums"
+                        style={{
+                          fontSize: 13,
+                          backgroundColor: "var(--a-surface-subtle)",
+                          color: "var(--a-ink-muted)",
+                        }}
+                      >
+                        출처를 찾지 않음 {unknownOriginData.hiddenItems.length}개
+                      </summary>
+                      <ul className="m-0 list-none p-0">
+                        {unknownOriginData.hiddenItems.map(({ app: hd }) => (
+                          <li
+                            key={hd.id}
+                            className="flex items-center justify-between gap-2 px-4 py-2"
+                            style={{ borderTop: "1px solid var(--a-border)", fontSize: 13 }}
+                          >
+                            <span className="min-w-0 flex-1 truncate">{hd.name}</span>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleToggleOriginHidden(hd)}
+                              className="h-7 shrink-0 cursor-pointer rounded-md px-2 disabled:opacity-50"
+                              style={{
+                                fontSize: 12,
+                                backgroundColor: "var(--a-surface)",
+                                border: "1px solid var(--a-border)",
+                                color: "var(--a-accent)",
+                              }}
+                            >
+                              되돌리기
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </div>
+              ) : (
+                <>
               {grouped.map((group) => {
                 const isOpen = expandedGroups[group.status];
                 const isSelectableGroup =
@@ -1685,6 +2217,8 @@ export function App() {
                   </button>
                 </div>
               )}
+                </>
+              )}
             </div>
 
             {/* 선택한 항목이 있을 때만 표시되는 하단 실행 막대 */}
@@ -1755,6 +2289,7 @@ export function App() {
               busy={busy}
               suggestLoading={suggestLoading}
               hasBackup={(backupsByApp[selected.id]?.length ?? 0) > 0}
+              focusNoteSignal={focusNoteSignal}
               onBack={() => setMobileDetailOpen(false)}
               onOpenLinkDialog={() => setLinkDialogApp(selected)}
               onSuggest={() => void handleSuggest(selected)}
@@ -1764,6 +2299,9 @@ export function App() {
               onToggleSkip={() => void handleToggleSkip(selected)}
               onToggleProtect={() => void handleToggleProtect(selected)}
               onSetRiskOverride={(tier) => void handleSetRiskOverride(selected, tier)}
+              onSaveNote={(note) => handleSaveNote(selected, note)}
+              onToggleOriginHidden={() => void handleToggleOriginHidden(selected)}
+              onUnregisterManual={() => void handleUnregisterManual(selected)}
               onRollback={() => void handleRollback(selected.id)}
             />
           ) : (
@@ -1888,7 +2426,11 @@ export function App() {
       <LinkRepoDialog
         open={linkDialogApp !== null}
         appName={linkDialogApp?.name ?? ""}
-        initialRepo={linkDialogApp?.github?.full_name ?? ""}
+        initialRepo={
+          linkDialogApp?.github?.full_name ??
+          linkDialogApp?.origin_candidates?.find((c) => c.github_repo)?.github_repo ??
+          ""
+        }
         busy={busy}
         onClose={() => setLinkDialogApp(null)}
         onSubmit={async (repo) => {
@@ -1908,6 +2450,40 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         onSave={handleSaveSettings}
       />
+
+      <RegisterAppDialog
+        open={registerOpen}
+        initialPath={registerInitialPath}
+        busy={busy}
+        onClose={() => {
+          setRegisterOpen(false);
+          setRegisterInitialPath("");
+        }}
+        onSubmit={handleRegisterManual}
+      />
+
+      {dragHover && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-6"
+          style={{
+            backgroundColor: "color-mix(in srgb, var(--a-bg) 82%, transparent)",
+            border: "3px dashed var(--a-accent)",
+          }}
+        >
+          <div
+            className="rounded-lg px-6 py-4 font-semibold"
+            style={{
+              fontSize: 16,
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-border-strong)",
+              color: "var(--a-ink)",
+            }}
+          >
+            여기에 실행 파일(.exe)이나 폴더를 놓으면 무설치 프로그램으로 등록합니다
+          </div>
+        </div>
+      )}
     </div>
   );
 }

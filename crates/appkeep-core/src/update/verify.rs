@@ -412,6 +412,468 @@ pub fn read_authenticode_signer(_path: &Path) -> SignerInfo {
     }
 }
 
+/// 실행 파일의 Authenticode 서명 상태를 `valid` / `unsigned` / `unchecked` 코드로 구분한다.
+/// 서명 검증은 만든 곳을 확인하는 정보이며 네트워크 조회 없이 로컬 캐시만 사용한다.
+#[cfg(windows)]
+pub fn inspect_authenticode_signature(path: Option<&Path>) -> crate::model::SignatureInfo {
+    use crate::model::{SignatureInfo, SignatureReasonCode, SignatureStatus};
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Security::WinTrust::{
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+        WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
+        WTD_UI_NONE, WinVerifyTrust,
+    };
+
+    const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100u32 as i32;
+    const TRUST_E_SUBJECT_FORM_UNKNOWN: u32 = 0x800B_0003;
+    const TRUST_E_PROVIDER_UNKNOWN: u32 = 0x800B_0001;
+    const TRUST_E_ACTION_UNKNOWN: u32 = 0x800B_0002;
+    const WTD_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x0000_1000;
+
+    let Some(path) = path else {
+        return SignatureInfo {
+            status: SignatureStatus::Unchecked,
+            signer: None,
+            reason_code: Some(SignatureReasonCode::NoExecutable),
+        };
+    };
+    if !path.is_file() {
+        return SignatureInfo {
+            status: SignatureStatus::Unchecked,
+            signer: None,
+            reason_code: Some(SignatureReasonCode::FileMissing),
+        };
+    }
+
+    let wide: Vec<u16> = OsStr::new(path).encode_wide().chain([0]).collect();
+    let (status, last_err) = unsafe {
+        let mut file_info = WINTRUST_FILE_INFO {
+            cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+            pcwszFilePath: wide.as_ptr(),
+            hFile: std::ptr::null_mut(),
+            pgKnownSubject: std::ptr::null_mut(),
+        };
+        let mut data = WINTRUST_DATA {
+            cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+            dwUIChoice: WTD_UI_NONE,
+            fdwRevocationChecks: WTD_REVOKE_NONE,
+            dwUnionChoice: WTD_CHOICE_FILE,
+            Anonymous: WINTRUST_DATA_0 {
+                pFile: &mut file_info,
+            },
+            dwStateAction: WTD_STATEACTION_VERIFY,
+            dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+            ..std::mem::zeroed()
+        };
+        let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        let st = WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            (&mut data as *mut WINTRUST_DATA).cast(),
+        );
+        let err = GetLastError();
+        data.dwStateAction = WTD_STATEACTION_CLOSE;
+        let _ = WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            (&mut data as *mut WINTRUST_DATA).cast(),
+        );
+        (st, err)
+    };
+
+    if status == 0 {
+        let signer = read_authenticode_signer_subject_only(path);
+        return SignatureInfo {
+            status: SignatureStatus::Valid,
+            signer,
+            reason_code: None,
+        };
+    }
+
+    if status == TRUST_E_NOSIGNATURE {
+        if matches!(
+            last_err,
+            TRUST_E_SUBJECT_FORM_UNKNOWN | TRUST_E_PROVIDER_UNKNOWN | TRUST_E_ACTION_UNKNOWN
+        ) {
+            return SignatureInfo {
+                status: SignatureStatus::Unchecked,
+                signer: None,
+                reason_code: Some(SignatureReasonCode::VerifyError),
+            };
+        }
+        let embedded = read_authenticode_signer_subject_only(path);
+        if embedded.is_some() {
+            return SignatureInfo {
+                status: SignatureStatus::Unchecked,
+                signer: embedded,
+                reason_code: Some(SignatureReasonCode::VerifyError),
+            };
+        }
+        return inspect_catalog_signature(path);
+    }
+
+    SignatureInfo {
+        status: SignatureStatus::Unchecked,
+        signer: read_authenticode_signer_subject_only(path),
+        reason_code: Some(SignatureReasonCode::SignatureNotValid),
+    }
+}
+
+#[cfg(windows)]
+struct CatAdminGuard(isize);
+
+#[cfg(windows)]
+impl Drop for CatAdminGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                let _ = windows_sys::Win32::Security::Cryptography::Catalog::CryptCATAdminReleaseContext(
+                    self.0, 0,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn inspect_catalog_signature(path: &Path) -> crate::model::SignatureInfo {
+    use crate::model::{SignatureInfo, SignatureReasonCode, SignatureStatus};
+    use std::ffi::{OsStr, OsString};
+    use std::io::{Seek, SeekFrom};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_FOUND, GetLastError, HANDLE,
+    };
+    use windows_sys::Win32::Security::Cryptography::Catalog::{
+        CATALOG_INFO, CryptCATAdminAcquireContext2, CryptCATAdminCalcHashFromFileHandle2,
+        CryptCATAdminEnumCatalogFromHash, CryptCATAdminReleaseCatalogContext,
+        CryptCATCatalogInfoFromContext,
+    };
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+    };
+    use windows_sys::Win32::Security::WinTrust::{
+        DRIVER_ACTION_VERIFY, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO,
+        WINTRUST_DATA, WINTRUST_DATA_0, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_CATALOG,
+        WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+        WinVerifyTrust,
+    };
+
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => {
+            return SignatureInfo {
+                status: SignatureStatus::Unchecked,
+                signer: None,
+                reason_code: Some(SignatureReasonCode::VerifyError),
+            };
+        }
+    };
+    let file_handle = file.as_raw_handle() as HANDLE;
+    let wide_file_path: Vec<u16> = OsStr::new(path).encode_wide().chain([0]).collect();
+
+    let mut saw_invalid_catalog = false;
+    let mut last_invalid_signer: Option<String> = None;
+    let mut saw_api_error = false;
+
+    for alg in ["SHA256", "SHA1"] {
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            saw_api_error = true;
+            continue;
+        }
+        let alg_wide: Vec<u16> = OsStr::new(alg).encode_wide().chain([0]).collect();
+        let mut h_cat_admin: isize = 0;
+        let acquired = unsafe {
+            CryptCATAdminAcquireContext2(
+                &mut h_cat_admin,
+                &DRIVER_ACTION_VERIFY,
+                alg_wide.as_ptr(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        if acquired == 0 || h_cat_admin == 0 {
+            saw_api_error = true;
+            continue;
+        }
+        let guard = CatAdminGuard(h_cat_admin);
+
+        let mut hash_len = 0u32;
+        let size_ok = unsafe {
+            CryptCATAdminCalcHashFromFileHandle2(
+                guard.0,
+                file_handle,
+                &mut hash_len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let size_err = unsafe { GetLastError() };
+        if (size_ok == 0 && size_err != ERROR_INSUFFICIENT_BUFFER) || hash_len == 0 {
+            saw_api_error = true;
+            continue;
+        }
+        let mut hash = vec![0u8; hash_len as usize];
+        let hash_ok = unsafe {
+            CryptCATAdminCalcHashFromFileHandle2(
+                guard.0,
+                file_handle,
+                &mut hash_len,
+                hash.as_mut_ptr(),
+                0,
+            )
+        };
+        if hash_ok == 0 {
+            saw_api_error = true;
+            continue;
+        }
+        hash.truncate(hash_len as usize);
+
+        let mut member_tag = String::with_capacity(hash.len() * 2);
+        for b in &hash {
+            member_tag.push_str(&format!("{b:02X}"));
+        }
+        let member_tag_wide: Vec<u16> = OsStr::new(&member_tag).encode_wide().chain([0]).collect();
+
+        let mut prev_cat: isize = 0;
+        loop {
+            let h_cat_info = unsafe {
+                CryptCATAdminEnumCatalogFromHash(
+                    guard.0,
+                    hash.as_ptr(),
+                    hash.len() as u32,
+                    0,
+                    &mut prev_cat,
+                )
+            };
+            if h_cat_info == 0 {
+                let err = unsafe { GetLastError() };
+                if err != ERROR_NOT_FOUND {
+                    saw_api_error = true;
+                }
+                break;
+            }
+            prev_cat = h_cat_info;
+
+            let mut cat_info = CATALOG_INFO {
+                cbStruct: std::mem::size_of::<CATALOG_INFO>() as u32,
+                wszCatalogFile: [0u16; 260],
+            };
+            if unsafe { CryptCATCatalogInfoFromContext(h_cat_info, &mut cat_info, 0) } == 0 {
+                saw_api_error = true;
+                continue;
+            }
+
+            let st = unsafe {
+                let mut wtc = WINTRUST_CATALOG_INFO {
+                    cbStruct: std::mem::size_of::<WINTRUST_CATALOG_INFO>() as u32,
+                    dwCatalogVersion: 0,
+                    pcwszCatalogFilePath: cat_info.wszCatalogFile.as_ptr(),
+                    pcwszMemberTag: member_tag_wide.as_ptr(),
+                    pcwszMemberFilePath: wide_file_path.as_ptr(),
+                    hMemberFile: file_handle,
+                    pbCalculatedFileHash: hash.as_mut_ptr(),
+                    cbCalculatedFileHash: hash.len() as u32,
+                    pcCatalogContext: std::ptr::null_mut(),
+                    hCatAdmin: guard.0,
+                };
+                let mut data = WINTRUST_DATA {
+                    cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+                    dwUIChoice: WTD_UI_NONE,
+                    fdwRevocationChecks: WTD_REVOKE_NONE,
+                    dwUnionChoice: WTD_CHOICE_CATALOG,
+                    Anonymous: WINTRUST_DATA_0 {
+                        pCatalog: &mut wtc,
+                    },
+                    dwStateAction: WTD_STATEACTION_VERIFY,
+                    dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+                    ..std::mem::zeroed()
+                };
+                let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+                let status = WinVerifyTrust(
+                    std::ptr::null_mut(),
+                    &mut action,
+                    (&mut data as *mut WINTRUST_DATA).cast(),
+                );
+                data.dwStateAction = WTD_STATEACTION_CLOSE;
+                let _ = WinVerifyTrust(
+                    std::ptr::null_mut(),
+                    &mut action,
+                    (&mut data as *mut WINTRUST_DATA).cast(),
+                );
+                status
+            };
+
+            let nul = cat_info
+                .wszCatalogFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(cat_info.wszCatalogFile.len());
+            let cat_path = PathBuf::from(OsString::from_wide(&cat_info.wszCatalogFile[..nul]));
+            let signer = read_signer_subject_with_flags(
+                &cat_path,
+                CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED | CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+            );
+            if st == 0 {
+                unsafe {
+                    let _ = CryptCATAdminReleaseCatalogContext(guard.0, h_cat_info, 0);
+                }
+                return SignatureInfo {
+                    status: SignatureStatus::Valid,
+                    signer,
+                    reason_code: None,
+                };
+            }
+            saw_invalid_catalog = true;
+            if signer.is_some() {
+                last_invalid_signer = signer;
+            }
+        }
+    }
+
+    if saw_invalid_catalog {
+        return SignatureInfo {
+            status: SignatureStatus::Unchecked,
+            signer: last_invalid_signer,
+            reason_code: Some(SignatureReasonCode::SignatureNotValid),
+        };
+    }
+    if saw_api_error {
+        return SignatureInfo {
+            status: SignatureStatus::Unchecked,
+            signer: None,
+            reason_code: Some(SignatureReasonCode::VerifyError),
+        };
+    }
+    SignatureInfo {
+        status: SignatureStatus::Unsigned,
+        signer: None,
+        reason_code: None,
+    }
+}
+
+#[cfg(windows)]
+fn read_authenticode_signer_subject_only(path: &Path) -> Option<String> {
+    use windows_sys::Win32::Security::Cryptography::CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED;
+    read_signer_subject_with_flags(path, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED)
+}
+
+#[cfg(windows)]
+fn read_signer_subject_with_flags(path: &Path, content_flags: u32) -> Option<String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_CONTEXT, CERT_FIND_SUBJECT_CERT, CERT_INFO, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+        CERT_QUERY_FORMAT_FLAG_BINARY, CERT_QUERY_OBJECT_FILE, CMSG_SIGNER_INFO,
+        CMSG_SIGNER_INFO_PARAM, CertCloseStore, CertFindCertificateInStore,
+        CertFreeCertificateContext, CertGetNameStringW, CryptMsgClose, CryptMsgGetParam,
+        CryptQueryObject, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    };
+    let wide: Vec<u16> = OsStr::new(path).encode_wide().chain([0]).collect();
+    unsafe {
+        let mut enc_type = 0u32;
+        let mut content_type = 0u32;
+        let mut format_type = 0u32;
+        let mut store: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut msg: *mut core::ffi::c_void = std::ptr::null_mut();
+        let ok = CryptQueryObject(
+            CERT_QUERY_OBJECT_FILE,
+            wide.as_ptr().cast(),
+            content_flags,
+            CERT_QUERY_FORMAT_FLAG_BINARY,
+            0,
+            &mut enc_type,
+            &mut content_type,
+            &mut format_type,
+            &mut store,
+            &mut msg,
+            std::ptr::null_mut(),
+        );
+        if ok == 0 || msg.is_null() || store.is_null() {
+            if !msg.is_null() {
+                CryptMsgClose(msg);
+            }
+            if !store.is_null() {
+                CertCloseStore(store, 0);
+            }
+            return None;
+        }
+        let mut signer_size = 0u32;
+        let mut out_subject = None;
+        if CryptMsgGetParam(
+            msg,
+            CMSG_SIGNER_INFO_PARAM,
+            0,
+            std::ptr::null_mut(),
+            &mut signer_size,
+        ) != 0
+            && signer_size > 0
+        {
+            let mut buf = vec![0u8; signer_size as usize];
+            if CryptMsgGetParam(
+                msg,
+                CMSG_SIGNER_INFO_PARAM,
+                0,
+                buf.as_mut_ptr().cast(),
+                &mut signer_size,
+            ) != 0
+            {
+                let signer_info = &*(buf.as_ptr().cast::<CMSG_SIGNER_INFO>());
+                let mut cert_info: CERT_INFO = std::mem::zeroed();
+                cert_info.Issuer = signer_info.Issuer;
+                cert_info.SerialNumber = signer_info.SerialNumber;
+                let cert_ctx: *mut CERT_CONTEXT = CertFindCertificateInStore(
+                    store,
+                    X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                    0,
+                    CERT_FIND_SUBJECT_CERT,
+                    (&cert_info as *const CERT_INFO).cast(),
+                    std::ptr::null(),
+                );
+                if !cert_ctx.is_null() {
+                    let mut name_buf = vec![0u16; 512];
+                    let len = CertGetNameStringW(
+                        cert_ctx,
+                        CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                        0,
+                        std::ptr::null(),
+                        name_buf.as_mut_ptr(),
+                        name_buf.len() as u32,
+                    );
+                    if len > 1 {
+                        out_subject =
+                            Some(String::from_utf16_lossy(&name_buf[..(len - 1) as usize]));
+                    }
+                    CertFreeCertificateContext(cert_ctx);
+                }
+            }
+        }
+        CryptMsgClose(msg);
+        CertCloseStore(store, 0);
+        out_subject
+    }
+}
+
+#[cfg(not(windows))]
+pub fn inspect_authenticode_signature(path: Option<&Path>) -> crate::model::SignatureInfo {
+    use crate::model::{SignatureInfo, SignatureReasonCode, SignatureStatus};
+    if path.is_none() {
+        return SignatureInfo {
+            status: SignatureStatus::Unchecked,
+            signer: None,
+            reason_code: Some(SignatureReasonCode::NoExecutable),
+        };
+    }
+    SignatureInfo {
+        status: SignatureStatus::Unchecked,
+        signer: None,
+        reason_code: Some(SignatureReasonCode::UnsupportedPlatform),
+    }
+}
+
 /// 경로 탈출(`..`, 절대 경로, 드라이브, 심볼릭 링크)과 비정상 크기(압축 폭탄)를 차단하며 ZIP을 해제한다.
 /// 단일 최상위 래퍼 폴더만 있을 때는 그 폴더 경로를 반환해 기존 설치 구조에 바로 덮어쓸 수 있게 한다.
 pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) -> Result<PathBuf> {
@@ -776,5 +1238,68 @@ mod tests {
                 "got {mismatch:?}"
             );
         }
+
+        let valid_sig = inspect_authenticode_signature(Some(&copy_a));
+        assert_eq!(valid_sig.status, crate::model::SignatureStatus::Valid);
+        assert!(valid_sig.signer.is_some());
+
+        let missing_sig = inspect_authenticode_signature(Some(&tmp.path().join("missing.exe")));
+        assert_eq!(missing_sig.status, crate::model::SignatureStatus::Unchecked);
+        assert_eq!(
+            missing_sig.reason_code,
+            Some(crate::model::SignatureReasonCode::FileMissing)
+        );
+
+        let none_sig = inspect_authenticode_signature(None);
+        assert_eq!(none_sig.status, crate::model::SignatureStatus::Unchecked);
+        assert_eq!(
+            none_sig.reason_code,
+            Some(crate::model::SignatureReasonCode::NoExecutable)
+        );
+
+        let mut unsigned_pe = fs::read(&copy_a).unwrap();
+        // Corrupt PE header bytes on a fake non-executable so WinVerifyTrust reports unchecked/error or unsigned.
+        let unsigned_bin = tmp.path().join("plain_unsigned.bin");
+        fs::write(&unsigned_bin, b"not-a-signed-pe").unwrap();
+        let bad_sig = inspect_authenticode_signature(Some(&unsigned_bin));
+        assert_eq!(bad_sig.status, crate::model::SignatureStatus::Unchecked);
+        unsigned_pe.truncate(64);
+        let tiny_exe = tmp.path().join("tiny.exe");
+        fs::write(&tiny_exe, &unsigned_pe).unwrap();
+        let tiny_sig = inspect_authenticode_signature(Some(&tiny_exe));
+        assert!(matches!(
+            tiny_sig.status,
+            crate::model::SignatureStatus::Unsigned | crate::model::SignatureStatus::Unchecked
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn inspects_catalog_signed_where_exe_and_unsigned_temp_exe() {
+        let where_path = Path::new(r"C:\Windows\System32\where.exe");
+        assert!(where_path.is_file(), "where.exe must exist on Windows");
+        let where_sig = inspect_authenticode_signature(Some(where_path));
+        assert_eq!(
+            where_sig.status,
+            crate::model::SignatureStatus::Valid,
+            "where.exe got {where_sig:?}"
+        );
+        assert!(
+            where_sig.signer.as_deref().is_some_and(|s| !s.is_empty()),
+            "where.exe signer missing: {where_sig:?}"
+        );
+        assert_eq!(where_sig.reason_code, None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let unsigned_copy = tmp.path().join("unsigned_temp.exe");
+        fs::copy(std::env::current_exe().unwrap(), &unsigned_copy).unwrap();
+        let unsigned_sig = inspect_authenticode_signature(Some(&unsigned_copy));
+        assert_eq!(
+            unsigned_sig.status,
+            crate::model::SignatureStatus::Unsigned,
+            "unsigned temp exe got {unsigned_sig:?}"
+        );
+        assert_eq!(unsigned_sig.signer, None);
+        assert_eq!(unsigned_sig.reason_code, None);
     }
 }

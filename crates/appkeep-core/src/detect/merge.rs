@@ -7,8 +7,9 @@ use crate::detect::winget::{self, WingetRawEntry};
 use crate::detect::zone::{self, DownloadsOrigin};
 use crate::model::{
     AppConfig, AppEntry, AppStatus, CheckMeta, InstallerKind, LinkEvidence, ManagementChannel,
-    OwnerUrlHint, RepoLink, SourceKind, WingetInfo, stable_app_id,
+    OriginSummary, OwnerUrlHint, RepoLink, SourceKind, WingetInfo, stable_app_id,
 };
+use crate::origin;
 use crate::split_full_name;
 use crate::version;
 use std::collections::{HashMap, HashSet};
@@ -51,7 +52,7 @@ pub fn merge_sources(
     for reg in registry_apps {
         let canonical_key = format!("reg:{}", reg.arp_id.to_ascii_lowercase());
         let id = stable_app_id(&reg.display_name, &canonical_key);
-        let github = build_registry_repo_link(&reg, downloads_map);
+        let github = build_registry_repo_link(&reg);
         let owner_url_hint = if github.is_none() {
             reg.github_owner.as_ref().map(|(owner, field, url)| OwnerUrlHint {
                 field: field.clone(),
@@ -108,6 +109,17 @@ pub fn merge_sources(
             protected: false,
             modified_warning: None,
             update_risk: crate::model::UpdateRiskInfo::default(),
+            installed_at: reg.install_date,
+            first_seen_at: None,
+            signature: None,
+            origin: OriginSummary::default(),
+            origin_site: reg.site_origin,
+            origin_candidates: Vec::new(),
+            note: None,
+            descriptions: Vec::new(),
+            origin_hidden: false,
+            unknown_origin_exclusion: None,
+            manual_registered: false,
             check_meta: CheckMeta::default(),
         });
     }
@@ -219,6 +231,17 @@ pub fn merge_sources(
                 protected: false,
                 modified_warning: None,
                 update_risk: crate::model::UpdateRiskInfo::default(),
+                installed_at: None,
+                first_seen_at: None,
+                signature: None,
+                origin: OriginSummary::default(),
+                origin_site: None,
+                origin_candidates: Vec::new(),
+                note: None,
+                descriptions: Vec::new(),
+                origin_hidden: false,
+                unknown_origin_exclusion: None,
+                manual_registered: false,
                 check_meta: CheckMeta::default(),
             });
         }
@@ -307,6 +330,12 @@ pub fn merge_sources(
             if app.github.is_none() {
                 app.github = build_portable_repo_link(&p);
             }
+            if app.origin_site.is_none() && p.site_origin.is_some() {
+                app.origin_site = p.site_origin.clone();
+            }
+            if p.manual_registered {
+                app.manual_registered = true;
+            }
             continue;
         }
 
@@ -353,10 +382,22 @@ pub fn merge_sources(
             protected: false,
             modified_warning: None,
             update_risk: crate::model::UpdateRiskInfo::default(),
+            installed_at: None,
+            first_seen_at: None,
+            signature: None,
+            origin: OriginSummary::default(),
+            origin_site: p.site_origin,
+            origin_candidates: Vec::new(),
+            note: None,
+            descriptions: Vec::new(),
+            origin_hidden: false,
+            unknown_origin_exclusion: None,
+            manual_registered: p.manual_registered,
             check_meta: CheckMeta::default(),
         });
     }
 
+    let _ = downloads_map;
     for app in &mut apps {
         apply_config_overrides(app, config);
     }
@@ -485,6 +526,7 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
                 original_full_name: None,
                 owner_changed: false,
                 repo_renamed: false,
+                archived: None,
                 evidence: LinkEvidence::UserManual,
             });
             app.release = None;
@@ -499,6 +541,8 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
     app.ignored = config.ignored.contains(&app.canonical_key);
     app.protected = config.protected.contains(&app.canonical_key);
     app.skipped_version = config.skipped_versions.get(&app.canonical_key).cloned();
+    app.note = config.notes.get(&app.canonical_key).cloned();
+    app.origin_hidden = config.origin_hidden.contains(&app.canonical_key);
 
     app.management = match (app.github.is_some(), app.winget.is_some()) {
         (true, true) => ManagementChannel::Both,
@@ -506,12 +550,12 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
         (false, true) => ManagementChannel::Winget,
         (false, false) => ManagementChannel::Unmanaged,
     };
+    app.origin = origin::compute_origin_summary(app);
+    app.unknown_origin_exclusion =
+        origin::compute_unknown_origin_exclusion(app, &config.origin_hidden);
 }
 
-fn build_registry_repo_link(
-    reg: &RegistryRawEntry,
-    downloads_map: &HashMap<String, DownloadsOrigin>,
-) -> Option<RepoLink> {
+fn build_registry_repo_link(reg: &RegistryRawEntry) -> Option<RepoLink> {
     if let Some((owner, repo, field, url)) = &reg.github_repo {
         return Some(make_link(
             owner,
@@ -532,25 +576,6 @@ fn build_registry_repo_link(
             },
         ));
     }
-    let folder = reg
-        .install_location
-        .as_deref()
-        .and_then(|d| Path::new(d).file_name().and_then(|n| n.to_str()));
-    if let Some(dl) = zone::match_downloads_origin(
-        downloads_map,
-        folder,
-        &reg.display_name,
-        reg.display_version.as_deref(),
-    ) {
-        return Some(make_link(
-            &dl.owner,
-            &dl.repo,
-            LinkEvidence::DownloadsZoneIdentifier {
-                archive_path: dl.archive_path,
-                url: dl.source_url,
-            },
-        ));
-    }
     None
 }
 
@@ -562,16 +587,6 @@ fn build_portable_repo_link(p: &PortableRawEntry) -> Option<RepoLink> {
             LinkEvidence::ZoneIdentifier {
                 file_path: file_path.clone(),
                 url: url.clone(),
-            },
-        ));
-    }
-    if let Some(dl) = &p.downloads_origin {
-        return Some(make_link(
-            &dl.owner,
-            &dl.repo,
-            LinkEvidence::DownloadsZoneIdentifier {
-                archive_path: dl.archive_path.clone(),
-                url: dl.source_url.clone(),
             },
         ));
     }
@@ -588,6 +603,7 @@ fn make_link(owner: &str, repo: &str, evidence: LinkEvidence) -> RepoLink {
         original_full_name: None,
         owner_changed: false,
         repo_renamed: false,
+        archived: None,
         evidence,
     }
 }
@@ -628,6 +644,7 @@ mod tests {
             display_version: Some("5.0.0".into()),
             publisher: Some("Acme".into()),
             install_location: Some(r"C:\Program Files\HostApp".into()),
+            install_date: None,
             executable_path: None,
             display_icon: None,
             installer_kind: InstallerKind::Exe,
@@ -639,6 +656,7 @@ mod tests {
             )),
             github_owner: None,
             zone_github: None,
+            site_origin: None,
         }];
         let wg = vec![WingetRawEntry {
             id: "Acme.DemoOverlay".into(),
@@ -673,12 +691,14 @@ mod tests {
             display_version: Some("1.0.0".into()),
             publisher: None,
             install_location: Some(r"C:\Apps\SampleApp".into()),
+            install_date: None,
             executable_path: None,
             display_icon: None,
             installer_kind: InstallerKind::Exe,
             github_repo: None,
             github_owner: None,
             zone_github: None,
+            site_origin: None,
         }];
         let port = vec![PortableRawEntry {
             name: "SampleApp".into(),
@@ -694,6 +714,8 @@ mod tests {
                 "https://github.com/acme/sample-app".into(),
             )),
             downloads_origin: None,
+            site_origin: None,
+            manual_registered: false,
         }];
 
         let merged = merge_sources(reg, vec![], port, &HashMap::new(), &AppConfig::default());
@@ -720,6 +742,7 @@ mod tests {
             display_version: Some("1.0.0".into()),
             publisher: None,
             install_location: None,
+            install_date: None,
             executable_path: None,
             display_icon: None,
             installer_kind: InstallerKind::Exe,
@@ -731,6 +754,7 @@ mod tests {
             )),
             github_owner: None,
             zone_github: None,
+            site_origin: None,
         }];
 
         let merged = merge_sources(reg, vec![], vec![], &HashMap::new(), &cfg);
@@ -752,6 +776,8 @@ mod tests {
                 executable_path: r"C:\Portable\RootTool.exe".into(),
                 github_zone: None,
                 downloads_origin: None,
+                site_origin: None,
+                manual_registered: false,
             },
             PortableRawEntry {
                 name: "ChildFolderApp".into(),
@@ -767,6 +793,8 @@ mod tests {
                     "https://github.com/acme/child-app".into(),
                 )),
                 downloads_origin: None,
+                site_origin: None,
+                manual_registered: false,
             },
         ];
 
@@ -790,12 +818,14 @@ mod tests {
             display_version: Some("1.5.0".into()),
             publisher: Some("Acme".into()),
             install_location: None,
+            install_date: None,
             executable_path: Some(r"C:\Apps\SampleViewer\viewer.exe".into()),
             display_icon: None,
             installer_kind: InstallerKind::Exe,
             github_repo: None,
             github_owner: None,
             zone_github: None,
+            site_origin: None,
         }];
         let port = vec![
             PortableRawEntry {
@@ -807,6 +837,8 @@ mod tests {
                 executable_path: r"C:\Apps\SampleViewer\sub\helper_viewer.exe".into(),
                 github_zone: None,
                 downloads_origin: None,
+                site_origin: None,
+                manual_registered: false,
             },
             PortableRawEntry {
                 name: "SampleViewer".into(),
@@ -817,6 +849,8 @@ mod tests {
                 executable_path: r"C:\Portable\SampleViewer-v2\viewer.exe".into(),
                 github_zone: None,
                 downloads_origin: None,
+                site_origin: None,
+                manual_registered: false,
             },
         ];
 
@@ -847,6 +881,8 @@ mod tests {
             executable_path: exe_path.into(),
             github_zone: None,
             downloads_origin: None,
+            site_origin: None,
+            manual_registered: false,
         };
         let new_entry = PortableRawEntry {
             name: "mirror-win64".into(),
@@ -857,6 +893,8 @@ mod tests {
             executable_path: exe_path.into(),
             github_zone: None,
             downloads_origin: None,
+            site_origin: None,
+            manual_registered: false,
         };
 
         let merged_old = merge_sources(vec![], vec![], vec![old_entry], &HashMap::new(), &cfg);
@@ -880,12 +918,14 @@ mod tests {
             display_version: Some("1.0.0".into()),
             publisher: Some("Example".into()),
             install_location: None,
+            install_date: None,
             executable_path: None,
             display_icon: Some(r#""C:\CustomApps\IconApp\iconapp.exe",0"#.into()),
             installer_kind: InstallerKind::Exe,
             github_repo: None,
             github_owner: None,
             zone_github: None,
+            site_origin: None,
         }];
         let port = vec![
             PortableRawEntry {
@@ -897,6 +937,8 @@ mod tests {
                 executable_path: r"C:\CustomApps\IconApp\iconapp.exe".into(),
                 github_zone: None,
                 downloads_origin: None,
+                site_origin: None,
+                manual_registered: false,
             },
             PortableRawEntry {
                 name: "Helper".into(),
@@ -907,11 +949,96 @@ mod tests {
                 executable_path: r"C:\CustomApps\IconApp\sub\helper.exe".into(),
                 github_zone: None,
                 downloads_origin: None,
+                site_origin: None,
+                manual_registered: false,
             },
         ];
 
         let merged = merge_sources(reg, vec![], port, &HashMap::new(), &AppConfig::default());
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].name, "IconApp");
+    }
+
+    #[test]
+    fn downloads_map_does_not_auto_link_but_exe_zone_and_registry_url_do() {
+        let mut dl_map = HashMap::new();
+        dl_map.insert(
+            "downloadedtool-v1.0.0".to_string(),
+            DownloadsOrigin {
+                archive_path: r"C:\Users\Demo\Downloads\DownloadedTool-v1.0.0.zip".into(),
+                archive_stem: "DownloadedTool-v1.0.0".into(),
+                normalized_stem: "downloadedtool".into(),
+                owner: "acme".into(),
+                repo: "downloaded-tool".into(),
+                source_url: "https://github.com/acme/downloaded-tool/releases/tag/v1.0.0".into(),
+                extracted_version: Some("1.0.0".into()),
+            },
+        );
+        let reg_from_dl = RegistryRawEntry {
+            arp_id: r"ARP\User\X64\DownloadedTool".into(),
+            subkey: "DownloadedTool".into(),
+            display_name: "DownloadedTool".into(),
+            display_version: Some("1.0.0".into()),
+            publisher: None,
+            install_location: Some(r"C:\Apps\DownloadedTool-v1.0.0".into()),
+            install_date: Some("2026-12-01".into()),
+            executable_path: None,
+            display_icon: None,
+            installer_kind: InstallerKind::Exe,
+            github_repo: None,
+            github_owner: None,
+            zone_github: None,
+            site_origin: None,
+        };
+        let port_from_dl = PortableRawEntry {
+            name: "DownloadedPortable".into(),
+            id_seed_name: None,
+            version: Some("1.0.0".into()),
+            publisher: None,
+            install_location: Some(r"C:\Portable\DownloadedPortable-v1.0.0".into()),
+            executable_path: r"C:\Portable\DownloadedPortable-v1.0.0\dp.exe".into(),
+            github_zone: None,
+            downloads_origin: dl_map.values().next().cloned(),
+            site_origin: None,
+            manual_registered: false,
+        };
+        let reg_with_zone = RegistryRawEntry {
+            arp_id: r"ARP\User\X64\DirectZoneApp".into(),
+            subkey: "DirectZoneApp".into(),
+            display_name: "DirectZoneApp".into(),
+            display_version: Some("1.0.0".into()),
+            publisher: None,
+            install_location: None,
+            install_date: None,
+            executable_path: Some(r"C:\Apps\DirectZoneApp\dza.exe".into()),
+            display_icon: None,
+            installer_kind: InstallerKind::Exe,
+            github_repo: None,
+            github_owner: None,
+            zone_github: Some((
+                "acme".into(),
+                "direct-zone-app".into(),
+                r"C:\Apps\DirectZoneApp\dza.exe".into(),
+                "https://github.com/acme/direct-zone-app".into(),
+            )),
+            site_origin: None,
+        };
+
+        let merged = merge_sources(
+            vec![reg_from_dl, reg_with_zone],
+            vec![],
+            vec![port_from_dl],
+            &dl_map,
+            &AppConfig::default(),
+        );
+        let dl_reg = merged.iter().find(|a| a.registry_arp_id.as_deref() == Some(r"ARP\User\X64\DownloadedTool")).unwrap();
+        assert!(dl_reg.github.is_none(), "Downloads map must not auto-link");
+        assert_eq!(dl_reg.installed_at.as_deref(), Some("2026-12-01"));
+
+        let dl_port = merged.iter().find(|a| a.sources == [SourceKind::Portable]).unwrap();
+        assert!(dl_port.github.is_none(), "Portable downloads_origin must not auto-link");
+
+        let direct = merged.iter().find(|a| a.name == "DirectZoneApp").unwrap();
+        assert_eq!(direct.github.as_ref().map(|g| g.full_name.as_str()), Some("acme/direct-zone-app"));
     }
 }

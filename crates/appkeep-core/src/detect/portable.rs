@@ -3,7 +3,9 @@
 
 use crate::detect::pe_version;
 use crate::detect::zone::{self, DownloadsOrigin};
+use crate::model::{ManualAppRegistration, SiteOrigin, SiteOriginEvidence};
 use crate::state::{AppliedPortableVersion, normalize_exe_path_key};
+use crate::{AppKeepError, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +20,8 @@ pub struct PortableRawEntry {
     pub executable_path: String,
     pub github_zone: Option<(String, String, String, String)>, // (owner, repo, file_path, url)
     pub downloads_origin: Option<DownloadsOrigin>,
+    pub site_origin: Option<SiteOrigin>,
+    pub manual_registered: bool,
 }
 
 const SKIP_DIRS: &[&str] = &[
@@ -378,10 +382,21 @@ fn build_entry(
 
     let publisher = pe.as_ref().and_then(|m| m.company_name.clone());
 
-    let github_zone = zone::read_zone_identifier(exe_path).and_then(|z| {
-        let (owner, repo, url) = zone::github_repo_from_zone(&z)?;
-        Some((owner, repo, exe_path.to_string_lossy().to_string(), url))
-    });
+    let mut github_zone = None;
+    let mut site_origin = None;
+    if let Some(z) = zone::read_zone_identifier(exe_path) {
+        if let Some((owner, repo, url)) = zone::github_repo_from_zone(&z) {
+            github_zone = Some((owner, repo, exe_path.to_string_lossy().to_string(), url));
+        } else if let Some((host, clean_url)) = zone::site_origin_from_zone(&z) {
+            site_origin = Some(SiteOrigin {
+                host,
+                url: clean_url,
+                evidence: SiteOriginEvidence::ZoneIdentifier {
+                    file_path: exe_path.to_string_lossy().to_string(),
+                },
+            });
+        }
+    }
 
     let downloads_origin = zone::match_downloads_origin(
         downloads_map,
@@ -400,7 +415,116 @@ fn build_entry(
         executable_path: exe_path.to_string_lossy().to_string(),
         github_zone,
         downloads_origin,
+        site_origin,
+        manual_registered: false,
     }
+}
+
+/// 사용자가 직접 등록하려고 선택한 파일 또는 폴더에서 주 실행 파일 경로와 설치 폴더를 결정한다.
+/// 파일을 옮기거나 실행하지 않고 경로만 확인한다.
+pub fn resolve_manual_registration_target(input_path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
+    if !input_path.exists() {
+        return Err(AppKeepError::InvalidInput(format!(
+            "경로를 찾지 못함: {}",
+            input_path.display()
+        )));
+    }
+    if input_path.is_file() {
+        let is_exe = input_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+        if !is_exe {
+            return Err(AppKeepError::InvalidInput(
+                "실행 파일(.exe) 또는 폴더만 직접 등록할 수 있음".into(),
+            ));
+        }
+        return Ok((input_path.to_path_buf(), None));
+    }
+    if input_path.is_dir() {
+        let mut exes = Vec::new();
+        for entry in fs::read_dir(input_path)?.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            let is_exe = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+            if is_exe && !is_excluded_exe(&file_name) {
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                exes.push((p, size));
+            }
+        }
+        if exes.is_empty() {
+            return Err(AppKeepError::InvalidInput(format!(
+                "폴더에서 실행 파일(.exe)을 찾지 못함: {}",
+                input_path.display()
+            )));
+        }
+        let folder_name = input_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let chosen = pick_primary_exe(&exes, folder_name);
+        return Ok((chosen, Some(input_path.to_path_buf())));
+    }
+    Err(AppKeepError::InvalidInput(
+        "실행 파일(.exe) 또는 폴더만 직접 등록할 수 있음".into(),
+    ))
+}
+
+/// 직접 등록된 무설치 항목을 `PortableRawEntry`로 변환한다.
+pub fn build_manual_portable_entry(
+    reg: &ManualAppRegistration,
+    downloads_map: &HashMap<String, DownloadsOrigin>,
+    applied_versions: &HashMap<String, AppliedPortableVersion>,
+) -> PortableRawEntry {
+    let exe_path = Path::new(&reg.executable_path);
+    let install_dir = reg
+        .install_location
+        .as_deref()
+        .map(Path::new)
+        .or_else(|| exe_path.parent())
+        .unwrap_or_else(|| Path::new(""));
+    let folder_name = reg
+        .install_location
+        .as_deref()
+        .and_then(|d| Path::new(d).file_name().and_then(|n| n.to_str()));
+
+    let mut entry = if exe_path.is_file() {
+        build_entry(exe_path, install_dir, folder_name, downloads_map, applied_versions)
+    } else {
+        let stem = exe_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("app")
+            .to_string();
+        PortableRawEntry {
+            name: folder_name
+                .map(pe_version::strip_version_from_name)
+                .unwrap_or_else(|| pe_version::strip_version_from_name(&stem)),
+            id_seed_name: None,
+            version: folder_name
+                .and_then(pe_version::extract_version_from_name)
+                .or_else(|| pe_version::extract_version_from_name(&stem)),
+            publisher: None,
+            install_location: reg.install_location.clone(),
+            executable_path: reg.executable_path.clone(),
+            github_zone: None,
+            downloads_origin: None,
+            site_origin: None,
+            manual_registered: true,
+        }
+    };
+    if let Some(custom) = reg.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        entry.name = custom.to_string();
+    }
+    entry.install_location = reg.install_location.clone();
+    entry.manual_registered = true;
+    entry
 }
 
 #[cfg(test)]

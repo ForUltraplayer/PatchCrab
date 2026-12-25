@@ -47,6 +47,7 @@ fn sample_snapshot() -> InventorySnapshot {
                 original_full_name: Some("old-org/alpha-tool".into()),
                 owner_changed: true,
                 repo_renamed: false,
+                archived: None,
                 evidence: LinkEvidence::RegistryUrl {
                     field: "URLInfoAbout".into(),
                     url: "https://github.com/old-org/alpha-tool".into(),
@@ -74,6 +75,17 @@ fn sample_snapshot() -> InventorySnapshot {
             protected: false,
             modified_warning: None,
             update_risk: appkeep_core::model::UpdateRiskInfo::default(),
+            installed_at: None,
+            first_seen_at: None,
+            signature: None,
+            origin: appkeep_core::model::OriginSummary::default(),
+            origin_site: None,
+            origin_candidates: vec![],
+            note: None,
+            descriptions: vec![],
+            origin_hidden: false,
+            unknown_origin_exclusion: None,
+            manual_registered: false,
             check_meta: CheckMeta::default(),
         },
         AppEntry {
@@ -107,6 +119,17 @@ fn sample_snapshot() -> InventorySnapshot {
             protected: false,
             modified_warning: None,
             update_risk: appkeep_core::model::UpdateRiskInfo::default(),
+            installed_at: None,
+            first_seen_at: None,
+            signature: None,
+            origin: appkeep_core::model::OriginSummary::default(),
+            origin_site: None,
+            origin_candidates: vec![],
+            note: None,
+            descriptions: vec![],
+            origin_hidden: false,
+            unknown_origin_exclusion: None,
+            manual_registered: false,
             check_meta: CheckMeta::default(),
         }],
     }
@@ -229,6 +252,17 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         protected: false,
         modified_warning: None,
         update_risk: appkeep_core::model::UpdateRiskInfo::default(),
+        installed_at: None,
+        first_seen_at: None,
+        signature: None,
+        origin: appkeep_core::model::OriginSummary::default(),
+        origin_site: None,
+        origin_candidates: vec![],
+        note: None,
+        descriptions: vec![],
+        origin_hidden: false,
+        unknown_origin_exclusion: None,
+        manual_registered: false,
         check_meta: CheckMeta::default(),
     });
     InventoryStore::new(tmp.path().join("inventory.json"))
@@ -276,6 +310,7 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
         original_full_name: None,
         owner_changed: false,
         repo_renamed: false,
+        archived: None,
         evidence: LinkEvidence::UserManual,
     });
     InventoryStore::new(tmp.path().join("inventory.json"))
@@ -499,4 +534,430 @@ fn cli_risk_command_and_source_filter_include_both() {
     let r_val: serde_json::Value = serde_json::from_slice(&reset.stdout).unwrap();
     assert_eq!(r_val["after"]["update_risk"]["tier"], "one_by_one");
     assert_eq!(r_val["after"]["update_risk"]["source"], "auto");
+}
+
+#[test]
+fn cli_phase4_origin_note_hide_and_manual_register_contract() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let mut snap = sample_snapshot();
+    snap.apps[0]
+        .descriptions
+        .push(UntrustedText::github_repo_description("External sample description".into()));
+    let mut extra = snap.apps[1].clone();
+    extra.id = "mystery-tool-11112222".into();
+    extra.canonical_key = "reg:arp\\user\\x64\\mystery-tool".into();
+    extra.name = "Mystery Tool".into();
+    extra.publisher = Some("Unknown Indie".into());
+    extra.registry_arp_id = Some(r"ARP\User\X64\mystery-tool".into());
+    extra.install_location = None;
+    extra.signature = Some(appkeep_core::model::SignatureInfo {
+        status: appkeep_core::model::SignatureStatus::Unsigned,
+        signer: None,
+        reason_code: None,
+    });
+    snap.apps.push(extra);
+    InventoryStore::new(data_dir.join("inventory.json"))
+        .save(&snap)
+        .unwrap();
+    let bin = env!("CARGO_BIN_EXE_appkeep");
+
+    // 1. show JSON includes origin, signature, note, descriptions(untrusted: true)
+    let show = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["show", "alpha-tool-11223344", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(show.status.code(), Some(0));
+    let s_val: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(s_val["app"]["origin"]["kind"], "github");
+    assert_eq!(s_val["app"]["origin"]["confirmed"], true);
+    assert_eq!(s_val["app"]["descriptions"][0]["untrusted"], true);
+    assert!(s_val["app"]["signature"].is_object());
+
+    // 2. list --unknown-origin excludes game and returns only mystery-tool
+    let u_out = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["list", "--unknown-origin", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(u_out.status.code(), Some(0));
+    let u_val: serde_json::Value = serde_json::from_slice(&u_out.stdout).unwrap();
+    assert_eq!(u_val["returned"], 1);
+    assert_eq!(u_val["apps"][0]["id"], "mystery-tool-11112222");
+    assert_eq!(u_val["unknown_origin"]["excluded_by_reason"]["game"], 1);
+    assert_eq!(u_val["unknown_origin"]["unsigned"], 1);
+
+    // 3. note dry-run, set, search, >200 error, clear
+    let n_dry = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["note", "mystery-tool-11112222", "유틸리티 메모", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(n_dry.status.code(), Some(0));
+    assert!(!data_dir.join("config.json").exists());
+
+    let n_set = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["note", "mystery-tool-11112222", "캡처용 유틸리티", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(n_set.status.code(), Some(0));
+
+    let q_out = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["list", "--query", "캡처용", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(q_out.status.code(), Some(0));
+    let q_val: serde_json::Value = serde_json::from_slice(&q_out.stdout).unwrap();
+    assert_eq!(q_val["returned"], 1);
+    assert_eq!(q_val["apps"][0]["id"], "mystery-tool-11112222");
+
+    let n_over = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["note", "mystery-tool-11112222", &"가".repeat(201), "--json"])
+        .output()
+        .unwrap();
+    assert_ne!(n_over.status.code(), Some(0));
+
+    let n_clr = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["note", "mystery-tool-11112222", "--clear", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(n_clr.status.code(), Some(0));
+
+    // 4. origin-hide hides only from unknown-origin (not ignored)
+    let h_dry = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["origin-hide", "mystery-tool-11112222", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(h_dry.status.code(), Some(0));
+
+    let h_set = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["origin-hide", "mystery-tool-11112222", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(h_set.status.code(), Some(0));
+
+    let u_hidden = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["list", "--unknown-origin", "--json"])
+        .output()
+        .unwrap();
+    let uh_val: serde_json::Value = serde_json::from_slice(&u_hidden.stdout).unwrap();
+    assert_eq!(uh_val["returned"], 0);
+    assert_eq!(uh_val["unknown_origin"]["excluded_by_reason"]["hidden_by_user"], 1);
+
+    let still_untracked = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["list", "--untracked", "--json"])
+        .output()
+        .unwrap();
+    let su_val: serde_json::Value = serde_json::from_slice(&still_untracked.stdout).unwrap();
+    assert!(su_val["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["id"] == "mystery-tool-11112222" && a["ignored"] == false));
+
+    let h_undo = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["origin-hide", "mystery-tool-11112222", "--undo", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(h_undo.status.code(), Some(0));
+
+    // 5. register / duplicate / unregister preserve original file
+    let app_dir = tmp.path().join("PortableDir");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let exe_path = app_dir.join("SoloTool.exe");
+    std::fs::write(&exe_path, b"MZ-fake").unwrap();
+
+    let reg_dry = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["register", exe_path.to_str().unwrap(), "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(reg_dry.status.code(), Some(0));
+    let rd_val: serde_json::Value = serde_json::from_slice(&reg_dry.stdout).unwrap();
+    assert_eq!(rd_val["outcome"], "registered");
+    assert_eq!(rd_val["dry_run"], true);
+
+    let reg = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["register", exe_path.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(reg.status.code(), Some(0));
+    let r_val: serde_json::Value = serde_json::from_slice(&reg.stdout).unwrap();
+    assert_eq!(r_val["outcome"], "registered");
+    let reg_id = r_val["app"]["id"].as_str().unwrap().to_string();
+
+    let dup = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["register", app_dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(dup.status.code(), Some(0));
+    let dup_val: serde_json::Value = serde_json::from_slice(&dup.stdout).unwrap();
+    assert_eq!(dup_val["outcome"], "already_exists");
+    assert_eq!(dup_val["app"]["id"], reg_id);
+
+    let unreg = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["unregister", &reg_id, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(unreg.status.code(), Some(0));
+    assert!(exe_path.is_file());
+}
+
+#[test]
+fn cli_unknown_origin_counts_match_per_app_exclusion_codes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let mut snap = sample_snapshot();
+    // sample_snapshot has alpha-tool (github managed) and sample-game (game exclusion).
+    let base_unmanaged = snap.apps[1].clone();
+
+    let mut ignored_app = base_unmanaged.clone();
+    ignored_app.id = "ignored-app-10000001".into();
+    ignored_app.canonical_key = "reg:arp\\user\\x64\\ignored-app".into();
+    ignored_app.name = "Ignored Utility".into();
+    ignored_app.publisher = Some("Example Org".into());
+    ignored_app.install_location = None;
+    ignored_app.registry_arp_id = Some(r"ARP\User\X64\ignored-app".into());
+    ignored_app.ignored = true;
+
+    let mut driver = base_unmanaged.clone();
+    driver.id = "driver-app-10000002".into();
+    driver.canonical_key = "reg:arp\\user\\x64\\driver-app".into();
+    driver.name = "Sample USB Audio Driver".into();
+    driver.publisher = Some("Hardware Org".into());
+    driver.install_location = None;
+    driver.registry_arp_id = Some(r"ARP\User\X64\driver-app".into());
+
+    let mut sys_comp = base_unmanaged.clone();
+    sys_comp.id = "sys-app-10000003".into();
+    sys_comp.canonical_key = "reg:arp\\user\\x64\\sys-app".into();
+    sys_comp.name = "Example Runtime Redistributable".into();
+    sys_comp.publisher = Some("Microsoft Corporation".into());
+    sys_comp.install_location = None;
+    sys_comp.registry_arp_id = Some(r"ARP\User\X64\sys-app".into());
+
+    let mut hidden_app = base_unmanaged.clone();
+    hidden_app.id = "hidden-app-10000004".into();
+    hidden_app.canonical_key = "reg:arp\\user\\x64\\hidden-app".into();
+    hidden_app.name = "Hidden Utility".into();
+    hidden_app.publisher = Some("Example Org".into());
+    hidden_app.install_location = None;
+    hidden_app.registry_arp_id = Some(r"ARP\User\X64\hidden-app".into());
+
+    let mut shown_unsigned = base_unmanaged.clone();
+    shown_unsigned.id = "shown-unsigned-10000005".into();
+    shown_unsigned.canonical_key = "reg:arp\\user\\x64\\shown-unsigned".into();
+    shown_unsigned.name = "Shown Unsigned".into();
+    shown_unsigned.publisher = Some("Indie Org".into());
+    shown_unsigned.install_location = None;
+    shown_unsigned.registry_arp_id = Some(r"ARP\User\X64\shown-unsigned".into());
+    shown_unsigned.signature = Some(appkeep_core::model::SignatureInfo {
+        status: appkeep_core::model::SignatureStatus::Unsigned,
+        signer: None,
+        reason_code: None,
+    });
+
+    let mut shown_unchecked = base_unmanaged.clone();
+    shown_unchecked.id = "shown-unchecked-10000006".into();
+    shown_unchecked.canonical_key = "reg:arp\\user\\x64\\shown-unchecked".into();
+    shown_unchecked.name = "Shown Unchecked".into();
+    shown_unchecked.publisher = Some("Indie Org".into());
+    shown_unchecked.install_location = None;
+    shown_unchecked.registry_arp_id = Some(r"ARP\User\X64\shown-unchecked".into());
+    shown_unchecked.signature = Some(appkeep_core::model::SignatureInfo {
+        status: appkeep_core::model::SignatureStatus::Unchecked,
+        signer: None,
+        reason_code: Some(appkeep_core::model::SignatureReasonCode::NoExecutable),
+    });
+
+    let mut shown_valid = base_unmanaged;
+    shown_valid.id = "shown-valid-10000007".into();
+    shown_valid.canonical_key = "reg:arp\\user\\x64\\shown-valid".into();
+    shown_valid.name = "Shown Valid".into();
+    shown_valid.publisher = Some("Signed Org".into());
+    shown_valid.install_location = None;
+    shown_valid.registry_arp_id = Some(r"ARP\User\X64\shown-valid".into());
+    shown_valid.signature = Some(appkeep_core::model::SignatureInfo {
+        status: appkeep_core::model::SignatureStatus::Valid,
+        signer: Some("Signed Org".into()),
+        reason_code: None,
+    });
+
+    snap.apps.extend([
+        ignored_app,
+        driver,
+        sys_comp,
+        hidden_app,
+        shown_unsigned,
+        shown_unchecked,
+        shown_valid,
+    ]);
+    InventoryStore::new(data_dir.join("inventory.json"))
+        .save(&snap)
+        .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_appkeep");
+    let hide_ignored = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["ignore", "ignored-app-10000001", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(hide_ignored.status.code(), Some(0));
+    let hide_origin = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["origin-hide", "hidden-app-10000004", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(hide_origin.status.code(), Some(0));
+
+    let u_out = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["list", "--unknown-origin", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(u_out.status.code(), Some(0));
+    let u_val: serde_json::Value = serde_json::from_slice(&u_out.stdout).unwrap();
+    let u_sum = &u_val["unknown_origin"];
+
+    let all_out = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", &data_dir)
+        .args(["list", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(all_out.status.code(), Some(0));
+    let all_val: serde_json::Value = serde_json::from_slice(&all_out.stdout).unwrap();
+
+    // Aggregate list --json exactly the way the frontend does using app.unknown_origin_exclusion.
+    let mut total_unmanaged = 0u64;
+    let mut shown_ids = Vec::new();
+    let mut unsigned = 0u64;
+    let mut unchecked = 0u64;
+    let mut signed = 0u64;
+    let mut game = 0u64;
+    let mut driver_cnt = 0u64;
+    let mut sys_cnt = 0u64;
+    let mut hidden_cnt = 0u64;
+
+    for app in all_val["apps"].as_array().unwrap() {
+        let managed_or_ignored = !app["github"].is_null()
+            || !app["winget"].is_null()
+            || app["ignored"].as_bool().unwrap_or(false);
+        if managed_or_ignored {
+            assert!(
+                app.get("unknown_origin_exclusion").is_none()
+                    || app["unknown_origin_exclusion"].is_null(),
+                "managed/ignored app must not carry unknown_origin_exclusion: {app}"
+            );
+            continue;
+        }
+        total_unmanaged += 1;
+        match app.get("unknown_origin_exclusion").and_then(|v| v.as_str()) {
+            Some("game") => game += 1,
+            Some("driver") => driver_cnt += 1,
+            Some("system_component") => sys_cnt += 1,
+            Some("hidden_by_user") => hidden_cnt += 1,
+            None => {
+                match app["signature"]["status"].as_str() {
+                    Some("unsigned") => unsigned += 1,
+                    Some("valid") => signed += 1,
+                    _ => unchecked += 1,
+                }
+                shown_ids.push(app["id"].as_str().unwrap().to_string());
+            }
+            Some(other) => panic!("unexpected exclusion reason: {other}"),
+        }
+    }
+
+    assert_eq!(total_unmanaged, u_sum["total_unmanaged"].as_u64().unwrap());
+    assert_eq!(shown_ids.len() as u64, u_sum["shown"].as_u64().unwrap());
+    assert_eq!(unsigned, u_sum["unsigned"].as_u64().unwrap());
+    assert_eq!(unchecked, u_sum["unchecked"].as_u64().unwrap());
+    assert_eq!(signed, u_sum["signed"].as_u64().unwrap());
+    assert_eq!(game, u_sum["excluded_by_reason"]["game"].as_u64().unwrap());
+    assert_eq!(
+        driver_cnt,
+        u_sum["excluded_by_reason"]["driver"].as_u64().unwrap()
+    );
+    assert_eq!(
+        sys_cnt,
+        u_sum["excluded_by_reason"]["system_component"]
+            .as_u64()
+            .unwrap()
+    );
+    assert_eq!(
+        hidden_cnt,
+        u_sum["excluded_by_reason"]["hidden_by_user"]
+            .as_u64()
+            .unwrap()
+    );
+    assert_eq!(
+        game + driver_cnt + sys_cnt + hidden_cnt,
+        u_sum["excluded_total"].as_u64().unwrap()
+    );
+
+    let mut cli_shown_ids: Vec<String> = u_val["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect();
+    cli_shown_ids.sort();
+    shown_ids.sort();
+    assert_eq!(shown_ids, cli_shown_ids);
+}
+
+#[test]
+fn cli_list_does_not_move_or_modify_corrupt_origin_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    InventoryStore::new(data_dir.join("inventory.json"))
+        .save(&sample_snapshot())
+        .unwrap();
+    let origin_path = data_dir.join("origin-records.json");
+    let broken = "{ broken";
+    std::fs::write(&origin_path, broken).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_appkeep");
+    for args in [
+        vec!["list", "--json"],
+        vec!["list", "--unknown-origin", "--json"],
+        vec!["show", "alpha-tool-11223344", "--json"],
+    ] {
+        let out = Command::new(bin)
+            .env("APPKEEP_DATA_DIR", &data_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            matches!(out.status.code(), Some(0) | Some(10)),
+            "unexpected exit {:?}, stderr={}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    assert_eq!(std::fs::read_to_string(&origin_path).unwrap(), broken);
+    let broken_backups: Vec<_> = std::fs::read_dir(&data_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with("origin-records.broken-"))
+        .collect();
+    assert!(
+        broken_backups.is_empty(),
+        "read-only CLI must not move corrupt origin-records.json: {broken_backups:?}"
+    );
 }

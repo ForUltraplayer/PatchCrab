@@ -30,6 +30,85 @@ export type LinkEvidence =
   | { kind: "zone_identifier"; file_path: string; url: string }
   | { kind: "downloads_zone_identifier"; archive_path: string; url: string };
 
+export type SignatureStatus = "valid" | "unsigned" | "unchecked";
+export type SignatureReasonCode =
+  | "no_executable"
+  | "file_missing"
+  | "signature_not_valid"
+  | "verify_error"
+  | "unsupported_platform";
+
+export interface SignatureInfo {
+  status: SignatureStatus;
+  signer?: string | null;
+  reason_code?: SignatureReasonCode | null;
+}
+
+export type SiteOriginEvidence =
+  | { code: "zone_identifier"; file_path: string }
+  | { code: "registry_url"; field: string };
+
+export interface SiteOrigin {
+  host: string;
+  url: string;
+  evidence: SiteOriginEvidence;
+}
+
+export type OriginMatchReason =
+  | { code: "archive_inner_exe_and_version"; file_name: string; inner_exe: string; version: string }
+  | { code: "archive_inner_exe"; file_name: string; inner_exe: string }
+  | { code: "folder_name_exact"; file_name: string; folder_name: string }
+  | { code: "file_name_and_version"; file_name: string; version: string }
+  | { code: "file_name_normalized"; file_name: string };
+
+export interface OriginCandidate {
+  file_name: string;
+  github_repo?: string | null;
+  download_site?: string | null;
+  download_url?: string | null;
+  referrer_url?: string | null;
+  first_seen_at: string;
+  extracted_version?: string | null;
+  reasons: OriginMatchReason[];
+}
+
+export type OriginKind = "github" | "winget" | "site" | "candidate" | "none";
+export type OriginEvidenceCode =
+  | "user_manual"
+  | "registry_url"
+  | "registry_owner_url"
+  | "zone_identifier"
+  | "downloads_zone_identifier"
+  | "winget_package"
+  | "site_zone_identifier"
+  | "site_registry_url"
+  | "origin_record_candidate"
+  | "none";
+
+export interface OriginSummary {
+  kind: OriginKind;
+  confirmed: boolean;
+  repo?: string | null;
+  site?: string | null;
+  url?: string | null;
+  evidence_code: OriginEvidenceCode;
+}
+
+export type UnknownOriginExclusion =
+  | "game"
+  | "driver"
+  | "system_component"
+  | "hidden_by_user";
+
+export interface ManualAppRegistration {
+  executable_path: string;
+  install_location?: string | null;
+  name?: string | null;
+  registered_at: string;
+}
+
+export type RegisterOutcome = "registered" | "already_exists";
+
 export interface RepoLink {
   owner: string;
   repo: string;
@@ -38,6 +117,7 @@ export interface RepoLink {
   original_full_name: string | null;
   owner_changed: boolean;
   repo_renamed: boolean;
+  archived?: boolean | null;
   evidence: LinkEvidence;
 }
 
@@ -144,6 +224,17 @@ export interface AppEntry {
   protected?: boolean;
   modified_warning?: string | null;
   update_risk?: UpdateRiskInfo;
+  installed_at?: string | null;
+  first_seen_at?: string | null;
+  signature?: SignatureInfo | null;
+  origin?: OriginSummary;
+  origin_site?: SiteOrigin | null;
+  origin_candidates?: OriginCandidate[];
+  note?: string | null;
+  descriptions?: UntrustedText[];
+  origin_hidden?: boolean;
+  unknown_origin_exclusion?: UnknownOriginExclusion | null;
+  manual_registered?: boolean;
   check_meta: CheckMeta;
 }
 
@@ -188,6 +279,9 @@ export interface AppConfig {
   backup_max_count?: number;
   backup_max_mb?: number;
   risk_overrides?: Record<string, UpdateRiskTier>;
+  notes?: Record<string, string>;
+  origin_hidden?: string[];
+  manual_apps?: ManualAppRegistration[];
 }
 
 export interface InitialPayload {
@@ -445,6 +539,16 @@ export interface HistoryPayload {
 export interface RollbackPayload extends CheckPayload {
   backup: BackupRecord;
   history_warning?: string | null;
+}
+
+export interface RegisterAppPayload extends CheckPayload {
+  outcome: RegisterOutcome;
+  app: AppEntry;
+}
+
+export interface WingetDescriptionUpdate {
+  app_id: string;
+  description: UntrustedText;
 }
 
 export interface QaPayload extends InitialPayload {

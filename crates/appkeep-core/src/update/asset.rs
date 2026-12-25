@@ -541,6 +541,17 @@ mod tests {
             protected: false,
             modified_warning: None,
             update_risk: crate::model::UpdateRiskInfo::default(),
+            installed_at: None,
+            first_seen_at: None,
+            signature: None,
+            origin: crate::model::OriginSummary::default(),
+            origin_site: None,
+            origin_candidates: vec![],
+            note: None,
+            descriptions: vec![],
+            origin_hidden: false,
+            unknown_origin_exclusion: None,
+            manual_registered: false,
             check_meta: CheckMeta::default(),
         }
     }

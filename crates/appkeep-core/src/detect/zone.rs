@@ -63,8 +63,48 @@ pub struct DownloadsOrigin {
     pub extracted_version: Option<String>,
 }
 
+/// 출처 저장용 URL에서 사용자 정보, 쿼리 문자열, 조각(`#` 뒤)을 제거한다.
+/// 임시 토큰 유출을 막기 위해 `http`/`https` 호스트가 있는 주소만 반환한다.
+pub fn sanitize_origin_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parsed = Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    parsed.host_str()?;
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(parsed.to_string())
+}
+
+/// 정리된 출처 URL에서 소문자 호스트 이름을 추출한다.
+pub fn extract_url_host(url: &str) -> Option<String> {
+    let parsed = Url::parse(url.trim()).ok()?;
+    parsed.host_str().map(|h| h.to_ascii_lowercase())
+}
+
+/// ZoneInfo에서 GitHub 여부와 무관하게 정리된 다운로드 사이트 주소와 호스트를 추출한다.
+pub fn site_origin_from_zone(zone: &ZoneInfo) -> Option<(String, String)> {
+    for candidate in [zone.referrer_url.as_deref(), zone.host_url.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(clean_url) = sanitize_origin_url(candidate)
+            && let Some(host) = extract_url_host(&clean_url)
+        {
+            return Some((host, clean_url));
+        }
+    }
+    None
+}
+
 /// HTTPS GitHub URL에서 `owner/repo` 또는 소유자 URL을 추출한다.
-/// `http://` 및 github.com 이외 호스트는 거부한다.
+/// `http://` 및 github.com 이외 호스트는 거부하며, 저장용 URL은 쿼리·조각·사용자 정보를 제거한다.
 pub fn extract_github_url(raw: &str) -> Option<GitHubUrlMatch> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -102,10 +142,12 @@ pub fn extract_github_url(raw: &str) -> Option<GitHubUrlMatch> {
     if repo.is_empty() || !is_valid_repo(repo) {
         return None;
     }
+    let clean_url = sanitize_origin_url(trimmed)
+        .unwrap_or_else(|| format!("https://github.com/{owner}/{repo}"));
     Some(GitHubUrlMatch::Repo {
         owner: owner.to_string(),
         repo: repo.to_string(),
-        original_url: trimmed.to_string(),
+        original_url: clean_url,
     })
 }
 
@@ -425,6 +467,47 @@ pub fn build_owner_repo_slugs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitizes_origin_urls_stripping_userinfo_query_and_fragment() {
+        let with_userinfo = format!(
+            "https://{}:{}@example.com/dl/app.exe?token=sample123&exp=99#section",
+            "demo", "placeholder"
+        );
+        assert_eq!(
+            sanitize_origin_url(&with_userinfo),
+            Some("https://example.com/dl/app.exe".into())
+        );
+        let gh_with_userinfo = format!(
+            "https://{}:{}@github.com/acme/tool/releases/download/v1.0/a.zip?X-Amz-Signature=deadbeef#top",
+            "demo", "placeholder"
+        );
+        assert_eq!(
+            extract_github_url(&gh_with_userinfo),
+            Some(GitHubUrlMatch::Repo {
+                owner: "acme".into(),
+                repo: "tool".into(),
+                original_url: "https://github.com/acme/tool/releases/download/v1.0/a.zip".into(),
+            })
+        );
+        assert_eq!(sanitize_origin_url("ftp://example.com/file.exe"), None);
+        assert_eq!(sanitize_origin_url("javascript:alert(1)"), None);
+        assert_eq!(
+            extract_url_host("https://Downloads.Example.ORG/app.exe"),
+            Some("downloads.example.org".into())
+        );
+        let zone_ref = format!(
+            "https://{}:{}@example.org/app/?sid=xyz#dl",
+            "demo", "placeholder"
+        );
+        let z = parse_zone_identifier(&format!(
+            "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl={zone_ref}\r\n"
+        ));
+        assert_eq!(
+            site_origin_from_zone(&z),
+            Some(("example.org".into(), "https://example.org/app/".into()))
+        );
+    }
 
     #[test]
     fn extracts_repo_and_owner_urls_https_only() {

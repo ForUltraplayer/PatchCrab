@@ -2,7 +2,10 @@
 //! @brief Tauri v2 IPC 명령 · appkeep-core 연결 · 비활성 검증 창 옵션
 
 use appkeep_core::detect::zone::{self, GitHubUrlMatch};
-use appkeep_core::model::{AppConfig, InventorySnapshot, RepoCandidate, ScanSummary, UpdateRiskTier};
+use appkeep_core::model::{
+    AppConfig, AppEntry, InventorySnapshot, RegisterOutcome, RepoCandidate, ScanSummary,
+    UpdateRiskTier,
+};
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
     BackupRecord, HistoryRecord, HistoryStore, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary,
@@ -10,12 +13,17 @@ use appkeep_core::update::{
     prepare_update_plan as core_prepare_update_plan, rollback_app as core_rollback_app,
 };
 use appkeep_core::{
-    BatchSuggestOptions, BatchSuggestReport, check_updates, icons, link_repos_batch as core_link_repos_batch,
-    load_config, risk, save_config_and_refresh, split_full_name, status, suggest_all_repos,
-    suggest_repos as core_suggest_repos, version,
+    BatchSuggestOptions, BatchSuggestReport, WingetDescriptionUpdate, check_updates,
+    fetch_single_winget_description, hydrate_snapshot_for_view, icons,
+    link_repos_batch as core_link_repos_batch, load_config,
+    register_manual_app as core_register_manual_app, save_config_and_refresh,
+    set_app_note as core_set_app_note, set_origin_hidden as core_set_origin_hidden,
+    split_full_name, status, suggest_all_repos, suggest_repos as core_suggest_repos,
+    unregister_manual_app as core_unregister_manual_app, version,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,6 +95,14 @@ struct SuggestPayload {
     candidates: Vec<RepoCandidate>,
 }
 
+#[derive(Serialize)]
+struct RegisterAppPayload {
+    outcome: RegisterOutcome,
+    app: AppEntry,
+    snapshot: InventorySnapshot,
+    summary: ScanSummary,
+}
+
 fn summarize_snapshot(snapshot: &InventorySnapshot) -> ScanSummary {
     let mut s = status::summarize(&snapshot.apps);
     if snapshot.winget_error.is_some() && s.partial_failures == 0 {
@@ -103,7 +119,7 @@ fn load_initial_state() -> Result<InitialPayload, String> {
         .load()
         .map_err(|e| e.to_string())?;
     if let Some(snap) = snapshot.as_mut() {
-        risk::apply_risk_to_apps(&mut snap.apps, &config);
+        hydrate_snapshot_for_view(&paths, &config, snap);
     }
     let summary = snapshot.as_ref().map(summarize_snapshot);
     Ok(InitialPayload {
@@ -549,6 +565,95 @@ fn set_risk_override(app_id: String, tier: Option<UpdateRiskTier>) -> Result<Che
 }
 
 #[tauri::command]
+fn set_app_note(app_id: String, note: Option<String>) -> Result<CheckPayload, String> {
+    let paths = AppPaths::resolve();
+    core_set_app_note(&paths, &app_id, note.as_deref(), false).map_err(|e| e.to_string())?;
+    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut snapshot = InventoryStore::new(paths.inventory_path())
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+    hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
+    let summary = summarize_snapshot(&snapshot);
+    Ok(CheckPayload { snapshot, summary })
+}
+
+#[tauri::command]
+fn set_origin_hidden(app_id: String, hidden: bool) -> Result<CheckPayload, String> {
+    let paths = AppPaths::resolve();
+    core_set_origin_hidden(&paths, &app_id, hidden, false).map_err(|e| e.to_string())?;
+    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut snapshot = InventoryStore::new(paths.inventory_path())
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+    hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
+    let summary = summarize_snapshot(&snapshot);
+    Ok(CheckPayload { snapshot, summary })
+}
+
+#[tauri::command]
+async fn register_manual_app(
+    path: String,
+    name: Option<String>,
+    repo: Option<String>,
+) -> Result<RegisterAppPayload, String> {
+    let normalized_repo = match repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(parse_repo_input(raw)?),
+        None => None,
+    };
+    let paths = AppPaths::resolve();
+    let (outcome, app) = core_register_manual_app(&paths, Path::new(&path), name.as_deref(), false)
+        .map_err(|e| e.to_string())?;
+    if let Some(repo_full) = normalized_repo {
+        let _ = link_repo(app.id.clone(), repo_full).await?;
+    }
+    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut snapshot = InventoryStore::new(paths.inventory_path())
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+    hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
+    let updated_app = snapshot
+        .apps
+        .iter()
+        .find(|a| a.id == app.id)
+        .cloned()
+        .unwrap_or(app);
+    let summary = summarize_snapshot(&snapshot);
+    Ok(RegisterAppPayload {
+        outcome,
+        app: updated_app,
+        snapshot,
+        summary,
+    })
+}
+
+#[tauri::command]
+fn unregister_manual_app(app_id: String) -> Result<CheckPayload, String> {
+    let paths = AppPaths::resolve();
+    core_unregister_manual_app(&paths, &app_id, false).map_err(|e| e.to_string())?;
+    let config = load_config(&paths).map_err(|e| e.to_string())?;
+    let mut snapshot = InventoryStore::new(paths.inventory_path())
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+    hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
+    let summary = summarize_snapshot(&snapshot);
+    Ok(CheckPayload { snapshot, summary })
+}
+
+#[tauri::command]
+async fn fetch_winget_description(
+    app_id: String,
+) -> Result<Option<WingetDescriptionUpdate>, String> {
+    let paths = AppPaths::resolve();
+    fetch_single_winget_description(&paths, &app_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn load_update_history(
     app_id: Option<String>,
     limit: Option<usize>,
@@ -676,6 +781,11 @@ pub fn run() {
             rollback_app,
             set_protected,
             set_risk_override,
+            set_app_note,
+            set_origin_hidden,
+            register_manual_app,
+            unregister_manual_app,
+            fetch_winget_description,
             load_update_history,
             open_external_url,
         ])

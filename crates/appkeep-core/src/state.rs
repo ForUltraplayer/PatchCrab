@@ -86,6 +86,10 @@ impl AppPaths {
     pub fn portable_versions_path(&self) -> PathBuf {
         self.cache_dir.join("portable-versions.json")
     }
+
+    pub fn origin_records_path(&self) -> PathBuf {
+        self.cache_dir.join("origin-records.json")
+    }
 }
 
 /// 실행 파일 경로 비교·저장용 정규화 키를 만든다.
@@ -181,6 +185,13 @@ impl PortableVersionStore {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CachedWingetDescription {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub fetched_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiCache {
     pub schema_version: String,
@@ -192,6 +203,8 @@ pub struct ApiCache {
     pub search_queries: HashMap<String, CachedSearchEntry>,
     #[serde(default)]
     pub release_histories: HashMap<String, CachedReleaseHistory>,
+    #[serde(default)]
+    pub winget_descriptions: HashMap<String, CachedWingetDescription>,
 }
 
 impl Default for ApiCache {
@@ -203,6 +216,7 @@ impl Default for ApiCache {
             owner_probes: HashMap::new(),
             search_queries: HashMap::new(),
             release_histories: HashMap::new(),
+            winget_descriptions: HashMap::new(),
         }
     }
 }
@@ -267,7 +281,7 @@ impl CacheStore {
     }
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

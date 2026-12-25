@@ -2,6 +2,7 @@
  * @file DetailPane.tsx
  * @brief 선택한 프로그램 상세 패널(버전 비교, 소유자 변경, 날짜 미확인 안내, 후보 분리, 제작자 원문)
  */
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -9,6 +10,7 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  Eye,
   EyeOff,
   HelpCircle,
   Layers,
@@ -19,16 +21,23 @@ import {
   Shield,
   ShieldAlert,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
 import {
   RISK_TIER_LABEL,
+  SIGNATURE_EXPLANATION,
   STATUS_LABEL,
   describeEvidence,
   formatAgeDays,
+  formatArchivedStatus,
   formatDateShort,
+  formatDescriptionSource,
+  formatOriginEvidence,
+  formatOriginMatchReason,
   formatRawVersionForUi,
   formatReasonForUi,
+  formatSignatureStatus,
   formatTimeShort,
   getAppRisk,
   managementLabel,
@@ -39,6 +48,8 @@ import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../type
 import { AppIcon } from "./AppIcon.tsx";
 import { ReleaseNotesView } from "./ReleaseNotesView.tsx";
 
+const MAX_NOTE_LENGTH = 200;
+
 interface DetailPaneProps {
   app: AppEntry;
   iconUri?: string | null;
@@ -47,6 +58,7 @@ interface DetailPaneProps {
   busy: boolean;
   suggestLoading: boolean;
   hasBackup?: boolean;
+  focusNoteSignal?: number;
   onBack: () => void;
   onOpenLinkDialog: () => void;
   onSuggest: () => void;
@@ -56,6 +68,9 @@ interface DetailPaneProps {
   onToggleSkip: () => void;
   onToggleProtect?: () => void;
   onSetRiskOverride?: (tier: UpdateRiskTier | null) => void;
+  onSaveNote?: (note: string | null) => Promise<void>;
+  onToggleOriginHidden?: () => void;
+  onUnregisterManual?: () => void;
   onRollback?: () => void;
 }
 
@@ -171,6 +186,7 @@ export function DetailPane({
   busy,
   suggestLoading,
   hasBackup = false,
+  focusNoteSignal = 0,
   onBack,
   onOpenLinkDialog,
   onSuggest,
@@ -180,24 +196,51 @@ export function DetailPane({
   onToggleSkip,
   onToggleProtect,
   onSetRiskOverride,
+  onSaveNote,
+  onToggleOriginHidden,
+  onUnregisterManual,
   onRollback,
 }: DetailPaneProps) {
+  const noteInputRef = useRef<HTMLInputElement>(null);
+  const [noteDraft, setNoteDraft] = useState(app.note ?? "");
+  const [noteError, setNoteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNoteDraft(app.note ?? "");
+    setNoteError(null);
+  }, [app.id, app.note]);
+
+  useEffect(() => {
+    if (focusNoteSignal > 0) {
+      noteInputRef.current?.focus();
+    }
+  }, [focusNoteSignal]);
+
   const releaseHref = safeHttpsUrl(app.release?.html_url ?? app.github?.html_url);
   const repoHref = safeHttpsUrl(app.github?.html_url);
   const evidence = app.github
     ? describeEvidence(app.github.evidence)
-    : app.winget
+    : app.winget && app.winget.package_id
       ? {
-          title: "Windows 패키지 목록",
-          detail: app.winget.package_id || "로컬 설치 항목",
+          title: "winget 패키지",
+          detail: app.winget.package_id,
         }
-      : {
-          title: "출처 근거 없음",
-          detail:
-            app.status === "untracked"
-              ? formatReasonForUi(app.status_reason)
-              : "설치 정보와 실행 파일에서 GitHub 주소를 찾지 못함",
-        };
+      : app.origin_site
+        ? {
+            title: formatOriginEvidence(app.origin?.evidence_code),
+            detail: `${app.origin_site.host} (${app.origin_site.url})`,
+          }
+        : {
+            title: "기록 없음",
+            detail:
+              app.origin_candidates && app.origin_candidates.length > 0
+                ? "아래 출처 후보를 확인해 직접 연결하세요."
+                : "설치 정보와 실행 파일에서 확인된 출처 기록이 없음",
+          };
+  const sigDisplay = formatSignatureStatus(app.signature);
+  const archivedText = formatArchivedStatus(app.github?.archived);
+  const originCandidates = app.origin_candidates ?? [];
+  const descriptions = app.descriptions ?? [];
   const hasLatest = Boolean(app.latest_version_raw);
   const installedRawText = formatRawVersionForUi(app.installed_version_raw);
   const latestRawText = hasLatest ? formatRawVersionForUi(app.latest_version_raw) : "확인 불가";
@@ -205,6 +248,20 @@ export function DetailPane({
     app.latest_version_display || app.latest_version_raw || app.skipped_version,
   );
   const isWingetNoDate = Boolean(app.winget && !app.release?.published_at);
+  const isUnmanaged = !app.github && !app.winget;
+  const noteChars = [...noteDraft].length;
+
+  const handleNoteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveNote) return;
+    const single = noteDraft.replace(/\r\n/g, " ").replace(/[\r\n]/g, " ").trim();
+    if ([...single].length > MAX_NOTE_LENGTH) {
+      setNoteError(`메모는 ${MAX_NOTE_LENGTH}자 이하만 저장할 수 있습니다.`);
+      return;
+    }
+    setNoteError(null);
+    await onSaveNote(single || null);
+  };
 
   const strongCandidates = app.candidates.filter((c) => c.strong_match);
   const weakCandidates = app.candidates.filter((c) => !c.strong_match);
@@ -499,6 +556,40 @@ export function DetailPane({
         >
           {app.ignored ? "무시 해제" : "무시"}
         </button>
+        {isUnmanaged && onToggleOriginHidden && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onToggleOriginHidden}
+            className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2.5 disabled:opacity-50"
+            style={{
+              fontSize: 13,
+              backgroundColor: app.origin_hidden ? "var(--a-surface-subtle)" : "var(--a-surface)",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-ink-muted)",
+            }}
+          >
+            {app.origin_hidden ? <Eye aria-hidden="true" size={13} /> : <EyeOff aria-hidden="true" size={13} />}
+            <span>{app.origin_hidden ? "출처 모름에 다시 표시" : "출처를 찾지 않음"}</span>
+          </button>
+        )}
+        {app.manual_registered && onUnregisterManual && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onUnregisterManual}
+            className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2.5 disabled:opacity-50"
+            style={{
+              fontSize: 13,
+              backgroundColor: "transparent",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-check)",
+            }}
+          >
+            <Trash2 aria-hidden="true" size={13} />
+            <span>등록 해제</span>
+          </button>
+        )}
         {app.github && (
           <button
             type="button"
@@ -603,51 +694,151 @@ export function DetailPane({
         )}
       </div>
 
-      {/* 출처 및 연결 근거 */}
-      <dl
-        className="m-0 mt-5 grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-2.5"
-        style={{ fontSize: 13 }}
-      >
-        <dt style={{ color: "var(--a-ink-subtle)" }}>연결 근거</dt>
-        <dd className="m-0 min-w-0 break-all">
-          <div className="font-medium">{evidence.title}</div>
-          <div style={{ color: "var(--a-ink-muted)" }}>{evidence.detail}</div>
-        </dd>
-        {app.github && repoHref && (
-          <>
-            <dt style={{ color: "var(--a-ink-subtle)" }}>저장소</dt>
-            <dd className="m-0 break-all">
-              <a
-                href={repoHref}
-                onClick={(e) => {
-                  e.preventDefault();
-                  void openExternalUrl(repoHref);
+      {/* 출처 칸 */}
+      <section aria-label="출처 정보" className="mt-5">
+        <h3 className="m-0 mb-2.5 font-semibold" style={{ fontSize: 13 }}>
+          출처
+        </h3>
+        <dl
+          className="m-0 grid grid-cols-[108px_minmax(0,1fr)] gap-x-3 gap-y-2.5"
+          style={{ fontSize: 13 }}
+        >
+          <dt style={{ color: "var(--a-ink-subtle)" }}>받은 곳 · 근거</dt>
+          <dd className="m-0 min-w-0 break-all">
+            <div className="flex flex-wrap items-center gap-1.5 font-medium">
+              <span>{app.github ? app.github.full_name : evidence.title}</span>
+              {app.origin?.confirmed === false && app.origin_site && (
+                <span
+                  className="rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
+                  style={{
+                    fontSize: 11,
+                    backgroundColor: "var(--a-surface-subtle)",
+                    color: "var(--a-ink-muted)",
+                    border: "1px solid var(--a-border)",
+                  }}
+                >
+                  미확정
+                </span>
+              )}
+            </div>
+            <div style={{ color: "var(--a-ink-muted)" }}>
+              {app.github ? `${evidence.title} · ${evidence.detail}` : evidence.detail}
+            </div>
+            {app.github && repoHref && (
+              <div className="mt-0.5">
+                <a
+                  href={repoHref}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void openExternalUrl(repoHref);
+                  }}
+                  className="underline underline-offset-2"
+                  style={{ color: "var(--a-ink)" }}
+                >
+                  저장소 열기
+                </a>
+              </div>
+            )}
+          </dd>
+
+          <dt style={{ color: "var(--a-ink-subtle)" }}>서명한 회사</dt>
+          <dd className="m-0 min-w-0 break-words">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className="font-medium"
+                style={{
+                  color:
+                    sigDisplay.status === "unsigned"
+                      ? "var(--a-recent)"
+                      : sigDisplay.status === "valid"
+                        ? "var(--a-ink)"
+                        : "var(--a-ink-muted)",
                 }}
-                className="underline underline-offset-2"
-                style={{ color: "var(--a-ink)" }}
               >
-                {app.github.full_name}
-              </a>
-            </dd>
-          </>
-        )}
-        {app.winget && app.winget.package_id && (
-          <>
-            <dt style={{ color: "var(--a-ink-subtle)" }}>패키지 ID</dt>
-            <dd className="m-0 tabular-nums break-all" style={{ color: "var(--a-ink-muted)" }}>
-              {app.winget.package_id}
-            </dd>
-          </>
-        )}
-        {app.release?.published_at ? (
-          <>
-            <dt style={{ color: "var(--a-ink-subtle)" }}>릴리스 날짜</dt>
-            <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
-              {formatDateShort(app.release.published_at)} ({formatAgeDays(app.release.age_days)})
-            </dd>
-          </>
-        ) : (
-          isWingetNoDate && (
+                {sigDisplay.label}
+              </span>
+              {sigDisplay.detail && (
+                <span style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+                  ({sigDisplay.detail})
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+              {SIGNATURE_EXPLANATION}
+            </div>
+          </dd>
+
+          <dt style={{ color: "var(--a-ink-subtle)" }}>설치 날짜</dt>
+          <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
+            {app.installed_at ? formatDateShort(app.installed_at) : "확인 안 됨"}
+          </dd>
+
+          <dt style={{ color: "var(--a-ink-subtle)" }}>처음 발견</dt>
+          <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
+            {app.first_seen_at
+              ? formatDateShort(app.first_seen_at)
+              : "이 기능이 생긴 뒤부터 기록"}
+          </dd>
+
+          {descriptions.length > 0 && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>소개</dt>
+              <dd className="m-0 min-w-0 space-y-2">
+                {descriptions.map((desc) => (
+                  <div
+                    key={desc.source}
+                    className="rounded-md px-2.5 py-2"
+                    style={{
+                      backgroundColor: "var(--a-surface)",
+                      border: "1px solid var(--a-border)",
+                    }}
+                  >
+                    <div style={{ fontSize: 11, color: "var(--a-ink-subtle)" }}>
+                      {formatDescriptionSource(desc.source)}
+                    </div>
+                    <p className="m-0 mt-1 whitespace-pre-wrap break-words" style={{ fontSize: 13 }}>
+                      {desc.content}
+                    </p>
+                  </div>
+                ))}
+              </dd>
+            </>
+          )}
+
+          {app.github && (app.release?.published_at || archivedText) && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>저장소 상태</dt>
+              <dd className="m-0 tabular-nums space-y-0.5" style={{ color: "var(--a-ink-muted)" }}>
+                {app.release?.published_at && (
+                  <div>
+                    마지막 릴리스 {formatDateShort(app.release.published_at)} (
+                    {formatAgeDays(app.release.age_days)})
+                  </div>
+                )}
+                {archivedText && (
+                  <div
+                    style={{
+                      color: app.github.archived ? "var(--a-recent)" : "var(--a-ink-muted)",
+                      fontWeight: app.github.archived ? 600 : 400,
+                    }}
+                  >
+                    보관 여부: {archivedText}
+                  </div>
+                )}
+              </dd>
+            </>
+          )}
+
+          {app.winget && app.winget.package_id && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>패키지 ID</dt>
+              <dd className="m-0 tabular-nums break-all" style={{ color: "var(--a-ink-muted)" }}>
+                {app.winget.package_id}
+              </dd>
+            </>
+          )}
+
+          {!app.github && isWingetNoDate && (
             <>
               <dt style={{ color: "var(--a-ink-subtle)" }}>릴리스 날짜</dt>
               <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
@@ -657,36 +848,222 @@ export function DetailPane({
                 </div>
               </dd>
             </>
-          )
-        )}
-        {app.check_meta.checked_at && (
-          <>
-            <dt style={{ color: "var(--a-ink-subtle)" }}>확인 시각</dt>
-            <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
-              {formatDateShort(app.check_meta.checked_at)}{" "}
-              {formatTimeShort(app.check_meta.checked_at)}
-              {app.check_meta.from_cache ? " · 저장된 결과" : ""}
-            </dd>
-          </>
-        )}
-        {app.install_location ? (
-          <>
-            <dt style={{ color: "var(--a-ink-subtle)" }}>설치 위치</dt>
-            <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
-              {app.install_location}
-            </dd>
-          </>
-        ) : (
-          app.executable_path && (
+          )}
+
+          {app.check_meta.checked_at && (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>실행 파일</dt>
-              <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
-                {app.executable_path}
+              <dt style={{ color: "var(--a-ink-subtle)" }}>확인 시각</dt>
+              <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
+                {formatDateShort(app.check_meta.checked_at)}{" "}
+                {formatTimeShort(app.check_meta.checked_at)}
+                {app.check_meta.from_cache ? " · 저장된 결과" : ""}
               </dd>
             </>
-          )
-        )}
-      </dl>
+          )}
+
+          {app.install_location ? (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>설치 위치</dt>
+              <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
+                {app.install_location}
+              </dd>
+            </>
+          ) : (
+            app.executable_path && (
+              <>
+                <dt style={{ color: "var(--a-ink-subtle)" }}>실행 파일</dt>
+                <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
+                  {app.executable_path}
+                </dd>
+              </>
+            )
+          )}
+        </dl>
+      </section>
+
+      {/* 다운로드 기록 기반 출처 후보 (미확정) */}
+      {!app.github && originCandidates.length > 0 && (
+        <section
+          aria-label="다운로드 기록 출처 후보"
+          className="mt-5 pt-4"
+          style={{ borderTop: "1px solid var(--a-border)" }}
+        >
+          <div className="mb-2 flex items-center gap-2">
+            <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>
+              다운로드 기록에서 찾은 후보
+            </h3>
+            <span
+              className="rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
+              style={{
+                fontSize: 11,
+                backgroundColor: "var(--a-banner-bg)",
+                color: "var(--a-recent)",
+                border: "1px solid var(--a-banner-border)",
+              }}
+            >
+              후보 · 미확정
+            </span>
+          </div>
+          <p className="m-0 mb-2.5" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+            해시가 아닌 파일 이름 · 내부 실행 파일 이름 · 버전으로 찾았습니다. 확정하기 전에는 업데이트에 사용하지 않습니다.
+          </p>
+          <ul className="m-0 list-none space-y-2.5 p-0">
+            {originCandidates.map((cand) => {
+              const targetHref = safeHttpsUrl(cand.referrer_url ?? cand.download_url);
+              return (
+                <li
+                  key={`${cand.file_name}-${cand.github_repo ?? cand.download_site ?? ""}`}
+                  className="rounded-md px-3 py-2.5"
+                  style={{
+                    backgroundColor: "var(--a-surface)",
+                    border: "1px solid var(--a-border)",
+                    fontSize: 13,
+                  }}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="font-medium break-all">
+                        {cand.github_repo ?? cand.download_site ?? cand.file_name}
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
+                        기록 파일: {cand.file_name} ·{" "}
+                        <span className="whitespace-nowrap">
+                          발견 {formatDateShort(cand.first_seen_at)}
+                        </span>
+                      </div>
+                      <ul className="m-0 list-disc pl-4" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+                        {cand.reasons.map((r, idx) => (
+                          <li key={idx}>{formatOriginMatchReason(r)}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {targetHref && (
+                        <button
+                          type="button"
+                          onClick={() => void openExternalUrl(targetHref)}
+                          className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2.5"
+                          style={{
+                            fontSize: 12,
+                            backgroundColor: "var(--a-bg)",
+                            border: "1px solid var(--a-border)",
+                            color: "var(--a-ink)",
+                          }}
+                        >
+                          <ExternalLink aria-hidden="true" size={12} />
+                          <span>열어 확인</span>
+                        </button>
+                      )}
+                      {cand.github_repo && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onConfirmCandidate(cand.github_repo!)}
+                          className="ak-transition h-8 cursor-pointer rounded-md px-2.5 font-medium disabled:opacity-50"
+                          style={{
+                            fontSize: 12,
+                            backgroundColor: "var(--a-accent-soft)",
+                            border: 0,
+                            color: "var(--a-accent)",
+                          }}
+                        >
+                          연결 확정
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      {/* 한 줄 메모 */}
+      {onSaveNote && (
+        <section
+          aria-label="한 줄 메모"
+          className="mt-5 pt-4"
+          style={{ borderTop: "1px solid var(--a-border)" }}
+        >
+          <form onSubmit={(e) => void handleNoteSubmit(e)} className="space-y-2" style={{ fontSize: 13 }}>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="detail-note-input" className="font-semibold">
+                한 줄 메모
+              </label>
+              <span className="tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+                {noteChars}/{MAX_NOTE_LENGTH}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                ref={noteInputRef}
+                id="detail-note-input"
+                name="note"
+                type="text"
+                maxLength={MAX_NOTE_LENGTH}
+                value={noteDraft}
+                aria-invalid={noteError ? "true" : undefined}
+                aria-describedby={noteError ? "detail-note-error" : "detail-note-hint"}
+                onChange={(e) => {
+                  setNoteDraft(e.target.value);
+                  if (noteError) setNoteError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                    e.preventDefault();
+                  }
+                }}
+                placeholder="왜 받았는지 한 줄로 기록 (검색에 포함됨)"
+                className="h-8 min-w-0 flex-1 rounded-md px-2.5 outline-none"
+                style={{
+                  fontSize: 13,
+                  backgroundColor: "var(--a-surface)",
+                  border: `1px solid ${noteError ? "var(--a-check)" : "var(--a-border-strong)"}`,
+                  color: "var(--a-ink)",
+                }}
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
+                style={{
+                  fontSize: 13,
+                  backgroundColor: "var(--a-accent-soft)",
+                  border: 0,
+                  color: "var(--a-accent)",
+                }}
+              >
+                저장
+              </button>
+              {app.note && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onSaveNote(null)}
+                  className="h-8 shrink-0 cursor-pointer rounded-md px-2.5 disabled:opacity-50"
+                  style={{
+                    fontSize: 13,
+                    backgroundColor: "transparent",
+                    border: "1px solid var(--a-border)",
+                    color: "var(--a-ink-muted)",
+                  }}
+                >
+                  삭제
+                </button>
+              )}
+            </div>
+            <p id="detail-note-hint" className="m-0" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+              목록 검색에서 메모 내용도 함께 찾습니다.
+            </p>
+            {noteError && (
+              <p id="detail-note-error" role="alert" className="m-0" style={{ fontSize: 12, color: "var(--a-check)" }}>
+                {noteError}
+              </p>
+            )}
+          </form>
+        </section>
+      )}
 
       {/* 미연결 프로그램 후보 찾기 및 유력/약한 후보 구분 */}
       {!app.github && (

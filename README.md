@@ -38,7 +38,9 @@ Windows 환경에서 GitHub 릴리스로 직접 설치한 프로그램, 무설�
 | 선택 업데이트 (2단계) | 사용자가 고르고 확인한 항목만 실행 (`winget`은 계획 `--version` 고정 및 공식 `returnCodes.md` 코드 분류, GitHub 설치 파일은 `ShellExecuteExW` 표시 실행 + `Zone.Identifier` 유지 + 미분류 비0 코드는 취소/실패 안내, 무설치 프로그램은 여유 공간 확인 백업 + 교체 전 목록 저장 + 기존 설정 파일 보존 + 실패 시 실제 변경분만 복원 및 복원 실패 경로 안내) |
 | 검증 · 보호 (2단계) | 캐시 형식 버전(`format_version: 2`)으로 자산 누락 구형 캐시 재조회, 설치 형식(MSI/EXE) 자동 일치 및 교차 경고, 비실행 `.zip`/0개 파일/설치 버전 이하 자산 차단, GitHub `digest` / 체크섬 파일 SHA-256 검증(불일치 시 삭제), ZIP 해제 후 주 실행 파일 Authenticode 서명자 비교, 경로 탈출/심볼릭 링크/압축 폭탄 차단, 실행 중 미강제종료, 전체 화면 알림, `덮어쓰지 않음` 보호, 직접 수정 경고 |
 | 기록 · 되돌리기 · 보관함 (2단계) | 실행 결과 사후 버전 재조회, `block_code` 기반 종료 코드 판정, 손상된 `history.json` 이름 변경 보존 및 기록 실패 분리 경고, 되돌리기 시 실행 중·경로 일치 검사 및 실패 복구, 앱별 최신 백업 보호 및 백업 루트 내부 검증 정리, 미매칭 다운로드 압축 파일(`다운로드 보관함`, 기본 꺼짐) |
-| 화면 보안 | 릴리스 노트는 HTML·스크립트를 실행하지 않고 텍스트로만 표시함, 링크는 `https://` 주소만 기본 브라우저로 엶 |
+| 출처 기록 · 후보 구분 (4차) | 검색 실행 시 Downloads와 사용자 탐색 폴더에서 `Zone.Identifier`가 남은 `exe`, `msi`, `msix`, `zip`, `7z`의 파일명·크기·SHA-256·정리된 주소(사용자 정보·쿼리·조각 제거)·저장소·최초 발견일·압축 내부 실행 파일 이름을 `origin-records.json`에 저장함(원본 삭제 후에도 유지, 크기·수정 시각 동일 시 재해싱 생략, 상시 감시 없음). 기록으로 찾은 저장소는 후보로만 표시하고 사용자가 확정한 연결만 업데이트에 사용함 |
+| 상세 출처 · 출처 모름 · 메모 · 직접 등록 (4차) | 상세 출처 칸에 받은 곳과 근거, 서명한 회사(만든 곳을 확인하는 정보; `valid`/`unsigned`/`unchecked` 구분), 설치 날짜, 최초 발견일, 외부 소개 원문(`untrusted: true`), GitHub 마지막 릴리스 날짜와 보관(`archived`) 여부를 표시함. 출처 모름 묶음은 미연결 항목에서 게임·드라이버·시스템 구성 요소·숨김 항목을 빼고 제외 개수와 기준을 펼쳐 보이며 서명 없음→확인하지 못함→서명 있음 순서로 정렬함. 프로그램별 한 줄 메모(200자 이하, 검색 포함)와 실행 파일·폴더 드래그 앤 드롭 직접 등록/해제(파일 미이동·미실행·미삭제)를 지원함 |
+| 화면 보안 | 릴리스 노트와 외부 소개는 HTML·스크립트·링크를 실행하지 않고 평문으로만 표시함, 링크는 `https://` 주소만 기본 브라우저로 엶 |
 
 - 체크섬(SHA-256) 검증은 파일 손상이나 전송 중 변조를 잡을 뿐, 제작자 계정이 탈취되거나 악성 릴리스 자체가 올라온 경우를 막지 못함
 
@@ -92,8 +94,10 @@ cargo test --workspace
   - `1.1` → `1.2`: 일괄 검색 메타(`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`) 추가
   - `1.2` → `2.0`: 2단계 자산·보호·보관함 메타(`release.assets`, `protected`, `modified_warning`, `download_archives`, 설정 `protected`/`show_download_archives`/`backup_max_*`) 추가(기존 1.x JSON 하위 호환 유지)
 - 같은 프로그램은 실행할 때마다 동일한 안정적 `id`를 유지함
-- 외부 릴리스 노트는 JSON의 `release.release_notes` 객체에 `untrusted: true`와 경고 문구를 함께 담아 반환함
-- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `dirs add/remove`)은 모두 `--dry-run`을 지원함
+- 외부 릴리스 노트(`release.release_notes`)와 소개(`descriptions`)는 JSON에 `untrusted: true`와 경고 문구를 함께 담아 반환함
+- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `origin-hide`, `register`, `unregister`, `dirs add/remove`)은 모두 `--dry-run`을 지원함
+- `show` · `list` JSON에 출처 요약(`origin`), 서명(`signature`), 설치 날짜(`installed_at`), 최초 발견일(`first_seen_at`), 메모(`note`), 외부 소개(`descriptions`), 출처 후보(`origin_candidates`), 숨김(`origin_hidden`), 직접 등록(`manual_registered`), 보관 여부(`github.archived`)를 포함함
+- 브라우저 다운로드 기록과 방문 기록은 읽지 않음
 - `--source github` · `--source winget` 필터는 GitHub · winget 동시 관리(`both`) 항목을 포함함(`--source both`는 기존 호환 유지)
 - 업데이트 위험 구분(`update_risk`): `easy`(편하게) · `one_by_one`(하나씩) · `when_needed`(필요할 때만) 3단계, 판정 이유, 주체(`auto` · `user`)를 `list` · `show` JSON에 포함하며 미분류 프로그램은 `one_by_one`("분류 정보 없음")으로 표시함
 - 드라이브 루트(예: `C:\`)를 탐색 폴더에 추가하면 실제 시스템 경로(`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`)를 제외하며, 해당 경로 안의 하위 폴더를 직접 추가한 경우에는 탐색함
@@ -131,6 +135,22 @@ appkeep list --outdated --json
 
 # 추적하지 않음(게임·출처 없는 항목) 필터링
 appkeep list --untracked --json
+
+# 출처 모름 묶음(게임·드라이버·시스템 구성 요소·숨김 제외, 서명 없음 우선 정렬) 필터링
+appkeep list --unknown-origin --json
+
+# 한 줄 메모(200자 이하) 저장 · 삭제 (검색 --query에 포함)
+appkeep note sample-app-1a2b3c4d "영상 편집용 보조 도구" --dry-run --json
+appkeep note sample-app-1a2b3c4d --clear --json
+
+# 출처 모름 묶음에서만 숨김 · 되돌리기 (기존 ignore와 분리)
+appkeep origin-hide sample-app-1a2b3c4d --dry-run --json
+appkeep origin-hide sample-app-1a2b3c4d --undo --json
+
+# 무설치 프로그램 직접 등록 · 해제 (파일 미이동·미실행·미삭제, 중복 시 기존 항목 반환)
+appkeep register "C:\Portable\SampleApp\SampleApp.exe" --dry-run --json
+appkeep register "C:\Portable\SampleApp" --repo owner/repo --json
+appkeep unregister sample-app-1a2b3c4d --dry-run --json
 
 # 출처·위험 구분·검색어·개수 제한 필터링
 appkeep list --source github --json
@@ -185,7 +205,7 @@ appkeep history --limit 20 --json
 | 구분 | 기본 경로 | 테스트/격리 재정의 |
 |---|---|---|
 | 설정 (`config.json`) | `%APPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
-| 인벤토리 (`inventory.json`) · 캐시 (`cache.json`) · 아이콘 · 계획 (`plans/`) · 백업 (`backups/`) · 기록 (`history.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
+| 인벤토리 (`inventory.json`) · 출처 기록 (`origin-records.json`) · 캐시 (`cache.json`) · 아이콘 · 계획 (`plans/`) · 백업 (`backups/`) · 기록 (`history.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
 
 - GitHub 토큰은 실행할 때 `gh auth token`으로 받아 메모리에서만 사용하며 위 파일과 로그에 남기지 않음
 - `gh` CLI가 없거나 로그인되지 않은 상태에서도 비인증 모드로 동작함

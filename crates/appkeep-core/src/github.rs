@@ -68,6 +68,10 @@ pub struct CachedRepoEntry {
     pub release_fetched_at: Option<String>,
     pub repo_fetched_at: Option<String>,
     pub include_prerelease: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -135,6 +139,8 @@ impl fmt::Display for SearchError {
 pub struct RepoCheckOutcome {
     pub resolved_full_name: Option<String>,
     pub release: Option<ReleaseInfo>,
+    pub repo_description: Option<String>,
+    pub archived: Option<bool>,
     pub checked_at: Option<String>,
     pub from_cache: bool,
     pub stale_due_to_rate_limit: bool,
@@ -507,6 +513,8 @@ impl GitHubClient {
             return RepoCheckOutcome {
                 resolved_full_name: Some(c.full_name.clone()),
                 release: c.release.clone(),
+                repo_description: c.description.clone(),
+                archived: c.archived,
                 checked_at: c.release_fetched_at.clone(),
                 from_cache: true,
                 stale_due_to_rate_limit: false,
@@ -515,13 +523,27 @@ impl GitHubClient {
             };
         }
 
-        // 1단계: 저장소 메타데이터 확인(이름/소유자 변경 추적)
+        // 1단계: 저장소 메타데이터 확인(이름/소유자 변경 추적 + 소개/보관 여부 저장, 추가 호출 없음)
         let repo_url = format!("{}/repos/{owner}/{repo}", self.api_base);
-        let (mut resolved_full_name, mut resolved_html_url, mut etag_repo) = match cached.as_ref() {
-            Some(c) => (c.full_name.clone(), c.html_url.clone(), c.etag_repo.clone()),
+        let (
+            mut resolved_full_name,
+            mut resolved_html_url,
+            mut etag_repo,
+            mut repo_description,
+            mut archived,
+        ) = match cached.as_ref() {
+            Some(c) => (
+                c.full_name.clone(),
+                c.html_url.clone(),
+                c.etag_repo.clone(),
+                c.description.clone(),
+                c.archived,
+            ),
             None => (
                 format!("{owner}/{repo}"),
                 format!("https://github.com/{owner}/{repo}"),
+                None,
+                None,
                 None,
             ),
         };
@@ -535,6 +557,8 @@ impl GitHubClient {
                     resolved_html_url = sanitize_html_url(&parsed.html_url, &parsed.full_name);
                     resolved_full_name = parsed.full_name;
                     etag_repo = etag;
+                    repo_description = parsed.description.filter(|d| !d.trim().is_empty());
+                    archived = Some(parsed.archived);
                 }
             }
             Ok(HttpFetchResult::NotModified { etag }) => {
@@ -630,12 +654,16 @@ impl GitHubClient {
             release_fetched_at: Some(fetched_at.clone()),
             repo_fetched_at: Some(fetched_at.clone()),
             include_prerelease,
+            description: repo_description.clone(),
+            archived,
         };
         self.cache.lock().await.repos.insert(cache_key, entry);
 
         RepoCheckOutcome {
             resolved_full_name: Some(resolved_full_name),
             release,
+            repo_description,
+            archived,
             checked_at: Some(fetched_at),
             from_cache,
             stale_due_to_rate_limit: false,
@@ -1220,6 +1248,8 @@ fn rate_limited_outcome(cached: Option<&CachedRepoEntry>, reset_at: Option<Strin
         RepoCheckOutcome {
             resolved_full_name: Some(c.full_name.clone()),
             release: c.release.clone(),
+            repo_description: c.description.clone(),
+            archived: c.archived,
             checked_at: c.release_fetched_at.clone(),
             from_cache: true,
             stale_due_to_rate_limit: true,
@@ -1247,6 +1277,8 @@ fn error_with_optional_cache(
         RepoCheckOutcome {
             resolved_full_name: Some(c.full_name.clone()),
             release: c.release.clone(),
+            repo_description: c.description.clone(),
+            archived: c.archived,
             checked_at: c.release_fetched_at.clone(),
             from_cache: true,
             stale_due_to_rate_limit: false,
@@ -1559,7 +1591,7 @@ mod tests {
                 return (
                     200,
                     vec![],
-                    r#"{"full_name":"acme/tool","html_url":"https://github.com/acme/tool"}"#.into(),
+                    r#"{"full_name":"acme/tool","html_url":"https://github.com/acme/tool","description":"Sample repository description","archived":true}"#.into(),
                 );
             }
             (
@@ -1578,6 +1610,8 @@ mod tests {
         let client = GitHubClient::with_base_url(base, Some(tok), ApiCache::default(), 3600).unwrap();
         let ok = client.fetch_repo_and_release("acme", "tool", false, false).await;
         assert_eq!(ok.release.as_ref().unwrap().display_version, "2.0.0");
+        assert_eq!(ok.repo_description.as_deref(), Some("Sample repository description"));
+        assert_eq!(ok.archived, Some(true));
 
         mode.store(true, std::sync::atomic::Ordering::SeqCst);
         let limited = client.fetch_repo_and_release("acme", "tool", false, true).await;
@@ -1585,6 +1619,8 @@ mod tests {
         assert!(limited.from_cache);
         assert!(limited.checked_at.is_some());
         assert_eq!(limited.release.unwrap().display_version, "2.0.0");
+        assert_eq!(limited.repo_description.as_deref(), Some("Sample repository description"));
+        assert_eq!(limited.archived, Some(true));
     }
 
     #[tokio::test]

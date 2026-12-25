@@ -2,7 +2,7 @@
 //! @brief Windows 제거 목록 레지스트리(HKLM 64/32비트, HKCU) 스캔
 
 use crate::detect::zone::{self, GitHubUrlMatch};
-use crate::model::InstallerKind;
+use crate::model::{InstallerKind, SiteOrigin, SiteOriginEvidence};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -14,12 +14,44 @@ pub struct RegistryRawEntry {
     pub display_version: Option<String>,
     pub publisher: Option<String>,
     pub install_location: Option<String>,
+    pub install_date: Option<String>,
     pub executable_path: Option<String>,
     pub display_icon: Option<String>,
     pub installer_kind: InstallerKind,
     pub github_repo: Option<(String, String, String, String)>, // (owner, repo, field, url)
     pub github_owner: Option<(String, String, String)>,        // (owner, field, url)
     pub zone_github: Option<(String, String, String, String)>, // (owner, repo, file_path, url)
+    pub site_origin: Option<SiteOrigin>,
+}
+
+/// 레지스트리 `InstallDate` (`YYYYMMDD` 또는 `YYYY-MM-DD`)를 `YYYY-MM-DD`로 정규화한다.
+pub fn parse_install_date(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 8 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        let y = &trimmed[0..4];
+        let m = &trimmed[4..6];
+        let d = &trimmed[6..8];
+        let mv: u32 = m.parse().ok()?;
+        let dv: u32 = d.parse().ok()?;
+        let yv: u32 = y.parse().ok()?;
+        if (1990..=2100).contains(&yv) && (1..=12).contains(&mv) && (1..=31).contains(&dv) {
+            return Some(format!("{y}-{m}-{d}"));
+        }
+        return None;
+    }
+    if trimmed.len() >= 10
+        && trimmed.as_bytes().get(4) == Some(&b'-')
+        && trimmed.as_bytes().get(7) == Some(&b'-')
+    {
+        let date_part = &trimmed[..10];
+        let yv: u32 = date_part[0..4].parse().ok()?;
+        let mv: u32 = date_part[5..7].parse().ok()?;
+        let dv: u32 = date_part[8..10].parse().ok()?;
+        if (1990..=2100).contains(&yv) && (1..=12).contains(&mv) && (1..=31).contains(&dv) {
+            return Some(date_part.to_string());
+        }
+    }
+    None
 }
 
 /// 레지스트리 하위 키가 접미사 없는 순수 GUID(`{xxxxxxxx-...}`)인지 판별한다.
@@ -135,6 +167,7 @@ pub fn scan_registry() -> Vec<RegistryRawEntry> {
             let display_version = read_reg_str(&key, "DisplayVersion");
             let publisher = read_reg_str(&key, "Publisher");
             let install_location = read_reg_str(&key, "InstallLocation").map(|s| clean_dir_path(&s));
+            let install_date = read_reg_str(&key, "InstallDate").and_then(|s| parse_install_date(&s));
             let display_icon = read_reg_str(&key, "DisplayIcon");
             let windows_installer_flag: u32 = key.get_value("WindowsInstaller").unwrap_or(0);
             let uninstall_string = read_reg_str(&key, "UninstallString");
@@ -154,6 +187,7 @@ pub fn scan_registry() -> Vec<RegistryRawEntry> {
             ];
             let mut github_repo = None;
             let mut github_owner = None;
+            let mut site_from_reg = None;
             for (field, val) in url_fields {
                 let Some(url) = val else { continue };
                 match zone::extract_github_url(&url) {
@@ -170,16 +204,44 @@ pub fn scan_registry() -> Vec<RegistryRawEntry> {
                     }) if github_owner.is_none() => {
                         github_owner = Some((owner, field.to_string(), original_url));
                     }
-                    _ => {}
+                    _ => {
+                        if site_from_reg.is_none()
+                            && field != "Publisher"
+                            && url.trim().starts_with("https://")
+                            && let Some(clean) = zone::sanitize_origin_url(&url)
+                            && let Some(host) = zone::extract_url_host(&clean)
+                        {
+                            site_from_reg = Some(SiteOrigin {
+                                host,
+                                url: clean,
+                                evidence: SiteOriginEvidence::RegistryUrl {
+                                    field: field.to_string(),
+                                },
+                            });
+                        }
+                    }
                 }
             }
 
+            let mut site_from_zone = None;
             let zone_github = executable_path.as_deref().and_then(|exe| {
                 let p = Path::new(exe);
                 let z = zone::read_zone_identifier(p)?;
-                let (owner, repo, url) = zone::github_repo_from_zone(&z)?;
-                Some((owner, repo, exe.to_string(), url))
+                if let Some((owner, repo, url)) = zone::github_repo_from_zone(&z) {
+                    return Some((owner, repo, exe.to_string(), url));
+                }
+                if let Some((host, clean_url)) = zone::site_origin_from_zone(&z) {
+                    site_from_zone = Some(SiteOrigin {
+                        host,
+                        url: clean_url,
+                        evidence: SiteOriginEvidence::ZoneIdentifier {
+                            file_path: exe.to_string(),
+                        },
+                    });
+                }
+                None
             });
+            let site_origin = site_from_zone.or(site_from_reg);
 
             out.push(RegistryRawEntry {
                 arp_id: format!("{arp_prefix}\\{subkey_name}"),
@@ -188,12 +250,14 @@ pub fn scan_registry() -> Vec<RegistryRawEntry> {
                 display_version,
                 publisher,
                 install_location,
+                install_date,
                 executable_path,
                 display_icon,
                 installer_kind,
                 github_repo,
                 github_owner,
                 zone_github,
+                site_origin,
             });
         }
     }
@@ -287,6 +351,15 @@ fn guess_executable(display_icon: Option<&str>, install_location: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_registry_install_dates() {
+        assert_eq!(parse_install_date("20261128"), Some("2026-11-28".into()));
+        assert_eq!(parse_install_date("2026-03-09"), Some("2026-03-09".into()));
+        assert_eq!(parse_install_date("20261399"), None);
+        assert_eq!(parse_install_date("invalid"), None);
+        assert_eq!(parse_install_date(""), None);
+    }
 
     #[test]
     fn classifies_msi_and_exe_registry_keys() {
