@@ -1,0 +1,9 @@
+//! @file mod.rs
+//! @brief 설치된 프로그램 탐지 모듈 묶음
+
+pub mod merge;
+pub mod pe_version;
+pub mod portable;
+pub mod registry;
+pub mod winget;
+pub mod zone;

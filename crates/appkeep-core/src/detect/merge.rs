@@ -1,0 +1,613 @@
+//! @file merge.rs
+//! @brief 레지스트리 · winget · 무설치(포터블) 목록 병합 및 사용자 설정 오버라이드 적용
+
+use crate::detect::portable::PortableRawEntry;
+use crate::detect::registry::RegistryRawEntry;
+use crate::detect::winget::{self, WingetRawEntry};
+use crate::detect::zone::{self, DownloadsOrigin};
+use crate::model::{
+    AppConfig, AppEntry, AppStatus, CheckMeta, LinkEvidence, ManagementChannel, OwnerUrlHint,
+    RepoLink, SourceKind, WingetInfo, stable_app_id,
+};
+use crate::split_full_name;
+use crate::version;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+/// 시스템 런타임·프레임워크 MSIX 패키지는 업데이트가 없을 때 일반 목록 잡음으로 제외한다.
+fn is_noise_msix(w: &WingetRawEntry) -> bool {
+    if w.available_version.is_some() || winget::is_catalog_package_id(&w.id) {
+        return false;
+    }
+    let id = w.id.to_ascii_lowercase();
+    id.starts_with("msix\\microsoft.vclibs.")
+        || id.starts_with("msix\\microsoft.ui.xaml.")
+        || id.starts_with("msix\\microsoft.net.native.")
+        || id.starts_with("msix\\microsoft.windowsappruntime.")
+        || id.starts_with("msix\\microsoft.directx")
+        || id.starts_with("msix\\microsoft.services.store.")
+        || id.starts_with("msix\\microsoft.heif")
+        || id.starts_with("msix\\microsoft.hevc")
+        || id.starts_with("msix\\microsoft.webp")
+        || id.starts_with("msix\\microsoft.vp9")
+        || id.starts_with("msix\\microsoft.av1")
+        || id.starts_with("msix\\microsoft.rawimage")
+        || id.starts_with("msix\\microsoft.languageexperiencepack")
+}
+
+/// 레지스트리, winget, 무설치 소스를 중복 없이 한 목록으로 병합한다.
+pub fn merge_sources(
+    registry_apps: Vec<RegistryRawEntry>,
+    winget_apps: Vec<WingetRawEntry>,
+    portable_apps: Vec<PortableRawEntry>,
+    downloads_map: &HashMap<String, DownloadsOrigin>,
+    config: &AppConfig,
+) -> Vec<AppEntry> {
+    let mut apps: Vec<AppEntry> = Vec::new();
+    let mut arp_index: HashMap<String, usize> = HashMap::new();
+    let mut subkey_index: HashMap<String, usize> = HashMap::new();
+    let mut dir_index: HashMap<String, usize> = HashMap::new();
+
+    for reg in registry_apps {
+        let canonical_key = format!("reg:{}", reg.arp_id.to_ascii_lowercase());
+        let id = stable_app_id(&reg.display_name, &canonical_key);
+        let github = build_registry_repo_link(&reg, downloads_map);
+        let owner_url_hint = if github.is_none() {
+            reg.github_owner.as_ref().map(|(owner, field, url)| OwnerUrlHint {
+                field: field.clone(),
+                url: url.clone(),
+                owner: owner.clone(),
+            })
+        } else {
+            None
+        };
+        let installed_raw = reg.display_version.clone();
+        let installed_disp = installed_raw.as_deref().map(version::display_version);
+
+        let idx = apps.len();
+        arp_index.insert(reg.arp_id.to_ascii_lowercase(), idx);
+        subkey_index.entry(reg.subkey.to_ascii_lowercase()).or_insert(idx);
+        if let Some(loc) = &reg.install_location {
+            let norm = normalize_path_key(loc);
+            if !norm.is_empty() {
+                dir_index.entry(norm).or_insert(idx);
+            }
+        }
+        apps.push(AppEntry {
+            id,
+            canonical_key,
+            name: reg.display_name,
+            publisher: reg.publisher,
+            installed_version_raw: installed_raw,
+            installed_version_display: installed_disp,
+            latest_version_raw: None,
+            latest_version_display: None,
+            status: AppStatus::NeedsCheck,
+            status_reason: String::new(),
+            management: if github.is_some() {
+                ManagementChannel::Github
+            } else {
+                ManagementChannel::Unmanaged
+            },
+            sources: vec![SourceKind::Registry],
+            install_location: reg.install_location,
+            executable_path: reg.executable_path,
+            display_icon: reg.display_icon,
+            registry_arp_id: Some(reg.arp_id),
+            owner_url_hint,
+            winget: None,
+            github,
+            release: None,
+            candidates: Vec::new(),
+            ignored: false,
+            skipped_version: None,
+            check_meta: CheckMeta::default(),
+        });
+    }
+
+    // winget 항목 병합: ARP ID -> Product Code -> InstallLocation + 이름 유사 순서
+    for w in winget_apps {
+        if is_noise_msix(&w) {
+            continue;
+        }
+        let match_idx = w
+            .local_identifier
+            .as_deref()
+            .and_then(|lid| arp_index.get(&lid.to_ascii_lowercase()).copied())
+            .or_else(|| {
+                w.product_code
+                    .as_deref()
+                    .and_then(|pc| subkey_index.get(&pc.to_ascii_lowercase()).copied())
+            })
+            .or_else(|| {
+                let loc = w.installed_location.as_deref()?;
+                let norm_loc = normalize_path_key(loc);
+                let idx = *dir_index.get(&norm_loc)?;
+                // 같은 폴더(예: obs-studio 플러그인)에 여러 앱이 있을 수 있으므로 이름 유사성도 확인한다.
+                let target_name = zone::normalize_match_key(&apps[idx].name);
+                let winget_name = zone::normalize_match_key(&w.name);
+                if !target_name.is_empty()
+                    && (target_name == winget_name
+                        || target_name.contains(&winget_name)
+                        || winget_name.contains(&target_name))
+                {
+                    Some(idx)
+                } else {
+                    None
+                }
+            });
+
+        let winget_info = WingetInfo {
+            package_id: if winget::is_catalog_package_id(&w.id) {
+                w.id.clone()
+            } else {
+                String::new()
+            },
+            installed_version: w.version.clone(),
+            available_version: w.available_version.clone(),
+            source: w.upgrade_source.clone().or_else(|| w.origin_source.clone()),
+            local_identifier: w.local_identifier.clone(),
+        };
+
+        if let Some(idx) = match_idx {
+            let app = &mut apps[idx];
+            if !app.sources.contains(&SourceKind::Winget) {
+                app.sources.push(SourceKind::Winget);
+            }
+            if app.installed_version_raw.is_none() && w.version.is_some() {
+                app.installed_version_raw = w.version.clone();
+                app.installed_version_display = w.version.as_deref().map(version::display_version);
+            }
+            if app.install_location.is_none() && w.installed_location.is_some() {
+                app.install_location = w.installed_location.clone();
+            }
+            if app.publisher.is_none() && w.publisher.is_some() {
+                app.publisher = w.publisher.clone();
+            }
+            // 실제 카탈로그 ID 또는 업그레이드 정보가 있을 때만 winget 관리 정보를 부착한다.
+            if !winget_info.package_id.is_empty() || winget_info.available_version.is_some() {
+                app.winget = Some(winget_info);
+            }
+        } else if winget::is_catalog_package_id(&w.id) || w.available_version.is_some() {
+            let canonical_key = format!("winget:{}", w.id.to_ascii_lowercase());
+            let id = stable_app_id(&w.name, &canonical_key);
+            let installed_raw = w.version.clone();
+            let installed_disp = installed_raw.as_deref().map(version::display_version);
+            if let Some(loc) = &w.installed_location {
+                let norm = normalize_path_key(loc);
+                if !norm.is_empty() {
+                    dir_index.entry(norm).or_insert(apps.len());
+                }
+            }
+            apps.push(AppEntry {
+                id,
+                canonical_key,
+                name: w.name,
+                publisher: w.publisher,
+                installed_version_raw: installed_raw,
+                installed_version_display: installed_disp,
+                latest_version_raw: None,
+                latest_version_display: None,
+                status: AppStatus::NeedsCheck,
+                status_reason: String::new(),
+                management: ManagementChannel::Winget,
+                sources: vec![SourceKind::Winget],
+                install_location: w.installed_location,
+                executable_path: None,
+                display_icon: None,
+                registry_arp_id: w.local_identifier,
+                owner_url_hint: None,
+                winget: Some(winget_info),
+                github: None,
+                release: None,
+                candidates: Vec::new(),
+                ignored: false,
+                skipped_version: None,
+                check_meta: CheckMeta::default(),
+            });
+        }
+    }
+
+    // 무설치(포터블) 항목 병합: 기존 설치 경로와 겹치면 근거/실행파일만 보강
+    let mut existing_exes: HashSet<String> = apps
+        .iter()
+        .filter_map(|a| a.executable_path.as_deref().map(normalize_path_key))
+        .collect();
+
+    for p in portable_apps {
+        let exe_key = normalize_path_key(&p.executable_path);
+        let dir_key = p.install_location.as_deref().map(normalize_path_key);
+        if existing_exes.contains(&exe_key) {
+            continue;
+        }
+        // 다른 포터블 항목의 폴더는 부모 컨테이너로 보지 않는다(Desktop 등 루트 exe 충돌 방지).
+        let parent_match = dir_key
+            .as_deref()
+            .and_then(|dk| {
+                apps.iter().position(|a| {
+                    if a.sources.contains(&SourceKind::Portable) {
+                        return false;
+                    }
+                    let Some(loc) = a.install_location.as_deref() else {
+                        return false;
+                    };
+                    let norm_loc = normalize_path_key(loc);
+                    !norm_loc.is_empty()
+                        && (dk == norm_loc || dk.starts_with(&format!("{norm_loc}\\")))
+                })
+            })
+            // InstallLocation이 비어 있는 MSI 설치본(예: 동일 이름·동일 버전)을 중복 제거한다.
+            .or_else(|| {
+                let p_name = zone::normalize_match_key(&p.name);
+                if p_name.len() < 4 {
+                    return None;
+                }
+                apps.iter().position(|a| {
+                    if a.sources.contains(&SourceKind::Portable) {
+                        return false;
+                    }
+                    let a_name = zone::normalize_match_key(&a.name);
+                    if a_name != p_name {
+                        return false;
+                    }
+                    match (a.installed_version_raw.as_deref(), p.version.as_deref()) {
+                        (Some(av), Some(pv)) => {
+                            version::compare_versions(av, pv) == version::VersionCompare::Equal
+                        }
+                        _ => false,
+                    }
+                })
+            });
+        if let Some(idx) = parent_match {
+            let app = &mut apps[idx];
+            if app.executable_path.is_none() {
+                app.executable_path = Some(p.executable_path.clone());
+                existing_exes.insert(exe_key);
+            }
+            if app.install_location.is_none() && p.install_location.is_some() {
+                app.install_location = p.install_location.clone();
+            }
+            if app.github.is_none() {
+                app.github = build_portable_repo_link(&p);
+            }
+            continue;
+        }
+
+        let canonical_key = format!("portable:{exe_key}");
+        let id = stable_app_id(&p.name, &canonical_key);
+        let github = build_portable_repo_link(&p);
+        let installed_raw = p.version.clone();
+        let installed_disp = installed_raw.as_deref().map(version::display_version);
+        existing_exes.insert(exe_key);
+
+        apps.push(AppEntry {
+            id,
+            canonical_key,
+            name: p.name,
+            publisher: p.publisher,
+            installed_version_raw: installed_raw,
+            installed_version_display: installed_disp,
+            latest_version_raw: None,
+            latest_version_display: None,
+            status: AppStatus::NeedsCheck,
+            status_reason: String::new(),
+            management: if github.is_some() {
+                ManagementChannel::Github
+            } else {
+                ManagementChannel::Unmanaged
+            },
+            sources: vec![SourceKind::Portable],
+            install_location: p.install_location,
+            executable_path: Some(p.executable_path),
+            display_icon: None,
+            registry_arp_id: None,
+            owner_url_hint: None,
+            winget: None,
+            github,
+            release: None,
+            candidates: Vec::new(),
+            ignored: false,
+            skipped_version: None,
+            check_meta: CheckMeta::default(),
+        });
+    }
+
+    for app in &mut apps {
+        apply_config_overrides(app, config);
+    }
+
+    apps
+}
+
+/// 사용자 수동 연결, 자동 연결 해제, 무시, 버전 건너뛰기를 앱 항목에 반영한다.
+pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
+    if let Some(manual_full) = config.links.get(&app.canonical_key)
+        && let Some((owner, repo)) = split_full_name(manual_full)
+    {
+        let already_same = app
+            .github
+            .as_ref()
+            .is_some_and(|g| g.full_name.eq_ignore_ascii_case(manual_full));
+        if !already_same {
+            app.github = Some(RepoLink {
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                full_name: format!("{owner}/{repo}"),
+                html_url: format!("https://github.com/{owner}/{repo}"),
+                original_full_name: None,
+                owner_changed: false,
+                repo_renamed: false,
+                evidence: LinkEvidence::UserManual,
+            });
+            app.release = None;
+            app.check_meta = CheckMeta::default();
+        }
+    } else if config.unlinked.contains(&app.canonical_key) {
+        app.github = None;
+        app.owner_url_hint = None;
+        app.release = None;
+    }
+
+    app.ignored = config.ignored.contains(&app.canonical_key);
+    app.skipped_version = config.skipped_versions.get(&app.canonical_key).cloned();
+
+    app.management = match (app.github.is_some(), app.winget.is_some()) {
+        (true, true) => ManagementChannel::Both,
+        (true, false) => ManagementChannel::Github,
+        (false, true) => ManagementChannel::Winget,
+        (false, false) => ManagementChannel::Unmanaged,
+    };
+}
+
+fn build_registry_repo_link(
+    reg: &RegistryRawEntry,
+    downloads_map: &HashMap<String, DownloadsOrigin>,
+) -> Option<RepoLink> {
+    if let Some((owner, repo, field, url)) = &reg.github_repo {
+        return Some(make_link(
+            owner,
+            repo,
+            LinkEvidence::RegistryUrl {
+                field: field.clone(),
+                url: url.clone(),
+            },
+        ));
+    }
+    if let Some((owner, repo, file_path, url)) = &reg.zone_github {
+        return Some(make_link(
+            owner,
+            repo,
+            LinkEvidence::ZoneIdentifier {
+                file_path: file_path.clone(),
+                url: url.clone(),
+            },
+        ));
+    }
+    let folder = reg
+        .install_location
+        .as_deref()
+        .and_then(|d| Path::new(d).file_name().and_then(|n| n.to_str()));
+    if let Some(dl) = zone::match_downloads_origin(
+        downloads_map,
+        folder,
+        &reg.display_name,
+        reg.display_version.as_deref(),
+    ) {
+        return Some(make_link(
+            &dl.owner,
+            &dl.repo,
+            LinkEvidence::DownloadsZoneIdentifier {
+                archive_path: dl.archive_path,
+                url: dl.source_url,
+            },
+        ));
+    }
+    None
+}
+
+fn build_portable_repo_link(p: &PortableRawEntry) -> Option<RepoLink> {
+    if let Some((owner, repo, file_path, url)) = &p.github_zone {
+        return Some(make_link(
+            owner,
+            repo,
+            LinkEvidence::ZoneIdentifier {
+                file_path: file_path.clone(),
+                url: url.clone(),
+            },
+        ));
+    }
+    if let Some(dl) = &p.downloads_origin {
+        return Some(make_link(
+            &dl.owner,
+            &dl.repo,
+            LinkEvidence::DownloadsZoneIdentifier {
+                archive_path: dl.archive_path.clone(),
+                url: dl.source_url.clone(),
+            },
+        ));
+    }
+    None
+}
+
+fn make_link(owner: &str, repo: &str, evidence: LinkEvidence) -> RepoLink {
+    let full = format!("{owner}/{repo}");
+    RepoLink {
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        html_url: format!("https://github.com/{full}"),
+        full_name: full,
+        original_full_name: None,
+        owner_changed: false,
+        repo_renamed: false,
+        evidence,
+    }
+}
+
+fn normalize_path_key(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_registry_and_winget_into_single_both_entry() {
+        let reg = vec![RegistryRawEntry {
+            arp_id: r"ARP\Machine\X86\{demo-id}_is1".into(),
+            subkey: "{demo-id}_is1".into(),
+            display_name: "Demo Overlay 5.0.0".into(),
+            display_version: Some("5.0.0".into()),
+            publisher: Some("Acme".into()),
+            install_location: Some(r"C:\Program Files\HostApp".into()),
+            executable_path: None,
+            display_icon: None,
+            github_repo: Some((
+                "acme".into(),
+                "demo-overlay".into(),
+                "URLInfoAbout".into(),
+                "https://github.com/acme/demo-overlay".into(),
+            )),
+            github_owner: None,
+            zone_github: None,
+        }];
+        let wg = vec![WingetRawEntry {
+            id: "Acme.DemoOverlay".into(),
+            name: "Demo Overlay".into(),
+            version: Some("5.0.0".into()),
+            local_identifier: Some(r"ARP\Machine\X86\{demo-id}_is1".into()),
+            available_version: Some("5.1.3".into()),
+            upgrade_source: Some("winget".into()),
+            ..WingetRawEntry::default()
+        }];
+
+        let merged = merge_sources(reg, wg, vec![], &HashMap::new(), &AppConfig::default());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].management, ManagementChannel::Both);
+        assert_eq!(merged[0].sources, vec![SourceKind::Registry, SourceKind::Winget]);
+        assert_eq!(
+            merged[0].winget.as_ref().and_then(|w| w.available_version.as_deref()),
+            Some("5.1.3")
+        );
+        assert_eq!(
+            merged[0].github.as_ref().map(|g| g.full_name.as_str()),
+            Some("acme/demo-overlay")
+        );
+    }
+
+    #[test]
+    fn deduplicates_portable_inside_registered_install_dir() {
+        let reg = vec![RegistryRawEntry {
+            arp_id: r"ARP\User\X64\SampleApp".into(),
+            subkey: "SampleApp".into(),
+            display_name: "SampleApp".into(),
+            display_version: Some("1.0.0".into()),
+            publisher: None,
+            install_location: Some(r"C:\Apps\SampleApp".into()),
+            executable_path: None,
+            display_icon: None,
+            github_repo: None,
+            github_owner: None,
+            zone_github: None,
+        }];
+        let port = vec![PortableRawEntry {
+            name: "SampleApp".into(),
+            version: Some("1.0.0".into()),
+            publisher: None,
+            install_location: Some(r"C:\Apps\SampleApp".into()),
+            executable_path: r"C:\Apps\SampleApp\sample.exe".into(),
+            github_zone: Some((
+                "acme".into(),
+                "sample-app".into(),
+                r"C:\Apps\SampleApp\sample.exe".into(),
+                "https://github.com/acme/sample-app".into(),
+            )),
+            downloads_origin: None,
+        }];
+
+        let merged = merge_sources(reg, vec![], port, &HashMap::new(), &AppConfig::default());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(
+            merged[0].executable_path.as_deref(),
+            Some(r"C:\Apps\SampleApp\sample.exe")
+        );
+        assert!(merged[0].github.is_some());
+    }
+
+    #[test]
+    fn applies_unlink_ignore_and_skip_overrides() {
+        let key = "reg:arp\\user\\x64\\sample";
+        let mut cfg = AppConfig::default();
+        cfg.unlinked.insert(key.into());
+        cfg.ignored.insert(key.into());
+        cfg.skipped_versions.insert(key.into(), "2.0.0".into());
+
+        let reg = vec![RegistryRawEntry {
+            arp_id: r"ARP\User\X64\Sample".into(),
+            subkey: "Sample".into(),
+            display_name: "Sample".into(),
+            display_version: Some("1.0.0".into()),
+            publisher: None,
+            install_location: None,
+            executable_path: None,
+            display_icon: None,
+            github_repo: Some((
+                "acme".into(),
+                "sample".into(),
+                "URLInfoAbout".into(),
+                "https://github.com/acme/sample".into(),
+            )),
+            github_owner: None,
+            zone_github: None,
+        }];
+
+        let merged = merge_sources(reg, vec![], vec![], &HashMap::new(), &cfg);
+        assert!(merged[0].github.is_none());
+        assert!(merged[0].ignored);
+        assert_eq!(merged[0].skipped_version.as_deref(), Some("2.0.0"));
+        assert_eq!(merged[0].management, ManagementChannel::Unmanaged);
+    }
+
+    #[test]
+    fn standalone_portable_does_not_absorb_sibling_subfolder_app() {
+        let port = vec![
+            PortableRawEntry {
+                name: "RootTool".into(),
+                version: None,
+                publisher: None,
+                install_location: None,
+                executable_path: r"C:\Portable\RootTool.exe".into(),
+                github_zone: None,
+                downloads_origin: None,
+            },
+            PortableRawEntry {
+                name: "ChildFolderApp".into(),
+                version: Some("1.0.1".into()),
+                publisher: None,
+                install_location: Some(r"C:\Portable\ChildFolderApp-v1.0.1".into()),
+                executable_path: r"C:\Portable\ChildFolderApp-v1.0.1\ChildFolderApp.exe".into(),
+                github_zone: Some((
+                    "acme".into(),
+                    "child-app".into(),
+                    r"C:\Portable\ChildFolderApp-v1.0.1\ChildFolderApp.exe".into(),
+                    "https://github.com/acme/child-app".into(),
+                )),
+                downloads_origin: None,
+            },
+        ];
+
+        let merged = merge_sources(vec![], vec![], port, &HashMap::new(), &AppConfig::default());
+        assert_eq!(merged.len(), 2);
+        let root = merged.iter().find(|a| a.name == "RootTool").unwrap();
+        let child = merged.iter().find(|a| a.name == "ChildFolderApp").unwrap();
+        assert!(root.github.is_none());
+        assert_eq!(
+            child.github.as_ref().map(|g| g.full_name.as_str()),
+            Some("acme/child-app")
+        );
+    }
+}

@@ -1,0 +1,432 @@
+//! @file zone.rs
+//! @brief NTFS Zone.Identifier 출처 URL 파싱 · GitHub 주소 판별 · Downloads 아카이브 출처 맵
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use url::Url;
+
+const RESERVED_OWNERS: &[&str] = &[
+    "sponsors",
+    "orgs",
+    "topics",
+    "search",
+    "settings",
+    "features",
+    "marketplace",
+    "releases",
+    "login",
+    "signup",
+    "about",
+    "pricing",
+    "explore",
+    "notifications",
+    "pulls",
+    "issues",
+    "new",
+    "account",
+    "collections",
+    "trending",
+    "apps",
+    "security",
+    "enterprise",
+    "site",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneInfo {
+    pub referrer_url: Option<String>,
+    pub host_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitHubUrlMatch {
+    Repo {
+        owner: String,
+        repo: String,
+        original_url: String,
+    },
+    OwnerOnly {
+        owner: String,
+        original_url: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadsOrigin {
+    pub archive_path: String,
+    pub archive_stem: String,
+    pub normalized_stem: String,
+    pub owner: String,
+    pub repo: String,
+    pub source_url: String,
+    pub extracted_version: Option<String>,
+}
+
+/// HTTPS GitHub URL에서 `owner/repo` 또는 소유자 URL을 추출한다.
+/// `http://` 및 github.com 이외 호스트는 거부한다.
+pub fn extract_github_url(raw: &str) -> Option<GitHubUrlMatch> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "github.com" && host != "www.github.com" {
+        return None;
+    }
+    let segments: Vec<&str> = parsed
+        .path_segments()?
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    let owner = segments[0];
+    if RESERVED_OWNERS.contains(&owner.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    if !is_valid_owner(owner) {
+        return None;
+    }
+    if segments.len() == 1 {
+        return Some(GitHubUrlMatch::OwnerOnly {
+            owner: owner.to_string(),
+            original_url: format!("https://github.com/{owner}"),
+        });
+    }
+    let repo = segments[1].trim_end_matches(".git");
+    if repo.is_empty() || !is_valid_repo(repo) {
+        return None;
+    }
+    Some(GitHubUrlMatch::Repo {
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        original_url: trimmed.to_string(),
+    })
+}
+
+fn is_valid_owner(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 39
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn is_valid_repo(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+/// Zone.Identifier 스트림 본문을 파싱한다.
+pub fn parse_zone_identifier(content: &str) -> ZoneInfo {
+    let mut referrer_url = None;
+    let mut host_url = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("ReferrerUrl=") {
+            let v = val.trim();
+            if !v.is_empty() {
+                referrer_url = Some(v.to_string());
+            }
+        } else if let Some(val) = trimmed.strip_prefix("HostUrl=") {
+            let v = val.trim();
+            if !v.is_empty() {
+                host_url = Some(v.to_string());
+            }
+        }
+    }
+    ZoneInfo {
+        referrer_url,
+        host_url,
+    }
+}
+
+/// 파일의 `Zone.Identifier` NTFS 대체 데이터 스트림을 읽는다.
+pub fn read_zone_identifier(path: &Path) -> Option<ZoneInfo> {
+    #[cfg(windows)]
+    {
+        let ads_path = format!("{}:Zone.Identifier", path.to_string_lossy());
+        let content = fs::read_to_string(ads_path).ok()?;
+        let info = parse_zone_identifier(&content);
+        if info.referrer_url.is_some() || info.host_url.is_some() {
+            Some(info)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// ZoneInfo에서 GitHub 저장소 출처를 추출한다(`ReferrerUrl` 우선, `HostUrl` 보조).
+pub fn github_repo_from_zone(zone: &ZoneInfo) -> Option<(String, String, String)> {
+    for candidate in [zone.referrer_url.as_deref(), zone.host_url.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(GitHubUrlMatch::Repo {
+            owner,
+            repo,
+            original_url,
+        }) = extract_github_url(candidate)
+        {
+            return Some((owner, repo, original_url));
+        }
+    }
+    None
+}
+
+/// `%USERPROFILE%\Downloads` 최상위 파일의 Zone.Identifier GitHub 출처 맵을 구성한다.
+/// 여기서 찾은 항목은 단독 앱으로 추가하지 않고, 이미 탐지된 앱의 출처 근거로만 사용한다.
+pub fn scan_downloads_zone_map() -> HashMap<String, DownloadsOrigin> {
+    let Ok(profile) = std::env::var("USERPROFILE") else {
+        return HashMap::new();
+    };
+    scan_downloads_zone_map_in(&Path::new(&profile).join("Downloads"))
+}
+
+pub fn scan_downloads_zone_map_in(dir: &Path) -> HashMap<String, DownloadsOrigin> {
+    let mut map = HashMap::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return map;
+    };
+    let exts = ["zip", "7z", "rar", "exe", "msi"];
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !exts.contains(&ext.as_str()) {
+            continue;
+        }
+        let Some(zone) = read_zone_identifier(&path) else {
+            continue;
+        };
+        let Some((owner, repo, source_url)) = github_repo_from_zone(&zone) else {
+            continue;
+        };
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let normalized_stem = normalize_match_key(stem);
+        if normalized_stem.is_empty() {
+            continue;
+        }
+        let extracted_version = crate::detect::pe_version::extract_version_from_name(stem);
+        let origin = DownloadsOrigin {
+            archive_path: path.to_string_lossy().to_string(),
+            archive_stem: stem.to_string(),
+            normalized_stem: normalized_stem.clone(),
+            owner,
+            repo,
+            source_url,
+            extracted_version,
+        };
+        map.entry(stem.to_ascii_lowercase())
+            .or_insert_with(|| origin.clone());
+        map.entry(normalized_stem).or_insert(origin);
+    }
+    map
+}
+
+/// 탐지된 프로그램의 폴더명·이름·버전으로 Downloads 출처를 엄격하게 대조한다.
+pub fn match_downloads_origin(
+    downloads_map: &HashMap<String, DownloadsOrigin>,
+    folder_name: Option<&str>,
+    app_name: &str,
+    installed_version: Option<&str>,
+) -> Option<DownloadsOrigin> {
+    if downloads_map.is_empty() {
+        return None;
+    }
+    // 1. 폴더명이 아카이브 스템과 정확히 일치(예: Tool-v1.0.1-win-x64 vs Tool-v1.0.1-win-x64.zip)
+    if let Some(folder) = folder_name {
+        let lower = folder.trim().to_ascii_lowercase();
+        if let Some(origin) = downloads_map.get(&lower) {
+            return Some(origin.clone());
+        }
+    }
+    // 2. 정규화된 앱 이름 스템이 일치하고, 양쪽 모두 버전이 있으면 버전도 일치해야 함
+    let norm_app = normalize_match_key(app_name);
+    if norm_app.len() >= 4
+        && let Some(origin) = downloads_map.get(&norm_app)
+    {
+        match (installed_version, origin.extracted_version.as_deref()) {
+            (Some(inst), Some(arch)) => {
+                if crate::version::compare_versions(inst, arch)
+                    == crate::version::VersionCompare::Equal
+                {
+                    return Some(origin.clone());
+                }
+            }
+            (None, _) | (_, None) => return Some(origin.clone()),
+        }
+    }
+    None
+}
+
+/// 파일명·폴더명·앱 이름에서 버전·플랫폼·설치자 꼬리표를 떼어 정규화 키를 만든다.
+pub fn normalize_match_key(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let stop: HashSet<&str> = [
+        "win", "win32", "win64", "windows", "x64", "x86", "amd64", "arm64", "portable", "setup",
+        "installer", "unsigned", "release", "bin",
+    ]
+    .into_iter()
+    .collect();
+    let mut kept = Vec::new();
+    for tok in tokens {
+        if stop.contains(tok) {
+            break;
+        }
+        // 버전 토큰(v1, 1, 0 등)을 만나면 그 뒤는 버전/플랫폼 꼬리표로 간주한다.
+        if (tok.starts_with('v') && tok[1..].chars().next().is_some_and(|c| c.is_ascii_digit()))
+            || tok.chars().all(|c| c.is_ascii_digit())
+        {
+            if !kept.is_empty() {
+                break;
+            }
+        }
+        kept.push(tok);
+    }
+    kept.join("")
+}
+
+/// 소유자 URL만 있을 때 해당 소유자 아래에서 확인할 저장소 이름 후보 슬러그를 만든다.
+pub fn build_owner_repo_slugs(
+    app_name: &str,
+    arp_id: Option<&str>,
+    exe_path: Option<&str>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |raw: &str| {
+        let s = raw.trim().trim_matches('"');
+        if s.is_empty() || s.starts_with('{') || s.len() > 64 {
+            return;
+        }
+        if !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
+            return;
+        }
+        if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(s)) {
+            out.push(s.to_string());
+        }
+    };
+
+    if let Some(arp) = arp_id
+        && let Some(subkey) = arp.rsplit('\\').next()
+    {
+        push(subkey);
+    }
+    if let Some(exe) = exe_path
+        && let Some(stem) = Path::new(exe).file_stem().and_then(|s| s.to_str())
+    {
+        push(stem);
+    }
+    let compact: String = app_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    push(&compact.to_ascii_lowercase());
+    let dashed: String = app_name
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    push(&dashed);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_repo_and_owner_urls_https_only() {
+        assert_eq!(
+            extract_github_url("https://github.com/acme-org/widget-app/releases/tag/v1.2.3"),
+            Some(GitHubUrlMatch::Repo {
+                owner: "acme-org".into(),
+                repo: "widget-app".into(),
+                original_url: "https://github.com/acme-org/widget-app/releases/tag/v1.2.3".into(),
+            })
+        );
+        assert_eq!(
+            extract_github_url("https://github.com/acme-org/widget-app.git"),
+            Some(GitHubUrlMatch::Repo {
+                owner: "acme-org".into(),
+                repo: "widget-app".into(),
+                original_url: "https://github.com/acme-org/widget-app.git".into(),
+            })
+        );
+        assert_eq!(
+            extract_github_url("https://github.com/solo-dev"),
+            Some(GitHubUrlMatch::OwnerOnly {
+                owner: "solo-dev".into(),
+                original_url: "https://github.com/solo-dev".into(),
+            })
+        );
+        assert_eq!(extract_github_url("http://github.com/acme/widget"), None);
+        assert_eq!(extract_github_url("https://github.com/sponsors/acme"), None);
+        assert_eq!(extract_github_url("https://example.com/acme/widget"), None);
+    }
+
+    #[test]
+    fn parses_zone_identifier_and_matches_archives() {
+        let z = parse_zone_identifier(
+            "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://github.com/org/mytool/releases/tag/v1.0.1\r\nHostUrl=https://release-assets.githubusercontent.com/file.zip\r\n",
+        );
+        assert_eq!(
+            github_repo_from_zone(&z).map(|(o, r, _)| (o, r)),
+            Some(("org".into(), "mytool".into()))
+        );
+
+        let mut map = HashMap::new();
+        map.insert(
+            "mytool-v1.0.1-win-x64".to_string(),
+            DownloadsOrigin {
+                archive_path: "Downloads/MyTool-v1.0.1-win-x64.zip".into(),
+                archive_stem: "MyTool-v1.0.1-win-x64".into(),
+                normalized_stem: "mytool".into(),
+                owner: "org".into(),
+                repo: "mytool".into(),
+                source_url: "https://github.com/org/mytool/releases/tag/v1.0.1".into(),
+                extracted_version: Some("1.0.1".into()),
+            },
+        );
+        assert!(match_downloads_origin(&map, Some("MyTool-v1.0.1-win-x64"), "MyTool", Some("1.0.1")).is_some());
+        assert_eq!(normalize_match_key("MyTool-v1.0.1-win-x64"), "mytool");
+    }
+
+    #[test]
+    fn builds_deduped_owner_slugs() {
+        let slugs = build_owner_repo_slugs(
+            "Sample Tool",
+            Some(r"ARP\Machine\X64\sampletool"),
+            Some(r"C:\Apps\SampleTool\sampletool.exe"),
+        );
+        assert_eq!(slugs[0], "sampletool");
+        assert!(slugs.contains(&"sample-tool".to_string()));
+    }
+}

@@ -1,0 +1,231 @@
+//! @file registry.rs
+//! @brief Windows 제거 목록 레지스트리(HKLM 64/32비트, HKCU) 스캔
+
+use crate::detect::zone::{self, GitHubUrlMatch};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct RegistryRawEntry {
+    pub arp_id: String,
+    pub subkey: String,
+    pub display_name: String,
+    pub display_version: Option<String>,
+    pub publisher: Option<String>,
+    pub install_location: Option<String>,
+    pub executable_path: Option<String>,
+    pub display_icon: Option<String>,
+    pub github_repo: Option<(String, String, String, String)>, // (owner, repo, field, url)
+    pub github_owner: Option<(String, String, String)>,        // (owner, field, url)
+    pub zone_github: Option<(String, String, String, String)>, // (owner, repo, file_path, url)
+}
+
+#[cfg(windows)]
+pub fn scan_registry() -> Vec<RegistryRawEntry> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+
+    let targets = [
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            KEY_READ | KEY_WOW64_64KEY,
+            "ARP\\Machine\\X64",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            KEY_READ | KEY_WOW64_32KEY,
+            "ARP\\Machine\\X86",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            KEY_READ | KEY_WOW64_64KEY,
+            "ARP\\User\\X64",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            KEY_READ | KEY_WOW64_32KEY,
+            "ARP\\User\\X86",
+        ),
+    ];
+
+    let mut out = Vec::new();
+    let mut seen_hkcu = HashSet::new();
+
+    for (root_hkey, path, flags, arp_prefix) in targets {
+        let root = RegKey::predef(root_hkey);
+        let Ok(uninstall) = root.open_subkey_with_flags(path, flags) else {
+            continue;
+        };
+        let is_hkcu = arp_prefix.starts_with("ARP\\User");
+        for subkey_name in uninstall.enum_keys().flatten() {
+            if is_hkcu && !seen_hkcu.insert(subkey_name.to_ascii_lowercase()) {
+                continue;
+            }
+            let Ok(key) = uninstall.open_subkey_with_flags(&subkey_name, flags) else {
+                continue;
+            };
+            let display_name = read_reg_str(&key, "DisplayName").unwrap_or_default();
+            if display_name.is_empty() {
+                continue;
+            }
+            let sys_comp: u32 = key.get_value("SystemComponent").unwrap_or(0);
+            if sys_comp == 1 {
+                continue;
+            }
+            if read_reg_str(&key, "ParentKeyName").is_some_and(|s| !s.is_empty()) {
+                continue;
+            }
+            if let Some(rel_type) = read_reg_str(&key, "ReleaseType") {
+                let lower = rel_type.to_ascii_lowercase();
+                if lower == "update" || lower == "hotfix" || lower == "security update" {
+                    continue;
+                }
+            }
+
+            let display_version = read_reg_str(&key, "DisplayVersion");
+            let publisher = read_reg_str(&key, "Publisher");
+            let install_location = read_reg_str(&key, "InstallLocation").map(|s| clean_dir_path(&s));
+            let display_icon = read_reg_str(&key, "DisplayIcon");
+            let executable_path =
+                guess_executable(display_icon.as_deref(), install_location.as_deref());
+
+            let url_fields = [
+                ("URLUpdateInfo", read_reg_str(&key, "URLUpdateInfo")),
+                ("URLInfoAbout", read_reg_str(&key, "URLInfoAbout")),
+                ("HelpLink", read_reg_str(&key, "HelpLink")),
+                ("Publisher", publisher.clone()),
+            ];
+            let mut github_repo = None;
+            let mut github_owner = None;
+            for (field, val) in url_fields {
+                let Some(url) = val else { continue };
+                match zone::extract_github_url(&url) {
+                    Some(GitHubUrlMatch::Repo {
+                        owner,
+                        repo,
+                        original_url,
+                    }) if github_repo.is_none() => {
+                        github_repo = Some((owner, repo, field.to_string(), original_url));
+                    }
+                    Some(GitHubUrlMatch::OwnerOnly {
+                        owner,
+                        original_url,
+                    }) if github_owner.is_none() => {
+                        github_owner = Some((owner, field.to_string(), original_url));
+                    }
+                    _ => {}
+                }
+            }
+
+            let zone_github = executable_path.as_deref().and_then(|exe| {
+                let p = Path::new(exe);
+                let z = zone::read_zone_identifier(p)?;
+                let (owner, repo, url) = zone::github_repo_from_zone(&z)?;
+                Some((owner, repo, exe.to_string(), url))
+            });
+
+            out.push(RegistryRawEntry {
+                arp_id: format!("{arp_prefix}\\{subkey_name}"),
+                subkey: subkey_name,
+                display_name,
+                display_version,
+                publisher,
+                install_location,
+                executable_path,
+                display_icon,
+                github_repo,
+                github_owner,
+                zone_github,
+            });
+        }
+    }
+
+    out
+}
+
+#[cfg(not(windows))]
+pub fn scan_registry() -> Vec<RegistryRawEntry> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn read_reg_str(key: &winreg::RegKey, name: &str) -> Option<String> {
+    let val: String = key.get_value(name).ok()?;
+    let cleaned = val.trim().trim_matches('\0').trim().to_string();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+pub fn clean_dir_path(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('"')
+        .trim_end_matches(['\\', '/'])
+        .to_string()
+}
+
+fn guess_executable(display_icon: Option<&str>, install_location: Option<&str>) -> Option<String> {
+    if let Some(icon) = display_icon {
+        let stripped = icon.trim();
+        // `"C:\path\app.exe",0` 또는 `C:\path\app.exe,0` 처리
+        let path_part = if let Some(rest) = stripped.strip_prefix('"') {
+            rest.split('"').next().unwrap_or("")
+        } else {
+            stripped.split(',').next().unwrap_or("")
+        }
+        .trim();
+        if path_part.to_ascii_lowercase().ends_with(".exe")
+            && !path_part.to_ascii_lowercase().contains("bootstrapper")
+            && !path_part.to_ascii_lowercase().contains("package cache")
+            && Path::new(path_part).is_file()
+        {
+            return Some(path_part.to_string());
+        }
+    }
+    if let Some(dir) = install_location {
+        let p = PathBuf::from(dir);
+        if p.is_dir()
+            && let Ok(entries) = std::fs::read_dir(&p)
+        {
+            let mut best: Option<(u64, String)> = None;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if ext != "exe" {
+                    continue;
+                }
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if stem.starts_with("unins")
+                    || stem.starts_with("uninstall")
+                    || stem.starts_with("setup")
+                    || stem.starts_with("crash")
+                {
+                    continue;
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                if best.as_ref().is_none_or(|(b, _)| size > *b) {
+                    best = Some((size, path.to_string_lossy().to_string()));
+                }
+            }
+            return best.map(|(_, s)| s);
+        }
+    }
+    None
+}

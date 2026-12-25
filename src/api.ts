@@ -1,0 +1,155 @@
+/**
+ * @file api.ts
+ * @brief Tauri IPC 브리지 및 헤드리스 검증용 읽기 전용 JSON 로더
+ */
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { CheckPayload, InitialPayload, QaPayload, RepoCandidate } from "./types.ts";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function getQaDataUrl(): string | null {
+  const param = new URLSearchParams(window.location.search).get("qaData");
+  if (!param) return null;
+  // 동일 출처 경로만 허용해 외부 URL 로드를 차단한다.
+  if (param.startsWith("/") && !param.startsWith("//")) {
+    return param;
+  }
+  return null;
+}
+
+let cachedQaIcons: Record<string, string> | null = null;
+
+export async function loadInitialState(): Promise<InitialPayload> {
+  if (isTauriRuntime()) {
+    return invoke<InitialPayload>("load_initial_state");
+  }
+  const qaUrl = getQaDataUrl();
+  if (qaUrl) {
+    const resp = await fetch(qaUrl);
+    if (!resp.ok) {
+      throw new Error(`검증 데이터 로드 실패 (HTTP ${resp.status})`);
+    }
+    const data = (await resp.json()) as QaPayload;
+    cachedQaIcons = data.icons ?? {};
+    return {
+      config: data.config,
+      snapshot: data.snapshot,
+      summary: data.summary,
+    };
+  }
+  return {
+    config: {
+      schema_version: "1.0",
+      min_release_age_days: 3,
+      include_prerelease: false,
+      portable_dirs: [],
+      links: {},
+      unlinked: [],
+      ignored: [],
+      skipped_versions: {},
+    },
+    snapshot: null,
+    summary: null,
+  };
+}
+
+export async function runCheck(
+  force: boolean,
+  rescan: boolean,
+  onlyId?: string,
+): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 새로 확인을 실행할 수 있습니다.");
+  }
+  return invoke<CheckPayload>("run_check", {
+    force,
+    rescan,
+    onlyId: onlyId ?? null,
+  });
+}
+
+export async function getAppIcons(appIds: string[]): Promise<Record<string, string>> {
+  if (appIds.length === 0) return {};
+  if (isTauriRuntime()) {
+    return invoke<Record<string, string>>("get_app_icons", { appIds });
+  }
+  if (cachedQaIcons) {
+    return Object.fromEntries(
+      appIds
+        .filter((id) => cachedQaIcons && id in cachedQaIcons)
+        .map((id) => [id, cachedQaIcons![id]]),
+    );
+  }
+  return {};
+}
+
+export async function suggestRepos(appId: string): Promise<RepoCandidate[]> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 저장소 후보를 검색할 수 있습니다.");
+  }
+  return invoke<RepoCandidate[]>("suggest_repos", { appId });
+}
+
+export async function linkRepo(appId: string, repo: string): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 저장소를 연결할 수 있습니다.");
+  }
+  return invoke<CheckPayload>("link_repo", { appId, repo });
+}
+
+export async function unlinkRepo(appId: string): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 연결을 해제할 수 있습니다.");
+  }
+  return invoke<CheckPayload>("unlink_repo", { appId });
+}
+
+export async function setIgnored(appId: string, ignored: boolean): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 무시 설정을 바꿀 수 있습니다.");
+  }
+  return invoke<CheckPayload>("set_ignored", { appId, ignored });
+}
+
+export async function setSkippedVersion(
+  appId: string,
+  skipVersion: string | null,
+): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 건너뛰기 설정을 바꿀 수 있습니다.");
+  }
+  return invoke<CheckPayload>("set_skipped_version", { appId, skipVersion });
+}
+
+export async function updateSettings(
+  minReleaseAgeDays: number,
+  includePrerelease: boolean,
+  portableDirs: string[],
+): Promise<InitialPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 설정을 저장할 수 있습니다.");
+  }
+  return invoke<InitialPayload>("update_settings", {
+    minReleaseAgeDays,
+    includePrerelease,
+    portableDirs,
+  });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!url.startsWith("https://")) return;
+  if (isTauriRuntime()) {
+    await invoke("open_external_url", { url });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const result = await open({ directory: true, multiple: false });
+  return typeof result === "string" ? result : null;
+}

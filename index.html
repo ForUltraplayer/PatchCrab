@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (() => {
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        if (!meta) return;
+        const param = new URLSearchParams(window.location.search).get("theme");
+        if (param === "light" || param === "dark") {
+          meta.setAttribute("content", param);
+          return;
+        }
+        try {
+          const saved = localStorage.getItem("appkeep-color-scheme");
+          meta.setAttribute(
+            "content",
+            saved === "light" || saved === "dark" ? saved : "light dark",
+          );
+        } catch {
+          meta.setAttribute("content", "light dark");
+        }
+      })();
+    </script>
+    <title>AppKeep</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

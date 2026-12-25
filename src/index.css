@@ -1,0 +1,211 @@
+/**
+ * @file index.css
+ * @brief Pretendard 로컬 글꼴 · 라이트/다크 토큰 · 반응형 2단/단일 열 레이아웃 · 접근성
+ */
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Pretendard";
+  src: url("./assets/fonts/Pretendard-Light.subset.woff2") format("woff2");
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Pretendard";
+  src: url("./assets/fonts/Pretendard-Regular.subset.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Pretendard";
+  src: url("./assets/fonts/Pretendard-SemiBold.subset.woff2") format("woff2");
+  font-weight: 500 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  font-family: "Pretendard", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  font-synthesis-weight: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+
+  --a-bg: light-dark(#f6f7f9, #0d0f12);
+  --a-surface: light-dark(#ffffff, #13161b);
+  --a-surface-subtle: light-dark(#eff2f6, #181c23);
+  --a-row-hover: light-dark(#f2f5fa, #1a1f27);
+  --a-row-active: light-dark(#e9f1fc, #1a2434);
+  --a-border: light-dark(#dfe4ec, #252b35);
+  --a-border-strong: light-dark(#c2cad6, #38404e);
+  --a-ink: light-dark(#14171c, #f1f3f6);
+  --a-ink-muted: light-dark(#4b5360, #a7b0bd);
+  --a-ink-subtle: light-dark(#5f6877, #858f9e);
+  --a-accent: light-dark(#0f5bd6, #66a8ff);
+  --a-accent-text: light-dark(#ffffff, #0a192f);
+  --a-accent-soft: light-dark(#e6effd, #182a45);
+  --a-recent: light-dark(#8a5300, #f0b44c);
+  --a-check: light-dark(#a13224, #f28475);
+  --a-banner-bg: light-dark(#fff6e6, #282015);
+  --a-banner-border: light-dark(#e6c68a, #5c4620);
+  --a-error-bg: light-dark(#fdf0ee, #2b1817);
+  --a-error-border: light-dark(#e4b2ab, #66302b);
+  --a-scrollbar-thumb: light-dark(#b7bfca, #3a424f);
+  --a-scrollbar-track: light-dark(#f0f2f5, #13161b);
+
+  accent-color: var(--a-accent);
+  scrollbar-color: var(--a-scrollbar-thumb) var(--a-scrollbar-track);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+@supports not (scrollbar-color: auto) {
+  .app-scroll {
+    scrollbar-width: auto;
+  }
+  .app-scroll::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .app-scroll::-webkit-scrollbar-thumb {
+    background: var(--a-scrollbar-thumb);
+  }
+  .app-scroll::-webkit-scrollbar-track {
+    background: var(--a-scrollbar-track);
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-size: 14px;
+  line-height: 1.45;
+  overflow: hidden;
+  background-color: var(--a-bg);
+  color: var(--a-ink);
+  word-break: keep-all;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.ak-row {
+  scroll-margin-top: 38px;
+}
+
+.ak-row:hover {
+  background-color: var(--a-row-hover);
+}
+
+.ak-row[data-active="true"] {
+  background-color: var(--a-row-active);
+}
+
+.ak-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(360px, 1fr);
+}
+
+.ak-list-pane {
+  border-right: 1px solid var(--a-border);
+}
+
+.ak-back-btn {
+  display: none;
+}
+
+.ak-col-source {
+  display: inline-block;
+  width: 92px;
+}
+
+@media (max-width: 1120px) {
+  .ak-col-source {
+    display: none;
+  }
+}
+
+@media (max-width: 839px) {
+  .ak-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ak-list-pane {
+    border-right: 0;
+  }
+  .ak-workspace[data-detail-open="true"] .ak-list-pane {
+    display: none;
+  }
+  .ak-workspace[data-detail-open="false"] .ak-detail-pane {
+    display: none;
+  }
+  .ak-back-btn {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 680px) {
+  .ak-col-age {
+    display: none;
+  }
+}
+
+:where(button, a, input, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--a-accent);
+  outline-offset: 2px;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(0 0 0 / 0.44);
+}
+
+.ak-transition {
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: 140ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ak-transition {
+    transition-duration: 0ms;
+  }
+}
+
+@media (forced-colors: active) {
+  :where(button, a, input, select, summary, [tabindex]):focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}

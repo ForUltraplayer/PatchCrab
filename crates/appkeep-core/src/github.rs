@@ -1,0 +1,975 @@
+//! @file github.rs
+//! @brief GitHub HTTPS API 클라이언트 · 메모리 전용 토큰 · ETag 조건부 요청 · 1시간 캐시 · 한도 초과 복원
+
+use crate::model::{ReleaseInfo, RepoCandidate, UntrustedText};
+use crate::state::ApiCache;
+use crate::version;
+use crate::AppKeepError;
+use chrono::{DateTime, Utc};
+use reqwest::header::{AUTHORIZATION, ETAG, IF_NONE_MATCH, LOCATION, RETRY_AFTER, USER_AGENT};
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use url::Url;
+
+const DEFAULT_API_BASE: &str = "https://api.github.com";
+const MAX_REDIRECTS: usize = 5;
+const APP_USER_AGENT: &str = "AppKeep/0.1 (read-only release checker)";
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 토큰 문자열이 Debug/Display/오류 출력으로 새지 않도록 감싼다.
+#[derive(Clone)]
+pub struct SecretToken(String);
+
+impl SecretToken {
+    pub fn new(raw: String) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(Self(trimmed.to_string()))
+        }
+    }
+
+    fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl fmt::Display for SecretToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CachedRepoEntry {
+    pub full_name: String,
+    pub html_url: String,
+    pub etag_repo: Option<String>,
+    pub etag_release: Option<String>,
+    pub release: Option<ReleaseInfo>,
+    pub release_fetched_at: Option<String>,
+    pub repo_fetched_at: Option<String>,
+    pub include_prerelease: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CachedOwnerProbe {
+    pub resolved_full_name: Option<String>,
+    pub html_url: Option<String>,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RepoCheckOutcome {
+    pub resolved_full_name: Option<String>,
+    pub release: Option<ReleaseInfo>,
+    pub checked_at: Option<String>,
+    pub from_cache: bool,
+    pub stale_due_to_rate_limit: bool,
+    pub rate_limit_reset_at: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedOwnerRepo {
+    pub owner: String,
+    pub repo: String,
+    pub full_name: String,
+    pub html_url: String,
+}
+
+pub struct GitHubClient {
+    http: Client,
+    api_base: String,
+    allow_insecure_for_tests: bool,
+    token: Option<SecretToken>,
+    cache_ttl_secs: i64,
+    cache: Arc<Mutex<ApiCache>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiRepoResponse {
+    full_name: String,
+    html_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiReleaseResponse {
+    tag_name: String,
+    name: Option<String>,
+    published_at: Option<String>,
+    prerelease: bool,
+    draft: bool,
+    html_url: String,
+    body: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiSearchResponse {
+    items: Vec<ApiSearchRepoItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiSearchRepoItem {
+    full_name: String,
+    html_url: String,
+    description: Option<String>,
+    stargazers_count: u64,
+    updated_at: Option<String>,
+}
+
+impl GitHubClient {
+    pub fn new(cache: ApiCache, cache_ttl_secs: i64) -> crate::Result<Self> {
+        let token = load_gh_token_sync();
+        Self::build(DEFAULT_API_BASE.to_string(), false, token, cache, cache_ttl_secs)
+    }
+
+    #[cfg(test)]
+    pub fn with_base_url(
+        base_url: String,
+        token: Option<SecretToken>,
+        cache: ApiCache,
+        cache_ttl_secs: i64,
+    ) -> crate::Result<Self> {
+        let allow_insecure = base_url.starts_with("http://127.0.0.1")
+            || base_url.starts_with("http://localhost");
+        Self::build(base_url, allow_insecure, token, cache, cache_ttl_secs)
+    }
+
+    fn build(
+        api_base: String,
+        allow_insecure_for_tests: bool,
+        token: Option<SecretToken>,
+        cache: ApiCache,
+        cache_ttl_secs: i64,
+    ) -> crate::Result<Self> {
+        if !allow_insecure_for_tests && !api_base.starts_with("https://") {
+            return Err(AppKeepError::InvalidInput(
+                "GitHub API 주소는 https://만 허용함".into(),
+            ));
+        }
+        let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .map_err(|e| AppKeepError::GitHub(format!("HTTP 클라이언트 생성 실패: {e}")))?;
+        Ok(Self {
+            http,
+            api_base: api_base.trim_end_matches('/').to_string(),
+            allow_insecure_for_tests,
+            token,
+            cache_ttl_secs,
+            cache: Arc::new(Mutex::new(cache)),
+        })
+    }
+
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
+
+    pub async fn export_cache(&self) -> ApiCache {
+        self.cache.lock().await.clone()
+    }
+
+    fn validate_url(&self, raw: &str) -> Result<Url, String> {
+        let parsed = Url::parse(raw).map_err(|e| format!("잘못된 URL: {e}"))?;
+        if parsed.scheme() == "https" {
+            return Ok(parsed);
+        }
+        if self.allow_insecure_for_tests
+            && parsed.scheme() == "http"
+            && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
+        {
+            return Ok(parsed);
+        }
+        Err("보안 정책상 https:// 주소만 허용함".to_string())
+    }
+
+    fn sanitize_error(&self, msg: &str) -> String {
+        sanitize_error_text(msg, self.token.as_ref())
+    }
+
+    async fn get_json_with_redirects(
+        &self,
+        start_url: &str,
+        etag: Option<&str>,
+    ) -> Result<HttpFetchResult, HttpFetchError> {
+        let mut current = self
+            .validate_url(start_url)
+            .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e)))?;
+        let origin_host = current.host_str().map(|h| h.to_ascii_lowercase());
+
+        for _ in 0..=MAX_REDIRECTS {
+            let mut req = self
+                .http
+                .get(current.as_str())
+                .header(USER_AGENT, APP_USER_AGENT)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28");
+
+            // 다른 호스트로 리다이렉트된 경우 인증 토큰 헤더를 절대 전달하지 않는다.
+            if let Some(tok) = &self.token
+                && current.host_str().map(|h| h.to_ascii_lowercase()) == origin_host
+            {
+                req = req.header(AUTHORIZATION, format!("Bearer {}", tok.expose()));
+            }
+            if let Some(tag) = etag {
+                req = req.header(IF_NONE_MATCH, tag);
+            }
+
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e.to_string())))?;
+            let status = resp.status();
+
+            if status.is_redirection() {
+                let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
+                    return Err(HttpFetchError::Other(format!(
+                        "리다이렉트 위치 헤더 없음 ({status})"
+                    )));
+                };
+                let next = current
+                    .join(loc)
+                    .map_err(|e| HttpFetchError::Other(format!("리다이렉트 URL 오류: {e}")))?;
+                current = self
+                    .validate_url(next.as_str())
+                    .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e)))?;
+                continue;
+            }
+
+            if status == StatusCode::NOT_MODIFIED {
+                let new_etag = resp
+                    .headers()
+                    .get(ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
+                return Ok(HttpFetchResult::NotModified { etag: new_etag });
+            }
+
+            if status == StatusCode::TOO_MANY_REQUESTS
+                || (status == StatusCode::FORBIDDEN && is_rate_limited(&resp))
+            {
+                let reset_at = parse_rate_limit_reset(&resp);
+                return Err(HttpFetchError::RateLimited { reset_at });
+            }
+
+            if status == StatusCode::NOT_FOUND {
+                return Err(HttpFetchError::NotFound);
+            }
+
+            if !status.is_success() {
+                return Err(HttpFetchError::Other(format!("HTTP {}", status.as_u16())));
+            }
+
+            let new_etag = resp
+                .headers()
+                .get(ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let body = resp
+                .text()
+                .await
+                .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e.to_string())))?;
+            return Ok(HttpFetchResult::Ok {
+                body,
+                etag: new_etag,
+            });
+        }
+
+        Err(HttpFetchError::Other("리다이렉트 횟수 초과".into()))
+    }
+
+    /// 소유자 URL만 있을 때 같은 소유자 아래의 후보 슬러그가 실제 저장소인지 확인한다.
+    pub async fn resolve_owner_repo(
+        &self,
+        owner: &str,
+        slugs: &[String],
+    ) -> Result<Option<ResolvedOwnerRepo>, String> {
+        let now = Utc::now();
+        for slug in slugs {
+            let cache_key = format!("{owner}/{slug}").to_ascii_lowercase();
+            {
+                let guard = self.cache.lock().await;
+                if let Some(cached) = guard.owner_probes.get(&cache_key)
+                    && is_fresh(&cached.fetched_at, now, self.cache_ttl_secs)
+                {
+                    if let Some(full) = &cached.resolved_full_name
+                        && let Some((o, r)) = crate::split_full_name(full)
+                    {
+                        return Ok(Some(ResolvedOwnerRepo {
+                            owner: o.to_string(),
+                            repo: r.to_string(),
+                            full_name: full.clone(),
+                            html_url: cached
+                                .html_url
+                                .clone()
+                                .unwrap_or_else(|| format!("https://github.com/{full}")),
+                        }));
+                    }
+                    continue;
+                }
+            }
+
+            let url = format!("{}/repos/{owner}/{slug}", self.api_base);
+            match self.get_json_with_redirects(&url, None).await {
+                Ok(HttpFetchResult::Ok { body, .. }) => {
+                    let repo: ApiRepoResponse = serde_json::from_str(&body)
+                        .map_err(|e| format!("저장소 응답 파싱 실패: {e}"))?;
+                    let safe_url = sanitize_html_url(&repo.html_url, &repo.full_name);
+                    {
+                        let mut guard = self.cache.lock().await;
+                        guard.owner_probes.insert(
+                            cache_key,
+                            CachedOwnerProbe {
+                                resolved_full_name: Some(repo.full_name.clone()),
+                                html_url: Some(safe_url.clone()),
+                                fetched_at: now.to_rfc3339(),
+                            },
+                        );
+                    }
+                    if let Some((o, r)) = crate::split_full_name(&repo.full_name) {
+                        return Ok(Some(ResolvedOwnerRepo {
+                            owner: o.to_string(),
+                            repo: r.to_string(),
+                            full_name: repo.full_name,
+                            html_url: safe_url,
+                        }));
+                    }
+                }
+                Err(HttpFetchError::NotFound) => {
+                    let mut guard = self.cache.lock().await;
+                    guard.owner_probes.insert(
+                        cache_key,
+                        CachedOwnerProbe {
+                            resolved_full_name: None,
+                            html_url: None,
+                            fetched_at: now.to_rfc3339(),
+                        },
+                    );
+                }
+                Err(HttpFetchError::RateLimited { reset_at }) => {
+                    let msg = match reset_at {
+                        Some(r) => format!("GitHub 호출 한도 초과 (초기화: {r})"),
+                        None => "GitHub 호출 한도 초과".to_string(),
+                    };
+                    return Err(msg);
+                }
+                Err(HttpFetchError::Other(e)) => return Err(self.sanitize_error(&e)),
+                Ok(HttpFetchResult::NotModified { .. }) => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// 저장소 이름 변경/소유자 변경 및 최신 릴리스를 캐시·ETag 기반으로 확인한다.
+    pub async fn fetch_repo_and_release(
+        &self,
+        owner: &str,
+        repo: &str,
+        include_prerelease: bool,
+        force: bool,
+    ) -> RepoCheckOutcome {
+        let now = Utc::now();
+        let cache_key = format!("{owner}/{repo}").to_ascii_lowercase();
+        let cached = self.cache.lock().await.repos.get(&cache_key).cloned();
+
+        // 1시간 캐시가 유효하고 강제 갱신이 아니면 API를 호출하지 않는다.
+        if !force
+            && let Some(ref c) = cached
+            && c.include_prerelease == include_prerelease
+            && c.release_fetched_at
+                .as_deref()
+                .is_some_and(|ts| is_fresh(ts, now, self.cache_ttl_secs))
+        {
+            return RepoCheckOutcome {
+                resolved_full_name: Some(c.full_name.clone()),
+                release: c.release.clone(),
+                checked_at: c.release_fetched_at.clone(),
+                from_cache: true,
+                stale_due_to_rate_limit: false,
+                rate_limit_reset_at: None,
+                error: None,
+            };
+        }
+
+        // 1단계: 저장소 메타데이터 확인(이름/소유자 변경 추적)
+        let repo_url = format!("{}/repos/{owner}/{repo}", self.api_base);
+        let (mut resolved_full_name, mut resolved_html_url, mut etag_repo) = match cached.as_ref() {
+            Some(c) => (c.full_name.clone(), c.html_url.clone(), c.etag_repo.clone()),
+            None => (
+                format!("{owner}/{repo}"),
+                format!("https://github.com/{owner}/{repo}"),
+                None,
+            ),
+        };
+
+        match self
+            .get_json_with_redirects(&repo_url, cached.as_ref().and_then(|c| c.etag_repo.as_deref()))
+            .await
+        {
+            Ok(HttpFetchResult::Ok { body, etag }) => {
+                if let Ok(parsed) = serde_json::from_str::<ApiRepoResponse>(&body) {
+                    resolved_html_url = sanitize_html_url(&parsed.html_url, &parsed.full_name);
+                    resolved_full_name = parsed.full_name;
+                    etag_repo = etag;
+                }
+            }
+            Ok(HttpFetchResult::NotModified { etag }) => {
+                if etag.is_some() {
+                    etag_repo = etag;
+                }
+            }
+            Err(HttpFetchError::RateLimited { reset_at }) => {
+                return rate_limited_outcome(cached.as_ref(), reset_at);
+            }
+            Err(HttpFetchError::NotFound) => {
+                return RepoCheckOutcome {
+                    error: Some("저장소를 찾지 못함 (HTTP 404)".into()),
+                    checked_at: Some(now.to_rfc3339()),
+                    ..RepoCheckOutcome::default()
+                };
+            }
+            Err(HttpFetchError::Other(e)) => {
+                return error_with_optional_cache(cached.as_ref(), self.sanitize_error(&e), now);
+            }
+        }
+
+        // 2단계: 최신 릴리스 확인(리다이렉트된 현재 full_name 사용)
+        let (rel_owner, rel_repo) = crate::split_full_name(&resolved_full_name).unwrap_or((owner, repo));
+        let etag_release_in = cached
+            .as_ref()
+            .filter(|c| c.include_prerelease == include_prerelease)
+            .and_then(|c| c.etag_release.as_deref());
+
+        let (release, etag_release_out, from_cache) = if !include_prerelease {
+            let latest_url = format!("{}/repos/{rel_owner}/{rel_repo}/releases/latest", self.api_base);
+            match self.get_json_with_redirects(&latest_url, etag_release_in).await {
+                Ok(HttpFetchResult::Ok { body, etag }) => match serde_json::from_str::<ApiReleaseResponse>(&body) {
+                    Ok(item) => (Some(to_release_info(item, now)), etag, false),
+                    Err(e) => {
+                        return error_with_optional_cache(
+                            cached.as_ref(),
+                            format!("릴리스 응답 파싱 실패: {e}"),
+                            now,
+                        );
+                    }
+                },
+                Ok(HttpFetchResult::NotModified { etag }) => (
+                    cached.as_ref().and_then(|c| c.release.clone()),
+                    etag.or_else(|| etag_release_in.map(str::to_string)),
+                    true,
+                ),
+                Err(HttpFetchError::NotFound) => {
+                    // /releases/latest가 404면 목록에서 정식 릴리스를 탐색(없으면 None).
+                    match self.fetch_from_releases_list(rel_owner, rel_repo, false, now).await {
+                        Ok(rel) => (rel, None, false),
+                        Err(HttpFetchError::RateLimited { reset_at }) => {
+                            return rate_limited_outcome(cached.as_ref(), reset_at);
+                        }
+                        Err(HttpFetchError::NotFound) => (None, None, false),
+                        Err(HttpFetchError::Other(e)) => {
+                            return error_with_optional_cache(cached.as_ref(), e, now);
+                        }
+                    }
+                }
+                Err(HttpFetchError::RateLimited { reset_at }) => {
+                    return rate_limited_outcome(cached.as_ref(), reset_at);
+                }
+                Err(HttpFetchError::Other(e)) => {
+                    return error_with_optional_cache(cached.as_ref(), self.sanitize_error(&e), now);
+                }
+            }
+        } else {
+            match self.fetch_from_releases_list(rel_owner, rel_repo, true, now).await {
+                Ok(rel) => (rel, None, false),
+                Err(HttpFetchError::RateLimited { reset_at }) => {
+                    return rate_limited_outcome(cached.as_ref(), reset_at);
+                }
+                Err(HttpFetchError::NotFound) => (None, None, false),
+                Err(HttpFetchError::Other(e)) => {
+                    return error_with_optional_cache(cached.as_ref(), self.sanitize_error(&e), now);
+                }
+            }
+        };
+
+        let fetched_at = now.to_rfc3339();
+        let entry = CachedRepoEntry {
+            full_name: resolved_full_name.clone(),
+            html_url: resolved_html_url,
+            etag_repo,
+            etag_release: etag_release_out,
+            release: release.clone(),
+            release_fetched_at: Some(fetched_at.clone()),
+            repo_fetched_at: Some(fetched_at.clone()),
+            include_prerelease,
+        };
+        self.cache.lock().await.repos.insert(cache_key, entry);
+
+        RepoCheckOutcome {
+            resolved_full_name: Some(resolved_full_name),
+            release,
+            checked_at: Some(fetched_at),
+            from_cache,
+            stale_due_to_rate_limit: false,
+            rate_limit_reset_at: None,
+            error: None,
+        }
+    }
+
+    async fn fetch_from_releases_list(
+        &self,
+        owner: &str,
+        repo: &str,
+        include_prerelease: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ReleaseInfo>, HttpFetchError> {
+        let list_url = format!("{}/repos/{owner}/{repo}/releases?per_page=10", self.api_base);
+        match self.get_json_with_redirects(&list_url, None).await? {
+            HttpFetchResult::Ok { body, .. } => {
+                let items: Vec<ApiReleaseResponse> = serde_json::from_str(&body)
+                    .map_err(|e| HttpFetchError::Other(format!("릴리스 목록 파싱 실패: {e}")))?;
+                let chosen = items.into_iter().find(|r| {
+                    if r.draft {
+                        return false;
+                    }
+                    if include_prerelease {
+                        true
+                    } else {
+                        !r.prerelease && !version::is_prerelease_tag(&r.tag_name)
+                    }
+                });
+                Ok(chosen.map(|item| to_release_info(item, now)))
+            }
+            HttpFetchResult::NotModified { .. } => Ok(None),
+        }
+    }
+
+    /// 연결되지 않은 프로그램 이름으로 GitHub 저장소 후보를 검색한다(자동 연결하지 않음).
+    pub async fn search_candidates(
+        &self,
+        app_name: &str,
+        publisher: Option<&str>,
+    ) -> Result<Vec<RepoCandidate>, String> {
+        let cleaned = clean_search_query(app_name);
+        if cleaned.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut url = Url::parse(&format!("{}/search/repositories", self.api_base))
+            .map_err(|e| e.to_string())?;
+        url.query_pairs_mut()
+            .append_pair("q", &format!("{cleaned} in:name"))
+            .append_pair("sort", "stars")
+            .append_pair("per_page", "5");
+
+        let body = match self.get_json_with_redirects(url.as_str(), None).await {
+            Ok(HttpFetchResult::Ok { body, .. }) => body,
+            Err(HttpFetchError::RateLimited { reset_at }) => {
+                return Err(match reset_at {
+                    Some(r) => format!("GitHub 검색 호출 한도 초과 (초기화: {r})"),
+                    None => "GitHub 검색 호출 한도 초과".to_string(),
+                });
+            }
+            Err(HttpFetchError::NotFound) => return Ok(Vec::new()),
+            Err(HttpFetchError::Other(e)) => return Err(self.sanitize_error(&e)),
+            Ok(HttpFetchResult::NotModified { .. }) => return Ok(Vec::new()),
+        };
+
+        let parsed: ApiSearchResponse =
+            serde_json::from_str(&body).map_err(|e| format!("검색 응답 파싱 실패: {e}"))?;
+        let norm_name = cleaned.to_ascii_lowercase().replace([' ', '-', '_'], "");
+        let norm_pub = publisher
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .replace([' ', '-', '_'], "");
+
+        let candidates = parsed
+            .items
+            .into_iter()
+            .map(|item| {
+                let (owner, repo) = crate::split_full_name(&item.full_name).unwrap_or(("", ""));
+                let repo_norm = repo.to_ascii_lowercase().replace([' ', '-', '_'], "");
+                let owner_norm = owner.to_ascii_lowercase().replace([' ', '-', '_'], "");
+                let (confidence, reason) = if repo_norm == norm_name
+                    && !norm_pub.is_empty()
+                    && (owner_norm.contains(&norm_pub) || norm_pub.contains(&owner_norm))
+                {
+                    (0.92, "저장소명·게시자 일치".to_string())
+                } else if repo_norm == norm_name {
+                    (0.75, "저장소명 정확 일치 (사용자 확인 필요)".to_string())
+                } else if repo_norm.contains(&norm_name) || norm_name.contains(&repo_norm) {
+                    (0.55, "저장소명 부분 일치 (사용자 확인 필요)".to_string())
+                } else {
+                    (0.35, "검색어 유사 (사용자 확인 필요)".to_string())
+                };
+                RepoCandidate {
+                    html_url: sanitize_html_url(&item.html_url, &item.full_name),
+                    full_name: item.full_name,
+                    description: item.description,
+                    stars: item.stargazers_count,
+                    updated_at: item.updated_at,
+                    match_reason: reason,
+                    confidence,
+                }
+            })
+            .collect();
+        Ok(candidates)
+    }
+}
+
+enum HttpFetchResult {
+    Ok { body: String, etag: Option<String> },
+    NotModified { etag: Option<String> },
+}
+
+enum HttpFetchError {
+    NotFound,
+    RateLimited { reset_at: Option<String> },
+    Other(String),
+}
+
+fn to_release_info(item: ApiReleaseResponse, now: DateTime<Utc>) -> ReleaseInfo {
+    let age_days = item
+        .published_at
+        .as_deref()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| (now - dt.with_timezone(&Utc)).num_days().max(0));
+    let html_url = if item.html_url.starts_with("https://") {
+        item.html_url
+    } else {
+        String::new()
+    };
+    let release_notes = item
+        .body
+        .filter(|b| !b.trim().is_empty())
+        .map(UntrustedText::github_release_notes);
+
+    ReleaseInfo {
+        display_version: version::display_version(&item.tag_name),
+        tag_name: item.tag_name,
+        name: item.name,
+        published_at: item.published_at,
+        age_days,
+        prerelease: item.prerelease,
+        html_url,
+        release_notes,
+    }
+}
+
+fn sanitize_html_url(raw: &str, full_name: &str) -> String {
+    if raw.starts_with("https://github.com/") {
+        raw.to_string()
+    } else {
+        format!("https://github.com/{full_name}")
+    }
+}
+
+fn rate_limited_outcome(cached: Option<&CachedRepoEntry>, reset_at: Option<String>) -> RepoCheckOutcome {
+    if let Some(c) = cached {
+        RepoCheckOutcome {
+            resolved_full_name: Some(c.full_name.clone()),
+            release: c.release.clone(),
+            checked_at: c.release_fetched_at.clone(),
+            from_cache: true,
+            stale_due_to_rate_limit: true,
+            rate_limit_reset_at: reset_at,
+            error: Some("GitHub API 호출 한도 초과 — 마지막 확인 결과를 표시함".into()),
+        }
+    } else {
+        RepoCheckOutcome {
+            checked_at: None,
+            from_cache: false,
+            stale_due_to_rate_limit: true,
+            rate_limit_reset_at: reset_at,
+            error: Some("GitHub API 호출 한도 초과 (이전 캐시 없음)".into()),
+            ..RepoCheckOutcome::default()
+        }
+    }
+}
+
+fn error_with_optional_cache(
+    cached: Option<&CachedRepoEntry>,
+    error: String,
+    now: DateTime<Utc>,
+) -> RepoCheckOutcome {
+    if let Some(c) = cached {
+        RepoCheckOutcome {
+            resolved_full_name: Some(c.full_name.clone()),
+            release: c.release.clone(),
+            checked_at: c.release_fetched_at.clone(),
+            from_cache: true,
+            stale_due_to_rate_limit: false,
+            rate_limit_reset_at: None,
+            error: Some(format!("{error} (마지막 캐시 표시)")),
+        }
+    } else {
+        RepoCheckOutcome {
+            checked_at: Some(now.to_rfc3339()),
+            error: Some(error),
+            ..RepoCheckOutcome::default()
+        }
+    }
+}
+
+fn is_rate_limited(resp: &reqwest::Response) -> bool {
+    resp.headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "0")
+        || resp.headers().contains_key(RETRY_AFTER)
+}
+
+fn parse_rate_limit_reset(resp: &reqwest::Response) -> Option<String> {
+    if let Some(epoch_str) = resp
+        .headers()
+        .get("x-ratelimit-reset")
+        .and_then(|v| v.to_str().ok())
+        && let Ok(epoch) = epoch_str.trim().parse::<i64>()
+        && let Some(dt) = DateTime::<Utc>::from_timestamp(epoch, 0)
+    {
+        return Some(dt.to_rfc3339());
+    }
+    if let Some(secs) = resp
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        && let Ok(s) = secs.trim().parse::<i64>()
+    {
+        return Some((Utc::now() + chrono::Duration::seconds(s.max(0))).to_rfc3339());
+    }
+    None
+}
+
+fn is_fresh(rfc3339: &str, now: DateTime<Utc>, ttl_secs: i64) -> bool {
+    let Ok(dt) = DateTime::parse_from_rfc3339(rfc3339) else {
+        return false;
+    };
+    (now - dt.with_timezone(&Utc)).num_seconds() < ttl_secs
+}
+
+fn clean_search_query(raw: &str) -> String {
+    let drop_words = [
+        "capture", "and", "analysis", "tool", "version", "x64", "x86", "64-bit", "32-bit",
+        "portable", "setup", "installer", "windows", "desktop", "for", "edition", "lite",
+    ];
+    let mut parts = Vec::new();
+    for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']')) {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        if drop_words.contains(&lower.as_str()) {
+            continue;
+        }
+        if t.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            continue;
+        }
+        if t.starts_with('v') && t[1..].chars().all(|c| c.is_ascii_digit() || c == '.') {
+            continue;
+        }
+        parts.push(t);
+        if parts.len() >= 3 {
+            break;
+        }
+    }
+    parts.join(" ")
+}
+
+/// 실행 시점에 `gh auth token`을 호출해 메모리에서만 토큰을 획득한다.
+fn load_gh_token_sync() -> Option<SecretToken> {
+    let mut cmd = std::process::Command::new("gh");
+    cmd.args(["auth", "token"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8(output.stdout).ok()?;
+    SecretToken::new(raw)
+}
+
+pub fn sanitize_error_text(msg: &str, token: Option<&SecretToken>) -> String {
+    let mut cleaned = msg.to_string();
+    if let Some(tok) = token {
+        cleaned = cleaned.replace(tok.expose(), "[REDACTED]");
+    }
+    cleaned
+}
+
+pub fn empty_cache_maps() -> (HashMap<String, CachedRepoEntry>, HashMap<String, CachedOwnerProbe>) {
+    (HashMap::new(), HashMap::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_server(
+        handler: impl Fn(String, String) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let h = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let (status, headers, body) = h(path, req);
+                    let reason = match status {
+                        200 => "OK",
+                        301 => "Moved Permanently",
+                        304 => "Not Modified",
+                        403 => "Forbidden",
+                        404 => "Not Found",
+                        429 => "Too Many Requests",
+                        _ => "Status",
+                    };
+                    let mut resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n",
+                        body.len()
+                    );
+                    for (k, v) in headers {
+                        resp.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    resp.push_str("\r\n");
+                    resp.push_str(&body);
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://127.0.0.1:{}", addr.port())
+    }
+
+    #[tokio::test]
+    async fn tracks_repo_owner_change_and_caches_with_etag_304() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let base = spawn_mock_server(move |path, req| {
+            hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if path == "/repos/old-owner/demo" {
+                return (
+                    301,
+                    vec![("Location".into(), "/repos/new-owner/demo-renamed".into())],
+                    String::new(),
+                );
+            }
+            if path == "/repos/new-owner/demo-renamed" {
+                return (
+                    200,
+                    vec![("ETag".into(), "\"repo-v1\"".into())],
+                    r#"{"full_name":"new-owner/demo-renamed","html_url":"https://github.com/new-owner/demo-renamed"}"#.into(),
+                );
+            }
+            if path == "/repos/new-owner/demo-renamed/releases/latest" {
+                if req.to_ascii_lowercase().contains("if-none-match: \"rel-v1\"") {
+                    return (304, vec![("ETag".into(), "\"rel-v1\"".into())], String::new());
+                }
+                return (
+                    200,
+                    vec![("ETag".into(), "\"rel-v1\"".into())],
+                    r#"{"tag_name":"v1.5.0","name":"v1.5.0","published_at":"2026-01-01T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/new-owner/demo-renamed/releases/tag/v1.5.0","body":"Release notes"}"#.into(),
+                );
+            }
+            (404, vec![], "{}".into())
+        })
+        .await;
+
+        let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 3600).unwrap();
+        let first = client.fetch_repo_and_release("old-owner", "demo", false, false).await;
+        assert_eq!(first.resolved_full_name.as_deref(), Some("new-owner/demo-renamed"));
+        assert!(!first.from_cache);
+        let rel = first.release.expect("release present");
+        assert_eq!(rel.display_version, "1.5.0");
+        assert!(rel.release_notes.unwrap().untrusted);
+        let hits_after_first = hits.load(std::sync::atomic::Ordering::SeqCst);
+
+        // 1시간 이내에는 캐시 히트(네트워크 호출 없음)
+        let second = client.fetch_repo_and_release("old-owner", "demo", false, false).await;
+        assert!(second.from_cache);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), hits_after_first);
+
+        // 강제 갱신 시 ETag If-None-Match 전송 -> 304 Not Modified
+        let third = client.fetch_repo_and_release("old-owner", "demo", false, true).await;
+        assert!(third.from_cache);
+        assert_eq!(third.release.unwrap().display_version, "1.5.0");
+        assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > hits_after_first);
+    }
+
+    #[tokio::test]
+    async fn returns_stale_cache_on_rate_limit_and_redacts_token() {
+        let mode = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mode_clone = Arc::clone(&mode);
+        let base = spawn_mock_server(move |path, _req| {
+            if mode_clone.load(std::sync::atomic::Ordering::SeqCst) {
+                return (
+                    403,
+                    vec![
+                        ("X-RateLimit-Remaining".into(), "0".into()),
+                        ("X-RateLimit-Reset".into(), "1900000000".into()),
+                    ],
+                    r#"{"message":"API rate limit exceeded"}"#.into(),
+                );
+            }
+            if path == "/repos/acme/tool" {
+                return (
+                    200,
+                    vec![],
+                    r#"{"full_name":"acme/tool","html_url":"https://github.com/acme/tool"}"#.into(),
+                );
+            }
+            (
+                200,
+                vec![],
+                r#"{"tag_name":"v2.0.0","published_at":"2026-01-01T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/acme/tool/releases/tag/v2.0.0","body":null}"#.into(),
+            )
+        })
+        .await;
+
+        let tok = SecretToken::new("gho_secret_value_12345".into()).unwrap();
+        assert_eq!(format!("{tok:?}"), "[REDACTED]");
+        assert_eq!(format!("{tok}"), "[REDACTED]");
+        assert!(!sanitize_error_text("err gho_secret_value_12345", Some(&tok)).contains("secret_value"));
+
+        let client = GitHubClient::with_base_url(base, Some(tok), ApiCache::default(), 3600).unwrap();
+        let ok = client.fetch_repo_and_release("acme", "tool", false, false).await;
+        assert_eq!(ok.release.as_ref().unwrap().display_version, "2.0.0");
+
+        mode.store(true, std::sync::atomic::Ordering::SeqCst);
+        let limited = client.fetch_repo_and_release("acme", "tool", false, true).await;
+        assert!(limited.stale_due_to_rate_limit);
+        assert!(limited.from_cache);
+        assert!(limited.checked_at.is_some());
+        assert_eq!(limited.release.unwrap().display_version, "2.0.0");
+    }
+}
