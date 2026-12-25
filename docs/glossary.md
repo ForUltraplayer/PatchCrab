@@ -89,6 +89,9 @@
 | 설치된 프로그램과 일치 | Matches the installed app | インストール済みのアプリと一致 |
 | 가려진 선택 | selected but hidden | 非表示の選択 |
 | 직접 지정 | Set by you | 手動指定 |
+| 실행 전 추가 확인 · 추가 확인 | Confirm before you start · check | 実行前の追加確認 · 追加の確認 |
+| 실행 파일의 버전 | version of the .exe file | 実行ファイルのバージョン |
+| 설치 정보 | install record | インストール情報 |
 
 ## 동작
 

@@ -494,6 +494,8 @@
   "core.winget_id_not_matched": "확정한 winget ID({package_id})가 설치된 프로그램과 일치하지 않습니다.",
   "core.winget_id_check_failed": "확정한 winget ID({package_id})를 조회하지 못했습니다.",
   "core.release_version_format_differs": "설치된 버전({installed})과 릴리스 버전({latest})의 형식이 달라 비교할 수 없습니다.",
+  "core.executable_up_to_date": "실행 파일 {name}의 버전({file})이 최신 버전({latest}) 이상이어서 최신으로 판정했습니다. 설치 정보에는 이전 버전({installed})이 남아 있습니다.",
+  "core.executable_version_unclear": "실행 파일 {name}의 버전({file})이 최신 버전({latest})보다 높지만 같은 프로그램의 버전인지 확실하지 않습니다. 설치 정보의 버전은 {installed}입니다. 프로그램에서 버전을 직접 확인하세요.",
   "core.tag_package_required": "저장소에 패키지가 {count}개 있어 비교할 패키지를 선택해야 합니다.",
   "core.tag_package_no_release": "패키지 {package}의 릴리스를 찾지 못했습니다.",
   "core.winget_id_invalid": "winget ID는 '게시자.이름' 형식이어야 합니다: {package_id}",

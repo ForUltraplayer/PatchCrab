@@ -602,6 +602,7 @@ mod tests {
             received_file: None,
             received_copies: Vec::new(),
             no_update_file: false,
+            executable_version: None,
             check_meta: CheckMeta::default(),
         }
     }

@@ -13,7 +13,7 @@ pub use backup::{
     OverlayOutcome, PreservedConfigFile,
 };
 pub use runner::{
-    BlockCode, PlanStore, RollbackOutcome, UpdateExecuteOptions, UpdateItemResult, UpdateMethod,
+    BlockCode, OutcomeCounts, PlanStore, ProgressWait, RollbackOutcome, UpdateExecuteOptions, UpdateItemResult, UpdateMethod,
     UpdatePlan, UpdatePlanItem, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
     VerificationInfo, VerificationKind, choose_update_method, compute_item_fingerprint,
     execute_update_plan, execute_update_plan_with_runtime, prepare_update_plan,

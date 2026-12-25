@@ -463,11 +463,11 @@
     "other": "This was just released ({count} days ago)."
   },
   "update.extra_checks": "Confirm before you start",
-  "update.allow_recent": "I understand these releases are below the minimum release age ({apps}).",
-  "update.allow_owner_change": "I understand the repository owner has changed ({apps}).",
-  "update.allow_version_mismatch": "I understand the version in the file name differs from the release version ({apps}).",
-  "update.allow_unverified": "I understand there is no SHA-256 checksum for these files and want to continue ({apps}).",
-  "update.allow_protected": "Allow overwriting \"Don't overwrite\" apps this one time ({apps}).",
+  "update.check.allow_recent": "I understand these releases are below the minimum release age ({apps}).",
+  "update.check.allow_owner_change": "I understand the repository owner has changed ({apps}).",
+  "update.check.allow_version_mismatch": "I understand the version in the file name differs from the release version ({apps}).",
+  "update.check.allow_unverified": "I understand there is no SHA-256 checksum for these files and want to continue ({apps}).",
+  "update.check.allow_protected": "Allow overwriting \"Don't overwrite\" apps this one time ({apps}).",
   "update.affected": {
     "one": "{count} app: {names}",
     "other": "{count} apps: {names}"
@@ -490,6 +490,22 @@
   "update.config_new_default": "new default file: {path}",
   "update.recheck": "Check again",
   "update.preparing_button": "Preparing...",
+  "update.dismiss_error": "Dismiss error",
+  "update.admin_count": "{count} of {total} apps may need administrator rights.",
+  "update.start_block.busy": "Checking the update plan...",
+  "update.start_block.empty": "There are no apps to update.",
+  "update.start_block.blocked_items": {
+    "one": "Review {count} app that can't be updated before you start.",
+    "other": "Review {count} apps that can't be updated before you start."
+  },
+  "update.start_block.unchecked": {
+    "one": "Select {count} remaining check to start.",
+    "other": "Select {count} remaining checks to start."
+  },
+  "update.position": "App {current} of {total}",
+  "update.finished_count": "{outcome}: {count}",
+  "update.waiting.installer_window": "Waiting for the installer window to close... A permission prompt may appear first. If you don't see a window, check the taskbar.",
+  "update.waiting.admin_approval": "Waiting for winget to finish installing... If a permission prompt appears, you need to respond to it to continue. If you don't see it, check the taskbar.",
   "update.start": {
     "one": "Update {count} app",
     "other": "Update {count} apps"

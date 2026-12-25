@@ -134,6 +134,7 @@ pub fn merge_sources(
             received_file: None,
             received_copies: Vec::new(),
             no_update_file: false,
+            executable_version: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -268,6 +269,7 @@ pub fn merge_sources(
                 received_file: None,
                 received_copies: Vec::new(),
                 no_update_file: false,
+                executable_version: None,
                 check_meta: CheckMeta::default(),
             });
         }
@@ -430,6 +432,7 @@ pub fn merge_sources(
             received_file: None,
             received_copies: Vec::new(),
             no_update_file: false,
+            executable_version: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -520,6 +523,7 @@ pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, con
             received_file: None,
             received_copies: Vec::new(),
             no_update_file: false,
+            executable_version: None,
             check_meta: CheckMeta::default(),
         };
         apply_config_overrides(&mut app, config);

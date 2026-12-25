@@ -220,10 +220,51 @@ pub struct UpdateExecuteOptions {
     pub allow_version_mismatch: bool,
 }
 
+/// 끝난 항목의 결과별 개수
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomeCounts {
+    pub succeeded: usize,
+    pub reboot_required: usize,
+    pub user_cancelled: usize,
+    pub needs_verification: usize,
+    pub failed: usize,
+}
+
+impl OutcomeCounts {
+    fn of(results: &[UpdateItemResult]) -> Self {
+        let mut counts = Self::default();
+        for r in results {
+            *match r.outcome {
+                HistoryOutcome::Succeeded => &mut counts.succeeded,
+                HistoryOutcome::RebootRequired => &mut counts.reboot_required,
+                HistoryOutcome::UserCancelled => &mut counts.user_cancelled,
+                HistoryOutcome::NeedsVerification => &mut counts.needs_verification,
+                HistoryOutcome::Failed | HistoryOutcome::RolledBack | HistoryOutcome::Uninstalled => &mut counts.failed,
+            } += 1;
+        }
+        counts
+    }
+}
+
+/// 다른 프로그램이나 사용자의 응답을 기다리는 이유. 권한 확인 창이 실제로 떠 있는지는 알 수 없다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressWait {
+    /// 설치 창이 닫히기를 기다림. 그 전에 관리자 권한 확인 창이 뜰 수 있음
+    InstallerWindow,
+    /// 관리자 권한이 필요할 수 있는 winget 설치가 끝나기를 기다림
+    AdminApproval,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateProgressEvent {
     pub app_id: String,
     pub app_name: String,
+    /// 계획에서 이 항목의 순서(1부터)
+    pub item_index: usize,
+    pub item_total: usize,
+    pub completed: OutcomeCounts,
+    pub waiting_for: Option<ProgressWait>,
     pub stage: String,
     pub cancellable: bool,
     pub downloaded_bytes: u64,
@@ -821,12 +862,26 @@ pub async fn execute_update_plan_with_runtime(
     let mut history_warnings = Vec::new();
     let mut inventory_dirty = false;
 
-    for item in &plan.items {
+    let running_as_admin = runtime.mock_running_as_admin.unwrap_or_else(sys::is_process_elevated);
+
+    for (index, item) in plan.items.iter().enumerate() {
+        let completed = OutcomeCounts::of(&results);
         let emit = |stage: &str, cancellable: bool, dl: u64, total: Option<u64>, msg: Message| {
             if let Some(cb) = on_progress {
                 cb(UpdateProgressEvent {
                     app_id: item.app_id.clone(),
                     app_name: item.app_name.clone(),
+                    item_index: index + 1,
+                    item_total: plan.items.len(),
+                    completed,
+                    waiting_for: match item.method {
+                        _ if stage != "apply" => None,
+                        UpdateMethod::GithubInstaller => Some(ProgressWait::InstallerWindow),
+                        UpdateMethod::Winget if item.requires_admin && !running_as_admin => {
+                            Some(ProgressWait::AdminApproval)
+                        }
+                        _ => None,
+                    },
                     stage: stage.to_string(),
                     cancellable,
                     downloaded_bytes: dl,
@@ -1003,29 +1058,20 @@ pub async fn execute_update_plan_with_runtime(
         inv_store.save(&snapshot)?;
     }
 
-    let mut summary = UpdateRunSummary {
+    let counts = OutcomeCounts::of(&results);
+    Ok(UpdateRunSummary {
         schema_version: SCHEMA_VERSION.to_string(),
         plan_id: plan.plan_id,
         total: results.len(),
-        succeeded: 0,
-        reboot_required: 0,
-        user_cancelled: 0,
-        needs_verification: 0,
-        failed: 0,
+        succeeded: counts.succeeded,
+        reboot_required: counts.reboot_required,
+        user_cancelled: counts.user_cancelled,
+        needs_verification: counts.needs_verification,
+        failed: counts.failed,
         history_warnings: history_warnings.iter().map(Message::to_string).collect(),
         history_warnings_i18n: history_warnings,
         results,
-    };
-    for r in &summary.results {
-        match r.outcome {
-            HistoryOutcome::Succeeded => summary.succeeded += 1,
-            HistoryOutcome::RebootRequired => summary.reboot_required += 1,
-            HistoryOutcome::UserCancelled => summary.user_cancelled += 1,
-            HistoryOutcome::NeedsVerification => summary.needs_verification += 1,
-            HistoryOutcome::Failed | HistoryOutcome::RolledBack | HistoryOutcome::Uninstalled => summary.failed += 1,
-        }
-    }
-    Ok(summary)
+    })
 }
 
 fn is_user_portable_winget(app: &AppEntry) -> bool {

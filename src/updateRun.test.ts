@@ -1,0 +1,69 @@
+/**
+ * @file updateRun.test.ts
+ * @brief 업데이트 실행 조건과 진행 집계 시험(`npm test`, 예시 자료만 사용)
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { UpdatePlanItem } from "./types.ts";
+import { countAdmin, finishedCounts, finishedTotal, requiredChecks, startBlock } from "./updateRun.ts";
+
+function item(id: string, extra: Partial<UpdatePlanItem> = {}): UpdatePlanItem {
+  return {
+    app_id: id,
+    blocked_reason: null,
+    running_processes: [],
+    needs_asset_selection: false,
+    is_recent: false,
+    owner_changed: false,
+    protected: false,
+    requires_admin: false,
+    selected_asset: null,
+    verification: { kind: "checksum_file" },
+    ...extra,
+  } as UpdatePlanItem;
+}
+
+const fifty = Array.from({ length: 50 }, (_, i) =>
+  item(`app-${i}`, { is_recent: i >= 47, requires_admin: i < 31 }),
+);
+
+test("fifty apps with three just-released ones report one unchecked box", () => {
+  assert.deepEqual(startBlock(fifty, false, []), { kind: "unchecked", count: 1 });
+  assert.deepEqual(requiredChecks(fifty).map((c) => [c.check, c.items.length]), [["allow_recent", 3]]);
+  assert.equal(startBlock(fifty, false, ["allow_recent"]), null);
+  // 다른 확인란을 선택해도 풀리지 않는다.
+  assert.deepEqual(startBlock(fifty, false, ["allow_protected"]), { kind: "unchecked", count: 1 });
+});
+
+test("every state that blocks the run has a reason", () => {
+  assert.deepEqual(startBlock(fifty, true, ["allow_recent"]), { kind: "busy" });
+  assert.deepEqual(startBlock([], false, []), { kind: "empty" });
+  const blocked = [
+    item("running", { running_processes: ["demo.exe"] }),
+    item("reason", { blocked_reason: "x" }),
+    item("pick", { needs_asset_selection: true }),
+  ];
+  assert.deepEqual(startBlock([...fifty, ...blocked], false, []), { kind: "blocked_items", count: 3 });
+  const all = item("all", {
+    is_recent: true,
+    owner_changed: true,
+    protected: true,
+    asset_version_mismatch: true,
+    selected_asset: { name: "demo.exe" } as UpdatePlanItem["selected_asset"],
+    verification: { kind: "none" } as UpdatePlanItem["verification"],
+  });
+  assert.deepEqual(startBlock([all], false, []), { kind: "unchecked", count: 5 });
+  assert.deepEqual(startBlock([all], false, ["allow_recent", "allow_unverified"]), { kind: "unchecked", count: 3 });
+});
+
+test("counts apps that may need administrator rights", () => {
+  assert.equal(countAdmin(fifty), 31);
+});
+
+test("always shows succeeded and failed, other outcomes only when present", () => {
+  const none = { succeeded: 0, reboot_required: 0, user_cancelled: 0, needs_verification: 0, failed: 0 };
+  assert.deepEqual(finishedCounts(none), [["succeeded", 0], ["failed", 0]]);
+  const some = { ...none, succeeded: 12, failed: 1, user_cancelled: 2 };
+  assert.deepEqual(finishedCounts(some), [["succeeded", 12], ["failed", 1], ["user_cancelled", 2]]);
+  assert.equal(finishedTotal(some), 15);
+});

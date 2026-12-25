@@ -1,0 +1,74 @@
+/**
+ * @file updateRun.ts
+ * @brief 업데이트 실행 조건과 진행 집계 규칙(화면과 시험이 함께 쓰는 순수 함수)
+ */
+import type { OutcomeCounts, UpdateExecuteOptions, UpdatePlanItem } from "./types.ts";
+
+/** 실행 옵션 이름이 곧 확인란의 이름이다. */
+export type StartCheck = keyof UpdateExecuteOptions;
+
+export function isItemBlocked(item: UpdatePlanItem): boolean {
+  return (
+    Boolean(item.blocked_reason) ||
+    item.running_processes.length > 0 ||
+    item.needs_asset_selection
+  );
+}
+
+const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
+  ["allow_recent", (i) => i.is_recent],
+  ["allow_owner_change", (i) => i.owner_changed],
+  ["allow_version_mismatch", (i) => !i.blocked_reason && Boolean(i.asset_version_mismatch)],
+  [
+    "allow_unverified",
+    (i) => !i.blocked_reason && i.selected_asset !== null && i.verification.kind === "none",
+  ],
+  ["allow_protected", (i) => i.protected],
+];
+
+/** 사용자가 직접 선택해야 하는 확인란과 그 대상 */
+export function requiredChecks(
+  items: readonly UpdatePlanItem[],
+): { check: StartCheck; items: UpdatePlanItem[] }[] {
+  return NEEDS_CHECK.map(([check, applies]) => ({ check, items: items.filter(applies) })).filter(
+    (c) => c.items.length > 0,
+  );
+}
+
+/** 실행 단추를 누를 수 없는 이유. 먼저 해결해야 하는 것부터 하나만 돌려준다. */
+export type StartBlock =
+  | { kind: "busy" | "empty" }
+  | { kind: "blocked_items" | "unchecked"; count: number };
+
+export function startBlock(
+  items: readonly UpdatePlanItem[],
+  busy: boolean,
+  checked: readonly StartCheck[],
+): StartBlock | null {
+  if (busy) return { kind: "busy" };
+  if (items.length === 0) return { kind: "empty" };
+  const blocked = items.filter(isItemBlocked).length;
+  if (blocked > 0) return { kind: "blocked_items", count: blocked };
+  const unchecked = requiredChecks(items).filter((c) => !checked.includes(c.check)).length;
+  return unchecked > 0 ? { kind: "unchecked", count: unchecked } : null;
+}
+
+export function countAdmin(items: readonly UpdatePlanItem[]): number {
+  return items.filter((i) => i.requires_admin).length;
+}
+
+/** 진행 중에 표시할 결과별 개수. 완료와 실패는 0이어도 표시하고 나머지는 있을 때만 표시한다. */
+export function finishedCounts(completed: OutcomeCounts): [keyof OutcomeCounts, number][] {
+  const rows: [keyof OutcomeCounts, number][] = [
+    ["succeeded", completed.succeeded],
+    ["failed", completed.failed],
+    ["reboot_required", completed.reboot_required],
+    ["user_cancelled", completed.user_cancelled],
+    ["needs_verification", completed.needs_verification],
+  ];
+  return rows.filter(([outcome, count]) => count > 0 || outcome === "succeeded" || outcome === "failed");
+}
+
+export function finishedTotal(completed: OutcomeCounts): number {
+  return finishedCounts(completed).reduce((sum, [, count]) => sum + count, 0);
+}

@@ -1576,7 +1576,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     }
                 } else {
                     eprintln!(
-                        "[{} · {}] {}",
+                        "[{}/{} · {} · {}] {}",
+                        ev.item_index,
+                        ev.item_total,
                         ev.app_name,
                         label(lang, "stage", &ev.stage),
                         message(lang, &ev.message_i18n)

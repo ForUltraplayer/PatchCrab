@@ -1575,7 +1575,7 @@ export function App() {
               </span>
             </div>
           )}
-          {errorMsg && (
+          {errorMsg && !updateModalOpen && (
             <div
               role="alert"
               className="flex flex-wrap items-center justify-between gap-2 px-4 py-2"
@@ -2800,8 +2800,11 @@ export function App() {
         progress={updateProgress}
         runResult={updateRunResult}
         busy={busy}
+        error={errorMsg}
+        onDismissError={() => setErrorMsg(null)}
         onClose={() => {
           setUpdateModalOpen(false);
+          setErrorMsg(null);
           setUpdateStage("confirm");
           setConfirmExcludedIds([]);
         }}
