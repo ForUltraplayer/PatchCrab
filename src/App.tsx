@@ -9,6 +9,8 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  FileX2,
+  FolderDown,
   FolderPlus,
   History,
   RefreshCw,
@@ -16,11 +18,13 @@ import {
   Settings,
   Shield,
   ShieldAlert,
+  Terminal,
   WifiOff,
 } from "lucide-react";
 import {
   cancelBatchSuggest,
   cancelUpdateRun,
+  executeUninstall,
   executeUpdatePlan,
   fetchWingetDescription,
   getAppIcons,
@@ -41,10 +45,13 @@ import {
   runCheck,
   setAppNote,
   setIgnored,
+  setLinkPackage,
   setOriginHidden,
   setProtected,
+  setReceivedShown,
   setRiskOverride,
   setSkippedVersion,
+  setWingetId,
   suggestRepos,
   unlinkRepo,
   unregisterManualApp,
@@ -54,9 +61,11 @@ import { AppIcon } from "./components/AppIcon.tsx";
 import { BatchReviewDialog } from "./components/BatchReviewDialog.tsx";
 import { DetailPane, RiskGlyph, StatusGlyph } from "./components/DetailPane.tsx";
 import { HistoryDialog } from "./components/HistoryDialog.tsx";
+import { ImpactFilter, impactLabel } from "./components/ImpactFilter.tsx";
 import { LinkRepoDialog } from "./components/LinkRepoDialog.tsx";
 import { RegisterAppDialog } from "./components/RegisterAppDialog.tsx";
 import { SettingsDialog, type ThemePreference } from "./components/SettingsDialog.tsx";
+import { UninstallDialog } from "./components/UninstallDialog.tsx";
 import { UpdateModal, type UpdateModalStage } from "./components/UpdateModal.tsx";
 import { VersionDiff } from "./components/VersionDiff.tsx";
 import {
@@ -65,6 +74,7 @@ import {
   formatSignatureStatus,
   formatTimeShort,
   formatToolScanError,
+  formatVersionForUi,
   getAppRisk,
   repoChangeLabel,
   riskReasonText,
@@ -82,6 +92,20 @@ import {
   tNodes,
   type TextKey,
 } from "./i18n.ts";
+import {
+  IMPACTS,
+  countHidden,
+  countImpacts,
+  keepSelectable,
+  matchesImpact,
+  pickDetail,
+  selectAllState,
+  selectAllTargets,
+  selectBlock,
+  toggleSelectAll,
+  type CheckState,
+  type Impact,
+} from "./selection.ts";
 import type {
   AppConfig,
   AppEntry,
@@ -113,15 +137,77 @@ function matchesSourceFilter(management: ManagementChannel, filter: SourceFilter
   return management === "unmanaged";
 }
 
-/** 앱에서 업데이트를 실행할 수 있는 항목. npm · uv 도구는 명령만 안내한다. */
-function canRunUpdate(app: AppEntry): boolean {
-  return app.management !== "npm" && app.management !== "uv";
+const BLOCK_ICONS = { protected: Shield, tool: Terminal, no_file: FileX2 };
+
+/** 체크할 수 없는 행의 체크 칸 자리에 이유를 나타내는 아이콘을 둔다. */
+function SelectCell({
+  app,
+  checked,
+  onToggle,
+}: {
+  app: AppEntry;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  const block = selectBlock(app);
+  if (!block) {
+    return (
+      <input
+        type="checkbox"
+        checked={checked}
+        aria-label={t("row.select", { name: app.name })}
+        onChange={onToggle}
+        className="h-4 w-4 cursor-pointer"
+      />
+    );
+  }
+  const Icon = BLOCK_ICONS[block];
+  const reason = t(`row.block.${block}`);
+  return (
+    <span
+      role="img"
+      aria-label={reason}
+      title={reason}
+      data-select-block={block}
+      className="inline-flex h-4 w-4 items-center justify-center"
+      style={{ color: "var(--a-ink-subtle)" }}
+    >
+      <Icon aria-hidden="true" size={14} />
+    </span>
+  );
+}
+
+/** "업데이트 있음" 머리글의 전체 체크 칸. 일부만 골랐으면 중간 상태로 표시한다. */
+function SelectAllBox({ state, count, onToggle }: { state: CheckState; count: number; onToggle: () => void }) {
+  return (
+    <label
+      className="inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap"
+      style={{ fontSize: 13 }}
+    >
+      <input
+        ref={(el) => {
+          if (el) el.indeterminate = state === "some";
+        }}
+        type="checkbox"
+        data-testid="select-all"
+        checked={state === "all"}
+        onChange={onToggle}
+        className="h-4 w-4 cursor-pointer"
+      />
+      <span>{t("group.select_all", { count })}</span>
+    </label>
+  );
 }
 
 interface ContextMenuState {
   x: number;
   y: number;
   app: AppEntry;
+}
+
+/** 화면 검증 주소의 `impact=high,low` */
+function parseImpacts(raw: string | null): Impact[] {
+  return IMPACTS.filter((impact) => raw?.split(",").includes(impact));
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -141,6 +227,9 @@ const DEFAULT_CONFIG: AppConfig = {
   notes: {},
   origin_hidden: [],
   manual_apps: [],
+  winget_ids: {},
+  link_packages: {},
+  received_shown: [],
 };
 
 const SOURCE_TABS: Array<{ key: SourceFilter; label: TextKey }> = [
@@ -221,7 +310,11 @@ export function App() {
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
 
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(params.get("query") ?? "");
+  // 새로 확인해도 유지하고, 앱을 다시 켜면 전체로 시작한다.
+  const [impactFilter, setImpactFilter] = useState<Impact[]>(() => parseImpacts(params.get("impact")));
+  const [receivedExpanded, setReceivedExpanded] = useState(params.get("qaReceived") === "1");
+  const [uninstallApp, setUninstallApp] = useState<AppEntry | null>(null);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>(
     initialTabParam &&
       ["all", "github", "winget", "tools", "unmanaged", "unknown_origin"].includes(initialTabParam)
@@ -322,10 +415,7 @@ export function App() {
             const pick = initial.snapshot.apps
               .filter(
                 (a) =>
-                  a.status === "outdated" &&
-                  !a.protected &&
-                  canRunUpdate(a) &&
-                  !a.github?.owner_changed,
+                  a.status === "outdated" && selectBlock(a) === null && !a.github?.owner_changed,
               )
               .slice(0, qaSelectCount)
               .map((a) => a.id);
@@ -337,6 +427,7 @@ export function App() {
               : initial.snapshot.apps[0];
             if (target) {
               setSelectedId(target.id);
+              if (params.get("qaUninstall") === "1") setUninstallApp(target);
               if (
                 target.status === "up_to_date" ||
                 target.status === "untracked" ||
@@ -416,7 +507,8 @@ export function App() {
   const strongReviewApps = useMemo(
     () =>
       apps.filter(
-        (a) => !a.ignored && !a.github && a.candidates.some((c) => c.strong_match),
+        (a) =>
+          !a.ignored && !a.github && !a.received_file && a.candidates.some((c) => c.strong_match),
       ),
     [apps],
   );
@@ -436,7 +528,7 @@ export function App() {
     let signed = 0;
 
     for (const a of apps) {
-      if (a.management !== "unmanaged" || a.ignored) continue;
+      if (a.management !== "unmanaged" || a.ignored || a.received_file) continue;
       const reason = a.unknown_origin_exclusion ?? null;
       if (reason) {
         counts[reason] += 1;
@@ -483,7 +575,8 @@ export function App() {
     };
   }, [apps]);
 
-  const filtered = useMemo(() => {
+  /** 출처 탭과 검색어만 적용한 항목. 영향 필터의 개수는 이 목록에서 센다. */
+  const searched = useMemo(() => {
     const q = query.trim().toLowerCase();
     const base =
       sourceFilter === "unknown_origin"
@@ -503,6 +596,25 @@ export function App() {
     });
   }, [apps, query, sourceFilter, unknownOriginData.shown]);
 
+  const programs = useMemo(() => searched.filter((a) => !a.received_file), [searched]);
+  const impactCounts = useMemo(() => countImpacts(programs), [programs]);
+  // 출처 모름 탭에는 영향 필터가 없으므로 다른 탭에서 켠 필터를 적용하지 않는다.
+  const activeImpacts = useMemo(
+    () => (sourceFilter === "unknown_origin" ? [] : impactFilter),
+    [sourceFilter, impactFilter],
+  );
+  const filtered = useMemo(
+    () => programs.filter((a) => matchesImpact(a, activeImpacts)),
+    [programs, activeImpacts],
+  );
+  const received = useMemo(
+    () =>
+      sourceFilter === "unknown_origin" || activeImpacts.length > 0
+        ? []
+        : searched.filter((a) => a.received_file),
+    [searched, sourceFilter, activeImpacts],
+  );
+
   const grouped = useMemo(
     () =>
       GROUP_ORDER.map((status) => ({
@@ -516,18 +628,44 @@ export function App() {
     () =>
       sourceFilter === "unknown_origin"
         ? filtered
-        : grouped.flatMap((g) => (expandedGroups[g.status] ? g.items : [])),
-    [sourceFilter, filtered, grouped, expandedGroups],
+        : [
+            ...grouped.flatMap((g) => (expandedGroups[g.status] ? g.items : [])),
+            ...(receivedExpanded ? received : []),
+          ],
+    [sourceFilter, filtered, grouped, expandedGroups, received, receivedExpanded],
   );
 
   const selected = useMemo(
-    () =>
-      apps.find((a) => a.id === selectedId) ??
-      visibleApps[0] ??
-      filtered[0] ??
-      null,
-    [apps, visibleApps, filtered, selectedId],
+    () => pickDetail(selectedId, [...filtered, ...received], visibleApps),
+    [filtered, received, visibleApps, selectedId],
   );
+  const hiddenSelectedCount = countHidden(selectedUpdateIds, visibleApps);
+
+  // 좁은 창에서 보던 항목이 없어지면 다른 프로그램의 상세를 보여 주지 않고 목록으로 돌아간다.
+  useEffect(() => {
+    if (!loading && mobileDetailOpen && selectedId && selected?.id !== selectedId) {
+      setMobileDetailOpen(false);
+    }
+  }, [loading, mobileDetailOpen, selectedId, selected?.id]);
+
+  // 업데이트했거나 막힌 항목의 선택이 남지 않게 한다.
+  useEffect(() => {
+    setSelectedUpdateIds((prev) => {
+      const next = keepSelectable(prev, apps);
+      return next.length === prev.length ? prev : next;
+    });
+  }, [apps]);
+
+  /** 탭과 필터에 가려져 있어도 이 프로그램을 목록에서 보이게 한다. */
+  const revealApp = useCallback((app: AppEntry) => {
+    setQuery("");
+    setSourceFilter("all");
+    setImpactFilter([]);
+    if (app.received_file) setReceivedExpanded(true);
+    else setExpandedGroups((prev) => ({ ...prev, [app.status]: true }));
+    keyboardNavRef.current = true;
+    setSelectedId(app.id);
+  }, []);
 
   // 선택된 winget 항목에 패키지 설명이 없으면 캐시 우선 백그라운드 조회를 1회 수행한다.
   const queriedWingetDescRef = useRef<Set<string>>(new Set());
@@ -751,6 +889,41 @@ export function App() {
     }
   };
 
+  /** 저장한 뒤 목록을 다시 받아 반영하는 공통 처리 */
+  const runChange = async (
+    change: () => Promise<{ snapshot: InventorySnapshot; summary: ScanSummary }>,
+    done: string,
+  ) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      applyCheckResult(await change());
+      flash(done);
+      return true;
+    } catch (err) {
+      setErrorMsg(errorText(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetReceivedShown = async (app: AppEntry, shown: boolean) => {
+    const done = shown ? t("flash.received_shown") : t("flash.received_hidden");
+    if (await runChange(() => setReceivedShown(app.id, shown), done)) {
+      const others = (config.received_shown ?? []).filter((key) => key !== app.canonical_key);
+      setConfig({ ...config, received_shown: shown ? [...others, app.canonical_key] : others });
+      if (shown) revealApp({ ...app, received_file: null });
+    }
+  };
+
+  const handleUninstall = async (app: AppEntry, planId: string) => {
+    const res = await executeUninstall(app.id, planId);
+    applyCheckResult(res);
+    await refreshHistory();
+    return res.result;
+  };
+
   const handleUnlink = async (app: AppEntry) => {
     setBusy(true);
     setErrorMsg(null);
@@ -880,7 +1053,7 @@ export function App() {
       applyCheckResult(res);
       setRegisterOpen(false);
       setRegisterInitialPath("");
-      setSelectedId(res.app.id);
+      revealApp(res.app);
       if (window.innerWidth < 840) setMobileDetailOpen(true);
       flash(
         res.outcome === "already_exists"
@@ -1468,15 +1641,18 @@ export function App() {
             className="ak-list-pane flex min-h-0 flex-col"
             style={{ backgroundColor: "var(--a-surface)" }}
           >
-            {/* 출처별 필터 탭 */}
+            {/* 출처별 필터 탭 · 영향별 필터 */}
             <div
-              role="tablist"
-              aria-label={t("list.source_filter")}
-              className="flex shrink-0 items-center gap-1 overflow-x-auto px-3 py-1.5"
+              className="ak-list-filters shrink-0"
               style={{
                 backgroundColor: "var(--a-surface)",
                 borderBottom: "1px solid var(--a-border)",
               }}
+            >
+            <div
+              role="tablist"
+              aria-label={t("list.source_filter")}
+              className="flex items-center gap-1 overflow-x-auto"
             >
               {SOURCE_TABS.map((tab) => {
                 const active = sourceFilter === tab.key;
@@ -1509,6 +1685,10 @@ export function App() {
                   </button>
                 );
               })}
+            </div>
+              {sourceFilter !== "unknown_origin" && (
+                <ImpactFilter counts={impactCounts} active={impactFilter} onChange={setImpactFilter} />
+              )}
             </div>
 
             {/* 저장소 한꺼번에 찾기 안내 바 */}
@@ -1922,29 +2102,8 @@ export function App() {
                 const isOpen = expandedGroups[group.status];
                 const isSelectableGroup =
                   group.status === "outdated" || group.status === "recent";
-                const bulkCandidates =
-                  group.status === "outdated"
-                    ? group.items.filter(
-                        (a) =>
-                          !a.protected &&
-                          canRunUpdate(a) &&
-                          !a.github?.owner_changed &&
-                          getAppRisk(a).tier !== "when_needed",
-                      )
-                    : [];
-                const excludedWhenNeededCount =
-                  group.status === "outdated"
-                    ? group.items.filter(
-                        (a) =>
-                          !a.protected &&
-                          canRunUpdate(a) &&
-                          !a.github?.owner_changed &&
-                          getAppRisk(a).tier === "when_needed",
-                      ).length
-                    : 0;
-                const allBulkSelected =
-                  bulkCandidates.length > 0 &&
-                  bulkCandidates.every((a) => selectedUpdateIds.includes(a.id));
+                const selectAll =
+                  group.status === "outdated" && isOpen ? selectAllTargets(group.items, activeImpacts) : null;
                 return (
                   <div key={group.status}>
                     <div
@@ -1952,8 +2111,20 @@ export function App() {
                       style={{
                         backgroundColor: "var(--a-surface-subtle)",
                         borderBottom: "1px solid var(--a-border)",
+                        // 전체 체크 칸을 행의 체크 칸과 같은 열에 맞춘다.
+                        paddingLeft: selectAll?.ids.length ? 14 : undefined,
+                        columnGap: 12,
                       }}
                     >
+                      {selectAll && selectAll.ids.length > 0 && (
+                        <SelectAllBox
+                          state={selectAllState(group.items, selectAll.ids, selectedUpdateIds)}
+                          count={selectAll.ids.length}
+                          onToggle={() =>
+                            setSelectedUpdateIds((prev) => toggleSelectAll(group.items, selectAll.ids, prev))
+                          }
+                        />
+                      )}
                       <button
                         type="button"
                         aria-expanded={isOpen}
@@ -1993,44 +2164,21 @@ export function App() {
                           </span>
                         )}
                       </button>
-                      {group.status === "outdated" &&
-                        isOpen &&
-                        (bulkCandidates.length > 0 || excludedWhenNeededCount > 0) && (
-                          <div className="flex shrink-0 items-center gap-2">
-                            {excludedWhenNeededCount > 0 && (
-                              <span
-                                data-testid="when-needed-excluded-note"
-                                className="tabular-nums whitespace-nowrap font-normal"
-                                style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
-                              >
-                                {t("group.high_excluded", { count: excludedWhenNeededCount })}
-                              </span>
-                            )}
-                            {bulkCandidates.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (allBulkSelected) {
-                                    const drop = new Set(bulkCandidates.map((a) => a.id));
-                                    setSelectedUpdateIds((prev) =>
-                                      prev.filter((id) => !drop.has(id)),
-                                    );
-                                  } else {
-                                    setSelectedUpdateIds((prev) => {
-                                      const next = new Set(prev);
-                                      bulkCandidates.forEach((a) => next.add(a.id));
-                                      return Array.from(next);
-                                    });
-                                  }
-                                }}
-                                className="shrink-0 cursor-pointer border-0 bg-transparent px-1.5 py-0.5 font-normal whitespace-nowrap"
-                                style={{ fontSize: 12, color: "var(--a-accent)" }}
-                              >
-                                {allBulkSelected ? t("group.deselect") : t("group.select_all")}
-                              </button>
-                            )}
-                          </div>
-                        )}
+                      {selectAll && selectAll.highExcluded > 0 && (
+                        <span
+                          data-testid="when-needed-excluded-note"
+                          title={t("group.high_reason")}
+                          className="inline-flex min-w-0 items-center gap-1 tabular-nums font-normal"
+                          style={{ fontSize: 12, color: "var(--a-risk-when-fg)" }}
+                        >
+                          <span className="inline-flex shrink-0">
+                            <RiskGlyph tier="when_needed" size={11} />
+                          </span>
+                          <span className="truncate">
+                            {t("group.high_excluded", { count: selectAll.highExcluded })}
+                          </span>
+                        </span>
+                      )}
                     </div>
 
                     {isOpen && (
@@ -2038,9 +2186,10 @@ export function App() {
                         {group.items.map((item) => {
                           const active = selected?.id === item.id;
                           const changeLabel = repoChangeLabel(item);
-                          const isChecked = selectedUpdateIds.includes(item.id);
                           const isProtected = Boolean(item.protected);
+                          const block = isSelectableGroup ? selectBlock(item) : null;
                           const showRisk =
+                            activeImpacts.length > 0 ||
                             item.status === "outdated" ||
                             item.status === "recent" ||
                             item.status === "needs_check" ||
@@ -2056,22 +2205,10 @@ export function App() {
                             >
                               {isSelectableGroup && (
                                 <div className="flex shrink-0 items-center pl-3.5 pr-1">
-                                  <input
-                                    type="checkbox"
-                                    checked={isChecked}
-                                    disabled={isProtected || !canRunUpdate(item)}
-                                    aria-label={
-                                      canRunUpdate(item)
-                                        ? t("row.select", { name: item.name })
-                                        : t("row.select_unavailable", { name: item.name })
-                                    }
-                                    title={
-                                      canRunUpdate(item)
-                                        ? undefined
-                                        : t("row.tool_hint")
-                                    }
-                                    onChange={() => toggleUpdateSelection(item.id)}
-                                    className="h-4 w-4 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                                  <SelectCell
+                                    app={item}
+                                    checked={selectedUpdateIds.includes(item.id)}
+                                    onToggle={() => toggleUpdateSelection(item.id)}
                                   />
                                 </div>
                               )}
@@ -2145,9 +2282,22 @@ export function App() {
                                       <span>{t("common.dont_overwrite")}</span>
                                     </span>
                                   )}
+                                  {(block === "tool" || block === "no_file") && (
+                                    <span
+                                      title={t(`row.block.${block}`)}
+                                      className="max-w-full rounded px-1.5 py-0.5"
+                                      style={{
+                                        fontSize: 11,
+                                        backgroundColor: "var(--a-surface-subtle)",
+                                        color: "var(--a-ink-muted)",
+                                      }}
+                                    >
+                                      {t(`row.badge.${block}`)}
+                                    </span>
+                                  )}
                                   {item.disambiguator && (
                                     <span
-                                      className="shrink-0 whitespace-nowrap"
+                                      className="min-w-0 break-all"
                                       style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
                                     >
                                       {messageText(item.disambiguator_i18n, item.disambiguator)}
@@ -2155,11 +2305,11 @@ export function App() {
                                   )}
                                   {changeLabel && (
                                     <span
-                                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium"
+                                      className="inline-flex max-w-full items-center gap-1 font-medium"
                                       style={{ fontSize: 13, color: "var(--a-recent)" }}
                                     >
-                                      <AlertTriangle aria-hidden="true" size={12} />
-                                      <span>{changeLabel}</span>
+                                      <AlertTriangle aria-hidden="true" size={12} className="shrink-0" />
+                                      <span className="min-w-0 break-words">{changeLabel}</span>
                                     </span>
                                   )}
                                 </span>
@@ -2212,6 +2362,103 @@ export function App() {
                   </div>
                 );
               })}
+
+              {/* Downloads에 남은 설치 파일과 이전 파일. 업데이트 묶음과 개수에 넣지 않는다. */}
+              {received.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    aria-expanded={receivedExpanded}
+                    onClick={() => setReceivedExpanded((prev) => !prev)}
+                    className="ak-transition sticky top-0 z-10 flex h-9 w-full cursor-pointer items-center justify-between px-4 text-left"
+                    style={{
+                      backgroundColor: "var(--a-surface-subtle)",
+                      borderTop: 0,
+                      borderLeft: 0,
+                      borderRight: 0,
+                      borderBottom: "1px solid var(--a-border)",
+                      color: "var(--a-ink-muted)",
+                      fontSize: 13,
+                      fontWeight: 600,
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      {receivedExpanded ? (
+                        <ChevronDown aria-hidden="true" size={14} />
+                      ) : (
+                        <ChevronRight aria-hidden="true" size={14} />
+                      )}
+                      <FolderDown aria-hidden="true" size={14} />
+                      <span>{t("received.title")}</span>
+                      <span className="tabular-nums font-normal" style={{ color: "var(--a-ink-subtle)" }}>
+                        {received.length}
+                      </span>
+                    </span>
+                    {!receivedExpanded && (
+                      <span className="font-normal" style={{ color: "var(--a-ink-subtle)" }}>
+                        {t("group.expand")}
+                      </span>
+                    )}
+                  </button>
+                  {receivedExpanded && (
+                    <>
+                      <p
+                        className="m-0 px-4 py-2"
+                        style={{
+                          fontSize: 12,
+                          color: "var(--a-ink-muted)",
+                          borderBottom: "1px solid var(--a-border)",
+                        }}
+                      >
+                        {t("received.hint")}
+                      </p>
+                      <ul className="m-0 list-none p-0">
+                        {received.map((item) => {
+                          const active = selected?.id === item.id;
+                          const path = item.executable_path ?? "";
+                          return (
+                            <li
+                              key={item.id}
+                              className="ak-row"
+                              data-active={active ? "true" : "false"}
+                              style={{ borderBottom: "1px solid var(--a-border)" }}
+                            >
+                              <button
+                                type="button"
+                                data-app-id={item.id}
+                                aria-current={active ? "true" : undefined}
+                                onClick={() => {
+                                  setSelectedId(item.id);
+                                  if (window.innerWidth < 840) setMobileDetailOpen(true);
+                                }}
+                                className="flex w-full min-w-0 cursor-pointer items-center gap-2.5 border-0 bg-transparent px-4 py-2 text-left"
+                                style={{ color: "var(--a-ink)", fontSize: 13 }}
+                              >
+                                <AppIcon name={item.name} dataUri={icons[item.id]} size={22} />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block break-words font-medium">{item.name}</span>
+                                  <span
+                                    className="block break-all"
+                                    style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
+                                  >
+                                    {path.slice(path.lastIndexOf("\\") + 1)}
+                                  </span>
+                                </span>
+                                <span
+                                  className="shrink-0 text-right tabular-nums"
+                                  style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
+                                >
+                                  {formatVersionForUi(item.installed_version_raw, item.installed_version_display)}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </>
+                  )}
+                </div>
+              )}
 
               {/* 다운로드 보관함 (설정을 켠 경우에만 기본 접힘으로 표시) */}
               {(config.show_download_archives || qaShowArchivesParam) &&
@@ -2299,17 +2546,43 @@ export function App() {
                   </div>
                 )}
 
-              {grouped.length === 0 && (
+              {grouped.length === 0 && (received.length === 0 || !receivedExpanded) && (
                 <div
-                  className="flex h-48 flex-col items-center justify-center gap-2 p-4"
+                  role="status"
+                  className="flex h-48 flex-col items-center justify-center gap-2 p-4 text-center"
                   style={{ color: "var(--a-ink-muted)", fontSize: 14 }}
                 >
-                  <span>{t("list.empty")}</span>
+                  <span className="max-w-md break-words">
+                    {activeImpacts.length === 0
+                      ? t("list.empty")
+                      : query.trim()
+                        ? t("impact.empty_query", {
+                            impacts: activeImpacts.map(impactLabel).join(" · "),
+                            query: query.trim(),
+                          })
+                        : t("impact.empty", { impacts: activeImpacts.map(impactLabel).join(" · ") })}
+                  </span>
+                  {activeImpacts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setImpactFilter([])}
+                      className="h-8 cursor-pointer rounded-md px-3"
+                      style={{
+                        fontSize: 13,
+                        backgroundColor: "var(--a-surface)",
+                        border: "1px solid var(--a-border-strong)",
+                        color: "var(--a-ink)",
+                      }}
+                    >
+                      {t("impact.clear")}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setQuery("");
                       setSourceFilter("all");
+                      setImpactFilter([]);
                     }}
                     className="cursor-pointer border-0 bg-transparent underline underline-offset-2"
                     style={{ fontSize: 13, color: "var(--a-accent)" }}
@@ -2332,10 +2605,15 @@ export function App() {
                   fontSize: 13,
                 }}
               >
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="tabular-nums font-semibold">
                     {t("selection.count", { count: selectedUpdateIds.length })}
                   </span>
+                  {hiddenSelectedCount > 0 && (
+                    <span data-testid="hidden-selection" className="tabular-nums" style={{ color: "var(--a-recent)" }}>
+                      {t("selection.hidden", { count: hiddenSelectedCount })}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => setSelectedUpdateIds([])}
@@ -2404,6 +2682,30 @@ export function App() {
               onToggleOriginHidden={() => void handleToggleOriginHidden(selected)}
               onUnregisterManual={() => void handleUnregisterManual(selected)}
               onRollback={() => void handleRollback(selected.id)}
+              receivedShown={
+                !selected.received_file &&
+                Boolean(selected.downloads_file) &&
+                (config.received_shown ?? []).includes(selected.canonical_key)
+              }
+              onSetReceivedShown={(shown) => void handleSetReceivedShown(selected, shown)}
+              onOpenProgram={(id) => {
+                const program = apps.find((a) => a.id === id);
+                if (program) revealApp(program);
+              }}
+              onSetLinkPackage={(name) =>
+                void runChange(
+                  () => setLinkPackage(selected.id, name),
+                  t("flash.package_set", { name: name ?? t("detail.tag_package_pick") }),
+                )
+              }
+              onSetWingetId={(id) =>
+                void runChange(
+                  () => setWingetId(selected.id, id),
+                  id ? t("flash.winget_linked", { id }) : t("flash.winget_unlinked"),
+                )
+              }
+              onUninstall={() => setUninstallApp(selected)}
+              qaFindWinget={params.get("qaWinget") === "1"}
             />
           ) : (
             <aside
@@ -2423,7 +2725,7 @@ export function App() {
           className="fixed z-50 min-w-44 rounded-md py-1"
           style={{
             left: Math.min(contextMenu.x, window.innerWidth - 190),
-            top: Math.min(contextMenu.y, window.innerHeight - 180),
+            top: Math.min(contextMenu.y, window.innerHeight - 212),
             backgroundColor: "var(--a-surface)",
             border: "1px solid var(--a-border-strong)",
             fontSize: 13,
@@ -2445,7 +2747,7 @@ export function App() {
               {t("common.open_release_page")}
             </button>
           )}
-          {canRunUpdate(contextMenu.app) && (
+          {contextMenu.app.management !== "npm" && contextMenu.app.management !== "uv" && (
             <button
               type="button"
               role="menuitem"
@@ -2475,6 +2777,15 @@ export function App() {
             style={{ color: "var(--a-ink)" }}
           >
             {contextMenu.app.ignored ? t("action.unignore") : t("action.ignore_app")}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => setUninstallApp(contextMenu.app)}
+            className="flex h-8 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left"
+            style={{ color: "var(--a-check)", borderTop: "1px solid var(--a-border)" }}
+          >
+            {t("action.uninstall")}
           </button>
         </div>
       )}
@@ -2506,6 +2817,12 @@ export function App() {
           await cancelUpdateRun();
         }}
         onRollback={handleRollback}
+      />
+
+      <UninstallDialog
+        app={uninstallApp}
+        onClose={() => setUninstallApp(null)}
+        onExecute={handleUninstall}
       />
 
       <HistoryDialog

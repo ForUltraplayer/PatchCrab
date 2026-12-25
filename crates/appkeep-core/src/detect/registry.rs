@@ -24,6 +24,62 @@ pub struct RegistryRawEntry {
     pub site_origin: Option<SiteOrigin>,
 }
 
+/// 제거 목록에서 삭제에 필요한 값만 읽은 결과.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UninstallInfo {
+    pub subkey: String,
+    pub uninstall_string: Option<String>,
+    pub windows_installer: bool,
+    /// Windows 설정에서도 제거 단추를 막는 표시(`NoRemove`)
+    pub no_remove: bool,
+}
+
+impl UninstallInfo {
+    /// Windows Installer로 설치한 프로그램이면 `{제품 코드}`를 돌려준다.
+    pub fn msi_product_code(&self) -> Option<String> {
+        let command = self.uninstall_string.as_deref().unwrap_or_default();
+        if !self.windows_installer && !command.to_ascii_lowercase().contains("msiexec") {
+            return None;
+        }
+        let in_command = command
+            .find('{')
+            .and_then(|start| command.get(start..start + 38))
+            .filter(|code| is_pure_guid_subkey(code));
+        in_command
+            .or_else(|| Some(self.subkey.as_str()).filter(|s| is_pure_guid_subkey(s)))
+            .map(str::to_string)
+    }
+}
+
+/// `ARP\Machine\X64\키` 형식의 ID가 가리키는 제거 정보를 다시 읽는다. 등록이 없으면 `None`이다.
+#[cfg(windows)]
+pub fn read_uninstall_info(arp_id: &str) -> Option<UninstallInfo> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    let mut parts = arp_id.splitn(4, '\\');
+    let (_, scope, arch, subkey) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let root = if scope.eq_ignore_ascii_case("user") { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
+    let view = if arch.eq_ignore_ascii_case("x86") { KEY_WOW64_32KEY } else { KEY_WOW64_64KEY };
+    let key = RegKey::predef(root)
+        .open_subkey_with_flags(
+            format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{subkey}"),
+            KEY_READ | view,
+        )
+        .ok()?;
+    let flag = |name: &str| key.get_value::<u32, _>(name).is_ok_and(|v| v == 1);
+    Some(UninstallInfo {
+        subkey: subkey.to_string(),
+        uninstall_string: read_reg_str(&key, "UninstallString"),
+        windows_installer: flag("WindowsInstaller"),
+        no_remove: flag("NoRemove"),
+    })
+}
+
+#[cfg(not(windows))]
+pub fn read_uninstall_info(_arp_id: &str) -> Option<UninstallInfo> {
+    None
+}
+
 /// 레지스트리 `InstallDate` (`YYYYMMDD` 또는 `YYYY-MM-DD`)를 `YYYY-MM-DD`로 정규화한다.
 pub fn parse_install_date(raw: &str) -> Option<String> {
     let trimmed = raw.trim();

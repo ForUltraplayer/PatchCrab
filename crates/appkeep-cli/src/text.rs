@@ -6,6 +6,7 @@ use appkeep_core::model::{
     SecurityInfo, SecurityLevel, SecurityLookup, SignatureInfo, SignatureStatus, StatusCode,
     ToolScanError,
 };
+use appkeep_core::uninstall::{AutostartEntry, UninstallPlan, UninstallResult};
 use appkeep_i18n::{Lang, label, message_or, tr};
 
 pub fn security_label(lang: Lang, info: &SecurityInfo) -> String {
@@ -205,5 +206,86 @@ pub fn signature_label(lang: Lang, sig: &SignatureInfo) -> String {
             reason = label(lang, "signature_reason", &reason)
         ),
         (status, ..) => label(lang, "signature", &status),
+    }
+}
+
+pub fn print_uninstall_plan(lang: Lang, plan: &UninstallPlan) {
+    println!(
+        "{}",
+        tr!(
+            lang,
+            "uninstall.plan",
+            name = &plan.app_name,
+            version = plan.version.as_deref().unwrap_or("-"),
+            plan_id = &plan.plan_id
+        )
+    );
+    if let Some(path) = &plan.location {
+        println!("  {}", tr!(lang, "package.location", path = path));
+    }
+    if let Some(method) = &plan.method {
+        println!("  {}", tr!(lang, "uninstall.method", method = label(lang, "uninstall_method", method)));
+    }
+    if let Some(command) = &plan.command {
+        println!("  {}", tr!(lang, "uninstall.command", command = command));
+    }
+    if let Some(reason) = &plan.blocked_reason {
+        let reason = message_or(lang, plan.blocked_reason_i18n.as_ref(), reason);
+        println!("  {}", tr!(lang, "update.blocked", reason = reason));
+        return;
+    }
+    if let Some(path) = &plan.target_path {
+        let megabytes = format!("{:.1}", plan.total_bytes as f64 / 1_048_576.0);
+        println!(
+            "  {}",
+            tr!(lang, "uninstall.target", path = path, count = plan.file_count, megabytes = megabytes)
+        );
+        for file in &plan.files {
+            println!("    {file}");
+        }
+        if plan.file_count > plan.files.len() {
+            println!("    {}", tr!(lang, "uninstall.more_files", count = plan.file_count - plan.files.len()));
+        }
+    }
+    if !plan.other_programs.is_empty() {
+        println!("  {}", tr!(lang, "uninstall.other_programs", files = plan.other_programs.join(", ")));
+    }
+    let restore = if plan.can_restore { "uninstall.can_restore" } else { "uninstall.cannot_restore" };
+    println!("  {}", tr!(lang, restore));
+    println!("  {}", tr!(lang, "uninstall.leftovers"));
+    print_autostart(lang, "uninstall.autostart", &plan.autostart);
+    if !plan.running_processes.is_empty() {
+        println!("  {}", tr!(lang, "uninstall.close_first", processes = plan.running_processes.join(", ")));
+    }
+    let command = format!("appkeep uninstall {} --plan {} --yes", plan.app_id, plan.plan_id);
+    println!("{}", tr!(lang, "update.run_hint", command = command));
+}
+
+fn print_autostart(lang: Lang, heading: &str, entries: &[AutostartEntry]) {
+    if entries.is_empty() {
+        return;
+    }
+    println!("  {}", tr!(lang, heading, count = entries.len()));
+    for entry in entries {
+        println!("    {}: {}", label(lang, "autostart", &entry.kind), entry.name);
+    }
+}
+
+pub fn print_uninstall_result(lang: Lang, result: &UninstallResult) {
+    println!(
+        "{} ({}): {} — {}",
+        result.app_name,
+        result.app_id,
+        label(lang, "outcome", &result.outcome),
+        message_or(lang, result.reason_i18n.as_ref(), &result.reason)
+    );
+    if let Some(next) = &result.next_action {
+        let next = message_or(lang, result.next_action_i18n.as_ref(), next);
+        println!("  {}", tr!(lang, "update.next_action", action = next));
+    }
+    print_autostart(lang, "uninstall.autostart_left", &result.remaining_autostart);
+    if let Some(warning) = &result.history_warning {
+        let warning = message_or(lang, result.history_warning_i18n.as_ref(), warning);
+        println!("{}", tr!(lang, "warning_prefix", message = warning));
     }
 }

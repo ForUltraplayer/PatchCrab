@@ -1,0 +1,123 @@
+/**
+ * @file selection.test.ts
+ * @brief 영향별 필터와 선택 규칙 시험(`npm test`, 예시 자료만 사용)
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  countHidden,
+  countImpacts,
+  impactOf,
+  keepSelectable,
+  matchesImpact,
+  pickDetail,
+  selectAllState,
+  selectAllTargets,
+  selectBlock,
+  toggleSelectAll,
+} from "./selection.ts";
+import type { AppEntry, UpdateRiskInfo } from "./types.ts";
+
+const RISK: Record<string, UpdateRiskInfo> = {
+  low: { tier: "easy", reason: "", source: "auto" },
+  medium: { tier: "one_by_one", reason: "", source: "auto" },
+  high: { tier: "when_needed", reason: "", source: "auto" },
+  unknown: { tier: "one_by_one", unclassified: true, reason: "", source: "auto" },
+};
+
+function app(id: string, impact: string, extra: Partial<AppEntry> = {}): AppEntry {
+  return {
+    id,
+    name: id,
+    status: "outdated",
+    management: "github",
+    update_risk: RISK[impact],
+    ...extra,
+  } as AppEntry;
+}
+
+const tool = (id: string, command: string | null) =>
+  app(id, "medium", {
+    management: "npm",
+    package: { manager: "npm", name: id, origin: "public_registry", update_command: command } as AppEntry["package"],
+  });
+
+const changedOwner = { owner_changed: true } as AppEntry["github"];
+const APPS = [
+  app("low-1", "low"),
+  app("low-2", "low"),
+  app("medium-1", "medium"),
+  app("high-1", "high"),
+  app("high-2", "high"),
+  app("unknown-1", "unknown"),
+  app("protected", "low", { protected: true }),
+  app("protected-high", "high", { protected: true }),
+  app("moved", "low", { github: changedOwner }),
+  app("no-file", "low", { no_update_file: true }),
+  tool("npm-ok", "npm install -g npm-ok@2.0.0"),
+  tool("npm-private", null),
+];
+
+test("filters and counts use the same rule", () => {
+  assert.equal(impactOf({}), "unknown");
+  const counts = countImpacts(APPS);
+  assert.deepEqual(counts, { low: 5, medium: 3, high: 3, unknown: 1 });
+  const shown = (...active: Parameters<typeof matchesImpact>[1][number][]) =>
+    APPS.filter((a) => matchesImpact(a, active)).length;
+  assert.equal(shown(), APPS.length);
+  assert.equal(shown("low"), counts.low);
+  assert.equal(shown("high", "unknown"), counts.high + counts.unknown);
+  assert.equal(shown("low", "medium", "high", "unknown"), APPS.length);
+});
+
+test("select all skips high impact, protected, moved and unrunnable rows but keeps npm and uv", () => {
+  const all = selectAllTargets(APPS, []);
+  assert.deepEqual(all.ids, ["low-1", "low-2", "medium-1", "unknown-1", "npm-ok"]);
+  assert.equal(all.highExcluded, 2);
+  // 영향 큼과 다른 영향을 함께 켜면 직접 고른 것으로 보지 않는다.
+  assert.equal(selectAllTargets(APPS, ["high", "low"]).highExcluded, 2);
+});
+
+test("high-only filter allows selecting high impact but never protected rows", () => {
+  const shown = APPS.filter((a) => matchesImpact(a, ["high"]));
+  assert.deepEqual(selectAllTargets(shown, ["high"]), { ids: ["high-1", "high-2"], highExcluded: 0 });
+});
+
+test("hidden rows are neither selected nor cleared", () => {
+  const low = APPS.filter((a) => matchesImpact(a, ["low"]));
+  const { ids: targets } = selectAllTargets(low, ["low"]);
+  const selected = toggleSelectAll(low, targets, ["medium-1"]);
+  assert.deepEqual(selected, ["medium-1", "low-1", "low-2"]);
+  assert.equal(countHidden(selected, low), 1);
+  assert.deepEqual(toggleSelectAll(low, targets, selected), ["medium-1"]);
+});
+
+test("partial selection is mixed", () => {
+  const { ids: targets } = selectAllTargets(APPS, []);
+  assert.equal(selectAllState(APPS, targets, []), "none");
+  assert.equal(selectAllState(APPS, targets, ["low-1"]), "some");
+  assert.equal(selectAllState(APPS, targets, ["high-1"]), "some");
+  assert.equal(selectAllState(APPS, targets, targets), "all");
+  assert.equal(selectAllState(APPS, targets, [...targets, "high-1"]), "all");
+  // 고를 수 있는 항목이 없으면 전체 체크 칸을 두지 않는다.
+  assert.deepEqual(selectAllTargets([APPS[6], APPS[11]], []).ids, []);
+});
+
+test("reports why a row cannot be selected", () => {
+  assert.deepEqual(
+    ["low-1", "protected", "no-file", "npm-ok", "npm-private", "moved"].map((id) =>
+      selectBlock(APPS.find((a) => a.id === id)!),
+    ),
+    [null, "protected", "no_file", null, "tool", null],
+  );
+  const updated = APPS.map((a) => (a.id === "low-1" ? { ...a, status: "up_to_date" as const } : a));
+  assert.deepEqual(keepSelectable(["low-1", "low-2", "protected", "gone"], updated), ["low-2"]);
+});
+
+test("detail follows the list when the selected row disappears", () => {
+  assert.equal(pickDetail("high-1", APPS, APPS)?.id, "high-1");
+  assert.equal(pickDetail("winget-app", APPS.slice(2), APPS.slice(2))?.id, "medium-1");
+  assert.equal(pickDetail("winget-app", [], []), null);
+  // 접은 묶음에 있는 항목은 목록에 남아 있으므로 상세도 그대로 둔다.
+  assert.equal(pickDetail("low-1", APPS, [])?.id, "low-1");
+});

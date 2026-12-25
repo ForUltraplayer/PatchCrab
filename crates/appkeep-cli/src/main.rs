@@ -7,19 +7,20 @@ mod text;
 use appkeep_core::model::{
     AppEntry, AppStatus, LookupStatus, ManagementChannel, NoInformationReason, OriginEvidenceCode,
     RegisterOutcome, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, ToolScanError,
-    UnknownOriginSummary, UpdateRiskTier,
+    UnknownOriginSummary, UpdateRiskInfo, UpdateRiskTier, VersionEvidence, WingetMatch,
 };
 use appkeep_core::message::Message;
 use appkeep_core::origin;
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
     BlockCode, HistoryOutcome, HistoryStore, PlanStore, UpdateExecuteOptions, UpdateProgressEvent,
-    backup as update_backup, execute_update_plan, prepare_update_plan, rollback_app,
+    backup as update_backup, execute_update_plan, prepare_update_plan, rollback_any,
 };
+use appkeep_core::uninstall::{execute_uninstall, prepare_uninstall};
 use appkeep_core::{
-    AppKeepError, BatchSuggestOptions, check_updates, hydrate_snapshot_for_view, load_config,
+    AppKeepError, BatchSuggestOptions, check_updates, find_winget_candidates, hydrate_snapshot_for_view, load_config,
     msg, register_manual_app, risk as core_risk, save_config_and_refresh, scan_inventory_with_paths,
-    set_app_note, set_origin_hidden, split_full_name, status, suggest_all_repos, suggest_repos,
+    set_app_note, set_link_package, set_origin_hidden, set_received_shown, set_winget_id, split_full_name, status, suggest_all_repos, suggest_repos,
     unregister_manual_app, version,
 };
 use chrono::Utc;
@@ -95,7 +96,9 @@ enum Commands {
         #[arg(long)]
         source: Option<SourceArg>,
         #[arg(long)]
-        risk: Option<RiskArg>,
+        risk: Option<RiskFilterArg>,
+        #[arg(long)]
+        received: bool,
         #[arg(long)]
         query: Option<String>,
         #[arg(long)]
@@ -111,6 +114,8 @@ enum Commands {
         id: Option<String>,
         #[arg(long)]
         all: bool,
+        #[arg(long, conflicts_with = "all")]
+        winget: bool,
         #[arg(long, requires = "all")]
         limit: Option<usize>,
         #[arg(long, requires = "all")]
@@ -121,13 +126,22 @@ enum Commands {
 
     Link {
         id: String,
-        repo: String,
+        #[arg(required_unless_present_any = ["package", "winget"])]
+        repo: Option<String>,
+        #[arg(long)]
+        package: Option<String>,
+        #[arg(long, conflicts_with_all = ["repo", "package"])]
+        winget: Option<String>,
         #[arg(long)]
         dry_run: bool,
     },
 
     Unlink {
         id: String,
+        #[arg(long)]
+        winget: bool,
+        #[arg(long, conflicts_with = "winget")]
+        package: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -228,6 +242,22 @@ enum Commands {
         dry_run: bool,
     },
 
+    ReceivedShow {
+        id: String,
+        #[arg(long)]
+        undo: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    Uninstall {
+        id: String,
+        #[arg(long)]
+        plan: Option<String>,
+        #[arg(long, requires = "plan")]
+        yes: bool,
+    },
+
     Register {
         path: String,
         #[arg(long)]
@@ -309,6 +339,28 @@ impl From<RiskArg> for UpdateRiskTier {
     }
 }
 
+/// 영향 모름은 직접 지정할 수 있는 구분이 아니므로 목록을 거를 때만 고른다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum RiskFilterArg {
+    Easy,
+    #[value(alias = "one_by_one")]
+    OneByOne,
+    #[value(alias = "when_needed")]
+    WhenNeeded,
+    Unknown,
+}
+
+impl RiskFilterArg {
+    fn matches(self, risk: &UpdateRiskInfo) -> bool {
+        match self {
+            RiskFilterArg::Easy => risk.tier == UpdateRiskTier::Easy,
+            RiskFilterArg::OneByOne => risk.tier == UpdateRiskTier::OneByOne,
+            RiskFilterArg::WhenNeeded => risk.tier == UpdateRiskTier::WhenNeeded,
+            RiskFilterArg::Unknown => risk.unclassified,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum SourceArg {
     Github,
@@ -383,6 +435,15 @@ struct SuggestOutput {
     id: String,
     name: String,
     candidates: Vec<appkeep_core::model::RepoCandidate>,
+}
+
+#[derive(Serialize)]
+struct WingetCandidateOutput {
+    schema_version: &'static str,
+    id: String,
+    name: String,
+    #[serde(flatten)]
+    report: appkeep_core::model::WingetCandidateReport,
 }
 
 #[derive(Serialize)]
@@ -623,6 +684,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             security,
             source,
             risk,
+            received,
             query,
             limit,
         } => {
@@ -632,6 +694,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
             let total_in_inventory = snapshot.apps.len();
             let summary = status::summarize(&snapshot.apps);
+            let received_files = summary.received_files;
 
             let security_lookup_failed = security && warn_security_lookups(lang, &snapshot.apps);
 
@@ -666,12 +729,22 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 status_filters.push(s.into());
             }
             let src_filter = source.map(ManagementChannel::from);
-            let risk_filter = risk.map(UpdateRiskTier::from);
+            // 받은 파일은 개수에 넣지 않으므로 상태나 출처로 거른 결과에도 넣지 않는다.
+            let hide_received = !received
+                && (!status_filters.is_empty()
+                    || unlinked
+                    || security
+                    || source.is_some()
+                    || risk.is_some()
+                    || (!cli.json && query.is_none()));
             let q_lower = query.map(|q| q.to_lowercase());
 
             let mut filtered: Vec<AppEntry> = base_apps
                 .into_iter()
                 .filter(|app| {
+                    if app.received_file.is_none() && received || app.received_file.is_some() && hide_received {
+                        return false;
+                    }
                     if !status_filters.is_empty() && !status_filters.contains(&app.status) {
                         return false;
                     }
@@ -697,9 +770,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     if security && app.security.level == SecurityLevel::NoInformation {
                         return false;
                     }
-                    if let Some(rt) = risk_filter
-                        && app.update_risk.tier != rt
-                    {
+                    if risk.is_some_and(|r| !r.matches(&app.update_risk)) {
                         return false;
                     }
                     if let Some(q) = &q_lower {
@@ -792,6 +863,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 if filtered.is_empty() {
                     println!("{}", tr!(lang, "list.empty"));
                 }
+                if hide_received && received_files > 0 {
+                    println!("{}", tr!(lang, "list.received_hidden", count = received_files));
+                }
             }
             Ok(match security_exit {
                 Some(code) if code != EXIT_OK => code,
@@ -822,8 +896,65 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
         }
 
         Commands::Suggest {
+            id: Some(id),
+            winget: true,
+            ..
+        } => {
+            eprintln!("{}", tr!(lang, "suggest.winget_started"));
+            let (app, report) = find_winget_candidates(&paths, &id).await?;
+            if cli.json {
+                print_json(&WingetCandidateOutput {
+                    schema_version: SCHEMA_VERSION,
+                    id: app.id,
+                    name: app.name,
+                    report,
+                })?;
+                return Ok(EXIT_OK);
+            }
+            println!(
+                "{}",
+                tr!(
+                    lang,
+                    "suggest.winget_heading",
+                    name = &app.name,
+                    version = app.installed_version_display.as_deref().unwrap_or("-")
+                )
+            );
+            if report.candidates.is_empty() {
+                println!("  {}", tr!(lang, "suggest.none"));
+            }
+            for c in &report.candidates {
+                println!(
+                    "  {} | {} | {} | {}",
+                    c.package_id,
+                    c.name,
+                    c.catalog_version.as_deref().unwrap_or("-"),
+                    label(lang, "winget_match", &c.match_result)
+                );
+                if let Some(version) = &c.available_version {
+                    println!("    {}", tr!(lang, "winget_link.available", version = version));
+                }
+                if c.other_edition && c.match_result == WingetMatch::Matched {
+                    println!("    {}", tr!(lang, "winget_link.other_edition"));
+                }
+                if c.catalog_older && c.match_result == WingetMatch::Matched {
+                    println!("    {}", tr!(lang, "winget_link.catalog_older"));
+                }
+            }
+            if report.unchecked > 0 {
+                println!("  {}", tr!(lang, "winget_link.unchecked", count = report.unchecked));
+            }
+            if report.candidates.iter().any(|c| c.match_result == WingetMatch::Matched) {
+                let command = format!("appkeep link {} --winget <ID>", app.id);
+                println!("{}", tr!(lang, "suggest.winget_hint", command = command));
+            }
+            Ok(EXIT_OK)
+        }
+
+        Commands::Suggest {
             id,
             all,
+            winget: _,
             limit,
             force,
             no_wait,
@@ -935,30 +1066,119 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             Ok(EXIT_OK)
         }
 
-        Commands::Link { id, repo, dry_run } => {
+        Commands::Link {
+            id,
+            winget: Some(package_id),
+            dry_run,
+            ..
+        } => {
+            let (app, before, after) = set_winget_id(&paths, &id, Some(&package_id), dry_run).await?;
+            output_mutation(
+                lang,
+                cli.json,
+                "link_winget",
+                dry_run,
+                Some(app.id),
+                serde_json::json!({ "winget_id": before }),
+                serde_json::json!({ "winget_id": after }),
+            )?;
+            Ok(EXIT_OK)
+        }
+
+        Commands::Link {
+            id,
+            repo: None,
+            package,
+            dry_run,
+            ..
+        } => {
+            let (app, before, after) = set_link_package(&paths, &id, package.as_deref(), dry_run)?;
+            output_mutation(
+                lang,
+                cli.json,
+                "link_package",
+                dry_run,
+                Some(app.id),
+                serde_json::json!({ "package": before }),
+                serde_json::json!({ "package": after }),
+            )?;
+            Ok(EXIT_OK)
+        }
+
+        Commands::Link {
+            id,
+            repo: Some(repo),
+            package,
+            dry_run,
+            winget: None,
+        } => {
+            if let Some(name) = package.as_deref().filter(|p| !version::is_package_name(p)) {
+                return Err(AppKeepError::InvalidInput(msg!(TagPackageInvalid, package = name)));
+            }
             let Some((owner, name)) = split_full_name(&repo) else {
                 return Err(AppKeepError::InvalidInput(msg!(RepoFormatInvalid, repo = repo)));
             };
             let normalized = format!("{owner}/{name}");
             let app = find_app_in_inventory(&inv_store, &id)?;
-            let before = serde_json::json!({
+            let mut before = serde_json::json!({
                 "github": app.github.as_ref().map(|g| &g.full_name),
                 "unlinked": config.unlinked.contains(&app.canonical_key),
             });
-            let after = serde_json::json!({
+            let mut after = serde_json::json!({
                 "github": normalized,
                 "unlinked": false,
             });
+            if package.is_some() {
+                before["package"] = serde_json::json!(config.link_packages.get(&app.canonical_key));
+                after["package"] = serde_json::json!(package);
+            }
             if !dry_run {
-                config.unlinked.remove(&app.canonical_key);
-                config.links.insert(app.canonical_key.clone(), normalized.clone());
+                config.link_repo(&app.canonical_key, normalized, package);
                 save_config_and_refresh(&paths, &config)?;
             }
             output_mutation(lang, cli.json, "link", dry_run, Some(app.id), before, after)?;
             Ok(EXIT_OK)
         }
 
-        Commands::Unlink { id, dry_run } => {
+        Commands::Unlink {
+            id,
+            winget: true,
+            dry_run,
+            ..
+        } => {
+            let (app, before, after) = set_winget_id(&paths, &id, None, dry_run).await?;
+            output_mutation(
+                lang,
+                cli.json,
+                "unlink_winget",
+                dry_run,
+                Some(app.id),
+                serde_json::json!({ "winget_id": before }),
+                serde_json::json!({ "winget_id": after }),
+            )?;
+            Ok(EXIT_OK)
+        }
+
+        Commands::Unlink {
+            id,
+            package: true,
+            dry_run,
+            ..
+        } => {
+            let (app, before, after) = set_link_package(&paths, &id, None, dry_run)?;
+            output_mutation(
+                lang,
+                cli.json,
+                "unlink_package",
+                dry_run,
+                Some(app.id),
+                serde_json::json!({ "package": before }),
+                serde_json::json!({ "package": after }),
+            )?;
+            Ok(EXIT_OK)
+        }
+
+        Commands::Unlink { id, dry_run, .. } => {
             let app = find_app_in_inventory(&inv_store, &id)?;
             let before = serde_json::json!({
                 "github": app.github.as_ref().map(|g| &g.full_name),
@@ -969,8 +1189,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 "unlinked": true,
             });
             if !dry_run {
-                config.links.remove(&app.canonical_key);
-                config.unlinked.insert(app.canonical_key.clone());
+                config.unlink_repo(&app.canonical_key);
                 save_config_and_refresh(&paths, &config)?;
             }
             output_mutation(lang, cli.json, "unlink", dry_run, Some(app.id), before, after)?;
@@ -1127,6 +1346,56 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             Ok(EXIT_OK)
         }
 
+        Commands::ReceivedShow { id, undo, dry_run } => {
+            let (app, before, after) = set_received_shown(&paths, &id, !undo, dry_run)?;
+            output_mutation(
+                lang,
+                cli.json,
+                if undo { "received_group" } else { "received_show" },
+                dry_run,
+                Some(app.id),
+                serde_json::json!({ "received_shown": before }),
+                serde_json::json!({ "received_shown": after }),
+            )?;
+            Ok(EXIT_OK)
+        }
+
+        Commands::Uninstall { id, plan: Some(plan_id), yes: true } => {
+            eprintln!("{}", tr!(lang, "uninstall.running"));
+            // Ctrl+C는 제거 프로그램을 끝내지 않고 기다리기만 멈춘다.
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_sig = Arc::clone(&stop);
+            let sig_task = tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    stop_sig.store(true, Ordering::Relaxed);
+                }
+            });
+            let result = execute_uninstall(&paths, &id, &plan_id, stop).await?;
+            sig_task.abort();
+            if cli.json {
+                print_json(&result)?;
+            } else {
+                text::print_uninstall_result(lang, &result);
+            }
+            Ok(match result.outcome {
+                HistoryOutcome::Uninstalled => EXIT_OK,
+                HistoryOutcome::UserCancelled => EXIT_CONFIRM_REQUIRED,
+                HistoryOutcome::RebootRequired => EXIT_REBOOT_REQUIRED,
+                _ => EXIT_PARTIAL_FAILURE,
+            })
+        }
+
+        Commands::Uninstall { id, .. } => {
+            let plan = prepare_uninstall(&paths, &id)?;
+            let blocked = plan.block_code.is_some();
+            if cli.json {
+                print_json(&plan)?;
+            } else {
+                text::print_uninstall_plan(lang, &plan);
+            }
+            Ok(if blocked { EXIT_CONFIRM_REQUIRED } else { EXIT_OK })
+        }
+
         Commands::Register {
             path,
             name,
@@ -1148,8 +1417,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 && let Some(ref repo_full) = linked_repo
             {
                 let mut cfg = load_config(&paths)?;
-                cfg.unlinked.remove(&app.canonical_key);
-                cfg.links.insert(app.canonical_key.clone(), repo_full.clone());
+                cfg.link_repo(&app.canonical_key, repo_full.clone(), None);
                 save_config_and_refresh(&paths, &cfg)?;
             }
             if cli.json {
@@ -1249,6 +1517,12 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                                 tr!(lang, "update.plan_rollback_no")
                             }
                         );
+                        if let Some(command) = &it.command {
+                            println!("    {}", tr!(lang, "update.tool_command", command = command));
+                            let path = it.install_location.as_deref().unwrap_or("-");
+                            println!("    {}", tr!(lang, "package.location", path = path));
+                            println!("    {}", tr!(lang, "update.tool_scripts"));
+                        }
                         if let Some(reason) = &it.blocked_reason {
                             let reason = message_or(lang, it.blocked_reason_i18n.as_ref(), reason);
                             println!("    {}", tr!(lang, "update.blocked", reason = reason));
@@ -1459,7 +1733,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 return Ok(EXIT_OK);
             }
 
-            let outcome = rollback_app(&paths, &id, backup.as_deref())?;
+            let outcome = rollback_any(&paths, &id, backup.as_deref()).await?;
             if cli.json {
                 print_json(&RollbackOutput {
                     schema_version: SCHEMA_VERSION,
@@ -1681,6 +1955,7 @@ fn print_app_line(lang: Lang, app: &AppEntry, show_security_level: bool) {
     let repo_note = match &app.github {
         Some(g) if g.owner_changed => format!(" [{}]", tr!(lang, "line.owner_changed")),
         Some(g) if g.repo_renamed => format!(" [{}]", tr!(lang, "line.repo_renamed")),
+        _ if app.received_file.is_some() => format!(" [{}]", tr!(lang, "line.received")),
         _ => String::new(),
     };
     let (tier, reason) = risk_texts(lang, app);
@@ -1759,6 +2034,27 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
             to = app.latest_version_raw.as_deref().unwrap_or("-")
         )
     );
+    if let Some(VersionEvidence::ReleaseDigest { repo, tag, file_name }) = &app.version_evidence {
+        println!("  {}", tr!(lang, "version_evidence.release_digest", repo = repo, tag = tag, file = file_name));
+    }
+    if let Some(received) = &app.received_file {
+        println!("{}", tr!(lang, "detail.received", reason = label(lang, "received_reason", &received.reason)));
+        if let Some(id) = &received.program_id {
+            println!("  {}", tr!(lang, "detail.received_program", id = id));
+        }
+    }
+    for copy in &app.received_copies {
+        println!(
+            "{}",
+            tr!(
+                lang,
+                "detail.received_copy",
+                file = &copy.file_name,
+                version = copy.version.as_deref().unwrap_or("-"),
+                path = &copy.path
+            )
+        );
+    }
     println!(
         "{}",
         tr!(lang, "detail.management", source = label(lang, "management", &app.management))
@@ -1780,6 +2076,10 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
             println!("{}", tr!(lang, "detail.repo_renamed", from = from, to = &gh.full_name));
         }
         println!("{}", tr!(lang, "detail.link_evidence", evidence = evidence));
+        if gh.packages.len() > 1 || gh.package.is_some() {
+            let chosen = gh.package.as_deref().unwrap_or("-");
+            println!("{}", tr!(lang, "detail.tag_package", package = chosen, packages = gh.packages.join(", ")));
+        }
     } else if app.origin.evidence_code != OriginEvidenceCode::None {
         println!("{}", tr!(lang, "detail.origin_evidence", evidence = evidence));
     }
@@ -1826,6 +2126,9 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
                 available = wg.available_version.as_deref().unwrap_or("-")
             )
         );
+        if let Some(result) = &wg.confirmed_match {
+            println!("  {}", tr!(lang, "detail.winget_confirmed", result = label(lang, "winget_match", result)));
+        }
     }
     if let Some(rel) = &app.release {
         let date = rel.published_at.as_deref().unwrap_or("-");

@@ -8,6 +8,8 @@
 - 제품 이름은 `locales/<언어>/shared.json`의 `app_name`에서만 정하고, 다른 문장에서는 `{app}`으로 씀
 - 어떤 프로그램이나 업데이트도 "안전"하다고 읽히는 말로 표시하지 않음
 - "정보 없음"은 자료가 없다는 뜻으로만 쓰고, 문제가 없다는 뜻으로 쓰지 않음
+- "받은 파일"은 Downloads에 남은 실행 파일만 가리키고, 압축 파일은 "다운로드 보관함"으로 씀
+- "삭제"는 프로그램을 PC에서 없애는 동작에만 쓰고, 목록에서만 빼는 동작은 "등록 해제"로 씀
 - 저장소 소개, 릴리스 노트, 보안 공지 제목, winget 출력은 번역하지 않고 원문으로 표시함
 - 영어와 일본어는 한국어 문장을 직역하지 않고 Windows 앱에서 쓰는 짧은 표현으로 씀
 
@@ -21,6 +23,7 @@
 | `tier`: `one_by_one`, `unclassified`: `true` | 영향 모름 | Unknown impact | 影響 不明 |
 
 - 영향 모름의 선택과 업데이트 동작은 영향 보통과 같음
+- 영향 필터 단추에서는 앞의 "영향" 표시와 함께 짧은 이름을 씀: 작음 · 보통 · 큼 · 모름, Low · Medium · High · Unknown, 小 · 中 · 大 · 不明
 
 ## 상태
 
@@ -53,6 +56,14 @@
 | 백업 | backup | バックアップ |
 | 기록 | History | 履歴 |
 | 다운로드 보관함 | Downloaded archives | ダウンロード済みの圧縮ファイル |
+| 받은 파일 | Downloaded files | ダウンロード済みファイル |
+| 설치 파일 | installer | インストーラー |
+| 제거 프로그램 | uninstaller | アンインストーラー |
+| 휴지통 | Recycle Bin | ごみ箱 |
+| 자동 시작 등록 | startup entry | 自動起動の登録 |
+| 비교할 패키지 | Package to compare | 比較するパッケージ |
+| 설치본과 일치 | Matches the installed app | インストール済みのアプリと一致 |
+| 가려진 선택 | selected but hidden | 非表示の選択 |
 | 직접 지정 | Set by you | 手動指定 |
 
 ## 동작
@@ -64,6 +75,10 @@
 | 연결 해제 | Unlink | リンクを解除 |
 | 직접 등록 | Add app | 手動登録 |
 | 등록 해제 | Remove from list | 登録を解除 |
+| 삭제 | Uninstall | アンインストール |
+| 확정 | Confirm | 確定 |
+| 모두 선택 | Select all | すべて選択 |
+| 그만 기다리기 | Stop waiting | 待機をやめる |
 | 건너뛰기 | Skip | スキップ |
 | 되돌리기 | Roll back | 元に戻す |
 | 덮어쓰지 않음 | Don't overwrite | 上書きしない |

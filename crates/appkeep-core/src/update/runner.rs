@@ -4,7 +4,8 @@
 use crate::github::GitHubClient;
 use crate::message::{Message, Param};
 use crate::model::{
-    AppEntry, AppStatus, ManagementChannel, SCHEMA_VERSION, SourceKind, sentence,
+    AppEntry, AppStatus, ManagementChannel, PackageManager, SCHEMA_VERSION, SourceKind, WingetMatch,
+    sentence,
 };
 use crate::security::{self, cache::SecurityCacheStore};
 use crate::state::{
@@ -16,6 +17,7 @@ use crate::update::backup::{
     PreservedConfigFile,
 };
 use crate::update::sys::{self, ShellExecOutcome, WingetExitKind};
+use crate::update::tool;
 use crate::update::verify::{self, SignerComparison, ZipLimits};
 use crate::{AppKeepError, DEFAULT_CACHE_TTL_SECS, Result, load_config, version};
 use chrono::Utc;
@@ -37,6 +39,14 @@ pub enum UpdateMethod {
     Winget,
     GithubInstaller,
     GithubPortable,
+    Npm,
+    Uv,
+}
+
+impl UpdateMethod {
+    fn is_tool(self) -> bool {
+        matches!(self, UpdateMethod::Npm | UpdateMethod::Uv)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +77,7 @@ pub enum BlockCode {
     WingetInstallInProgress,
     AdminContextProhibited,
     WingetInstallerTypeMismatch,
+    AdminRequired,
 }
 
 impl BlockCode {
@@ -87,6 +98,7 @@ impl BlockCode {
                 | BlockCode::RunningProcess
                 | BlockCode::UserCancelled
                 | BlockCode::AdminContextProhibited
+                | BlockCode::AdminRequired
         )
     }
 }
@@ -136,6 +148,11 @@ pub struct UpdatePlanItem {
     pub winget_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_url: Option<String>,
+    /// npm · uv 도구에 실행할 명령
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_location: Option<String>,
     pub selected_asset: Option<AssetChoice>,
     pub asset_candidates: Vec<AssetChoice>,
     pub needs_asset_selection: bool,
@@ -317,16 +334,36 @@ impl PlanStore {
 }
 
 pub fn choose_update_method(app: &AppEntry) -> Result<UpdateMethod> {
+    // 사용자가 확정한 winget ID는 설치본과 맞을 때만 쓴다. winget에 새 버전이 없으면 연결된 GitHub 릴리스로 업데이트한다.
+    let confirmed = app
+        .winget
+        .as_ref()
+        .and_then(|w| w.confirmed_match.map(|m| (m == WingetMatch::Matched, w)));
     match app.management {
-        ManagementChannel::Both | ManagementChannel::Winget => Ok(UpdateMethod::Winget),
-        ManagementChannel::Github => {
+        ManagementChannel::Winget if let Some((false, w)) = confirmed => Err(AppKeepError::InvalidInput(
+            msg!(WingetIdNotMatched, package_id = &w.package_id),
+        )),
+        ManagementChannel::Both | ManagementChannel::Winget
+            if app.github.is_none()
+                || confirmed.is_none_or(|(matched, w)| matched && w.available_version.is_some()) =>
+        {
+            Ok(UpdateMethod::Winget)
+        }
+        ManagementChannel::Both | ManagementChannel::Winget | ManagementChannel::Github => {
             if app.sources == [SourceKind::Portable] {
                 Ok(UpdateMethod::GithubPortable)
             } else {
                 Ok(UpdateMethod::GithubInstaller)
             }
         }
-        ManagementChannel::Npm | ManagementChannel::Uv => Err(AppKeepError::InvalidInput(msg!(ToolUpdateByCommand, name = &app.name))),
+        ManagementChannel::Npm | ManagementChannel::Uv => match &app.package {
+            // 명령은 공개 저장소에서 설치했고 옵션을 그대로 옮길 수 있을 때만 있다.
+            Some(pkg) if pkg.update_command.is_some() => Ok(match pkg.manager {
+                PackageManager::Npm => UpdateMethod::Npm,
+                PackageManager::Uv => UpdateMethod::Uv,
+            }),
+            _ => Err(AppKeepError::InvalidInput(msg!(ToolUpdateUnavailable, name = &app.name))),
+        },
         ManagementChannel::Unmanaged => Err(AppKeepError::InvalidInput(msg!(NoUpdateSourceFor, name = &app.name))),
     }
 }
@@ -450,6 +487,24 @@ pub async fn prepare_update_plan_with_client(
                     ),
                 )
             }
+            UpdateMethod::Npm | UpdateMethod::Uv => {
+                if !running_as_admin && sys::requires_admin_for_app(app) {
+                    block_code = Some(BlockCode::AdminRequired);
+                    blocked_reason = Some(msg!(ToolAdminRequired));
+                }
+                let manager = app.package.as_ref().map_or("", |p| tool::manager_name(p.manager));
+                (
+                    None,
+                    Vec::new(),
+                    false,
+                    VerificationInfo::new(
+                        VerificationKind::ChecksumFile,
+                        None,
+                        Some(msg!(ChecksumPackageIndex, manager = manager)),
+                        None,
+                    ),
+                )
+            }
             UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable => {
                 let assets = app
                     .release
@@ -531,13 +586,9 @@ pub async fn prepare_update_plan_with_client(
             }
         };
 
-        let running_processes = match runtime.and_then(|r| r.mock_running_processes.clone()) {
-            Some(mocked) => mocked,
-            None => sys::find_running_processes_for_app(
-                app.install_location.as_deref(),
-                app.executable_path.as_deref(),
-            ),
-        };
+        let running_processes = runtime
+            .and_then(|r| r.mock_running_processes.clone())
+            .unwrap_or_else(|| tool::running_processes(app));
 
         let modified_warning = if app.modified_warning.is_some() {
             stored(&app.modified_warning, &app.modified_warning_i18n)
@@ -592,6 +643,12 @@ pub async fn prepare_update_plan_with_client(
             winget_id,
             winget_source,
             release_url,
+            command: app
+                .package
+                .as_ref()
+                .filter(|_| method.is_tool())
+                .and_then(|p| p.update_command.clone()),
+            install_location: app.install_location.clone(),
             selected_asset,
             asset_candidates,
             needs_asset_selection,
@@ -608,12 +665,16 @@ pub async fn prepare_update_plan_with_client(
             verification,
             requires_admin: sys::requires_admin_for_app(app),
             running_processes,
-            can_rollback: method == UpdateMethod::GithubPortable,
+            can_rollback: method == UpdateMethod::GithubPortable || method.is_tool(),
             owner_changed,
             owner_change_detail,
             owner_change_detail_i18n,
             is_recent: app.status == AppStatus::Recent,
-            release_age_days: app.release.as_ref().and_then(|r| r.age_days),
+            release_age_days: app
+                .release
+                .as_ref()
+                .and_then(|r| r.age_days)
+                .or(app.package.as_ref().and_then(|p| p.age_days)),
             protected: app.protected,
             modified_warning,
             modified_warning_i18n,
@@ -624,6 +685,14 @@ pub async fn prepare_update_plan_with_client(
             fingerprint,
         });
     }
+
+    // npm을 먼저 바꾸면 뒤의 npm 항목이 바뀌는 중인 npm으로 실행된다.
+    items.sort_by_key(|item| {
+        snapshot
+            .apps
+            .iter()
+            .any(|a| a.id == item.app_id && tool::is_npm_itself(a))
+    });
 
     let now = Utc::now();
     let mut plan_hasher = Sha256::new();
@@ -695,9 +764,14 @@ pub async fn detect_local_modification(app: &AppEntry, client: &GitHubClient) ->
         .as_deref()
         .or(app.installed_version_raw.as_deref())?;
     let exe_name = exe_path.file_name()?.to_str()?;
+    let tag_package = app
+        .release
+        .as_ref()
+        .and_then(|r| version::split_package_tag(&r.tag_name))
+        .map(|(package, _)| package);
 
     let rel = client
-        .fetch_release_by_tag(&gh.owner, &gh.repo, inst_ver)
+        .fetch_release_by_tag(&gh.owner, &gh.repo, tag_package, inst_ver)
         .await
         .ok()??;
     let matching_asset = rel
@@ -880,15 +954,16 @@ pub async fn execute_update_plan_with_runtime(
 
         let res = match item.method {
             UpdateMethod::Winget => run_winget_update(item, &app, runtime, &emit).await,
+            UpdateMethod::Npm | UpdateMethod::Uv => run_tool_update(paths, &config, item, &app, &emit).await,
             UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable => {
                 run_github_update(paths, &config, item, &app, cancel.clone(), runtime, &emit).await
             }
         };
 
-        if matches!(
-            res.outcome,
-            HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired
-        ) && let Some(new_ver) = &res.verified_version
+        // npm · uv는 실패해도 다시 읽은 버전이 실제 상태이다.
+        if (item.method.is_tool()
+            || matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired))
+            && let Some(new_ver) = &res.verified_version
         {
             let target_app = &mut snapshot.apps[app_idx];
             target_app.installed_version_raw = Some(new_ver.clone());
@@ -947,7 +1022,7 @@ pub async fn execute_update_plan_with_runtime(
             HistoryOutcome::RebootRequired => summary.reboot_required += 1,
             HistoryOutcome::UserCancelled => summary.user_cancelled += 1,
             HistoryOutcome::NeedsVerification => summary.needs_verification += 1,
-            HistoryOutcome::Failed | HistoryOutcome::RolledBack => summary.failed += 1,
+            HistoryOutcome::Failed | HistoryOutcome::RolledBack | HistoryOutcome::Uninstalled => summary.failed += 1,
         }
     }
     Ok(summary)
@@ -990,6 +1065,13 @@ fn check_safety_gates(
             BlockCode::AdminContextProhibited,
             msg!(UserPortableAdminRefused),
             msg!(NextReopenOrExclude),
+        ));
+    }
+    if item.block_code == Some(BlockCode::AdminRequired) && !running_as_admin {
+        return Some((
+            BlockCode::AdminRequired,
+            msg!(ToolAdminRequired),
+            msg!(NextReopenAsAdmin),
         ));
     }
     if let Some(code @ (BlockCode::NoExecutableAsset | BlockCode::UnsupportedAssetFormat | BlockCode::AssetVersionNotNewer)) =
@@ -1079,13 +1161,10 @@ fn check_safety_gates(
             msg!(NextAllowUnverified),
         ));
     }
-    let running = match &runtime.mock_running_processes {
-        Some(list) => list.clone(),
-        None => sys::find_running_processes_for_app(
-            app.install_location.as_deref(),
-            app.executable_path.as_deref(),
-        ),
-    };
+    let running = runtime
+        .mock_running_processes
+        .clone()
+        .unwrap_or_else(|| tool::running_processes(app));
     if !running.is_empty() {
         return Some((
             BlockCode::RunningProcess,
@@ -1094,6 +1173,94 @@ fn check_safety_gates(
         ));
     }
     None
+}
+
+async fn run_tool_update<F>(
+    paths: &AppPaths,
+    config: &crate::model::AppConfig,
+    item: &UpdatePlanItem,
+    app: &AppEntry,
+    emit: &F,
+) -> UpdateItemResult
+where
+    F: Fn(&str, bool, u64, Option<u64>, Message) + Sync,
+{
+    let finish = |outcome, version, reason: Message, next: Option<Message>, backup_id| {
+        make_result(
+            item,
+            outcome,
+            version,
+            None,
+            reason,
+            next,
+            item.command.clone(),
+            None,
+            SignerComparison::Skipped,
+            backup_id,
+            Vec::new(),
+        )
+    };
+    let failed = |reason, next| finish(HistoryOutcome::Failed, None, reason, Some(next), None);
+    let (Some(pkg), Some(target), Some(from)) = (&app.package, &item.to_version, &item.from_version) else {
+        return failed(msg!(ResultToolMissing), msg!(NextRefreshList));
+    };
+    // 목록을 만든 뒤 터미널에서 바꿨을 수 있으므로 실행 직전에 다시 읽는다.
+    match tool::read_installed(app).await {
+        Err(e) => return failed(e, msg!(NextRefreshList)),
+        Ok(None) => return failed(msg!(ResultToolMissing), msg!(NextRefreshList)),
+        Ok(Some(now)) => {
+            if now.version.as_ref() != Some(from)
+                || !now.info.origin.is_public()
+                || now.info.command_parts != pkg.command_parts
+            {
+                return failed(msg!(ResultToolChanged), msg!(NextRefreshList));
+            }
+        }
+    }
+
+    let manager = tool::manager_name(pkg.manager);
+    emit(
+        "apply",
+        false,
+        0,
+        None,
+        msg!(ProgressToolRun, manager = manager, name = &pkg.name, version = target),
+    );
+    let run = match tool::install_version(app, pkg, target).await {
+        Ok(run) => run,
+        Err(e) => return failed(e, msg!(NextToolRetry)),
+    };
+    let exit_code = run.exit_code.map_or("-".to_string(), |c| c.to_string());
+    let Some(installed) = run.installed_version else {
+        return failed(
+            msg!(ResultToolGone, exit_code = exit_code, detail = run.error_detail),
+            msg!(NextToolRetry),
+        );
+    };
+    let changed = &installed != from;
+    let backup_id = changed
+        .then(|| {
+            let reinstall = tool::ToolReinstall {
+                manager: pkg.manager,
+                name: pkg.name.clone(),
+                version: from.clone(),
+                updated_to: installed.clone(),
+            };
+            let record = backup::create_reinstall_record(&paths.backups_dir(), app, reinstall).ok()?;
+            let _ = backup::prune_backups(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
+            Some(record.backup_id)
+        })
+        .flatten();
+    if run.exit_code == Some(0) && &installed == target {
+        return finish(HistoryOutcome::Succeeded, Some(installed), msg!(ResultVersionConfirmed), None, backup_id);
+    }
+    let outcome = if changed {
+        HistoryOutcome::NeedsVerification
+    } else {
+        HistoryOutcome::Failed
+    };
+    let reason = msg!(ResultToolFailed, exit_code = exit_code, installed = &installed, detail = run.error_detail);
+    finish(outcome, Some(installed), reason, Some(msg!(NextToolRetry)), backup_id)
 }
 
 async fn run_winget_update<F>(
@@ -1982,7 +2149,7 @@ where
                 Vec::new(),
             )
         }
-        UpdateMethod::Winget => unreachable!(),
+        UpdateMethod::Winget | UpdateMethod::Npm | UpdateMethod::Uv => unreachable!(),
     }
 }
 
@@ -2007,8 +2174,14 @@ async fn reprobe_version(app: &AppEntry, runtime: &UpdateRuntime) -> Option<Stri
             return Some(v);
         }
     }
-    if let Some(wg_id) = app.winget.as_ref().map(|w| w.package_id.as_str()) {
-        let (wg_list, _) = crate::detect::winget::scan_winget().await;
+    if let Some(winget) = &app.winget {
+        let wg_id = winget.package_id.as_str();
+        // 확정한 ID는 전체 목록에 `ARP\\...`로만 나온다.
+        let wg_list = if winget.confirmed_match.is_some() {
+            crate::detect::winget::query_installed_id(wg_id, Some("winget")).await.unwrap_or_default()
+        } else {
+            crate::detect::winget::scan_winget().await.0
+        };
         if let Some(found) = wg_list
             .into_iter()
             .find(|w| w.id.eq_ignore_ascii_case(wg_id))
@@ -2287,6 +2460,80 @@ fn normalize_path_cmp(raw: &str) -> String {
 }
 
 /// 무설치 프로그램의 백업을 복원하고 이력에 기록한다.
+/// 백업 종류에 맞게 되돌린다. npm · uv 도구는 이전 버전을 다시 설치하고, 나머지는 백업한 파일을 되돌린다.
+pub async fn rollback_any(paths: &AppPaths, app_id: &str, backup_id: Option<&str>) -> Result<RollbackOutcome> {
+    let latest = backup::list_active_backups_for_app(&paths.backups_dir(), app_id).into_iter().next();
+    match latest {
+        Some(record) if record.reinstall.is_some() && backup_id.is_none_or(|id| id == record.backup_id) => {
+            rollback_tool(paths, record).await
+        }
+        _ => rollback_app(paths, app_id, backup_id),
+    }
+}
+
+async fn rollback_tool(paths: &AppPaths, mut record: BackupRecord) -> Result<RollbackOutcome> {
+    let inv_store = InventoryStore::new(paths.inventory_path());
+    let app = inv_store
+        .load()?
+        .and_then(|s| s.apps.into_iter().find(|a| a.id == record.app_id))
+        .ok_or_else(|| AppKeepError::NotFound(Message::external(&record.app_id)))?;
+    let (Some(target), Some(pkg)) = (record.reinstall.clone(), &app.package) else {
+        return Err(AppKeepError::InvalidInput(msg!(RollbackLocationUnknown)));
+    };
+    let running = tool::running_processes(&app);
+    if !running.is_empty() {
+        return Err(AppKeepError::InvalidInput(msg!(RollbackAppRunning, processes = running.join(", "))));
+    }
+    let installed = tool::read_installed(&app)
+        .await
+        .map_err(AppKeepError::Command)?
+        .and_then(|e| e.version)
+        .unwrap_or_default();
+    if installed != target.updated_to {
+        return Err(AppKeepError::InvalidInput(msg!(
+            RollbackToolChanged,
+            installed = installed,
+            updated = target.updated_to
+        )));
+    }
+    let run = tool::install_version(&app, pkg, &target.version)
+        .await
+        .map_err(AppKeepError::Command)?;
+    let installed = run.installed_version.unwrap_or_default();
+    save_installed_version(paths, &app.id, &installed)?;
+    if installed != target.version {
+        return Err(AppKeepError::Command(msg!(
+            RollbackToolFailed,
+            installed = installed,
+            detail = run.error_detail
+        )));
+    }
+    record.rolled_back_at = Some(Utc::now().to_rfc3339());
+    backup::save_backup_meta(&record)?;
+    Ok(finish_rollback(paths, record))
+}
+
+/// 도구를 찾지 못하면 다음 확인 때 목록에서 빠지므로 저장된 버전을 그대로 둔다.
+fn save_installed_version(paths: &AppPaths, app_id: &str, installed: &str) -> Result<()> {
+    let inv_store = InventoryStore::new(paths.inventory_path());
+    let config = load_config(paths).unwrap_or_default();
+    if let Some(mut snap) = inv_store.load()?
+        && let Some(app) = snap.apps.iter_mut().find(|a| a.id == app_id)
+        && !installed.is_empty()
+    {
+        app.installed_version_raw = Some(installed.to_string());
+        app.installed_version_display = Some(version::display_version(installed));
+        security::refresh_app(
+            app,
+            &SecurityCacheStore::new(paths.security_cache_path()).load(),
+            config.min_release_age_days,
+            Utc::now(),
+        );
+        inv_store.save(&snap)?;
+    }
+    Ok(())
+}
+
 pub fn rollback_app(
     paths: &AppPaths,
     app_id: &str,
@@ -2437,6 +2684,10 @@ pub fn rollback_app_with_runtime(
         inv_store.save(snap)?;
     }
 
+    Ok(finish_rollback(paths, backup))
+}
+
+fn finish_rollback(paths: &AppPaths, backup: BackupRecord) -> RollbackOutcome {
     let now = Utc::now();
     let rolled_back = msg!(RolledBack);
     let history_warning = match HistoryStore::new(paths.history_path()).append(HistoryRecord {
@@ -2462,11 +2713,11 @@ pub fn rollback_app_with_runtime(
         Err(e) => Some(msg!(RollbackHistoryFailed, detail = e)),
     };
     let (history_warning, history_warning_i18n) = sentence(history_warning);
-    Ok(RollbackOutcome {
+    RollbackOutcome {
         backup,
         history_warning,
         history_warning_i18n,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -2484,6 +2735,8 @@ mod tests {
             winget_id: None,
             winget_source: None,
             release_url: None,
+            command: None,
+            install_location: None,
             selected_asset: None,
             asset_candidates: vec![],
             needs_asset_selection: false,

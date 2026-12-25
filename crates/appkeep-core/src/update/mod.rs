@@ -5,6 +5,7 @@ pub mod asset;
 pub mod backup;
 pub mod runner;
 pub mod sys;
+pub mod tool;
 pub mod verify;
 
 pub use backup::{
@@ -16,6 +17,6 @@ pub use runner::{
     UpdatePlan, UpdatePlanItem, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
     VerificationInfo, VerificationKind, choose_update_method, compute_item_fingerprint,
     execute_update_plan, execute_update_plan_with_runtime, prepare_update_plan,
-    prepare_update_plan_with_client, rollback_app, rollback_app_with_runtime,
+    prepare_update_plan_with_client, rollback_any, rollback_app, rollback_app_with_runtime,
 };
 pub use verify::SignerComparison;

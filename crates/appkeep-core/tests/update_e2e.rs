@@ -117,6 +117,8 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
             repo_renamed: false,
             archived: None,
             evidence: LinkEvidence::UserManual,
+            package: None,
+            packages: Vec::new(),
         }),
         release: Some(ReleaseInfo {
             tag_name: "v2.0.0".into(),
@@ -134,6 +136,7 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
                 digest,
                 content_type: None,
             }],
+            file_version: None,
         }),
         candidates: vec![],
         ignored: false,
@@ -160,6 +163,11 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         package: None,
         security: Default::default(),
         status_code: None,
+        version_evidence: None,
+        downloads_file: None,
+        received_file: None,
+        received_copies: Vec::new(),
+        no_update_file: false,
         check_meta: CheckMeta::default(),
     }
 }
@@ -426,6 +434,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
             local_identifier: None,
             installed_scope: None,
             installer_category: None,
+            confirmed_match: None,
         }),
         github: Some(RepoLink {
             owner: "acme".into(),
@@ -437,6 +446,8 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
             repo_renamed: false,
             archived: None,
             evidence: LinkEvidence::UserManual,
+            package: None,
+            packages: Vec::new(),
         }),
         release: None,
         candidates: vec![],
@@ -464,6 +475,11 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         package: None,
         security: Default::default(),
         status_code: None,
+        version_evidence: None,
+        downloads_file: None,
+        received_file: None,
+        received_copies: Vec::new(),
+        no_update_file: false,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -852,6 +868,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
             local_identifier: None,
             installed_scope: None,
             installer_category: None,
+            confirmed_match: None,
         }),
         github: None,
         release: None,
@@ -880,6 +897,11 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         package: None,
         security: Default::default(),
         status_code: None,
+        version_evidence: None,
+        downloads_file: None,
+        received_file: None,
+        received_copies: Vec::new(),
+        no_update_file: false,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -1456,6 +1478,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
             digest: Some(digest_v52),
             content_type: None,
         }],
+        file_version: None,
     });
     appkeep_core::status::evaluate_app(&mut app, 3, Utc::now());
     assert_eq!(app.status, AppStatus::Outdated);
@@ -1531,6 +1554,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         html_url: "https://github.com/example/mirror/releases/tag/v5.2".into(),
         release_notes: None,
         assets: vec![],
+        file_version: None,
     };
     let rescanned_v52 = rescan_one(&rel_v52);
     assert_eq!(rescanned_v52.id, expected_id);
@@ -1582,6 +1606,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
             digest: Some(digest_v53),
             content_type: None,
         }],
+        file_version: None,
     });
     appkeep_core::status::evaluate_app(&mut app_for_v53, 3, Utc::now());
     assert_eq!(app_for_v53.status, AppStatus::Outdated);
@@ -1716,6 +1741,8 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
             repo_renamed: false,
             archived: None,
             evidence: LinkEvidence::UserManual,
+            package: None,
+            packages: Vec::new(),
         }),
         release: Some(ReleaseInfo {
             tag_name: "v5.2".into(),
@@ -1733,6 +1760,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
                 digest: Some(digest_v52),
                 content_type: None,
             }],
+            file_version: None,
         }),
         candidates: vec![],
         ignored: false,
@@ -1759,6 +1787,11 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         package: None,
         security: Default::default(),
         status_code: None,
+        version_evidence: None,
+        downloads_file: None,
+        received_file: None,
+        received_copies: Vec::new(),
+        no_update_file: false,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![app]);
@@ -1853,6 +1886,8 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
             repo_renamed: false,
             archived: None,
             evidence: LinkEvidence::UserManual,
+            package: None,
+            packages: Vec::new(),
         }),
         release: Some(ReleaseInfo {
             tag_name: "v5.2".into(),
@@ -1870,6 +1905,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
                 digest,
                 content_type: None,
             }],
+            file_version: None,
         }),
         candidates: vec![],
         ignored: false,
@@ -1896,6 +1932,11 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         package: None,
         security: Default::default(),
         status_code: None,
+        version_evidence: None,
+        downloads_file: None,
+        received_file: None,
+        received_copies: Vec::new(),
+        no_update_file: false,
         check_meta: CheckMeta::default(),
     };
 
@@ -2019,6 +2060,7 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
             digest: Some(digest_v52),
             content_type: None,
         }],
+        file_version: None,
     };
     app.release = Some(rel_v52.clone());
     appkeep_core::status::evaluate_app(&mut app, 3, Utc::now());

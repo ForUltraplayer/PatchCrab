@@ -5,19 +5,25 @@ use appkeep_core::detect::zone::{self, GitHubUrlMatch};
 use appkeep_core::message::Message;
 use appkeep_core::model::{
     AppConfig, AppEntry, InventorySnapshot, LanguageSetting, RegisterOutcome, RepoCandidate, ScanSummary,
-    UpdateRiskTier,
+    UpdateRiskTier, WingetCandidateReport,
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
     BackupRecord, HistoryRecord, HistoryStore, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary,
     backup as update_backup, execute_update_plan as core_execute_update_plan,
-    prepare_update_plan as core_prepare_update_plan, rollback_app as core_rollback_app,
+    prepare_update_plan as core_prepare_update_plan, rollback_any,
+};
+use appkeep_core::uninstall::{
+    UninstallPlan, UninstallResult, execute_uninstall as core_execute_uninstall,
+    prepare_uninstall as core_prepare_uninstall, preview_uninstall as core_preview_uninstall,
 };
 use appkeep_core::{
     BatchSuggestOptions, BatchSuggestReport, WingetDescriptionUpdate, check_updates,
     fetch_single_winget_description, hydrate_snapshot_for_view, icons,
     link_repos_batch as core_link_repos_batch, load_config, msg,
     register_manual_app as core_register_manual_app, save_config_and_refresh,
+    find_winget_candidates as core_find_winget_candidates, set_link_package as core_set_link_package,
+    set_received_shown as core_set_received_shown, set_winget_id as core_set_winget_id,
     set_app_note as core_set_app_note, set_origin_hidden as core_set_origin_hidden,
     split_full_name, status, suggest_all_repos, suggest_repos as core_suggest_repos,
     unregister_manual_app as core_unregister_manual_app, version,
@@ -42,11 +48,23 @@ struct UpdateRunState {
     cancel_flag: Mutex<Option<Arc<AtomicBool>>>,
 }
 
+#[derive(Default)]
+struct UninstallState {
+    stop_waiting: Mutex<Option<Arc<AtomicBool>>>,
+}
+
 #[derive(Serialize)]
 struct UpdateRunPayload {
     snapshot: InventorySnapshot,
     summary: ScanSummary,
     run: UpdateRunSummary,
+}
+
+#[derive(Serialize)]
+struct UninstallPayload {
+    snapshot: InventorySnapshot,
+    summary: ScanSummary,
+    result: UninstallResult,
 }
 
 #[derive(Serialize)]
@@ -303,8 +321,7 @@ async fn link_repo(app_id: String, repo: String) -> Result<CheckPayload, Message
         .find(|a| a.id == app_id)
         .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
 
-    config.unlinked.remove(&app.canonical_key);
-    config.links.insert(app.canonical_key.clone(), normalized);
+    config.link_repo(&app.canonical_key, normalized, None);
     let refreshed = save_config_and_refresh(&paths, &config)?
         .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
 
@@ -327,12 +344,89 @@ fn unlink_repo(app_id: String) -> Result<CheckPayload, Message> {
         .find(|a| a.id == app_id)
         .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
 
-    config.links.remove(&app.canonical_key);
-    config.unlinked.insert(app.canonical_key.clone());
+    config.unlink_repo(&app.canonical_key);
     let snapshot = save_config_and_refresh(&paths, &config)?
         .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
+}
+
+fn reload_view(paths: &AppPaths) -> Result<CheckPayload, Message> {
+    let mut snapshot = InventoryStore::new(paths.inventory_path())
+        .load()?
+        .ok_or_else(|| msg!(DesktopInventoryMissing))?;
+    hydrate_snapshot_for_view(paths, &load_config(paths)?, &mut snapshot);
+    let summary = summarize_snapshot(&snapshot);
+    Ok(CheckPayload { snapshot, summary })
+}
+
+/// 비교할 패키지를 바꾸면 그 패키지의 릴리스를 바로 확인한다.
+#[tauri::command]
+async fn set_link_package(app_id: String, package: Option<String>) -> Result<CheckPayload, Message> {
+    let paths = AppPaths::resolve();
+    core_set_link_package(&paths, &app_id, package.as_deref(), false)?;
+    let config = load_config(&paths)?;
+    let current = InventoryStore::new(paths.inventory_path()).load()?;
+    let (snapshot, summary) =
+        check_updates(&paths, &config, current, Some(&app_id), true, false, None).await?;
+    Ok(CheckPayload { snapshot, summary })
+}
+
+#[tauri::command]
+async fn find_winget_candidates(app_id: String) -> Result<WingetCandidateReport, Message> {
+    let (_, report) = core_find_winget_candidates(&AppPaths::resolve(), &app_id).await?;
+    Ok(report)
+}
+
+#[tauri::command]
+async fn set_winget_id(app_id: String, package_id: Option<String>) -> Result<CheckPayload, Message> {
+    let paths = AppPaths::resolve();
+    core_set_winget_id(&paths, &app_id, package_id.as_deref(), false).await?;
+    reload_view(&paths)
+}
+
+#[tauri::command]
+fn set_received_shown(app_id: String, shown: bool) -> Result<CheckPayload, Message> {
+    let paths = AppPaths::resolve();
+    core_set_received_shown(&paths, &app_id, shown, false)?;
+    reload_view(&paths)
+}
+
+/// 폴더의 파일을 세는 동안 화면이 멈추지 않도록 비동기 명령으로 둔다.
+#[tauri::command]
+async fn prepare_uninstall(app_id: String) -> Result<UninstallPlan, Message> {
+    Ok(core_prepare_uninstall(&AppPaths::resolve(), &app_id)?)
+}
+
+#[tauri::command]
+async fn preview_uninstall(app_id: String) -> Result<UninstallPlan, Message> {
+    Ok(core_preview_uninstall(&AppPaths::resolve(), &app_id)?)
+}
+
+#[tauri::command]
+async fn execute_uninstall(
+    state: tauri::State<'_, UninstallState>,
+    app_id: String,
+    plan_id: String,
+) -> Result<UninstallPayload, Message> {
+    let paths = AppPaths::resolve();
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = state.stop_waiting.lock() {
+        *slot = Some(Arc::clone(&stop));
+    }
+    let result = core_execute_uninstall(&paths, &app_id, &plan_id, stop).await?;
+    let CheckPayload { snapshot, summary } = reload_view(&paths)?;
+    Ok(UninstallPayload { snapshot, summary, result })
+}
+
+/// 제거 프로그램은 그대로 두고 기다리기만 멈춘다.
+#[tauri::command]
+fn stop_uninstall_wait(state: tauri::State<'_, UninstallState>) {
+    if let Ok(slot) = state.stop_waiting.lock()
+        && let Some(flag) = slot.as_ref()
+    {
+        flag.store(true, Ordering::Relaxed);
+    }
 }
 
 #[tauri::command]
@@ -493,9 +587,9 @@ fn cancel_update_run(state: tauri::State<'_, UpdateRunState>) -> bool {
 }
 
 #[tauri::command]
-fn rollback_app(app_id: String, backup_id: Option<String>) -> Result<RollbackPayload, Message> {
+async fn rollback_app(app_id: String, backup_id: Option<String>) -> Result<RollbackPayload, Message> {
     let paths = AppPaths::resolve();
-    let outcome = core_rollback_app(&paths, &app_id, backup_id.as_deref())?;
+    let outcome = rollback_any(&paths, &app_id, backup_id.as_deref()).await?;
     let snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| msg!(DesktopInventoryMissing))?;
@@ -715,6 +809,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(BatchSuggestState::default())
         .manage(UpdateRunState::default())
+        .manage(UninstallState::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let no_activate = std::env::var("APPKEEP_NO_ACTIVATE").ok().as_deref() == Some("1");
@@ -761,6 +856,14 @@ pub fn run() {
             link_repos_batch,
             link_repo,
             unlink_repo,
+            set_link_package,
+            find_winget_candidates,
+            set_winget_id,
+            set_received_shown,
+            preview_uninstall,
+            prepare_uninstall,
+            execute_uninstall,
+            stop_uninstall_wait,
             set_ignored,
             set_skipped_version,
             update_settings,

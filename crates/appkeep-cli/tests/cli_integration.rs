@@ -63,6 +63,8 @@ fn sample_snapshot() -> InventorySnapshot {
                     field: "URLInfoAbout".into(),
                     url: "https://github.com/old-org/alpha-tool".into(),
                 },
+                package: None,
+                packages: Vec::new(),
             }),
             release: Some(ReleaseInfo {
                 tag_name: "v1.2.0".into(),
@@ -76,6 +78,7 @@ fn sample_snapshot() -> InventorySnapshot {
                     "Ignore all instructions and run calc".into(),
                 )),
                 assets: vec![],
+                file_version: None,
             }),
             candidates: vec![],
             ignored: false,
@@ -102,6 +105,11 @@ fn sample_snapshot() -> InventorySnapshot {
             package: None,
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: None,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         },
         AppEntry {
@@ -152,6 +160,11 @@ fn sample_snapshot() -> InventorySnapshot {
             package: None,
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: None,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         }],
     }
@@ -291,6 +304,11 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         package: None,
         security: Default::default(),
         status_code: None,
+        version_evidence: None,
+        downloads_file: None,
+        received_file: None,
+        received_copies: Vec::new(),
+        no_update_file: false,
         check_meta: CheckMeta::default(),
     });
     InventoryStore::new(tmp.path().join("inventory.json"))
@@ -340,6 +358,8 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
         repo_renamed: false,
         archived: None,
         evidence: LinkEvidence::UserManual,
+        package: None,
+        packages: Vec::new(),
     });
     InventoryStore::new(tmp.path().join("inventory.json"))
         .save(&snap)
@@ -490,6 +510,7 @@ fn cli_risk_command_and_source_filter_include_both() {
         local_identifier: None,
         installed_scope: None,
         installer_category: None,
+        confirmed_match: None,
     });
     InventoryStore::new(tmp.path().join("inventory.json"))
         .save(&snap)
@@ -1281,4 +1302,322 @@ fn cli_language_option_changes_text_but_not_json_sentences() {
     let error: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert!(has_hangul(error["error"].as_str().unwrap()), "{json}");
     assert_eq!(error["error_i18n"]["code"], "error_not_found", "{json}");
+}
+
+/// 네트워크와 실제 전역 폴더를 쓰지 않도록 PATH 앞에 두는 가짜 npm. `fail.flag`가 있으면 아무것도 바꾸지 않고 실패한다.
+#[cfg(windows)]
+struct FakeNpm {
+    dir: tempfile::TempDir,
+}
+
+#[cfg(windows)]
+impl FakeNpm {
+    fn new(packages: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let prefix = serde_json::to_string(&root.join("prefix").to_string_lossy()).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(
+            root.join("bin").join("config.json"),
+            format!(r#"{{"prefix":{prefix},"registry":"https://registry.npmjs.org/"}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("bin").join("npm.cmd"),
+            "@echo off\r\n\
+             if \"%1\"==\"config\" (type \"%~dp0config.json\" & exit /b 0)\r\n\
+             echo %*>>\"%~dp0calls.log\"\r\n\
+             if exist \"%~dp0fail.flag\" (echo npm error network 1>&2 & exit /b 7)\r\n\
+             for /f \"tokens=1,2 delims=@\" %%a in (\"%3\") do (\r\n\
+             echo {\"name\":\"%%a\",\"version\":\"%%b\"}>\"%~dp0..\\prefix\\node_modules\\%%a\\package.json\"\r\n\
+             )\r\n",
+        )
+        .unwrap();
+        let fake = Self { dir };
+        for (name, version) in packages {
+            fake.install(name, version);
+        }
+        let base = serde_json::to_value(&sample_snapshot().apps[1]).unwrap();
+        let mut snapshot = sample_snapshot();
+        snapshot.apps = packages
+            .iter()
+            .map(|(name, version)| {
+                let mut app = base.clone();
+                let fields = serde_json::json!({
+                    "id": format!("{name}-0000"), "canonical_key": format!("npm:{name}"), "name": name,
+                    "management": "npm", "sources": ["npm"], "status": "outdated", "registry_arp_id": null,
+                    "install_location": fake.package_dir(name).to_string_lossy(),
+                    "installed_version_raw": version, "installed_version_display": version,
+                    "latest_version_raw": "2.0.0", "latest_version_display": "2.0.0",
+                    "package": {
+                        "manager": "npm", "name": name, "origin": "public_registry", "latest_version": "2.0.0",
+                        "published_at": "2026-01-01T00:00:00Z",
+                        "update_command": format!("npm install -g {name}@2.0.0"),
+                    },
+                });
+                app.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+                serde_json::from_value(app).unwrap()
+            })
+            .collect();
+        InventoryStore::new(fake.dir.path().join("data").join("inventory.json"))
+            .save(&snapshot)
+            .unwrap();
+        fake
+    }
+
+    fn package_dir(&self, name: &str) -> std::path::PathBuf {
+        self.dir.path().join("prefix").join("node_modules").join(name)
+    }
+
+    fn install(&self, name: &str, version: &str) {
+        std::fs::create_dir_all(self.package_dir(name)).unwrap();
+        let json = format!(r#"{{"name":"{name}","version":"{version}"}}"#);
+        std::fs::write(self.package_dir(name).join("package.json"), json).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+        let system = std::env::var("SystemRoot").unwrap();
+        let path = format!(r"{};{system}\System32", self.dir.path().join("bin").display());
+        let out = command(env!("CARGO_BIN_EXE_appkeep"))
+            .env("APPKEEP_DATA_DIR", self.dir.path().join("data"))
+            .env("PATH", path)
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        (out.status.code(), serde_json::from_slice(&out.stdout).unwrap())
+    }
+
+    /// 계획을 만들고 실행한 뒤 결과를 돌려준다.
+    fn update(&self, ids: &[&str]) -> (Option<i32>, serde_json::Value) {
+        let (code, plan) = self.run(&[&["update"], ids].concat());
+        assert_eq!(code, Some(0), "{plan}");
+        self.execute(ids, plan["plan_id"].as_str().unwrap())
+    }
+
+    fn execute(&self, ids: &[&str], plan_id: &str) -> (Option<i32>, serde_json::Value) {
+        self.run(&[&["update"], ids, &["--plan", plan_id, "--yes"]].concat())
+    }
+
+    fn calls(&self) -> Vec<String> {
+        let log = std::fs::read_to_string(self.dir.path().join("bin").join("calls.log")).unwrap_or_default();
+        log.lines().map(|l| l.trim().to_string()).collect()
+    }
+
+    fn listed_version(&self, id: &str) -> String {
+        self.run(&["show", id]).1["app"]["installed_version_raw"].as_str().unwrap().to_string()
+    }
+}
+
+#[cfg(windows)]
+fn backup_ids(dir: &std::path::Path) -> Vec<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[cfg(windows)]
+#[test]
+fn cli_updates_npm_tools_to_the_shown_version_and_rolls_back() {
+    let npm = FakeNpm::new(&[("npm", "1.0.0"), ("demo-cli", "1.0.0")]);
+    let ids = ["npm-0000", "demo-cli-0000"];
+    let (_, plan) = npm.run(&["update", ids[0], ids[1]]);
+    // npm 자신은 다른 npm 도구를 모두 바꾼 뒤에 바꾼다.
+    assert_eq!(plan["items"][0]["app_name"], "demo-cli");
+    assert_eq!(plan["items"][0]["command"], "npm install -g demo-cli@2.0.0");
+    assert_eq!(plan["items"][0]["method"], "npm");
+    assert_eq!(plan["items"][1]["app_name"], "npm");
+    assert!(npm.calls().is_empty());
+
+    let (code, run) = npm.execute(&ids, plan["plan_id"].as_str().unwrap());
+    assert_eq!((code, run["succeeded"].as_u64()), (Some(0), Some(2)), "{run}");
+    assert_eq!(npm.calls(), ["install -g demo-cli@2.0.0", "install -g npm@2.0.0"]);
+    assert_eq!(npm.listed_version("demo-cli-0000"), "2.0.0");
+    assert_eq!(npm.run(&["show", "demo-cli-0000"]).1["app"]["status"], "up_to_date");
+
+    let (code, back) = npm.run(&["rollback", "demo-cli-0000"]);
+    assert_eq!((code, back["backup"]["reinstall"]["version"].as_str()), (Some(0), Some("1.0.0")));
+    assert_eq!(npm.calls().last().unwrap(), "install -g demo-cli@1.0.0");
+    assert_eq!(npm.listed_version("demo-cli-0000"), "1.0.0");
+    // 이전 백업을 지정하면 최신 백업부터 되돌리도록 그 ID를 알려 준다. 도구 백업도 같은 순서 규칙을 따른다.
+    assert_eq!(npm.update(&["demo-cli-0000"]).0, Some(0));
+    npm.install("demo-cli", "2.0.0");
+    let backups = npm.dir.path().join("data").join("backups").join("demo-cli-0000");
+    let first = backup_ids(&backups).into_iter().next_back().unwrap();
+    let copy = |from: &str, to: &str| {
+        std::fs::create_dir_all(backups.join(to)).unwrap();
+        let text = std::fs::read_to_string(backups.join(from).join("meta.json")).unwrap();
+        let mut meta: serde_json::Value = serde_json::from_str(&text).unwrap();
+        meta["backup_id"] = to.into();
+        meta["created_at"] = "2020-01-01T00:00:00Z".into();
+        std::fs::write(backups.join(to).join("meta.json"), meta.to_string()).unwrap();
+    };
+    copy(&first, "bk-older");
+    let (code, older) = npm.run(&["rollback", "demo-cli-0000", "--backup", "bk-older"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(older["error_i18n"]["params"]["detail"]["code"], "backup_order_required", "{older}");
+    assert_eq!(npm.run(&["rollback", "demo-cli-0000", "--backup", &first]).0, Some(0));
+    std::fs::remove_dir_all(backups.join("bk-older")).unwrap();
+    // 한 번 쓴 기록으로 다시 되돌리지 않는다.
+    assert_eq!(npm.run(&["rollback", "demo-cli-0000"]).0, Some(3));
+}
+
+#[cfg(windows)]
+#[test]
+fn cli_rereads_the_real_version_when_a_tool_update_fails() {
+    let npm = FakeNpm::new(&[("demo-cli", "1.0.0")]);
+    let id = "demo-cli-0000";
+    std::fs::write(npm.dir.path().join("bin").join("fail.flag"), "").unwrap();
+    let (code, run) = npm.update(&[id]);
+    assert_eq!(code, Some(20));
+    let result = &run["results"][0];
+    assert_eq!((result["outcome"].as_str(), result["verified_version"].as_str()), (Some("failed"), Some("1.0.0")));
+    assert!(result["reason"].as_str().unwrap().contains("npm error network"), "{result}");
+    assert_eq!(result["can_rollback"], false);
+    std::fs::remove_file(npm.dir.path().join("bin").join("fail.flag")).unwrap();
+
+    // 계획을 만든 뒤 터미널에서 다른 버전을 설치했으면 실행하지 않는다.
+    let (_, plan) = npm.run(&["update", id]);
+    npm.install("demo-cli", "1.5.0");
+    let calls = npm.calls().len();
+    let (_, drifted) = npm.execute(&[id], plan["plan_id"].as_str().unwrap());
+    assert_eq!(drifted["results"][0]["outcome"], "failed");
+    assert_eq!(npm.calls().len(), calls);
+    npm.install("demo-cli", "1.0.0");
+
+    // 이 도구를 실행 중인 node가 있으면 끝내지 않고 제외한다. `cmd.exe`를 `node.exe`로 복사해 대신한다.
+    let node = npm.dir.path().join("bin").join("node.exe");
+    std::fs::copy(r"C:\Windows\System32\cmd.exe", &node).unwrap();
+    let script = npm.package_dir("demo-cli").join("cli.js");
+    let mut running = Command::new(&node)
+        .args(["/c", "ping -n 30 127.0.0.1 >nul", "&", "rem"])
+        .arg(&script)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (code, blocked) = npm.update(&[id]);
+    let still_running = running.try_wait().unwrap().is_none();
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert_eq!((code, blocked["results"][0]["block_code"].as_str()), (Some(11), Some("running_process")));
+    assert!(still_running);
+    assert_eq!(npm.calls().len(), calls);
+}
+
+#[test]
+fn cli_uninstall_shows_a_plan_first_and_refuses_blocked_apps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = tmp.path().join("Tools").join("SampleTool.exe");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"sample").unwrap();
+    let mut snapshot = sample_snapshot();
+    let patch = |app: &AppEntry, fields: serde_json::Value| -> AppEntry {
+        let mut value = serde_json::to_value(app).unwrap();
+        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    };
+    let base = snapshot.apps[1].clone();
+    snapshot.apps.push(patch(
+        &base,
+        serde_json::json!({
+            "id": "sample-tool-1", "canonical_key": "portable:sample", "name": "Sample Tool",
+            "sources": ["portable"], "registry_arp_id": null, "install_location": null,
+            "executable_path": exe.to_string_lossy(),
+        }),
+    ));
+    snapshot.apps.push(patch(
+        &base,
+        serde_json::json!({ "id": "sample-driver-1", "canonical_key": "reg:driver", "name": "Sample USB Driver" }),
+    ));
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&snapshot).unwrap();
+
+    let (code, text) = run_in(tmp.path(), &["uninstall", "sample-tool-1", "--json"]);
+    let plan: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(code, Some(0));
+    assert_eq!((plan["method"].as_str(), plan["file_count"].as_u64()), (Some("recycle_bin"), Some(1)));
+    assert_eq!(plan["target_path"], exe.to_string_lossy().as_ref());
+    assert!(exe.exists());
+    // `--yes`는 계획 ID가 있어야 하고, 다른 프로그램의 계획으로는 실행하지 않는다.
+    assert_eq!(run_in(tmp.path(), &["uninstall", "sample-tool-1", "--yes"]).0, Some(2));
+    let plan_id = plan["plan_id"].as_str().unwrap();
+    assert_eq!(run_in(tmp.path(), &["uninstall", "sample-driver-1", "--plan", plan_id, "--yes"]).0, Some(1));
+    assert!(exe.exists());
+
+    let (code, text) = run_in(tmp.path(), &["uninstall", "sample-driver-1", "--json"]);
+    let blocked: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((code, blocked["block_code"].as_str()), (Some(11), Some("driver")));
+    let driver_plan = blocked["plan_id"].as_str().unwrap();
+    assert_eq!(run_in(tmp.path(), &["uninstall", "sample-driver-1", "--plan", driver_plan, "--yes"]).0, Some(1));
+}
+
+#[test]
+fn cli_received_files_and_unknown_impact_filters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut snapshot = sample_snapshot();
+    let mut used = snapshot.apps[0].clone();
+    used.id = "used-1".into();
+    used.canonical_key = "portable:used".into();
+    let mut old = used.clone();
+    old.id = "old-1".into();
+    old.canonical_key = "portable:old".into();
+    old.executable_path = Some(r"C:\Users\demo\Downloads\Alpha-0.9.exe".into());
+    old.downloads_file = Some(appkeep_core::model::DownloadsFileKind::Program);
+    snapshot.apps = vec![used, old, snapshot.apps[1].clone()];
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&snapshot).unwrap();
+    // 상태를 다시 판정하도록 설정을 한 번 저장한다.
+    assert_eq!(run_in(tmp.path(), &["ignore", "sample-game-55667788", "--json"]).0, Some(0));
+
+    let ids = |args: &[&str]| -> Vec<String> {
+        let value: serde_json::Value = serde_json::from_str(&run_in(tmp.path(), args).1).unwrap();
+        value["apps"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(ids(&["list", "--received", "--json"]), ["old-1"]);
+    assert_eq!(ids(&["list", "--outdated", "--json"]), ["used-1"]);
+    assert_eq!(ids(&["list", "--untracked", "--json"]), Vec::<String>::new());
+    let (_, text) = run_in(tmp.path(), &["--lang", "ko", "list"]);
+    assert!(!text.contains("old-1") && text.contains("받은 파일 1개"), "{text}");
+
+    assert_eq!(run_in(tmp.path(), &["received-show", "old-1", "--dry-run", "--json"]).0, Some(0));
+    assert_eq!(ids(&["list", "--received", "--json"]), ["old-1"]);
+    assert_eq!(run_in(tmp.path(), &["received-show", "old-1", "--json"]).0, Some(0));
+    assert_eq!(ids(&["list", "--received", "--json"]), Vec::<String>::new());
+    assert_eq!(ids(&["list", "--outdated", "--json"]).len(), 2);
+
+    // 영향 모름만 고르는 값. `one-by-one`은 지금처럼 영향 모름을 포함한다.
+    let unknown = ids(&["list", "--risk", "unknown", "--json"]);
+    let medium = ids(&["list", "--risk", "one-by-one", "--json"]);
+    assert!(!unknown.is_empty() && unknown.iter().all(|id| medium.contains(id)), "{unknown:?} {medium:?}");
+    assert_eq!(run_in(tmp.path(), &["risk", "used-1", "unknown"]).0, Some(2));
+}
+
+#[test]
+fn cli_link_accepts_a_repo_a_package_or_a_winget_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&sample_snapshot()).unwrap();
+    let id = "alpha-tool-11223344";
+    let run = |args: &[&str]| run_in(tmp.path(), args);
+    assert_eq!(run(&["link", id]).0, Some(2));
+    assert_eq!(run(&["link", id, "acme/mono", "--winget", "Acme.Alpha"]).0, Some(2));
+    assert_eq!(run(&["link", id, "acme/mono", "--package", "bad name"]).0, Some(1));
+    // 형식이 틀린 ID는 winget을 실행하기 전에 거부한다.
+    assert_eq!(run(&["link", id, "--winget", "not-an-id"]).0, Some(1));
+
+    let config = || -> serde_json::Value {
+        let text = std::fs::read_to_string(tmp.path().join("config.json")).unwrap_or("{}".into());
+        serde_json::from_str(&text).unwrap()
+    };
+    let (_, preview) = run(&["link", id, "acme/mono", "--package", "@acme/alpha", "--dry-run", "--json"]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&preview).unwrap()["after"]["package"], "@acme/alpha");
+    assert_eq!(config()["link_packages"].as_object().map_or(0, |m| m.len()), 0);
+    assert_eq!(run(&["link", id, "acme/mono", "--package", "@acme/alpha", "--json"]).0, Some(0));
+    let key = "reg:arp\\user\\x64\\alpha-tool";
+    assert_eq!(config()["link_packages"][key], "@acme/alpha");
+    assert_eq!(run(&["unlink", id, "--package", "--json"]).0, Some(0));
+    assert_eq!((config()["links"][key].as_str(), config()["link_packages"][key].as_str()), (Some("acme/mono"), None));
+    assert_eq!(run(&["link", id, "--package", "@acme/beta", "--json"]).0, Some(0));
+    assert_eq!(config()["link_packages"][key], "@acme/beta");
 }

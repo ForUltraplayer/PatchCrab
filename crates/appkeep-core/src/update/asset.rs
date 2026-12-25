@@ -208,6 +208,14 @@ pub fn extract_version_from_asset_name(asset_name: &str) -> Option<String> {
     ASSET_VERSION_RE.captures(stem).map(|c| c[1].to_string())
 }
 
+/// 이 프로그램이 받을 수 있는 Windows 배포 파일의 이름이 모두 같은 버전을 가리키면 그 버전을 돌려준다.
+pub fn windows_file_version(app: &AppEntry, assets: &[ReleaseAsset]) -> Option<String> {
+    let (_, choices, _) = select_assets_for_app(app, assets, std::env::consts::ARCH);
+    let mut versions = choices.iter().filter_map(|c| extract_version_from_asset_name(&c.name));
+    let first = versions.next()?;
+    versions.all(|v| v == first).then_some(first)
+}
+
 /// 자산 파일 이름의 버전을 설치된 버전 및 릴리스 대상 버전과 비교한다.
 pub fn check_asset_version(
     asset_name: &str,
@@ -561,6 +569,11 @@ mod tests {
             package: None,
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: None,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         }
     }

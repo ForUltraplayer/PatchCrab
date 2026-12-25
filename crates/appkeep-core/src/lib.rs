@@ -12,16 +12,19 @@ pub mod risk;
 pub mod security;
 pub mod state;
 pub mod status;
+pub mod uninstall;
 pub mod update;
 pub mod version;
 
 use chrono::{DateTime, Utc};
-use github::{GitHubClient, RepoCheckOutcome, SearchError};
+use detect::winget_link;
+use github::{GitHubClient, ReleaseFileMatch, RepoCheckOutcome, SearchError};
 use message::{Message, MessageCode};
 use model::{
     AppConfig, AppEntry, AppStatus, InventorySnapshot, LinkEvidence, ManualAppRegistration,
     PackageManager, RegisterOutcome, RepoCandidate, RepoLink, SCHEMA_VERSION, ScanSummary,
-    ToolScanError, UntrustedText,
+    SourceKind, ToolScanError, UntrustedText, VersionEvidence, WingetCandidateReport, WingetInfo,
+    WingetMatch,
 };
 use security::cache::SecurityCacheStore;
 use security::fetch::{Endpoints, RefreshOptions};
@@ -39,6 +42,8 @@ pub const DEFAULT_CACHE_TTL_SECS: i64 = 3600;
 const WINGET_DESC_CACHE_TTL_SECS: i64 = 7 * 24 * 3600;
 const WINGET_DESC_BATCH_LIMIT: usize = 15;
 const GITHUB_CONCURRENCY: usize = 6;
+/// 한 번 확인할 때 파일 해시로 릴리스를 찾는 프로그램 수 상한. 프로그램 하나에 호출은 최대 1회이다.
+const DIGEST_LOOKUP_LIMIT: usize = 10;
 
 /// `Display`는 기존 JSON `error` 필드와 같은 한국어 문장이다. 화면과 CLI는 [`AppKeepError::message`]의 코드로 문장을 만든다.
 #[derive(Debug, Error)]
@@ -96,10 +101,17 @@ pub async fn scan_inventory_with_paths(
     let mut warnings = Vec::new();
     let downloads_map = detect::zone::scan_downloads_zone_map();
 
+    let registry_apps = detect::registry::scan_registry();
+    // 확정한 winget ID는 전체 목록에 나오지 않아 따로 조회한다. 제거된 프로그램의 ID는 조회하지 않는다.
+    let confirmed_ids = registry_apps
+        .iter()
+        .filter_map(|r| config.winget_ids.get(&format!("reg:{}", r.arp_id.to_ascii_lowercase())))
+        .cloned()
+        .collect();
     // npm · uv 명령은 winget 조회(약 1초)와 동시에 실행해 검색 시간을 늘리지 않는다.
-    let (registry_apps, (winget_apps, winget_error), npm_tools, uv_tools) = tokio::join!(
-        async { detect::registry::scan_registry() },
+    let ((winget_apps, winget_error), confirmed_winget, npm_tools, uv_tools) = tokio::join!(
         detect::winget::scan_winget(),
+        winget_link::query_installed_ids(confirmed_ids),
         detect::npm::scan_npm(),
         detect::uv::scan_uv(),
     );
@@ -171,11 +183,34 @@ pub async fn scan_inventory_with_paths(
         npm_tools.entries.into_iter().chain(uv_tools.entries).collect(),
         config,
     );
+    for app in &mut apps {
+        if let Some(package_id) = config.winget_ids.get(&app.canonical_key)
+            && winget_link::is_linkable(app)
+            && let Some(result) = confirmed_winget.get(package_id)
+        {
+            attach_confirmed_winget(app, winget_link::match_installed(app, package_id, result));
+        }
+    }
+    detect::received::apply(&mut apps, config);
+    let release_digests = CacheStore::new(paths.cache_path())
+        .load()
+        .unwrap_or_default()
+        .release_digests;
+    for app in &mut apps {
+        if let Some((link, path)) = version_unknown_file(app)
+            && let Some(sha256) = origin::cached_file_sha256(path, &origin_data.file_stat_cache)
+            && let Some(found) = release_digests
+                .get(&github::release_digest_key(link.stable_name(), &sha256))
+                .and_then(|c| c.found.clone())
+        {
+            set_version_from_release_file(app, found);
+        }
+    }
     let download_archives = detect::zone::collect_unmatched_download_archives(&downloads_map, &apps);
 
     if let Some(err) = &winget_error {
         for app in &mut apps {
-            if app.winget.is_some() && app.github.is_none() {
+            if app.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none()) && app.github.is_none() {
                 app.check_meta.set_error(Some(err.clone()));
             }
         }
@@ -218,6 +253,36 @@ pub async fn scan_inventory_with_paths(
         download_archives,
     };
     (snapshot, warnings)
+}
+
+fn attach_confirmed_winget(app: &mut AppEntry, info: WingetInfo) {
+    app.winget = Some(info);
+    if !app.sources.contains(&SourceKind::Winget) {
+        app.sources.push(SourceKind::Winget);
+    }
+    app.management = app.management_channel();
+}
+
+/// 저장소는 연결했으나 버전을 읽지 못해 릴리스 파일의 해시와 대조할 실행 파일.
+fn version_unknown_file(app: &AppEntry) -> Option<(&RepoLink, &str)> {
+    if app.installed_version_raw.is_some() || app.received_file.is_some() {
+        return None;
+    }
+    app.github.as_ref().zip(app.executable_path.as_deref())
+}
+
+fn set_version_from_release_file(app: &mut AppEntry, found: ReleaseFileMatch) {
+    let Some(link) = &app.github else {
+        return;
+    };
+    let raw = version::tag_version(&found.tag).to_string();
+    app.version_evidence = Some(VersionEvidence::ReleaseDigest {
+        repo: link.stable_name().to_string(),
+        tag: found.tag,
+        file_name: found.file_name,
+    });
+    app.installed_version_display = Some(version::display_version(&raw));
+    app.installed_version_raw = Some(raw);
 }
 
 /// 스캔 결과에서 GitHub 연결(및 소유자 URL 기반 저장소)의 최신 릴리스를 확인한다.
@@ -281,9 +346,13 @@ async fn check_updates_with_filter(
                     }
                     if let (Some(curr_gh), Some(old_gh)) = (&mut app.github, &old.github)
                         && same_repo(&Some(curr_gh.clone()), &Some(old_gh.clone()))
-                        && curr_gh.archived.is_none()
                     {
-                        curr_gh.archived = old_gh.archived;
+                        if curr_gh.archived.is_none() {
+                            curr_gh.archived = old_gh.archived;
+                        }
+                        if curr_gh.packages.is_empty() {
+                            curr_gh.packages = old_gh.packages.clone();
+                        }
                     }
                     if app.candidates.is_empty() && !old.candidates.is_empty() && app.github.is_none() {
                         app.candidates = old.candidates.clone();
@@ -294,7 +363,21 @@ async fn check_updates_with_filter(
                     {
                         app.suggest_checked_at = old.suggest_checked_at.clone();
                     }
-                    if winget_failed && app.winget.is_none() && old.winget.is_some() {
+                    if let (Some(curr), Some(old_winget)) = (&mut app.winget, &old.winget)
+                        && curr.confirmed_match == Some(WingetMatch::CheckFailed)
+                        && curr.package_id == old_winget.package_id
+                        && old.installed_version_raw == app.installed_version_raw
+                    {
+                        // 조회만 실패했고 설치 버전이 그대로이면 마지막으로 확인한 새 버전을 유지한다.
+                        *curr = WingetInfo {
+                            confirmed_match: curr.confirmed_match,
+                            ..old_winget.clone()
+                        };
+                    }
+                    if winget_failed
+                        && app.winget.is_none()
+                        && old.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none())
+                    {
                         app.winget = old.winget.clone();
                         app.check_meta.set_error(snap.winget_error_i18n.clone());
                     }
@@ -318,7 +401,7 @@ async fn check_updates_with_filter(
                     if known_ids.contains(&old_id) {
                         continue;
                     }
-                    if winget_failed && old_app.winget.is_some() {
+                    if winget_failed && old_app.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none()) {
                         old_app.check_meta.set_error(snap.winget_error_i18n.clone());
                         snap.apps.push(old_app);
                     } else if old_app
@@ -339,6 +422,7 @@ async fn check_updates_with_filter(
         for app in &mut snap.apps {
             detect::merge::apply_config_overrides(app, config);
         }
+        detect::received::apply(&mut snap.apps, config);
         (snap, Vec::new())
     };
 
@@ -367,7 +451,7 @@ async fn check_updates_with_filter(
         .enumerate()
         .filter(|(_, app)| match only_ids {
             Some(ids) => ids.contains(&app.id),
-            None => !app.ignored,
+            None => !app.ignored && app.received_file.is_none(),
         })
         .filter(|(_, app)| {
             app.github.is_some()
@@ -412,6 +496,9 @@ async fn check_updates_with_filter(
                 if release_outcome.archived.is_some() {
                     updated_link.archived = release_outcome.archived;
                 }
+                if release_outcome.error.is_none() {
+                    updated_link.packages = release_outcome.tag_packages.clone();
+                }
                 if let Some(desc) = release_outcome
                     .repo_description
                     .as_deref()
@@ -443,17 +530,21 @@ async fn check_updates_with_filter(
         );
     }
 
+    identify_unknown_versions(paths, &mut snapshot.apps, only_ids, &client, now).await;
+    // 릴리스 파일 이름까지 알아야 이름이 다른 이전 파일을 찾을 수 있다.
+    detect::received::apply(&mut snapshot.apps, config);
+
     // 사용자가 설정에서 켠 경우에만 미매칭 다운로드 보관함의 최신 릴리스를 조회한다.
     if config.show_download_archives {
         for arch in &mut snapshot.download_archives {
             if let Some((owner, repo)) = split_full_name(&arch.github_full_name) {
-                let outcome = client.fetch_repo_and_release(owner, repo, config.include_prerelease, force).await;
+                let outcome = client.fetch_repo_and_release(owner, repo, None, config.include_prerelease, force).await;
                 if let Some(rel) = outcome.release {
                     arch.latest_version = Some(rel.display_version.clone());
-                    arch.latest_release_url = Some(rel.html_url);
+                    arch.latest_release_url = Some(rel.html_url.clone());
                     arch.has_update = match arch.extracted_version.as_deref() {
                         Some(inst) => matches!(
-                            version::compare_versions(inst, &rel.tag_name),
+                            version::compare_versions(inst, rel.version_raw()),
                             version::VersionCompare::Older
                         ),
                         None => false,
@@ -508,6 +599,8 @@ async fn check_updates_with_filter(
         let Some(pkg_id) = app
             .winget
             .as_ref()
+            // 설치본과 맞지 않는 ID의 소개는 다른 프로그램의 설명이다.
+            .filter(|w| w.confirmed_match != Some(WingetMatch::NotMatched))
             .map(|w| w.package_id.as_str())
             .filter(|id| detect::winget::is_catalog_package_id(id))
         else {
@@ -558,6 +651,7 @@ async fn check_updates_with_filter(
         if let Some(pkg_id) = app
             .winget
             .as_ref()
+            .filter(|w| w.confirmed_match != Some(WingetMatch::NotMatched))
             .map(|w| w.package_id.as_str())
             .filter(|id| !id.is_empty())
             && let Some(cached) = cache_snapshot
@@ -589,6 +683,56 @@ async fn check_updates_with_filter(
         summary.partial_failures = 1;
     }
     Ok((snapshot, summary))
+}
+
+/// 버전을 모르는 실행 파일의 SHA-256을 릴리스 파일의 `digest`와 대조해 설치 버전을 정한다.
+async fn identify_unknown_versions(
+    paths: &AppPaths,
+    apps: &mut [AppEntry],
+    only_ids: Option<&HashSet<String>>,
+    client: &GitHubClient,
+    now: DateTime<Utc>,
+) {
+    let targets: Vec<usize> = (0..apps.len())
+        .filter(|&i| only_ids.map_or(!apps[i].ignored, |ids| ids.contains(&apps[i].id)))
+        .filter(|&i| version_unknown_file(&apps[i]).is_some())
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let store = origin::OriginRecordStore::new(paths.origin_records_path());
+    let mut records = store.load_or_recover_for_write(now);
+    let hashes_before = records.data.file_stat_cache.len();
+    let mut lookups_left = DIGEST_LOOKUP_LIMIT;
+    for i in targets {
+        let Some((link, path)) = version_unknown_file(&apps[i]) else {
+            continue;
+        };
+        let Some(sha256) = origin::file_sha256(path, &mut records.data.file_stat_cache) else {
+            continue;
+        };
+        let found = match client.cached_release_by_digest(link.stable_name(), &sha256).await {
+            Some(cached) => cached.found,
+            None if lookups_left > 0 => {
+                lookups_left -= 1;
+                let Some((owner, repo)) = split_full_name(link.stable_name()) else {
+                    continue;
+                };
+                // 조회하지 못하면 버전을 모르는 상태로 두고 다음 확인 때 다시 찾는다.
+                client
+                    .find_release_by_digest(owner, repo, apps[i].release.as_ref(), &sha256)
+                    .await
+                    .unwrap_or_default()
+            }
+            None => None,
+        };
+        if let Some(found) = found {
+            set_version_from_release_file(&mut apps[i], found);
+        }
+    }
+    if records.can_save && records.data.file_stat_cache.len() != hashes_before {
+        let _ = store.save(&records.data);
+    }
 }
 
 enum SingleCheckResult {
@@ -629,6 +773,8 @@ async fn check_single_app(
                     field,
                     url: owner_url,
                 },
+                package: None,
+                packages: Vec::new(),
             },
             Ok(None) => return SingleCheckResult::NotLinked { error: None },
             Err(e) => return SingleCheckResult::NotLinked { error: Some(e) },
@@ -638,7 +784,13 @@ async fn check_single_app(
     };
 
     let release_outcome = client
-        .fetch_repo_and_release(&link.owner, &link.repo, include_prerelease, force)
+        .fetch_repo_and_release(
+            &link.owner,
+            &link.repo,
+            link.package.as_deref(),
+            include_prerelease,
+            force,
+        )
         .await;
 
     let mut updated_link = link;
@@ -685,6 +837,11 @@ fn apply_release_outcome(app: &mut AppEntry, outcome: RepoCheckOutcome, now: Dat
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| (now - dt.with_timezone(&Utc)).num_days().max(0));
         app.release = Some(rel);
+    } else if app.check_meta.error.is_none()
+        && app.github.as_ref().is_some_and(|g| g.package.is_some() || g.packages.len() > 1)
+    {
+        // 다른 패키지의 이전 릴리스와 비교하지 않는다.
+        app.release = None;
     }
 }
 
@@ -1146,10 +1303,7 @@ pub async fn link_repos_batch(
             .iter()
             .find(|a| &a.id == app_id)
             .ok_or_else(|| AppKeepError::NotFound(Message::external(app_id)))?;
-        config.unlinked.remove(&app.canonical_key);
-        config
-            .links
-            .insert(app.canonical_key.clone(), format!("{owner}/{name}"));
+        config.link_repo(&app.canonical_key, format!("{owner}/{name}"), None);
         target_ids.insert(app.id.clone());
     }
 
@@ -1185,6 +1339,11 @@ pub fn save_config_and_refresh(
         let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
         for app in &mut snap.apps {
             detect::merge::apply_config_overrides(app, config);
+        }
+        detect::received::apply(&mut snap.apps, config);
+        for app in &mut snap.apps {
+            app.unknown_origin_exclusion =
+                origin::compute_unknown_origin_exclusion(app, &config.origin_hidden);
             security::refresh_app(app, &security_cache, config.min_release_age_days, now);
         }
         risk::apply_risk_to_apps(&mut snap.apps, config);
@@ -1368,6 +1527,130 @@ pub fn set_origin_hidden(
     Ok((app, before, hidden))
 }
 
+/// Downloads의 실행 파일을 "받은 파일" 묶음에서 꺼내 프로그램 목록에 두거나 되돌린다.
+pub fn set_received_shown(
+    paths: &AppPaths,
+    app_id: &str,
+    shown: bool,
+    dry_run: bool,
+) -> Result<(AppEntry, bool, bool)> {
+    let mut config = load_config(paths)?;
+    let app = load_app(paths, app_id)?;
+    if app.downloads_file.is_none() {
+        return Err(AppKeepError::InvalidInput(msg!(ReceivedOnlyDownloads, name = &app.name)));
+    }
+    let before = config.received_shown.contains(&app.canonical_key);
+    if !dry_run {
+        if shown {
+            config.received_shown.insert(app.canonical_key.clone());
+        } else {
+            config.received_shown.remove(&app.canonical_key);
+        }
+        save_config_and_refresh(paths, &config)?;
+    }
+    Ok((app, before, shown))
+}
+
+fn load_app(paths: &AppPaths, app_id: &str) -> Result<AppEntry> {
+    InventoryStore::new(paths.inventory_path())
+        .load()?
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(ScanRequired)))?
+        .apps
+        .into_iter()
+        .find(|a| a.id == app_id)
+        .ok_or_else(|| AppKeepError::NotFound(Message::external(app_id)))
+}
+
+/// 같은 이름의 winget 패키지를 찾아 설치본과 대조한다. 연결은 하지 않는다.
+pub async fn find_winget_candidates(paths: &AppPaths, app_id: &str) -> Result<(AppEntry, WingetCandidateReport)> {
+    let app = load_app(paths, app_id)?;
+    if !winget_link::is_linkable(&app) {
+        return Err(AppKeepError::InvalidInput(msg!(WingetIdNotLinkable, name = &app.name)));
+    }
+    let report = winget_link::find_candidates(&app).await.map_err(AppKeepError::Command)?;
+    Ok((app, report))
+}
+
+/// winget ID를 설치본과 대조한 뒤 확정하거나, `None`이면 확정을 취소한다.
+/// 바뀌기 전 ID, 바뀐 ID, 저장한 뒤의 항목을 돌려준다.
+pub async fn set_winget_id(
+    paths: &AppPaths,
+    app_id: &str,
+    package_id: Option<&str>,
+    dry_run: bool,
+) -> Result<(AppEntry, Option<String>, Option<String>)> {
+    let app = load_app(paths, app_id)?;
+    let info = match package_id {
+        Some(id) => {
+            if !winget_link::is_valid_package_id(id) {
+                return Err(AppKeepError::InvalidInput(msg!(WingetIdInvalid, package_id = id)));
+            }
+            if !winget_link::is_linkable(&app) {
+                return Err(AppKeepError::InvalidInput(msg!(WingetIdNotLinkable, name = &app.name)));
+            }
+            let results = winget_link::query_installed_ids([id.to_string()].into()).await;
+            let result = results
+                .get(id)
+                .ok_or_else(|| AppKeepError::Command(msg!(WingetIdCheckFailed, package_id = id)))?;
+            let info = winget_link::match_installed(&app, id, result);
+            match info.confirmed_match {
+                Some(WingetMatch::Matched) => Some(info),
+                Some(WingetMatch::NotMatched) => {
+                    return Err(AppKeepError::InvalidInput(msg!(WingetIdNotMatched, package_id = id)));
+                }
+                _ => return Err(AppKeepError::Command(msg!(WingetIdCheckFailed, package_id = id))),
+            }
+        }
+        None => None,
+    };
+
+    // winget 응답을 기다리는 동안 끝난 다른 저장을 덮어쓰지 않도록 다시 읽는다.
+    let mut config = load_config(paths)?;
+    let before = config.winget_ids.get(&app.canonical_key).cloned();
+    let after = info.as_ref().map(|i| i.package_id.clone());
+    if dry_run {
+        return Ok((app, before, after));
+    }
+    match &after {
+        Some(id) => config.winget_ids.insert(app.canonical_key.clone(), id.clone()),
+        None => config.winget_ids.remove(&app.canonical_key),
+    };
+    let inv_store = InventoryStore::new(paths.inventory_path());
+    if let Some(info) = info
+        && let Some(mut snap) = inv_store.load()?
+        && let Some(target) = snap.apps.iter_mut().find(|a| a.id == app_id)
+    {
+        attach_confirmed_winget(target, info);
+        inv_store.save(&snap)?;
+    }
+    save_config_and_refresh(paths, &config)?;
+    Ok((load_app(paths, app_id)?, before, after))
+}
+
+/// 저장소에 패키지가 여럿일 때 비교할 패키지를 고르거나 선택을 취소한다. 저장소 연결은 바꾸지 않는다.
+pub fn set_link_package(
+    paths: &AppPaths,
+    app_id: &str,
+    package: Option<&str>,
+    dry_run: bool,
+) -> Result<(AppEntry, Option<String>, Option<String>)> {
+    let mut config = load_config(paths)?;
+    let app = load_app(paths, app_id)?;
+    if app.github.is_none() {
+        return Err(AppKeepError::InvalidInput(msg!(TagPackageNeedsRepo, name = &app.name)));
+    }
+    if let Some(name) = package.filter(|p| !version::is_package_name(p)) {
+        return Err(AppKeepError::InvalidInput(msg!(TagPackageInvalid, package = name)));
+    }
+    let before = config.link_packages.get(&app.canonical_key).cloned();
+    let after = package.map(str::to_string);
+    if !dry_run {
+        config.set_link_package(&app.canonical_key, after.clone());
+        save_config_and_refresh(paths, &config)?;
+    }
+    Ok((app, before, after))
+}
+
 /// 실행 파일 또는 폴더를 무설치 프로그램으로 직접 등록한다.
 /// 파일을 옮기거나 실행하지 않으며, 이미 찾은 프로그램이면 새로 만들지 않고 기존 항목을 반환한다.
 pub fn register_manual_app(
@@ -1404,6 +1687,12 @@ pub fn register_manual_app(
                 .as_deref()
                 .is_some_and(|ep| state::normalize_exe_path_key(ep) == exe_key)
     }) {
+        // 받은 파일 묶음에 있던 파일을 등록하면 프로그램 목록으로 꺼낸다.
+        if existing.received_file.is_some() && !dry_run {
+            let id = existing.id.clone();
+            set_received_shown(paths, &id, true, false)?;
+            return Ok((RegisterOutcome::AlreadyExists, load_app(paths, &id)?));
+        }
         return Ok((RegisterOutcome::AlreadyExists, existing.clone()));
     }
 
@@ -1677,6 +1966,11 @@ mod tests {
             package: None,
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: None,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         }
     }
@@ -1886,6 +2180,7 @@ mod tests {
             local_identifier: None,
             installed_scope: None,
             installer_category: None,
+            confirmed_match: None,
         });
         let app_b = untracked_entry("other-22222222", "Other", "Other Org", "2.0.0");
 
@@ -1990,5 +2285,79 @@ mod tests {
                 .and_then(|c| c.description.as_deref()),
             Some("Fetched winget summary")
         );
+    }
+
+    #[tokio::test]
+    async fn identifies_version_by_file_hash_from_saved_result_without_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        let exe = dir.path().join("SampleBlocker.exe");
+        std::fs::write(&exe, b"sample blocker 2.2.4").unwrap();
+        let exe = exe.to_string_lossy().to_string();
+        let sha256 = update::verify::compute_file_sha256(Path::new(&exe)).unwrap();
+        let mut cache = ApiCache::default();
+        cache.release_digests.insert(
+            github::release_digest_key("acme/blocker", &sha256),
+            github::CachedReleaseDigest {
+                found: Some(ReleaseFileMatch { tag: "v2.2.4".into(), file_name: "SampleBlocker_amd64.exe".into() }),
+                fetched_at: Utc::now().to_rfc3339(),
+            },
+        );
+        let client = GitHubClient::with_base_url("http://127.0.0.1:9".into(), None, cache, 3600).unwrap();
+
+        let unknown = |path: &str| {
+            let mut app = untracked_entry("sample-blocker", "SampleBlocker", "Acme", "1");
+            app.installed_version_raw = None;
+            app.installed_version_display = None;
+            app.executable_path = Some(path.to_string());
+            let mut config = AppConfig::default();
+            config.link_repo(&app.canonical_key, "acme/blocker".into(), None);
+            detect::merge::apply_config_overrides(&mut app, &config);
+            app
+        };
+        let mut apps = vec![unknown(&exe), unknown(r"C:\nope\missing.exe")];
+        identify_unknown_versions(&paths, &mut apps, None, &client, Utc::now()).await;
+        assert_eq!(apps[0].installed_version_display.as_deref(), Some("2.2.4"));
+        assert_eq!(
+            apps[0].version_evidence,
+            Some(VersionEvidence::ReleaseDigest {
+                repo: "acme/blocker".into(),
+                tag: "v2.2.4".into(),
+                file_name: "SampleBlocker_amd64.exe".into(),
+            })
+        );
+        assert_eq!((apps[1].installed_version_raw.as_deref(), &apps[1].version_evidence), (None, &None));
+
+        // 파일이 바뀌면 저장된 해시와 결과를 쓰지 않는다. 조회하지 못하면 버전을 모르는 상태로 둔다.
+        std::fs::write(&exe, b"modified sample blocker").unwrap();
+        let mut changed = vec![unknown(&exe)];
+        identify_unknown_versions(&paths, &mut changed, None, &client, Utc::now()).await;
+        assert_eq!(changed[0].installed_version_raw, None);
+    }
+
+    #[test]
+    fn restores_a_received_file_to_the_list_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        let mut installer = untracked_entry("sample-setup", "Sample Setup", "Acme", "1.0");
+        installer.downloads_file = Some(model::DownloadsFileKind::Installer);
+        let mut other = untracked_entry("other", "Other", "Acme", "1.0");
+        other.downloads_file = None;
+        let snapshot: InventorySnapshot = serde_json::from_value(serde_json::json!({
+            "schema_version": SCHEMA_VERSION, "scanned_at": "2026-12-26T00:00:00Z", "checked_at": null,
+            "min_release_age_days": 3, "winget_error": null, "warnings": [], "apps": [installer, other]
+        }))
+        .unwrap();
+        InventoryStore::new(paths.inventory_path()).save(&snapshot).unwrap();
+        save_config_and_refresh(&paths, &AppConfig::default()).unwrap();
+        let received = || load_app(&paths, "sample-setup").unwrap().received_file.is_some();
+        assert!(received());
+        set_received_shown(&paths, "sample-setup", true, true).unwrap();
+        assert!(received(), "dry-run");
+        set_received_shown(&paths, "sample-setup", true, false).unwrap();
+        assert!(!received());
+        set_received_shown(&paths, "sample-setup", false, false).unwrap();
+        assert!(received());
+        assert!(set_received_shown(&paths, "other", true, false).is_err());
     }
 }

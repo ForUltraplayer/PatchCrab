@@ -5,6 +5,7 @@ use appkeep_core::message::MessageCode;
 use appkeep_core::model::*;
 use appkeep_core::update::backup::HistoryOutcome;
 use appkeep_core::update::runner::{UpdateMethod, VerificationKind};
+use appkeep_core::uninstall::{AutostartKind, UninstallMethod};
 use appkeep_i18n::Entry;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -262,7 +263,7 @@ fn every_core_code_has_text_in_every_language() {
         ),
         ("origin_evidence", link_evidence),
         ("origin_match", origin_match),
-        ("method", all!(UpdateMethod { Winget, GithubInstaller, GithubPortable })),
+        ("method", all!(UpdateMethod { Winget, GithubInstaller, GithubPortable, Npm, Uv })),
         (
             "outcome",
             all!(HistoryOutcome {
@@ -272,9 +273,15 @@ fn every_core_code_has_text_in_every_language() {
                 NeedsVerification,
                 Failed,
                 RolledBack,
+                Uninstalled,
             }),
         ),
         ("verification", all!(VerificationKind { GithubDigest, ChecksumFile, None })),
+        ("winget_match", all!(WingetMatch { Matched, NotMatched, CheckFailed })),
+        ("version_evidence", vec!["release_digest".to_string()]),
+        ("received_reason", all!(ReceivedReason { Installer, SameRepo, SameProduct, SameReleaseFile })),
+        ("uninstall_method", all!(UninstallMethod { Registered, Msi, Winget, RecycleBin, ToolCommand })),
+        ("autostart", all!(AutostartKind { RunKey, StartupFolder, ScheduledTask, Service })),
         ("core", codes(MessageCode::ALL)),
     ];
     let cli_only = [

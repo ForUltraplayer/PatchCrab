@@ -388,7 +388,104 @@ pub async fn fetch_winget_description(package_id: &str) -> Option<String> {
     parse_winget_show_description(&output)
 }
 
+/// `APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND`. 안내 문장은 화면 언어를 따르므로 종료 코드로 판정한다.
+const EXIT_NO_APPLICATIONS_FOUND: i32 = -1978335212;
+
+/// ID 하나를 `--id --exact`로 조회한다. 설치본이 없으면 빈 목록, 조회하지 못하면 오류이다.
+/// 스토어 앱처럼 다른 출처일 수 있으면 `source`를 비운다.
+pub async fn query_installed_id(package_id: &str, source: Option<&str>) -> Result<Vec<WingetRawEntry>, Message> {
+    let mut args = vec![
+        "list",
+        "--id",
+        package_id,
+        "--exact",
+        "--details",
+        "--output-locale",
+        "en-US",
+        "--disable-interactivity",
+        "--accept-source-agreements",
+    ];
+    args.extend(source.iter().flat_map(|s| ["--source", s]));
+    let WingetOutput { code, stdout, .. } = run_winget_with_code(&args).await?;
+    parse_installed_id_output(package_id, code, &stdout)
+}
+
+fn parse_installed_id_output(package_id: &str, code: Option<i32>, stdout: &str) -> Result<Vec<WingetRawEntry>, Message> {
+    if code == Some(EXIT_NO_APPLICATIONS_FOUND) {
+        return Ok(Vec::new());
+    }
+    // 결과가 하나이면 `(1/1)` 없이 `이름 [ID]`만 나온다.
+    let title = format!(" [{package_id}]");
+    let numbered: Vec<String> = stdout
+        .lines()
+        .map(|line| {
+            let line = line.trim_end();
+            if line.ends_with(&title) && parse_header_line(line.trim()).is_none() {
+                format!("(1/1) {}", line.trim())
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    match parse_winget_details(&numbered.join("\n"), false) {
+        // 동시에 여러 번 실행하면 아무 출력 없이 끝날 때가 있다. 설치되지 않은 것과 구분한다.
+        Ok(entries) if entries.is_empty() => {
+            Err(msg!(WingetExitCode, code = format!("{code:?}"), detail = ""))
+        }
+        parsed => parsed,
+    }
+}
+
+/// 설치본 하나를 제거하고 종료 코드를 돌려준다.
+pub async fn uninstall_id(package_id: &str) -> Result<Option<i32>, Message> {
+    run_winget_with_code(&[
+        "uninstall",
+        "--id",
+        package_id,
+        "--exact",
+        "--disable-interactivity",
+        "--accept-source-agreements",
+    ])
+    .await
+    .map(|output| output.code)
+}
+
+/// `winget search --name` 표 원문. 찾은 패키지가 없으면 빈 문자열이다.
+pub async fn search_by_name(query: &str) -> Result<String, Message> {
+    let WingetOutput { code, stdout, stderr } = run_winget_with_code(&[
+        "search",
+        "--name",
+        query,
+        "--source",
+        "winget",
+        "--disable-interactivity",
+        "--accept-source-agreements",
+    ])
+    .await?;
+    match code {
+        Some(0) => Ok(stdout),
+        Some(EXIT_NO_APPLICATIONS_FOUND) => Ok(String::new()),
+        _ => Err(msg!(WingetExitCode, code = format!("{code:?}"), detail = format!("{} {}", stdout.trim(), stderr.trim()))),
+    }
+}
+
+/// 목록 조회용. 일부 항목이 없거나 경고가 섞여 실패로 끝나도 출력에 결과가 있으면 쓴다.
 async fn run_winget(args: &[&str]) -> Result<String, Message> {
+    let WingetOutput { code, stdout, stderr } = run_winget_with_code(args).await?;
+    if code != Some(0) && stdout.trim().is_empty() {
+        return Err(msg!(WingetExitCode, code = format!("{code:?}"), detail = stderr));
+    }
+    Ok(stdout)
+}
+
+struct WingetOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// 종료 코드의 뜻은 명령마다 다르므로 판정하지 않고 그대로 돌려준다. 실행하지 못한 것만 오류이다.
+async fn run_winget_with_code(args: &[&str]) -> Result<WingetOutput, Message> {
     let exe = resolve_winget_exe();
     let mut cmd = Command::new(&exe);
     cmd.args(args);
@@ -399,16 +496,18 @@ async fn run_winget(args: &[&str]) -> Result<String, Message> {
         .output()
         .await
         .map_err(|e| msg!(WingetLaunchFailed, exe = exe, detail = e))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    // 일부 항목이 없거나 경고가 섞여도 stdout에 결과가 있으면 파싱한다.
-    if !output.status.success() && stdout.trim().is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(msg!(WingetExitCode, code = format!("{:?}", output.status.code()), detail = stderr));
-    }
-    Ok(stdout)
+    Ok(WingetOutput {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    })
 }
 
 fn resolve_winget_exe() -> String {
+    #[cfg(test)]
+    if let Some(exe) = tests::FAKE_WINGET.with(|exe| exe.borrow().clone()) {
+        return exe;
+    }
     #[cfg(windows)]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -538,5 +637,52 @@ Installed Location: \"C:\\Program Files\\Plain Tool\"
             parse_winget_details("No applicable update found.", true).unwrap(),
             vec![]
         );
+    }
+
+    #[test]
+    fn reads_single_result_without_a_counter() {
+        let single = "Sample Editor 3.2.6 [Acme.SampleEditor.3]\r\nVersion: 3.2.6.0\r\nPublisher: Acme\r\n\
+                      Local Identifier: ARP\\Machine\\X64\\SampleEditor_is1\r\nProduct Code: sampleeditor_is1\r\n\
+                      Available Upgrades:\r\n  winget [3.2.8.0]\r\n\r\n";
+        let found = parse_installed_id_output("Acme.SampleEditor.3", Some(0), single).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].local_identifier.as_deref(), Some(r"ARP\Machine\X64\SampleEditor_is1"));
+        assert_eq!(found[0].available_version.as_deref(), Some("3.2.8.0"));
+
+        let several = "(1/2) Sample [Acme.Sample]\nVersion: 1.0\n\n(2/2) Sample [Acme.Sample]\nVersion: 2.0\n";
+        assert_eq!(parse_installed_id_output("Acme.Sample", Some(0), several).unwrap().len(), 2);
+
+        // 설치본이 없는 것은 종료 코드로만 판정한다. 출력이 없거나 형식을 모르면 조회 실패이다.
+        let localized = "입력 조건과 일치하는 설치된 패키지를 찾을 수 없습니다.";
+        let none = parse_installed_id_output("Acme.Sample", Some(EXIT_NO_APPLICATIONS_FOUND), localized);
+        assert_eq!(none, Ok(Vec::new()));
+        assert!(parse_installed_id_output("Acme.Sample", Some(1), "").is_err());
+        assert!(parse_installed_id_output("Acme.Sample", Some(0), localized).is_err());
+    }
+
+    thread_local! {
+        /// 출력 없이 정해진 코드로 끝나는 가짜 winget
+        pub(super) static FAKE_WINGET: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn keeps_exit_codes_when_winget_prints_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("winget.cmd");
+        let exits_with = |code: u32| {
+            std::fs::write(&fake, format!("@exit /b {}\r\n", code as i32)).unwrap();
+            FAKE_WINGET.with(|exe| *exe.borrow_mut() = Some(fake.to_string_lossy().into_owned()));
+        };
+        exits_with(0x8A15_010C);
+        assert_eq!(uninstall_id("Acme.Sample").await, Ok(Some(0x8A15_010Cu32 as i32)));
+        exits_with(EXIT_NO_APPLICATIONS_FOUND as u32);
+        assert_eq!(query_installed_id("Acme.Sample", None).await, Ok(Vec::new()));
+        assert_eq!(search_by_name("Sample").await, Ok(String::new()));
+        // 이유를 모르는 빈 출력은 "설치되지 않음"이 아니라 조회 실패이다.
+        exits_with(1);
+        assert!(query_installed_id("Acme.Sample", None).await.is_err());
+        assert!(run_winget(&["list"]).await.is_err());
+        FAKE_WINGET.with(|exe| *exe.borrow_mut() = None);
     }
 }

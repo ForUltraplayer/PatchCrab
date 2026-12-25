@@ -13,6 +13,8 @@ const EXAMPLES: &[&str] = &[
     "list --untracked --json",
     "list --unknown-origin --json",
     "list --risk when-needed --json",
+    "list --risk unknown --outdated --json",
+    "list --received --json",
     "list --source github --json",
     "list --source both --query overlay --json",
     "list --source npm --json",
@@ -32,19 +34,26 @@ const EXAMPLES: &[&str] = &[
     "suggest sample-app-1a2b3c4d --json",
     "suggest --all --json",
     "suggest --all --limit 10 --no-wait --json",
+    "suggest sample-app-1a2b3c4d --winget --json",
     "link sample-app-1a2b3c4d owner/repo --dry-run --json",
+    "link sample-app-1a2b3c4d owner/repo --package @scope/name --json",
+    "link sample-app-1a2b3c4d --winget Publisher.SampleApp --dry-run --json",
+    "unlink sample-app-1a2b3c4d --winget --json",
+    "received-show sample-app-1a2b3c4d --dry-run --json",
     "skip sample-app-1a2b3c4d 2.0.0 --dry-run --json",
     "ignore sample-app-1a2b3c4d --json",
     "update sample-app-1a2b3c4d --json",
     "update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json",
     "protect sample-app-1a2b3c4d --dry-run --json",
     "rollback sample-app-1a2b3c4d --dry-run --json",
+    "uninstall sample-app-1a2b3c4d --json",
+    "uninstall sample-app-1a2b3c4d --plan uninstall-20260101000000-0123456789ab --yes --json",
     "history --limit 20 --json",
     "dirs add C:\\Tools --dry-run --json",
 ];
 const EXIT_CODES: &[u8] = &[0, 1, 2, 3, 10, 11, 12, 13, 20];
 const NOTES: &[&str] = &[
-    "stdout", "language", "untrusted", "dry_run", "security", "tools", "sent_data", "both", "token",
+    "stdout", "language", "untrusted", "dry_run", "uninstall", "security", "tools", "sent_data", "both", "token",
 ];
 
 /// 도움말은 인자 해석 중에 출력되므로 `--lang`을 먼저 찾는다. 잘못된 값은 뒤의 인자 해석이 거부한다.

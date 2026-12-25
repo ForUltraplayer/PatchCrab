@@ -275,7 +275,79 @@ pub fn display_version(raw: &str) -> String {
 }
 
 pub fn is_prerelease_tag(tag: &str) -> bool {
-    PRERELEASE_HINT_RE.is_match(tag.trim())
+    PRERELEASE_HINT_RE.is_match(tag_version(tag.trim()))
+}
+
+/// npm 패키지 이름(`name`, `@scope/name`) 형식인지 확인한다.
+pub fn is_package_name(raw: &str) -> bool {
+    let part = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    match raw.strip_prefix('@') {
+        Some(scoped) => scoped.split_once('/').is_some_and(|(scope, name)| part(scope) && part(name)),
+        None => part(raw),
+    }
+}
+
+/// `<패키지 이름>@<버전>` 릴리스 태그를 나눈다. 다른 형식이면 `None`이다.
+pub fn split_package_tag(tag: &str) -> Option<(&str, &str)> {
+    let (package, version) = tag.trim().rsplit_once('@')?;
+    let digits = version.strip_prefix(['v', 'V']).unwrap_or(version);
+    (is_package_name(package)
+        && digits.starts_with(|c: char| c.is_ascii_digit())
+        && parse_version(version).is_ok())
+    .then_some((package, version))
+}
+
+/// 릴리스 태그에서 설치 버전과 비교할 부분. 패키지 태그가 아니면 태그 원문이다.
+pub fn tag_version(tag: &str) -> &str {
+    split_package_tag(tag).map_or(tag, |(_, version)| version)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseVersionBasis {
+    Tag,
+    File,
+    /// 설치 버전에는 빌드 번호가 있으나 같은 형식의 배포 파일 버전이 없어 앞뒤를 정할 수 없음
+    Unclear,
+}
+
+/// 태그 `v8.0.5`와 배포 파일 `Sample-8.0.5604.exe`처럼 같은 자리에 빌드 번호를 쓰는지 보고 비교 기준을 정한다.
+///
+/// 설치 버전 `8.0.5604`를 태그 `v8.0.6`과 바로 비교하면 새 릴리스가 더 낮은 버전이 된다.
+pub fn release_version_basis(installed: &str, tag: &str, file: &str) -> ReleaseVersionBasis {
+    let significant = |raw: &str| {
+        parse_version(raw).map(|v| {
+            let mut segments = v.segments;
+            while segments.len() > 1 && segments.last() == Some(&0) {
+                segments.pop();
+            }
+            segments
+        })
+    };
+    let (Ok(installed), Ok(tag), Ok(file)) = (significant(installed), significant(tag), significant(file)) else {
+        return ReleaseVersionBasis::Tag;
+    };
+    // 앞자리가 같고 처음 달라지는 자리의 숫자가 두 자리 이상 길면 그 자리를 빌드 번호로 본다.
+    let build_position = |version: &[u64]| {
+        let at = |list: &[u64], i: usize| list.get(i).copied().unwrap_or(0);
+        let position = (0..version.len().max(tag.len())).find(|&i| at(version, i) != at(&tag, i))?;
+        let digits = |n: u64| n.to_string().len();
+        (position > 0 && digits(at(version, position)) >= digits(at(&tag, position)) + 2).then_some(position)
+    };
+    let Some(position) = build_position(&file) else {
+        return ReleaseVersionBasis::Tag;
+    };
+    let digits_at = |list: &[u64]| list.get(position).map_or(0, |n| n.to_string().len());
+    if installed.len() == file.len() && digits_at(&installed) + 1 >= digits_at(&file) {
+        ReleaseVersionBasis::File
+    } else if build_position(&installed).is_some() {
+        ReleaseVersionBasis::Unclear
+    } else {
+        ReleaseVersionBasis::Tag
+    }
 }
 
 pub fn compare_versions(installed: &str, latest: &str) -> VersionCompare {
@@ -417,5 +489,41 @@ mod tests {
         );
         assert_eq!(detect_major_version_jump("3.0.0", "2.0.0"), None);
         assert_eq!(detect_major_version_jump("Unknown", "2.0.0"), None);
+    }
+
+    #[test]
+    fn splits_package_tags_only_when_both_parts_are_valid() {
+        assert_eq!(split_package_tag("@acme/cli@0.3.52"), Some(("@acme/cli", "0.3.52")));
+        assert_eq!(split_package_tag("sample-cli@v1.2.0-beta.1"), Some(("sample-cli", "v1.2.0-beta.1")));
+        for plain in ["v1.2.3", "1.2.3", "@1.2.3", "@acme@1.0", "acme/cli@1.0", "cli@latest", "release@home"] {
+            assert_eq!(split_package_tag(plain), None, "{plain}");
+            assert_eq!(tag_version(plain), plain);
+        }
+        assert_eq!(display_version(tag_version("@acme/cli@0.3.52")), "0.3.52");
+        assert!(is_prerelease_tag("sample-cli@1.2.0-beta.1"));
+        // 패키지 이름에 든 낱말로 시험판을 판정하지 않는다.
+        assert!(!is_prerelease_tag("@acme/preview-tools@1.2.0"));
+    }
+
+    #[test]
+    fn uses_file_version_only_when_tag_hides_the_build_number() {
+        use ReleaseVersionBasis::{File, Tag, Unclear};
+        for (installed, tag, file, expected) in [
+            // 같은 자리에 빌드 번호를 쓰는 배포
+            ("8.0.5604", "v8.0.5", "8.0.5604", File),
+            ("8.0.5604.0", "v8.0.6", "8.0.6012", File),
+            ("8.0.5604", "v8.1.0", "8.1.1201", File),
+            // 설치 버전이 태그와 같은 형식이면 태그로 비교한다.
+            ("8.0.5", "v8.0.6", "8.0.6012", Tag),
+            ("1.4.2", "v1.4.3", "1.4.3", Tag),
+            ("1.4.2.0", "v1.4.3", "1.4.3.0", Tag),
+            // 파일 이름의 버전이 태그와 무관하면 쓰지 않는다.
+            ("2.0.0", "v2.1.0", "5.4.1200", Tag),
+            ("1.9.0", "v1.10.0", "1.10.0", Tag),
+            // 설치 버전에는 빌드 번호가 있는데 파일 이름의 형식이 다르다.
+            ("8.0.5604", "v8.0.6", "8.0.6.6012", Unclear),
+        ] {
+            assert_eq!(release_version_basis(installed, tag, file), expected, "{installed} {tag} {file}");
+        }
     }
 }

@@ -171,7 +171,7 @@ pub async fn refresh(
 
     let targets: Vec<&AppEntry> = apps
         .iter()
-        .filter(|a| options.only_ids.map_or(!a.ignored, |ids| ids.contains(&a.id)))
+        .filter(|a| options.only_ids.map_or(!a.ignored && a.received_file.is_none(), |ids| ids.contains(&a.id)))
         .collect();
     let packages: Vec<PackageQuery> = targets
         .iter()

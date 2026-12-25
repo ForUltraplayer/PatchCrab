@@ -24,6 +24,8 @@ pub struct PeMetadata {
     pub product_name: Option<String>,
     pub file_description: Option<String>,
     pub company_name: Option<String>,
+    pub original_filename: Option<String>,
+    pub internal_name: Option<String>,
 }
 
 impl PeMetadata {
@@ -147,6 +149,8 @@ pub fn read_pe_metadata(path: &Path) -> Option<PeMetadata> {
         meta.product_name = query("ProductName");
         meta.file_description = query("FileDescription");
         meta.company_name = query("CompanyName");
+        meta.original_filename = query("OriginalFilename");
+        meta.internal_name = query("InternalName");
     }
 
     // StringFileInfo에 버전이 없으면 VS_FIXEDFILEINFO로 보완한다.

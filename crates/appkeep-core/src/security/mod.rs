@@ -544,7 +544,7 @@ fn assess_github(
             .filter(|p| {
                 !is_library_ecosystem(&p.ecosystem) && advisory_names_app(app, repo, &p.name)
             })
-            .map(|p| evaluate_github_package(p, app.installed_version_raw.as_deref(), latest))
+            .map(|p| evaluate_github_package(p, advisory_version(app), latest))
             .collect();
         let chosen = own
             .iter()
@@ -611,9 +611,16 @@ fn clearly_out_of_range(app: &AppEntry, repo: &str, adv: &GithubAdvisory, latest
         .peekable();
     named.peek().is_some()
         && named.all(|p| {
-            evaluate_github_package(p, app.installed_version_raw.as_deref(), latest).installed
+            evaluate_github_package(p, advisory_version(app), latest).installed
                 == RangeVerdict::NotAffected
         })
+}
+
+/// 저장소 공지의 범위와 비교할 설치 버전. 공지는 태그의 버전을 쓰므로 설치 버전의 형식이 태그와 다르면 비교하지 않는다.
+fn advisory_version(app: &AppEntry) -> Option<&str> {
+    app.installed_version_raw
+        .as_deref()
+        .filter(|_| app.release.as_ref().is_none_or(|r| r.file_version.is_none()))
 }
 
 fn is_library_ecosystem(raw: &str) -> bool {
@@ -875,7 +882,7 @@ fn merge_findings(findings: Vec<SecurityFinding>, cleared: &BTreeSet<String>) ->
 fn maker_statement(app: &AppEntry) -> Option<MakerStatement> {
     let release = app.release.as_ref()?;
     if !matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
-        || app.latest_version_raw.as_deref() != Some(release.tag_name.as_str())
+        || app.latest_version_raw.as_deref() != Some(release.version_raw())
     {
         return None;
     }
@@ -888,7 +895,7 @@ fn maker_statement(app: &AppEntry) -> Option<MakerStatement> {
         .find_iter(body)
         .any(|m| !NEGATION_RE.is_match(&body[..m.start()]));
     (phrase || !mentioned_ids.is_empty()).then(|| MakerStatement {
-        version: release.tag_name.clone(),
+        version: release.version_raw().to_string(),
         mentioned_ids,
     })
 }

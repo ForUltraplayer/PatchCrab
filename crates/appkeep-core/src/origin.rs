@@ -815,7 +815,7 @@ pub fn compute_unknown_origin_exclusion(
     app: &AppEntry,
     hidden_keys: &BTreeSet<String>,
 ) -> Option<UnknownOriginExclusion> {
-    if app.management_channel() != ManagementChannel::Unmanaged || app.ignored {
+    if app.management_channel() != ManagementChannel::Unmanaged || app.ignored || app.received_file.is_some() {
         return None;
     }
     unknown_origin_exclusion_reason(app, hidden_keys)
@@ -852,7 +852,7 @@ pub fn classify_unknown_origin(
     let mut summary = UnknownOriginSummary::default();
 
     for app in apps {
-        if app.management_channel() != ManagementChannel::Unmanaged || app.ignored {
+        if app.management_channel() != ManagementChannel::Unmanaged || app.ignored || app.received_file.is_some() {
             continue;
         }
         summary.total_unmanaged += 1;
@@ -980,6 +980,37 @@ fn resolve_app_executable(app: &AppEntry) -> Option<String> {
     }
 }
 
+/// 크기와 수정 시각이 그대로인 파일의 저장된 SHA-256.
+pub fn cached_file_sha256(path: &str, cache: &HashMap<String, FileStatCacheEntry>) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    let (mtime_secs, mtime_nanos) = read_mtime(&meta);
+    cache
+        .get(&crate::state::normalize_exe_path_key(path))
+        .filter(|c| (c.size_bytes, c.mtime_secs, c.mtime_nanos) == (meta.len(), mtime_secs, mtime_nanos))
+        .map(|c| c.sha256.clone())
+}
+
+/// 저장된 값이 없으면 파일을 읽어 계산하고 저장한다.
+pub fn file_sha256(path: &str, cache: &mut HashMap<String, FileStatCacheEntry>) -> Option<String> {
+    if let Some(sha256) = cached_file_sha256(path, cache) {
+        return Some(sha256);
+    }
+    let meta = fs::metadata(path).ok()?;
+    let sha256 = verify::compute_file_sha256(Path::new(path)).ok()?;
+    let (mtime_secs, mtime_nanos) = read_mtime(&meta);
+    cache.insert(
+        crate::state::normalize_exe_path_key(path),
+        FileStatCacheEntry {
+            size_bytes: meta.len(),
+            mtime_secs,
+            mtime_nanos,
+            sha256: sha256.clone(),
+            inner_executables: Vec::new(),
+        },
+    );
+    Some(sha256)
+}
+
 fn read_mtime(meta: &fs::Metadata) -> (i64, u32) {
     match meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()) {
         Some(dur) => (dur.as_secs() as i64, dur.subsec_nanos()),
@@ -1062,6 +1093,11 @@ mod tests {
             package: None,
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: None,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         }
     }

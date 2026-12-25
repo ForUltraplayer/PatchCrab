@@ -25,6 +25,9 @@ import type {
   UpdateRunPayload,
   UpdateRunSummary,
   UpdateRiskTier,
+  UninstallPayload,
+  UninstallPlan,
+  WingetCandidateReport,
   WingetDescriptionUpdate,
 } from "./types.ts";
 
@@ -48,6 +51,8 @@ let cachedQaExtras: {
   qaProgress?: UpdateProgressEvent;
   qaRun?: UpdateRunSummary;
   qaHistory?: HistoryPayload;
+  qaWinget?: WingetCandidateReport;
+  qaUninstall?: Record<string, UninstallPlan>;
 } = {};
 
 export function getQaExtras() {
@@ -71,6 +76,8 @@ export async function loadInitialState(): Promise<InitialPayload> {
       qaProgress: data.qaProgress,
       qaRun: data.qaRun,
       qaHistory: data.qaHistory,
+      qaWinget: data.qaWinget,
+      qaUninstall: data.qaUninstall,
     };
     return {
       language: browserLanguage(),
@@ -259,6 +266,57 @@ export async function rollbackApp(appId: string, backupId?: string): Promise<Rol
     appId,
     backupId: backupId ?? null,
   });
+}
+
+export async function setLinkPackage(appId: string, packageName: string | null): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error(t("desktop_only.link"));
+  }
+  return invoke<CheckPayload>("set_link_package", { appId, package: packageName });
+}
+
+export async function findWingetCandidates(appId: string): Promise<WingetCandidateReport> {
+  if (!isTauriRuntime()) {
+    const sample = cachedQaExtras.qaWinget;
+    if (sample) return sample;
+    throw new Error(t("desktop_only.winget"));
+  }
+  return invoke<WingetCandidateReport>("find_winget_candidates", { appId });
+}
+
+export async function setWingetId(appId: string, packageId: string | null): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error(t("desktop_only.winget"));
+  }
+  return invoke<CheckPayload>("set_winget_id", { appId, packageId });
+}
+
+export async function setReceivedShown(appId: string, shown: boolean): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error(t("desktop_only.received"));
+  }
+  return invoke<CheckPayload>("set_received_shown", { appId, shown });
+}
+
+/** `save`가 거짓이면 삭제할 수 있는지만 확인하고 계획을 저장하지 않는다. */
+export async function loadUninstallPlan(appId: string, save: boolean): Promise<UninstallPlan> {
+  if (!isTauriRuntime()) {
+    const sample = cachedQaExtras.qaUninstall?.[appId];
+    if (sample) return sample;
+    throw new Error(t("desktop_only.uninstall"));
+  }
+  return invoke<UninstallPlan>(save ? "prepare_uninstall" : "preview_uninstall", { appId });
+}
+
+export async function executeUninstall(appId: string, planId: string): Promise<UninstallPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error(t("desktop_only.uninstall"));
+  }
+  return invoke<UninstallPayload>("execute_uninstall", { appId, planId });
+}
+
+export async function stopUninstallWait(): Promise<void> {
+  if (isTauriRuntime()) await invoke("stop_uninstall_wait");
 }
 
 export async function setProtected(appId: string, isProtected: boolean): Promise<CheckPayload> {

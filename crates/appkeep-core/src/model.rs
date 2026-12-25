@@ -616,6 +616,12 @@ pub struct RepoLink {
     pub repo_renamed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// 버전을 비교할 패키지. 한 저장소가 `<패키지 이름>@<버전>` 태그를 여럿 올릴 때 사용자가 고른 이름이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    /// 릴리스 태그에서 찾은 패키지 이름
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
     pub evidence: LinkEvidence,
 }
 
@@ -709,6 +715,116 @@ pub struct ReleaseInfo {
     pub release_notes: Option<UntrustedText>,
     #[serde(default)]
     pub assets: Vec<ReleaseAsset>,
+    /// 태그 대신 비교에 쓴 배포 파일 이름의 버전
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_version: Option<String>,
+}
+
+impl AppConfig {
+    pub fn link_repo(&mut self, canonical_key: &str, full_name: String, package: Option<String>) {
+        self.unlinked.remove(canonical_key);
+        self.links.insert(canonical_key.to_string(), full_name);
+        self.set_link_package(canonical_key, package);
+    }
+
+    pub fn unlink_repo(&mut self, canonical_key: &str) {
+        self.links.remove(canonical_key);
+        self.link_packages.remove(canonical_key);
+        self.unlinked.insert(canonical_key.to_string());
+    }
+
+    pub fn set_link_package(&mut self, canonical_key: &str, package: Option<String>) {
+        match package {
+            Some(package) => self.link_packages.insert(canonical_key.to_string(), package),
+            None => self.link_packages.remove(canonical_key),
+        };
+    }
+}
+
+impl RepoLink {
+    /// 이름이 바뀐 저장소는 바뀌기 전 이름으로도 같은 저장소로 본다.
+    pub fn is_repo(&self, full_name: &str) -> bool {
+        self.full_name.eq_ignore_ascii_case(full_name)
+            || self
+                .original_full_name
+                .as_deref()
+                .is_some_and(|o| o.eq_ignore_ascii_case(full_name))
+    }
+
+    /// 저장소 이름이 바뀌어도 그대로인 조회 키. 바뀌기 전 이름이 있으면 그 이름이다.
+    pub fn stable_name(&self) -> &str {
+        self.original_full_name.as_deref().unwrap_or(&self.full_name)
+    }
+}
+
+impl ReleaseInfo {
+    /// 설치 버전과 비교할 버전. 배포 파일 이름의 버전, 패키지 태그의 버전 부분, 태그 원문 순이다.
+    pub fn version_raw(&self) -> &str {
+        self.file_version
+            .as_deref()
+            .unwrap_or_else(|| crate::version::tag_version(&self.tag_name))
+    }
+}
+
+/// 사용자가 확정한 winget ID를 설치본과 대조한 결과
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WingetMatch {
+    Matched,
+    /// winget이 이 ID로 설치본을 찾지 못하거나 다른 설치본을 가리킴
+    NotMatched,
+    /// winget 조회 자체가 실패해 판정하지 못함
+    CheckFailed,
+}
+
+/// 파일에 버전 정보가 없는 프로그램의 버전을 정한 근거
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum VersionEvidence {
+    /// 실행 파일의 SHA-256이 릴리스 파일의 `digest`와 같음
+    ReleaseDigest {
+        repo: String,
+        tag: String,
+        file_name: String,
+    },
+}
+
+/// 무설치로 찾은 실행 파일이 Downloads 폴더에 있을 때의 종류
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadsFileKind {
+    Installer,
+    Program,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceivedReason {
+    /// 설치 파일
+    Installer,
+    /// 다른 위치의 프로그램과 같은 저장소에 연결됨
+    SameRepo,
+    /// 다른 위치의 프로그램과 제품 이름 · 게시자가 같음
+    SameProduct,
+    /// 다른 위치의 프로그램이 연결된 저장소의 배포 파일과 버전만 다른 이름
+    SameReleaseFile,
+}
+
+/// "받은 파일" 묶음에 넣은 이유와 실제로 쓰는 프로그램
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivedFile {
+    pub reason: ReceivedReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_id: Option<String>,
+}
+
+/// 실제로 쓰는 프로그램에 딸린 Downloads 파일
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivedCopy {
+    pub id: String,
+    pub file_name: String,
+    pub path: String,
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -722,6 +838,34 @@ pub struct WingetInfo {
     pub installed_scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer_category: Option<String>,
+    /// 사용자가 확정한 ID이면 설치본과 대조한 결과. winget이 스스로 연결한 항목은 `None`이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_match: Option<WingetMatch>,
+}
+
+/// 이름으로 찾은 winget 패키지와 설치본 대조 결과. 자동으로 연결하지 않는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WingetCandidate {
+    pub package_id: String,
+    pub name: String,
+    pub catalog_version: Option<String>,
+    #[serde(rename = "match")]
+    pub match_result: WingetMatch,
+    /// 이 ID로 연결하면 표시될 새 버전
+    pub available_version: Option<String>,
+    /// 카탈로그 버전이 설치 버전보다 낮음. 연결해도 새 버전을 늦게 알 수 있다.
+    pub catalog_older: bool,
+    /// 설치한 프로그램 이름에는 없는 배포 종류(Beta, Nightly, arm64)의 패키지.
+    /// winget은 이름으로 대조하므로 정식판 설치본도 이 ID와 일치한다고 답할 수 있다.
+    pub other_edition: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WingetCandidateReport {
+    pub query: String,
+    pub candidates: Vec<WingetCandidate>,
+    /// 후보 상한을 넘어 설치본과 대조하지 않은 수
+    pub unchecked: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -855,6 +999,18 @@ pub struct AppEntry {
     pub security: SecurityInfo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_code: Option<StatusCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_evidence: Option<VersionEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads_file: Option<DownloadsFileKind>,
+    /// 값이 있으면 프로그램 목록과 개수 집계에서 빼고 "받은 파일" 묶음에 둔다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_file: Option<ReceivedFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub received_copies: Vec<ReceivedCopy>,
+    /// 새 릴리스는 있으나 이 PC에서 앱으로 설치할 수 있는 배포 파일이 없음
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_update_file: bool,
     pub check_meta: CheckMeta,
 }
 
@@ -914,6 +1070,9 @@ pub struct ScanSummary {
     pub known_exploited: usize,
     #[serde(default)]
     pub vulnerable: usize,
+    /// 다른 개수에 넣지 않은 "받은 파일" 묶음의 항목 수
+    #[serde(default)]
+    pub received_files: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -975,6 +1134,15 @@ pub struct AppConfig {
     /// 사용자가 직접 등록한 무설치 프로그램 목록
     #[serde(default)]
     pub manual_apps: Vec<ManualAppRegistration>,
+    /// canonical_key -> 사용자가 확정한 winget 패키지 ID
+    #[serde(default)]
+    pub winget_ids: BTreeMap<String, String>,
+    /// canonical_key -> 연결한 저장소에서 버전을 비교할 패키지 이름
+    #[serde(default)]
+    pub link_packages: BTreeMap<String, String>,
+    /// "받은 파일" 묶음에서 프로그램 목록으로 되돌린 canonical_key 목록
+    #[serde(default)]
+    pub received_shown: BTreeSet<String>,
     /// 화면과 CLI의 표시 언어
     #[serde(default)]
     pub language: LanguageSetting,
@@ -1011,6 +1179,9 @@ impl Default for AppConfig {
             notes: BTreeMap::new(),
             origin_hidden: BTreeSet::new(),
             manual_apps: Vec::new(),
+            winget_ids: BTreeMap::new(),
+            link_packages: BTreeMap::new(),
+            received_shown: BTreeSet::new(),
             language: LanguageSetting::System,
         }
     }

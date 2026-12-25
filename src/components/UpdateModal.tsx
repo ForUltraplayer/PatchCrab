@@ -24,6 +24,7 @@ import {
 } from "../format.ts";
 import { messageText, t } from "../i18n.ts";
 import { RiskGlyph } from "./DetailPane.tsx";
+import { impactOf } from "../selection.ts";
 import type {
   UpdateExecuteOptions,
   UpdatePlan,
@@ -50,6 +51,11 @@ interface UpdateModalProps {
   onExecute: (options: UpdateExecuteOptions) => Promise<void>;
   onCancelRun: () => Promise<void>;
   onRollback: (appId: string, backupId?: string) => Promise<void>;
+}
+
+/** npm · uv 도구는 파일이 아니라 설치 명령을 실행한다. */
+function isToolItem(item: UpdatePlanItem): boolean {
+  return item.method === "npm" || item.method === "uv";
 }
 
 function isItemBlocked(item: UpdatePlanItem): boolean {
@@ -83,7 +89,9 @@ function shortExcludeReason(item: UpdatePlanItem): string | null {
   return null;
 }
 
-function verificationLabel(info: UpdatePlanItem["verification"]): string {
+function verificationLabel(item: UpdatePlanItem): string {
+  if (isToolItem(item)) return t("update.tool_verified", { manager: item.method });
+  const info = item.verification;
   const source = messageText(info.checksum_asset_name_i18n, info.checksum_asset_name);
   return info.kind === "checksum_file" && source
     ? t("verification.checksum_file_named", { source })
@@ -224,6 +232,7 @@ export function UpdateModal({
     allowProtected,
   ]);
 
+  const highImpactCount = (plan?.items ?? []).filter((item) => impactOf(item) === "high").length;
   const titleText =
     stage === "confirm"
       ? t("update.title_confirm")
@@ -272,6 +281,22 @@ export function UpdateModal({
       <div className="app-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {stage === "confirm" && plan && (
           <div className="flex flex-col gap-4">
+            {highImpactCount > 0 && (
+              <div
+                role="status"
+                data-testid="high-impact-count"
+                className="flex items-start gap-2.5 rounded-md px-3.5 py-2.5 font-medium"
+                style={{
+                  backgroundColor: "var(--a-risk-when-bg)",
+                  border: "1px solid var(--a-risk-when-fg)",
+                  color: "var(--a-risk-when-fg)",
+                  fontSize: 13,
+                }}
+              >
+                <AlertTriangle aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
+                <span>{t("update.high_impact", { count: highImpactCount })}</span>
+              </div>
+            )}
             {plan.running_as_admin && (
               <div
                 role="status"
@@ -464,9 +489,13 @@ export function UpdateModal({
                         })()}
                       </dd>
 
-                      <dt style={{ color: "var(--a-ink-subtle)" }}>{t("update.target")}</dt>
+                      <dt style={{ color: "var(--a-ink-subtle)" }}>
+                        {isToolItem(item) ? t("update.tool_command") : t("update.target")}
+                      </dt>
                       <dd className="m-0 break-all">
-                        {item.method === "winget"
+                        {isToolItem(item) ? (
+                          <code style={{ fontFamily: "Consolas, monospace", fontSize: 12 }}>{item.command}</code>
+                        ) : item.method === "winget"
                           ? item.winget_source
                             ? t("update.winget_target", {
                                 id: item.winget_id ?? t("unknown"),
@@ -478,6 +507,15 @@ export function UpdateModal({
                             : t("update.no_file")}
                       </dd>
 
+                      {isToolItem(item) && (
+                        <>
+                          <dt style={{ color: "var(--a-ink-subtle)" }}>{t("update.tool_location")}</dt>
+                          <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
+                            {item.install_location ?? t("unknown")}
+                          </dd>
+                        </>
+                      )}
+
                       <dt style={{ color: "var(--a-ink-subtle)" }}>{t("update.verification")}</dt>
                       <dd
                         className="m-0"
@@ -488,7 +526,7 @@ export function UpdateModal({
                               : "var(--a-ink)",
                         }}
                       >
-                        {verificationLabel(item.verification)}
+                        {verificationLabel(item)}
                       </dd>
 
                       <dt style={{ color: "var(--a-ink-subtle)" }}>{t("update.admin")}</dt>
@@ -515,10 +553,27 @@ export function UpdateModal({
                       <dt style={{ color: "var(--a-ink-subtle)" }}>{t("common.roll_back")}</dt>
                       <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
                         {item.can_rollback
-                          ? t("update.rollback_yes")
+                          ? isToolItem(item)
+                            ? t("update.tool_rollback")
+                            : t("update.rollback_yes")
                           : t("update.rollback_no")}
                       </dd>
                     </dl>
+
+                    {isToolItem(item) && (
+                      <p
+                        className="m-0 flex items-start gap-1.5"
+                        style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
+                      >
+                        <AlertTriangle
+                          aria-hidden="true"
+                          size={13}
+                          className="mt-0.5 shrink-0"
+                          style={{ color: "var(--a-recent)" }}
+                        />
+                        <span>{t("update.tool_scripts")}</span>
+                      </p>
+                    )}
 
                     {item.asset_candidates.length > 1 && (
                       <div className="pt-1">

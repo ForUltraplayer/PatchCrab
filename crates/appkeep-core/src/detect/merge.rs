@@ -9,7 +9,8 @@ use crate::detect::zone::{self, DownloadsOrigin};
 use crate::message::Message;
 use crate::model::{
     AppConfig, AppEntry, AppStatus, CheckMeta, InstallerKind, LinkEvidence, ManagementChannel,
-    OriginSummary, OwnerUrlHint, PackageManager, RepoLink, SourceKind, WingetInfo, sentence, stable_app_id,
+    OriginSummary, OwnerUrlHint, PackageManager, RepoLink, SourceKind, VersionEvidence, WingetInfo, sentence,
+    stable_app_id,
 };
 use crate::origin;
 use crate::split_full_name;
@@ -128,6 +129,11 @@ pub fn merge_sources(
             package: None,
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: None,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         });
     }
@@ -176,6 +182,7 @@ pub fn merge_sources(
             local_identifier: w.local_identifier.clone(),
             installed_scope: w.installed_scope.clone(),
             installer_category: w.installer_category.clone(),
+            confirmed_match: None,
         };
 
         if let Some(idx) = match_idx {
@@ -256,6 +263,11 @@ pub fn merge_sources(
                 package: None,
                 security: Default::default(),
                 status_code: None,
+                version_evidence: None,
+                downloads_file: None,
+                received_file: None,
+                received_copies: Vec::new(),
+                no_update_file: false,
                 check_meta: CheckMeta::default(),
             });
         }
@@ -413,6 +425,11 @@ pub fn merge_sources(
             package: None,
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: p.downloads_file,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         });
     }
@@ -498,6 +515,11 @@ pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, con
             package: Some(tool.info),
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: None,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         };
         apply_config_overrides(&mut app, config);
@@ -582,13 +604,25 @@ pub fn assign_disambiguators(apps: &mut [AppEntry]) {
 
 fn build_disambiguator_base(app: &AppEntry) -> Message {
     if app.sources == [SourceKind::Portable] {
-        let folder = app
+        let dir = app
             .install_location
             .as_deref()
-            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
+            .map(Path::new)
+            .or_else(|| app.executable_path.as_deref().and_then(|p| Path::new(p).parent()));
+        let part = |p: Option<&Path>| p.and_then(Path::file_name).and_then(|n| n.to_str()).map(str::to_string);
+        // 폴더 이름이 프로그램 이름과 같으면 어디에 있는지 알 수 없으므로 위 폴더까지 적는다.
+        let folder = part(dir).map(|own| match part(dir.and_then(Path::parent)) {
+            Some(parent)
+                if app.install_location.is_some()
+                    && (app.downloads_file.is_some() || own.eq_ignore_ascii_case(&app.name)) =>
+            {
+                format!("{parent}\\{own}")
+            }
+            _ => own,
+        });
         return match folder {
-            Some(f) if !f.is_empty() => msg!(InstallPortableFolder, folder = f),
-            _ => msg!(InstallPortable),
+            Some(f) => msg!(InstallPortableFolder, folder = f),
+            None => msg!(InstallPortable),
         };
     }
     if let ([SourceKind::Npm | SourceKind::Uv], Some(pkg)) = (app.sources.as_slice(), &app.package) {
@@ -639,6 +673,8 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
                 repo_renamed: false,
                 archived: None,
                 evidence: LinkEvidence::UserManual,
+                package: None,
+                packages: Vec::new(),
             });
             app.release = None;
             app.check_meta = CheckMeta::default();
@@ -647,6 +683,30 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
         app.github = None;
         app.owner_url_hint = None;
         app.release = None;
+    }
+
+    if let Some(link) = &mut app.github {
+        let package = config.link_packages.get(&app.canonical_key).cloned();
+        if link.package != package {
+            link.package = package;
+            app.release = None;
+            app.check_meta = CheckMeta::default();
+        }
+    }
+    // 해시로 정한 버전은 그 저장소에 연결되어 있을 때만 근거가 있다.
+    if let Some(VersionEvidence::ReleaseDigest { repo, .. }) = &app.version_evidence
+        && !app.github.as_ref().is_some_and(|g| g.is_repo(repo))
+    {
+        app.version_evidence = None;
+        app.installed_version_raw = None;
+        app.installed_version_display = None;
+    }
+    // 확정을 취소했거나 다른 ID로 바꾼 경우 이전 조회 결과를 지운다.
+    if app.winget.as_ref().is_some_and(|w| {
+        w.confirmed_match.is_some() && config.winget_ids.get(&app.canonical_key) != Some(&w.package_id)
+    }) {
+        app.winget = None;
+        app.descriptions.retain(|d| d.source != "winget_package_description");
     }
 
     app.ignored = config.ignored.contains(&app.canonical_key);
@@ -711,6 +771,8 @@ fn make_link(owner: &str, repo: &str, evidence: LinkEvidence) -> RepoLink {
         repo_renamed: false,
         archived: None,
         evidence,
+        package: None,
+        packages: Vec::new(),
     }
 }
 
@@ -822,6 +884,7 @@ mod tests {
             downloads_origin: None,
             site_origin: None,
             manual_registered: false,
+            downloads_file: None,
         }];
 
         let merged = merge_sources(reg, vec![], port, &HashMap::new(), &AppConfig::default());
@@ -884,6 +947,7 @@ mod tests {
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
+                downloads_file: None,
             },
             PortableRawEntry {
                 name: "ChildFolderApp".into(),
@@ -901,6 +965,7 @@ mod tests {
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
+                downloads_file: None,
             },
         ];
 
@@ -945,6 +1010,7 @@ mod tests {
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
+                downloads_file: None,
             },
             PortableRawEntry {
                 name: "SampleViewer".into(),
@@ -957,6 +1023,7 @@ mod tests {
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
+                downloads_file: None,
             },
         ];
 
@@ -989,6 +1056,7 @@ mod tests {
             downloads_origin: None,
             site_origin: None,
             manual_registered: false,
+            downloads_file: None,
         };
         let new_entry = PortableRawEntry {
             name: "mirror-win64".into(),
@@ -1001,6 +1069,7 @@ mod tests {
             downloads_origin: None,
             site_origin: None,
             manual_registered: false,
+            downloads_file: None,
         };
 
         let merged_old = merge_sources(vec![], vec![], vec![old_entry], &HashMap::new(), &cfg);
@@ -1045,6 +1114,7 @@ mod tests {
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
+                downloads_file: None,
             },
             PortableRawEntry {
                 name: "Helper".into(),
@@ -1057,6 +1127,7 @@ mod tests {
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
+                downloads_file: None,
             },
         ];
 
@@ -1107,6 +1178,7 @@ mod tests {
             downloads_origin: dl_map.values().next().cloned(),
             site_origin: None,
             manual_registered: false,
+            downloads_file: None,
         };
         let reg_with_zone = RegistryRawEntry {
             arp_id: r"ARP\User\X64\DirectZoneApp".into(),
@@ -1146,5 +1218,60 @@ mod tests {
 
         let direct = merged.iter().find(|a| a.name == "DirectZoneApp").unwrap();
         assert_eq!(direct.github.as_ref().map(|g| g.full_name.as_str()), Some("acme/direct-zone-app"));
+    }
+
+    #[test]
+    fn drops_results_that_no_longer_match_the_settings() {
+        let mut app = merge_sources(
+            vec![],
+            vec![],
+            vec![PortableRawEntry {
+                name: "SampleBlocker".into(),
+                id_seed_name: None,
+                version: None,
+                publisher: None,
+                install_location: None,
+                executable_path: r"D:\Tools\SampleBlocker.exe".into(),
+                github_zone: None,
+                downloads_origin: None,
+                site_origin: None,
+                manual_registered: false,
+                downloads_file: None,
+            }],
+            &HashMap::new(),
+            &AppConfig::default(),
+        )
+        .remove(0);
+        let key = app.canonical_key.clone();
+        let mut config = AppConfig::default();
+        config.link_repo(&key, "acme/blocker".into(), None);
+        config.winget_ids.insert(key.clone(), "Acme.Blocker".into());
+        apply_config_overrides(&mut app, &config);
+        app.installed_version_raw = Some("v2.2.4".into());
+        app.version_evidence = Some(VersionEvidence::ReleaseDigest {
+            repo: "acme/blocker".into(),
+            tag: "v2.2.4".into(),
+            file_name: "blocker.exe".into(),
+        });
+        app.winget = Some(WingetInfo {
+            package_id: "Acme.Blocker".into(),
+            installed_version: None,
+            available_version: None,
+            source: None,
+            local_identifier: None,
+            installed_scope: None,
+            installer_category: None,
+            confirmed_match: Some(crate::model::WingetMatch::Matched),
+        });
+        apply_config_overrides(&mut app, &config);
+        assert!(app.version_evidence.is_some() && app.winget.is_some());
+
+        // 다른 저장소로 바꾸면 해시로 정한 버전의 근거가 없어지고, 확정을 취소하면 winget 정보도 지운다.
+        config.link_repo(&key, "other/blocker".into(), Some("@other/blocker".into()));
+        config.winget_ids.clear();
+        apply_config_overrides(&mut app, &config);
+        assert_eq!(app.installed_version_raw, None);
+        assert!(app.version_evidence.is_none() && app.winget.is_none());
+        assert_eq!(app.github.unwrap().package.as_deref(), Some("@other/blocker"));
     }
 }

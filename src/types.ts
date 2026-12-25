@@ -235,6 +235,9 @@ export interface RepoLink {
   repo_renamed: boolean;
   archived?: boolean | null;
   evidence: LinkEvidence;
+  /** 한 저장소에 패키지가 여럿일 때 비교하도록 고른 패키지 */
+  package?: string | null;
+  packages?: string[];
 }
 
 export interface UntrustedText {
@@ -275,6 +278,7 @@ export interface ReleaseInfo {
   html_url: string;
   release_notes: UntrustedText | null;
   assets?: ReleaseAsset[];
+  file_version?: string | null;
 }
 
 export interface WingetInfo {
@@ -285,6 +289,91 @@ export interface WingetInfo {
   local_identifier: string | null;
   installed_scope?: string | null;
   installer_category?: string | null;
+  /** 사용자가 확정한 ID이면 설치본과 대조한 결과 */
+  confirmed_match?: WingetMatch | null;
+}
+
+export type WingetMatch = "matched" | "not_matched" | "check_failed";
+
+export interface WingetCandidate {
+  package_id: string;
+  name: string;
+  catalog_version: string | null;
+  match: WingetMatch;
+  available_version: string | null;
+  catalog_older: boolean;
+  other_edition: boolean;
+}
+
+export interface WingetCandidateReport {
+  query: string;
+  candidates: WingetCandidate[];
+  unchecked: number;
+}
+
+export interface VersionEvidence {
+  code: "release_digest";
+  repo: string;
+  tag: string;
+  file_name: string;
+}
+
+export interface ReceivedFile {
+  reason: "installer" | "same_repo" | "same_product" | "same_release_file";
+  program_id?: string | null;
+}
+
+export interface ReceivedCopy {
+  id: string;
+  file_name: string;
+  path: string;
+  version: string | null;
+}
+
+export type UninstallMethod = "registered" | "msi" | "winget" | "recycle_bin" | "tool_command";
+
+export interface AutostartEntry {
+  kind: "run_key" | "startup_folder" | "scheduled_task" | "service";
+  name: string;
+}
+
+export interface UninstallPlan {
+  plan_id: string;
+  app_id: string;
+  app_name: string;
+  version: string | null;
+  location: string | null;
+  method: UninstallMethod | null;
+  command: string | null;
+  target_path: string | null;
+  files: string[];
+  file_count: number;
+  total_bytes: number;
+  other_programs: string[];
+  can_restore: boolean;
+  requires_admin: boolean;
+  running_processes: string[];
+  autostart: AutostartEntry[];
+  block_code: string | null;
+  blocked_reason: string | null;
+  blocked_reason_i18n?: Message | null;
+}
+
+export interface UninstallResult {
+  app_id: string;
+  app_name: string;
+  outcome: HistoryOutcome;
+  reason: string;
+  reason_i18n?: Message | null;
+  next_action: string | null;
+  next_action_i18n?: Message | null;
+  remaining_autostart: AutostartEntry[];
+  history_warning?: string | null;
+  history_warning_i18n?: Message | null;
+}
+
+export interface UninstallPayload extends CheckPayload {
+  result: UninstallResult;
 }
 
 export interface RepoCandidate {
@@ -359,6 +448,11 @@ export interface AppEntry {
   package?: PackageInfo | null;
   security?: SecurityInfo;
   status_code?: StatusCode | null;
+  version_evidence?: VersionEvidence | null;
+  downloads_file?: "installer" | "program" | null;
+  received_file?: ReceivedFile | null;
+  received_copies?: ReceivedCopy[];
+  no_update_file?: boolean;
   check_meta: CheckMeta;
 }
 
@@ -376,6 +470,7 @@ export interface ScanSummary {
   suggest_eligible?: number;
   suggest_pending?: number;
   suggest_strong_apps?: number;
+  received_files?: number;
 }
 
 export interface InventorySnapshot {
@@ -409,6 +504,9 @@ export interface AppConfig {
   notes?: Record<string, string>;
   origin_hidden?: string[];
   manual_apps?: ManualAppRegistration[];
+  winget_ids?: Record<string, string>;
+  link_packages?: Record<string, string>;
+  received_shown?: string[];
   language?: LanguageSetting;
 }
 
@@ -479,7 +577,7 @@ export interface BatchLinkInput {
   repo: string;
 }
 
-export type UpdateMethod = "winget" | "github_installer" | "github_portable";
+export type UpdateMethod = "winget" | "github_installer" | "github_portable" | "npm" | "uv";
 export type VerificationKind = "github_digest" | "checksum_file" | "none";
 export type BlockCode =
   | "plan_drifted"
@@ -498,14 +596,16 @@ export type BlockCode =
   | "winget_in_use"
   | "winget_install_in_progress"
   | "admin_context_prohibited"
-  | "winget_installer_type_mismatch";
+  | "winget_installer_type_mismatch"
+  | "admin_required";
 export type HistoryOutcome =
   | "succeeded"
   | "reboot_required"
   | "user_cancelled"
   | "needs_verification"
   | "failed"
-  | "rolled_back";
+  | "rolled_back"
+  | "uninstalled";
 
 export interface PreservedConfigFile {
   relative_path: string;
@@ -542,6 +642,8 @@ export interface UpdatePlanItem {
   winget_id: string | null;
   winget_source: string | null;
   release_url?: string | null;
+  command?: string | null;
+  install_location?: string | null;
   selected_asset: AssetChoice | null;
   asset_candidates: AssetChoice[];
   needs_asset_selection: boolean;
@@ -657,6 +759,8 @@ export interface BackupRecord {
   payload_dir: string;
   size_bytes: number;
   rolled_back_at?: string | null;
+  /** npm · uv 도구를 되돌릴 때 다시 설치할 버전 */
+  reinstall?: { manager: PackageManager; name: string; version: string; updated_to: string } | null;
 }
 
 export interface HistoryRecord {
@@ -705,4 +809,6 @@ export interface QaPayload extends Omit<InitialPayload, "language" | "system_lan
   qaProgress?: UpdateProgressEvent;
   qaRun?: UpdateRunSummary;
   qaHistory?: HistoryPayload;
+  qaWinget?: WingetCandidateReport;
+  qaUninstall?: Record<string, UninstallPlan>;
 }

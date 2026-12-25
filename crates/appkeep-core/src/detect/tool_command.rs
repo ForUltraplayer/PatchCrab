@@ -51,32 +51,64 @@ pub fn new_info(manager: PackageManager, name: String, origin: crate::model::Pac
     }
 }
 
-/// 최신 버전을 정확히 적은 설치 명령을 만든다. 실행하지 않고 화면 · CLI에서 복사하도록 보여 준다.
+/// 정확한 버전을 설치하는 인자. 이름 · 버전 · 옵션은 정해진 글자만 허용하며 셸을 거치지 않고 나누어 전달한다.
 ///
 /// 형식은 격리 폴더에서 npm 12.1.0과 uv 0.10.9로 실행해 확인했다.
-pub fn build_update_command(pkg: &PackageInfo, version: &str) -> Option<String> {
+pub fn install_args(pkg: &PackageInfo, version: &str) -> Option<Vec<String>> {
     let safe_version = version.starts_with(|c: char| c.is_ascii_digit())
         && version.chars().all(|c| c.is_ascii_alphanumeric() || ".+_-".contains(c));
     if !safe_version {
         return None;
     }
+    let owned = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     match pkg.manager {
         PackageManager::Npm => super::npm::is_safe_package_name(&pkg.name)
-            .then(|| format!("npm install -g {}@{version}", pkg.name)),
+            .then(|| owned(&["install", "-g", &format!("{}@{version}", pkg.name)])),
         PackageManager::Uv => {
             if !super::uv::is_safe_package_name(&pkg.name) {
                 return None;
             }
             let parts = pkg.command_parts.as_ref()?;
-            let target = if parts.extras.is_empty() {
-                format!("{}=={version}", pkg.name)
+            let extras = if parts.extras.is_empty() {
+                String::new()
             } else {
-                format!("\"{}[{}]=={version}\"", pkg.name, parts.extras.join(","))
+                format!("[{}]", parts.extras.join(","))
             };
-            let with: String = parts.with.iter().map(|w| format!(" --with \"{w}\"")).collect();
-            let python = parts.python.as_ref().map_or(String::new(), |p| format!(" --python {p}"));
-            Some(format!("uv tool install {target}{with}{python}"))
+            let mut args = owned(&["tool", "install", &format!("{}{extras}=={version}", pkg.name)]);
+            args.extend(parts.with.iter().flat_map(|w| owned(&["--with", w])));
+            args.extend(parts.python.iter().flat_map(|p| owned(&["--python", p])));
+            Some(args)
         }
+    }
+}
+
+/// 화면과 CLI에 보여 주고 터미널에 붙여 넣을 수 있는 명령.
+pub fn build_update_command(pkg: &PackageInfo, version: &str) -> Option<String> {
+    let args = install_args(pkg, version)?;
+    let program = match pkg.manager {
+        PackageManager::Npm => "npm",
+        PackageManager::Uv => "uv",
+    };
+    Some(display_command(program, &args))
+}
+
+/// 터미널이 특별하게 읽는 글자가 든 인자만 따옴표로 묶는다.
+fn display_command(program: &str, args: &[String]) -> String {
+    let quoted = args.iter().map(|a| {
+        if a.contains(['[', ']', '<', '>', '!', '~', '*', ',', ' ']) {
+            format!("\"{a}\"")
+        } else {
+            a.clone()
+        }
+    });
+    std::iter::once(program.to_string()).chain(quoted).collect::<Vec<_>>().join(" ")
+}
+
+/// 도구를 삭제하는 명령. AppKeep은 실행하지 않는다.
+pub fn build_uninstall_command(pkg: &PackageInfo) -> Option<String> {
+    match pkg.manager {
+        PackageManager::Npm => super::npm::is_safe_package_name(&pkg.name).then(|| format!("npm uninstall -g {}", pkg.name)),
+        PackageManager::Uv => super::uv::is_safe_package_name(&pkg.name).then(|| format!("uv tool uninstall {}", pkg.name)),
     }
 }
 

@@ -151,6 +151,32 @@ body {
   display: none;
 }
 
+/* 출처 탭과 영향 필터는 폭이 되면 한 줄에 두고, 모자랄 때만 필터를 아래로 내린다. */
+.ak-list-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 12px;
+}
+
+.ak-list-filters > [role="tablist"] {
+  min-inline-size: 0;
+}
+
+.ak-impact-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+@container list-pane (inline-size <= 640px) {
+  .ak-impact-filter {
+    margin-inline-start: 0;
+  }
+}
+
 .ak-row-btn {
   --ak-col-risk: 108px;
   --ak-col-source: 92px;

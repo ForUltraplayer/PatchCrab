@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use url::Url;
 
 const RESERVED_OWNERS: &[&str] = &[
@@ -230,10 +230,12 @@ pub fn github_repo_from_zone(zone: &ZoneInfo) -> Option<(String, String, String)
 /// `%USERPROFILE%\Downloads` 최상위 파일의 Zone.Identifier GitHub 출처 맵을 구성한다.
 /// 여기서 찾은 항목은 단독 앱으로 추가하지 않고, 이미 탐지된 앱의 출처 근거로만 사용한다.
 pub fn scan_downloads_zone_map() -> HashMap<String, DownloadsOrigin> {
-    let Ok(profile) = std::env::var("USERPROFILE") else {
-        return HashMap::new();
-    };
-    scan_downloads_zone_map_in(&Path::new(&profile).join("Downloads"))
+    downloads_dir().map_or_else(HashMap::new, |dir| scan_downloads_zone_map_in(&dir))
+}
+
+/// `%USERPROFILE%\Downloads`
+pub fn downloads_dir() -> Option<PathBuf> {
+    std::env::var("USERPROFILE").ok().map(|profile| Path::new(&profile).join("Downloads"))
 }
 
 pub fn scan_downloads_zone_map_in(dir: &Path) -> HashMap<String, DownloadsOrigin> {

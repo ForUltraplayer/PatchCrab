@@ -4,10 +4,11 @@
 use crate::detect::tool_command;
 use crate::model::{
     AppEntry, AppStatus, CommandUnavailable, ManagementChannel, PackageManager, RepoCandidate,
-    ScanSummary, SecurityLevel, StatusCode,
+    ReceivedReason, ScanSummary, SecurityLevel, StatusCode, WingetMatch,
 };
 use crate::security::range::{self, VersionScheme};
-use crate::version::{self, VersionCompare};
+use crate::update::{UpdateMethod, asset, runner};
+use crate::version::{self, ReleaseVersionBasis, VersionCompare};
 use chrono::{DateTime, Utc};
 use std::cmp::Ordering;
 
@@ -221,6 +222,7 @@ pub fn suggest_exclusion_reason(app: &AppEntry) -> Option<SuggestExclusion> {
 /// 일괄 GitHub 저장소 검색 대상에 포함할 미연결 프로그램인지 판별한다.
 pub fn is_suggest_eligible(app: &AppEntry) -> bool {
     !app.ignored
+        && app.received_file.is_none()
         && app.management_channel() == ManagementChannel::Unmanaged
         && suggest_exclusion_reason(app).is_none()
 }
@@ -232,14 +234,61 @@ pub fn has_strong_candidate(candidates: &[RepoCandidate]) -> bool {
 
 /// 하나의 프로그램 항목에 대해 상태, 사유, 표시용 최신 버전을 판정한다.
 pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
+    evaluate_sources(app, min_release_age_days, now);
+    app.no_update_file = matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
+        && matches!(
+            runner::choose_update_method(app),
+            Ok(UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable)
+        )
+        && app.release.as_ref().is_some_and(|r| {
+            asset::select_assets_for_app(app, &r.assets, std::env::consts::ARCH).1.is_empty()
+        });
+
+    // 확정한 winget ID가 설치본과 맞는지 모르면 최신으로 표시하지 않는다.
+    if app.received_file.is_none()
+        && matches!(app.status, AppStatus::UpToDate | AppStatus::Untracked)
+        && let Some(winget) = &app.winget
+    {
+        let reason = match winget.confirmed_match {
+            Some(WingetMatch::NotMatched) => msg!(WingetIdNotMatched, package_id = &winget.package_id),
+            Some(WingetMatch::CheckFailed) if app.release.is_none() => {
+                msg!(WingetIdCheckFailed, package_id = &winget.package_id)
+            }
+            _ => return,
+        };
+        app.status = AppStatus::NeedsCheck;
+        app.set_status_reason(reason);
+    }
+}
+
+/// 비교에 쓸 릴리스 버전을 정한다. 태그와 설치 버전의 형식이 달라 비교할 수 없으면 `true`를 돌려준다.
+fn choose_release_version(app: &mut AppEntry) -> bool {
+    let Some(rel) = &app.release else {
+        return false;
+    };
+    let file = asset::windows_file_version(app, &rel.assets);
+    let basis = match (app.installed_version_raw.as_deref(), &file) {
+        (Some(installed), Some(file)) => {
+            version::release_version_basis(installed, version::tag_version(&rel.tag_name), file)
+        }
+        _ => ReleaseVersionBasis::Tag,
+    };
+    if let Some(rel) = app.release.as_mut() {
+        rel.file_version = file.filter(|_| basis == ReleaseVersionBasis::File);
+        rel.display_version = version::display_version(rel.version_raw());
+    }
+    basis == ReleaseVersionBasis::Unclear
+}
+
+fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
     app.management = app.management_channel();
     app.status_code = None;
 
     let installed_raw = app.installed_version_raw.clone();
     app.installed_version_display = installed_raw.as_deref().map(version::display_version);
 
+    let unclear_release_version = choose_release_version(app);
     if let Some(rel) = app.release.as_mut() {
-        rel.display_version = version::display_version(&rel.tag_name);
         if let Some(pub_at) = rel.published_at.as_deref()
             && let Ok(dt) = DateTime::parse_from_rfc3339(pub_at)
         {
@@ -255,6 +304,20 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         return;
     }
 
+    if let Some(received) = &app.received_file {
+        let reason = if received.reason == ReceivedReason::Installer {
+            msg!(ReceivedInstaller)
+        } else {
+            msg!(ReceivedCopy)
+        };
+        app.status = AppStatus::Untracked;
+        app.set_status_reason(reason);
+        app.suggest_eligible = false;
+        app.latest_version_raw = None;
+        app.latest_version_display = None;
+        return;
+    }
+
     app.suggest_eligible = is_suggest_eligible(app);
 
     if matches!(app.management, ManagementChannel::Npm | ManagementChannel::Uv) {
@@ -264,7 +327,7 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
 
     // 1. GitHub 릴리스가 확인된 경우 우선 판정
     if let Some(rel) = &app.release {
-        let latest_raw = rel.tag_name.clone();
+        let latest_raw = rel.version_raw().to_string();
         let latest_disp = rel.display_version.clone();
         app.latest_version_raw = Some(latest_raw.clone());
         app.latest_version_display = Some(latest_disp.clone());
@@ -295,6 +358,10 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         }
 
         match version::compare_versions(inst, &latest_raw) {
+            VersionCompare::Equal | VersionCompare::Newer if unclear_release_version => {
+                app.status = AppStatus::NeedsCheck;
+                app.set_status_reason(msg!(ReleaseVersionFormatDiffers, installed = inst, latest = latest_disp));
+            }
             VersionCompare::Older => {
                 if is_skipped(app, &latest_disp, &latest_raw) {
                     app.status = AppStatus::Ignored;
@@ -408,9 +475,17 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         app.latest_version_raw = None;
         app.latest_version_display = None;
         app.status = AppStatus::NeedsCheck;
+        let package_reason = app.github.as_ref().and_then(|g| match &g.package {
+            None if g.packages.len() > 1 => Some(msg!(TagPackageRequired, count = g.packages.len())),
+            Some(package) if app.check_meta.checked_at.is_some() => {
+                Some(msg!(TagPackageNoRelease, package = package))
+            }
+            _ => None,
+        });
         app.set_status_reason(
             app.check_meta
                 .error_message()
+                .or(package_reason)
                 .unwrap_or_else(|| msg!(GithubReleaseNotChecked)),
         );
         return;
@@ -422,7 +497,9 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
     if has_strong_candidate(&app.candidates) {
         app.status = AppStatus::NeedsCheck;
         app.set_status_reason(msg!(StrongCandidateFound));
-    } else if is_game_entry(app) {
+    } else if is_game_entry(app)
+        && app.winget.as_ref().is_none_or(|w| w.confirmed_match.is_none())
+    {
         app.status = AppStatus::Untracked;
         app.set_status_reason(msg!(GameLauncherItem));
     } else if let Some(err) = app.check_meta.error_message()
@@ -519,7 +596,7 @@ fn evaluate_package(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
 
 fn populate_latest_from_sources(app: &mut AppEntry) {
     if let Some(rel) = &app.release {
-        app.latest_version_raw = Some(rel.tag_name.clone());
+        app.latest_version_raw = Some(rel.version_raw().to_string());
         app.latest_version_display = Some(rel.display_version.clone());
     } else if let Some(avail) = app.winget.as_ref().and_then(|w| w.available_version.clone()) {
         app.latest_version_display = Some(version::display_version(&avail));
@@ -544,7 +621,7 @@ fn is_skipped(app: &AppEntry, disp: &str, raw: &str) -> bool {
 
 pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
     let mut s = ScanSummary {
-        total: apps.len(),
+        total: apps.iter().filter(|a| a.received_file.is_none()).count(),
         outdated: 0,
         recent: 0,
         needs_check: 0,
@@ -559,8 +636,13 @@ pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
         suggest_strong_apps: 0,
         known_exploited: 0,
         vulnerable: 0,
+        received_files: 0,
     };
     for app in apps {
+        if app.received_file.is_some() {
+            s.received_files += 1;
+            continue;
+        }
         match app.status {
             AppStatus::Outdated => s.outdated += 1,
             AppStatus::Recent => s.recent += 1,
@@ -642,6 +724,8 @@ mod tests {
                 repo_renamed: false,
                 archived: None,
                 evidence: LinkEvidence::UserManual,
+                package: None,
+                packages: Vec::new(),
             }),
             release: None,
             candidates: Vec::new(),
@@ -669,6 +753,11 @@ mod tests {
             package: None,
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: None,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         }
     }
@@ -687,6 +776,7 @@ mod tests {
             html_url: "https://github.com/acme/demo/releases/tag/v1.2.0".into(),
             release_notes: None,
             assets: vec![],
+            file_version: None,
         });
         evaluate_app(&mut recent, 3, now);
         assert_eq!(recent.status, AppStatus::Recent);
@@ -702,6 +792,7 @@ mod tests {
             html_url: "https://github.com/acme/demo/releases/tag/v1.2.0".into(),
             release_notes: None,
             assets: vec![],
+            file_version: None,
         });
         evaluate_app(&mut outdated, 3, now);
         assert_eq!(outdated.status, AppStatus::Outdated);
@@ -722,6 +813,7 @@ mod tests {
             html_url: "https://github.com/acme/demo/releases/tag/v1.2.0".into(),
             release_notes: None,
             assets: vec![],
+            file_version: None,
         });
         evaluate_app(&mut skipped, 3, now);
         assert_eq!(skipped.status, AppStatus::Ignored);
@@ -737,6 +829,7 @@ mod tests {
             html_url: "https://github.com/acme/demo/releases/tag/nightly-abc".into(),
             release_notes: None,
             assets: vec![],
+            file_version: None,
         });
         evaluate_app(&mut bad, 3, now);
         assert_eq!(bad.status, AppStatus::NeedsCheck);
@@ -755,6 +848,7 @@ mod tests {
             local_identifier: None,
             installed_scope: None,
             installer_category: None,
+            confirmed_match: None,
         });
         app.check_meta.error = Some("winget 출력 형식이 예상과 다름".into());
 
@@ -793,6 +887,8 @@ mod tests {
             repo_renamed: false,
             archived: None,
             evidence: LinkEvidence::UserManual,
+            package: None,
+            packages: Vec::new(),
         });
         game.installed_version_raw = Some("1.0.0".into());
         game.release = Some(ReleaseInfo {
@@ -805,6 +901,7 @@ mod tests {
             html_url: "https://github.com/acme/sample-game/releases/tag/v1.1.0".into(),
             release_notes: None,
             assets: vec![],
+            file_version: None,
         });
         evaluate_app(&mut game, 3, now);
         assert_eq!(game.status, AppStatus::Outdated);
@@ -897,5 +994,136 @@ mod tests {
         let summary = summarize(&[game, driver, runtime, win_comp, regular]);
         assert_eq!(summary.suggest_eligible, 1);
         assert_eq!(summary.suggest_pending, 1);
+    }
+
+    fn release(tag: &str, files: &[&str]) -> ReleaseInfo {
+        ReleaseInfo {
+            tag_name: tag.into(),
+            display_version: String::new(),
+            name: None,
+            published_at: Some((Utc::now() - Duration::days(30)).to_rfc3339()),
+            age_days: None,
+            prerelease: false,
+            html_url: String::new(),
+            release_notes: None,
+            assets: files
+                .iter()
+                .map(|name| crate::model::ReleaseAsset {
+                    name: (*name).into(),
+                    size: 1,
+                    download_url: format!("https://github.com/acme/demo/releases/download/{tag}/{name}"),
+                    digest: None,
+                    content_type: None,
+                })
+                .collect(),
+            file_version: None,
+        }
+    }
+
+    fn confirmed(result: WingetMatch, available: Option<&str>) -> crate::model::WingetInfo {
+        crate::model::WingetInfo {
+            package_id: "Acme.Demo".into(),
+            installed_version: Some("1.0.0".into()),
+            available_version: available.map(Into::into),
+            source: Some("winget".into()),
+            local_identifier: None,
+            installed_scope: None,
+            installer_category: None,
+            confirmed_match: Some(result),
+        }
+    }
+
+    #[test]
+    fn compares_package_tag_by_version_only() {
+        for (installed, expected) in [("0.3.52", AppStatus::UpToDate), ("0.3.40", AppStatus::Outdated)] {
+            let mut app = base_app(Some(installed));
+            app.release = Some(release("@acme/cli@0.3.52", &[]));
+            evaluate_app(&mut app, 3, Utc::now());
+            assert_eq!(app.status, expected);
+            assert_eq!(app.latest_version_display.as_deref(), Some("0.3.52"));
+        }
+    }
+
+    #[test]
+    fn asks_for_a_package_when_the_repo_has_several() {
+        let mut app = base_app(Some("1.0.0"));
+        let link = app.github.as_mut().unwrap();
+        link.packages = vec!["@acme/cli".into(), "@acme/web".into()];
+        evaluate_app(&mut app, 3, Utc::now());
+        assert_eq!(app.status, AppStatus::NeedsCheck);
+        assert_eq!(app.status_reason_i18n.as_ref().unwrap().code, crate::message::MessageCode::TagPackageRequired);
+
+        // 고른 패키지의 릴리스를 찾지 못하면 최신으로 표시하지 않는다.
+        app.github.as_mut().unwrap().package = Some("@acme/old".into());
+        app.check_meta.checked_at = Some(Utc::now().to_rfc3339());
+        evaluate_app(&mut app, 3, Utc::now());
+        assert_eq!(app.status, AppStatus::NeedsCheck);
+        assert_eq!(app.status_reason_i18n.as_ref().unwrap().code, crate::message::MessageCode::TagPackageNoRelease);
+    }
+
+    #[test]
+    fn compares_build_number_with_the_release_file_version() {
+        let check = |tag: &str, file: &str| {
+            let mut app = base_app(Some("8.0.5604"));
+            app.release = Some(release(tag, &[file]));
+            evaluate_app(&mut app, 3, Utc::now());
+            (app.status, app.latest_version_display.unwrap_or_default())
+        };
+        assert_eq!(check("v8.0.5", "Demo-8.0.5604.exe"), (AppStatus::UpToDate, "8.0.5604".into()));
+        // 태그만 보면 8.0.6이 8.0.5604보다 낮아 새 버전을 놓친다.
+        assert_eq!(check("v8.0.6", "Demo-8.0.6012.exe"), (AppStatus::Outdated, "8.0.6012".into()));
+        assert_eq!(check("v8.0.6", "Demo-8.0.6.6012.exe").0, AppStatus::NeedsCheck);
+        // 파일 이름에 버전이 없으면 기존처럼 태그로 비교한다.
+        assert_eq!(check("v8.1.0", "Demo.exe"), (AppStatus::Outdated, "8.1.0".into()));
+    }
+
+    #[test]
+    fn never_calls_a_confirmed_winget_id_up_to_date_unless_it_matches() {
+        let status = |result, available, with_release: bool| {
+            let mut app = base_app(Some("1.0.0"));
+            app.github = None;
+            if with_release {
+                app.github = base_app(None).github;
+                app.release = Some(release("v1.0.0", &[]));
+            }
+            app.winget = Some(confirmed(result, available));
+            evaluate_app(&mut app, 3, Utc::now());
+            app.status
+        };
+        assert_eq!(status(WingetMatch::Matched, None, false), AppStatus::UpToDate);
+        assert_eq!(status(WingetMatch::Matched, Some("1.1.0"), false), AppStatus::Outdated);
+        assert_eq!(status(WingetMatch::NotMatched, None, false), AppStatus::NeedsCheck);
+        assert_eq!(status(WingetMatch::NotMatched, None, true), AppStatus::NeedsCheck);
+        assert_eq!(status(WingetMatch::CheckFailed, None, false), AppStatus::NeedsCheck);
+        // GitHub 릴리스로 최신임을 확인했으면 winget 조회 실패만으로 바꾸지 않는다.
+        assert_eq!(status(WingetMatch::CheckFailed, None, true), AppStatus::UpToDate);
+    }
+
+    #[test]
+    fn keeps_received_files_out_of_updates_and_counts() {
+        let mut app = base_app(Some("1.0.0"));
+        app.release = Some(release("v2.0.0", &[]));
+        app.received_file = Some(crate::model::ReceivedFile {
+            reason: ReceivedReason::SameRepo,
+            program_id: Some("used".into()),
+        });
+        evaluate_app(&mut app, 3, Utc::now());
+        assert_eq!(app.status, AppStatus::Untracked);
+        assert_eq!(app.latest_version_display, None);
+        let summary = summarize(&[app]);
+        assert_eq!((summary.total, summary.outdated, summary.untracked, summary.received_files), (0, 0, 0, 1));
+    }
+
+    #[test]
+    fn marks_new_release_without_an_installable_windows_file() {
+        let check = |files: &[&str]| {
+            let mut app = base_app(Some("1.0.0"));
+            app.release = Some(release("v2.0.0", files));
+            evaluate_app(&mut app, 3, Utc::now());
+            (app.status, app.no_update_file)
+        };
+        assert_eq!(check(&["Demo-2.0.0-setup.exe"]), (AppStatus::Outdated, false));
+        assert_eq!(check(&["demo-2.0.0-macos.dmg", "demo-2.0.0.tar.gz"]), (AppStatus::Outdated, true));
+        assert_eq!(check(&[]), (AppStatus::Outdated, true));
     }
 }

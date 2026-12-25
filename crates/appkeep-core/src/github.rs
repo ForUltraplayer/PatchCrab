@@ -20,6 +20,11 @@ use url::Url;
 
 const DEFAULT_API_BASE: &str = "https://api.github.com";
 const MAX_REDIRECTS: usize = 5;
+/// 고른 패키지의 릴리스를 찾을 때 읽는 릴리스 목록 상한(한 쪽에 100개).
+const PACKAGE_RELEASE_PAGES: u32 = 3;
+const RELEASE_PAGE_SIZE: u32 = 100;
+/// 같은 해시의 릴리스를 찾지 못한 결과를 다시 확인하지 않는 시간.
+const DIGEST_MISS_TTL_SECS: i64 = 24 * 3600;
 const APP_USER_AGENT: &str = "AppKeep/0.1 (read-only release checker)";
 
 /// 캐시 항목 형식 버전(v2부터 릴리스 `assets` 목록이 포함됨을 보장함).
@@ -75,6 +80,22 @@ pub struct CachedRepoEntry {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// 최근 릴리스 태그(`<패키지 이름>@<버전>`)에 나온 패키지 이름
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tag_packages: Vec<String>,
+}
+
+/// 저장소와 파일 해시로 릴리스를 찾은 결과. 찾지 못했으면 `found`가 없다.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CachedReleaseDigest {
+    pub found: Option<ReleaseFileMatch>,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseFileMatch {
+    pub tag: String,
+    pub file_name: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -148,6 +169,7 @@ pub struct RepoCheckOutcome {
     pub release: Option<ReleaseInfo>,
     pub repo_description: Option<String>,
     pub archived: Option<bool>,
+    pub tag_packages: Vec<String>,
     pub checked_at: Option<String>,
     pub from_cache: bool,
     pub stale_due_to_rate_limit: bool,
@@ -614,19 +636,32 @@ impl GitHubClient {
     }
 
     /// 저장소 이름 변경/소유자 변경 및 최신 릴리스를 캐시·ETag 기반으로 확인한다.
+    ///
+    /// 릴리스 태그가 `<패키지 이름>@<버전>`이고 패키지가 여럿이면 `package`로 고른 패키지의 릴리스만 돌려준다.
+    /// 고르지 않았으면 릴리스를 비우고 `tag_packages`에 고를 이름을 담는다.
     pub async fn fetch_repo_and_release(
         &self,
         owner: &str,
         repo: &str,
+        package: Option<&str>,
         include_prerelease: bool,
         force: bool,
     ) -> RepoCheckOutcome {
         let now = Utc::now();
-        let cache_key = format!("{owner}/{repo}").to_ascii_lowercase();
+        let cache_key = match package {
+            Some(package) => format!("{owner}/{repo}#{package}"),
+            None => format!("{owner}/{repo}"),
+        }
+        .to_ascii_lowercase();
         let cached = self.cache.lock().await.repos.get(&cache_key).cloned();
-        let has_current_format = cached
-            .as_ref()
-            .is_some_and(|c| c.format_version >= REPO_CACHE_FORMAT_VERSION);
+        // 패키지 이름을 모으기 전에 저장한 패키지 태그 릴리스는 어느 패키지인지 알 수 없어 다시 조회한다.
+        let has_current_format = cached.as_ref().is_some_and(|c| {
+            c.format_version >= REPO_CACHE_FORMAT_VERSION
+                && !(c.tag_packages.is_empty()
+                    && c.release
+                        .as_ref()
+                        .is_some_and(|r| version::split_package_tag(&r.tag_name).is_some()))
+        });
 
         // 현재 형식의 1시간 캐시가 유효하고 강제 갱신이 아니면 API를 호출하지 않는다.
         // 자산 정보가 없는 구형 캐시는 TTL과 ETag를 모두 무시하고 다시 조회한다.
@@ -643,6 +678,7 @@ impl GitHubClient {
                 release: c.release.clone(),
                 repo_description: c.description.clone(),
                 archived: c.archived,
+                tag_packages: c.tag_packages.clone(),
                 checked_at: c.release_fetched_at.clone(),
                 from_cache: true,
                 stale_due_to_rate_limit: false,
@@ -716,7 +752,25 @@ impl GitHubClient {
             .filter(|c| has_current_format && c.include_prerelease == include_prerelease)
             .and_then(|c| c.etag_release.as_deref());
 
-        let (release, etag_release_out, from_cache) = if !include_prerelease {
+        let mut tag_packages = Vec::new();
+        let (release, etag_release_out, from_cache) = if let Some(package) = package {
+            match self
+                .fetch_package_release(rel_owner, rel_repo, package, include_prerelease, now)
+                .await
+            {
+                Ok((rel, packages)) => {
+                    tag_packages = packages;
+                    (rel, None, false)
+                }
+                Err(HttpFetchError::RateLimited { reset_at }) => {
+                    return rate_limited_outcome(cached.as_ref(), reset_at);
+                }
+                Err(HttpFetchError::NotFound) => (None, None, false),
+                Err(HttpFetchError::Other(e)) => {
+                    return error_with_optional_cache(cached.as_ref(), e, now);
+                }
+            }
+        } else if !include_prerelease {
             let latest_url = format!("{}/repos/{rel_owner}/{rel_repo}/releases/latest", self.api_base);
             match self.get_json_with_redirects(&latest_url, etag_release_in).await {
                 Ok(HttpFetchResult::Ok { body, etag, .. }) => match serde_json::from_str::<ApiReleaseResponse>(&body) {
@@ -771,6 +825,31 @@ impl GitHubClient {
             }
         };
 
+        let release = if package.is_some() {
+            release
+        } else if from_cache {
+            // 304이면 최신 릴리스가 그대로이므로 패키지 목록도 그대로 쓴다.
+            tag_packages = cached.as_ref().map(|c| c.tag_packages.clone()).unwrap_or_default();
+            release
+        } else if release
+            .as_ref()
+            .is_some_and(|r| version::split_package_tag(&r.tag_name).is_some())
+        {
+            match self.fetch_release_page(rel_owner, rel_repo, 1).await {
+                Ok(items) => tag_packages = collect_tag_packages(&items),
+                Err(HttpFetchError::RateLimited { reset_at }) => {
+                    return rate_limited_outcome(cached.as_ref(), reset_at);
+                }
+                Err(HttpFetchError::NotFound) => {}
+                Err(HttpFetchError::Other(e)) => {
+                    return error_with_optional_cache(cached.as_ref(), e, now);
+                }
+            }
+            release.filter(|_| tag_packages.len() <= 1)
+        } else {
+            release
+        };
+
         let fetched_at = now.to_rfc3339();
         let entry = CachedRepoEntry {
             format_version: REPO_CACHE_FORMAT_VERSION,
@@ -784,6 +863,7 @@ impl GitHubClient {
             include_prerelease,
             description: repo_description.clone(),
             archived,
+            tag_packages: tag_packages.clone(),
         };
         self.cache.lock().await.repos.insert(cache_key, entry);
 
@@ -792,12 +872,124 @@ impl GitHubClient {
             release,
             repo_description,
             archived,
+            tag_packages,
             checked_at: Some(fetched_at),
             from_cache,
             stale_due_to_rate_limit: false,
             rate_limit_reset_at: None,
             error: None,
         }
+    }
+
+    async fn fetch_release_page(
+        &self,
+        owner: &str,
+        repo: &str,
+        page: u32,
+    ) -> Result<Vec<ApiReleaseResponse>, HttpFetchError> {
+        let url = format!(
+            "{}/repos/{owner}/{repo}/releases?per_page={RELEASE_PAGE_SIZE}&page={page}",
+            self.api_base
+        );
+        match self.get_json_with_redirects(&url, None).await? {
+            HttpFetchResult::Ok { body, .. } => serde_json::from_str(&body)
+                .map_err(|e| HttpFetchError::Other(msg!(ReleaseListUnreadable, detail = e))),
+            HttpFetchResult::NotModified { .. } => Ok(Vec::new()),
+        }
+    }
+
+    /// 고른 패키지의 가장 높은 버전 릴리스와, 그 과정에서 확인한 패키지 이름을 돌려준다.
+    async fn fetch_package_release(
+        &self,
+        owner: &str,
+        repo: &str,
+        package: &str,
+        include_prerelease: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(Option<ReleaseInfo>, Vec<String>), HttpFetchError> {
+        let mut packages = Vec::new();
+        for page in 1..=PACKAGE_RELEASE_PAGES {
+            let items = self.fetch_release_page(owner, repo, page).await?;
+            let last_page = items.len() < RELEASE_PAGE_SIZE as usize;
+            packages.extend(collect_tag_packages(&items));
+            packages.sort_unstable();
+            packages.dedup();
+            let newest = items
+                .into_iter()
+                .filter(|r| {
+                    !r.draft
+                        && version::split_package_tag(&r.tag_name).is_some_and(|(name, _)| name == package)
+                        && (include_prerelease || !(r.prerelease || version::is_prerelease_tag(&r.tag_name)))
+                })
+                // 목록은 최신순이므로 같은 버전이면 앞의 릴리스를 남긴다.
+                .reduce(|best, r| {
+                    match version::compare_versions(
+                        version::tag_version(&best.tag_name),
+                        version::tag_version(&r.tag_name),
+                    ) {
+                        version::VersionCompare::Older => r,
+                        _ => best,
+                    }
+                });
+            if newest.is_some() || last_page {
+                return Ok((
+                    newest.map(|item| to_release_info(item, now, self.allow_insecure_for_tests)),
+                    packages,
+                ));
+            }
+        }
+        Ok((None, packages))
+    }
+
+    /// 저장된 해시 조회 결과. 찾지 못한 결과는 하루가 지나면 없는 것으로 본다.
+    pub async fn cached_release_by_digest(&self, full_name: &str, sha256: &str) -> Option<CachedReleaseDigest> {
+        self.cache
+            .lock()
+            .await
+            .release_digests
+            .get(&release_digest_key(full_name, sha256))
+            .filter(|c| c.found.is_some() || is_fresh(&c.fetched_at, Utc::now(), DIGEST_MISS_TTL_SECS))
+            .cloned()
+    }
+
+    /// 파일 해시가 같은 릴리스를 최신 릴리스, 최근 100개 릴리스 순서로 찾는다.
+    /// GitHub가 `digest`를 제공하지 않는 릴리스는 판정에 쓰지 않는다.
+    pub async fn find_release_by_digest(
+        &self,
+        owner: &str,
+        repo: &str,
+        latest: Option<&ReleaseInfo>,
+        sha256: &str,
+    ) -> Result<Option<ReleaseFileMatch>, Message> {
+        let in_latest = latest.and_then(|rel| {
+            match_digest(&rel.tag_name, rel.assets.iter().map(|a| (a.name.as_str(), a.digest.as_deref())), sha256)
+        });
+        let found = match in_latest {
+            Some(found) => Some(found),
+            None => match self.fetch_release_page(owner, repo, 1).await {
+                Ok(items) => items.iter().filter(|r| !r.draft).find_map(|r| {
+                    match_digest(
+                        &r.tag_name,
+                        r.assets.iter().map(|a| (a.name.as_str(), a.digest.as_deref())),
+                        sha256,
+                    )
+                }),
+                Err(HttpFetchError::NotFound) => None,
+                Err(HttpFetchError::RateLimited { reset_at: Some(r) }) => {
+                    return Err(msg!(GithubRateLimitedReset, reset_at = r));
+                }
+                Err(HttpFetchError::RateLimited { reset_at: None }) => return Err(msg!(GithubRateLimited)),
+                Err(HttpFetchError::Other(e)) => return Err(e),
+            },
+        };
+        self.cache.lock().await.release_digests.insert(
+            release_digest_key(&format!("{owner}/{repo}"), sha256),
+            CachedReleaseDigest {
+                found: found.clone(),
+                fetched_at: Utc::now().to_rfc3339(),
+            },
+        );
+        Ok(found)
     }
 
     async fn fetch_from_releases_list(
@@ -1130,10 +1322,12 @@ impl GitHubClient {
     }
 
     /// 특정 태그(설치 버전 대조용)의 릴리스 메타데이터와 자산 목록을 조회한다.
+    /// 저장소가 패키지 태그를 쓰면 `package`를 주어 `<패키지 이름>@<버전>` 태그를 찾는다.
     pub async fn fetch_release_by_tag(
         &self,
         owner: &str,
         repo: &str,
+        package: Option<&str>,
         tag: &str,
     ) -> Result<Option<ReleaseInfo>, Message> {
         let now = Utc::now();
@@ -1144,6 +1338,11 @@ impl GitHubClient {
         let mut candidates = vec![trimmed.to_string()];
         if !trimmed.starts_with('v') && !trimmed.starts_with('V') {
             candidates.push(format!("v{trimmed}"));
+        }
+        if let Some(package) = package {
+            // 패키지 이름의 `@`와 `/`는 URL 경로 한 칸에 넣는다.
+            let prefix = package.replace('@', "%40").replace('/', "%2F");
+            candidates = candidates.iter().map(|v| format!("{prefix}%40{v}")).collect();
         }
         for t in candidates {
             let url = format!("{}/repos/{owner}/{repo}/releases/tags/{t}", self.api_base);
@@ -1351,7 +1550,7 @@ fn to_release_info(
         .collect();
 
     ReleaseInfo {
-        display_version: version::display_version(&item.tag_name),
+        display_version: version::display_version(version::tag_version(&item.tag_name)),
         tag_name: item.tag_name,
         name: item.name,
         published_at: item.published_at,
@@ -1360,7 +1559,40 @@ fn to_release_info(
         html_url,
         release_notes,
         assets,
+        file_version: None,
     }
+}
+
+fn collect_tag_packages(items: &[ApiReleaseResponse]) -> Vec<String> {
+    let mut packages: Vec<String> = items
+        .iter()
+        .filter(|r| !r.draft)
+        .filter_map(|r| version::split_package_tag(&r.tag_name))
+        .map(|(package, _)| package.to_string())
+        .collect();
+    packages.sort_unstable();
+    packages.dedup();
+    packages
+}
+
+pub(crate) fn release_digest_key(full_name: &str, sha256: &str) -> String {
+    format!("{full_name}#{sha256}").to_ascii_lowercase()
+}
+
+fn match_digest<'a>(
+    tag: &str,
+    files: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+    sha256: &str,
+) -> Option<ReleaseFileMatch> {
+    // `latest`처럼 버전을 읽을 수 없는 태그는 설치 버전의 근거가 되지 않는다.
+    version::parse_version(version::tag_version(tag)).ok()?;
+    files
+        .filter_map(|(name, digest)| Some((name, digest?.strip_prefix("sha256:")?)))
+        .find(|(_, digest)| digest.eq_ignore_ascii_case(sha256))
+        .map(|(name, _)| ReleaseFileMatch {
+            tag: tag.to_string(),
+            file_name: name.to_string(),
+        })
 }
 
 fn sanitize_html_url(raw: &str, full_name: &str) -> String {
@@ -1378,6 +1610,7 @@ fn rate_limited_outcome(cached: Option<&CachedRepoEntry>, reset_at: Option<Strin
             release: c.release.clone(),
             repo_description: c.description.clone(),
             archived: c.archived,
+            tag_packages: c.tag_packages.clone(),
             checked_at: c.release_fetched_at.clone(),
             from_cache: true,
             stale_due_to_rate_limit: true,
@@ -1407,6 +1640,7 @@ fn error_with_optional_cache(
             release: c.release.clone(),
             repo_description: c.description.clone(),
             archived: c.archived,
+            tag_packages: c.tag_packages.clone(),
             checked_at: c.release_fetched_at.clone(),
             from_cache: true,
             stale_due_to_rate_limit: false,
@@ -1680,7 +1914,7 @@ mod tests {
         .await;
 
         let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 3600).unwrap();
-        let first = client.fetch_repo_and_release("old-owner", "demo", false, false).await;
+        let first = client.fetch_repo_and_release("old-owner", "demo", None, false, false).await;
         assert_eq!(first.resolved_full_name.as_deref(), Some("new-owner/demo-renamed"));
         assert!(!first.from_cache);
         let rel = first.release.expect("release present");
@@ -1689,12 +1923,12 @@ mod tests {
         let hits_after_first = hits.load(std::sync::atomic::Ordering::SeqCst);
 
         // 1시간 이내에는 캐시 히트(네트워크 호출 없음)
-        let second = client.fetch_repo_and_release("old-owner", "demo", false, false).await;
+        let second = client.fetch_repo_and_release("old-owner", "demo", None, false, false).await;
         assert!(second.from_cache);
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), hits_after_first);
 
         // 강제 갱신 시 ETag If-None-Match 전송 -> 304 Not Modified
-        let third = client.fetch_repo_and_release("old-owner", "demo", false, true).await;
+        let third = client.fetch_repo_and_release("old-owner", "demo", None, false, true).await;
         assert!(third.from_cache);
         assert_eq!(third.release.unwrap().display_version, "1.5.0");
         assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > hits_after_first);
@@ -1736,13 +1970,13 @@ mod tests {
         assert!(!sanitize_error_text("err gho_secret_value_12345", Some(&tok)).contains("secret_value"));
 
         let client = GitHubClient::with_base_url(base, Some(tok), ApiCache::default(), 3600).unwrap();
-        let ok = client.fetch_repo_and_release("acme", "tool", false, false).await;
+        let ok = client.fetch_repo_and_release("acme", "tool", None, false, false).await;
         assert_eq!(ok.release.as_ref().unwrap().display_version, "2.0.0");
         assert_eq!(ok.repo_description.as_deref(), Some("Sample repository description"));
         assert_eq!(ok.archived, Some(true));
 
         mode.store(true, std::sync::atomic::Ordering::SeqCst);
-        let limited = client.fetch_repo_and_release("acme", "tool", false, true).await;
+        let limited = client.fetch_repo_and_release("acme", "tool", None, false, true).await;
         assert!(limited.stale_due_to_rate_limit);
         assert!(limited.from_cache);
         assert!(limited.checked_at.is_some());
@@ -2019,13 +2253,13 @@ mod tests {
         let client = GitHubClient::with_base_url(base, None, cache, 3600).unwrap();
 
         let r1 = client
-            .fetch_repo_and_release("acme", "missing-assets", false, false)
+            .fetch_repo_and_release("acme", "missing-assets", None, false, false)
             .await;
         assert!(!r1.from_cache, "legacy cache without assets must refetch");
         assert_eq!(r1.release.unwrap().assets.len(), 1);
 
         let r2 = client
-            .fetch_repo_and_release("acme", "empty-assets-arr", false, false)
+            .fetch_repo_and_release("acme", "empty-assets-arr", None, false, false)
             .await;
         assert!(
             !r2.from_cache,
@@ -2035,17 +2269,107 @@ mod tests {
 
         // 실제 자산이 0개인 릴리스는 새 형식 캐시로 저장되어 TTL 내 재조회하지 않아야 함
         let z1 = client
-            .fetch_repo_and_release("acme", "real-zero-assets", false, false)
+            .fetch_repo_and_release("acme", "real-zero-assets", None, false, false)
             .await;
         assert_eq!(z1.release.unwrap().assets.len(), 0);
         let hits_after_z1 = zero_hits.load(std::sync::atomic::Ordering::SeqCst);
         let z2 = client
-            .fetch_repo_and_release("acme", "real-zero-assets", false, false)
+            .fetch_repo_and_release("acme", "real-zero-assets", None, false, false)
             .await;
         assert!(z2.from_cache);
         assert_eq!(
             zero_hits.load(std::sync::atomic::Ordering::SeqCst),
             hits_after_z1
         );
+    }
+
+    fn release_json(tag: &str, assets: &str) -> String {
+        format!(
+            r#"{{"tag_name":"{tag}","name":"{tag}","published_at":"2026-01-01T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/acme/mono/releases/tag/x","body":"","assets":[{assets}]}}"#
+        )
+    }
+
+    async fn package_repo(tags: &'static [&'static str]) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let base = spawn_mock_server(move |path, _| {
+            log.lock().unwrap().push(path.clone());
+            match path.as_str() {
+                "/repos/acme/mono" => (200, vec![], r#"{"full_name":"acme/mono","html_url":"https://github.com/acme/mono"}"#.into()),
+                "/repos/acme/mono/releases/latest" => (200, vec![], release_json(tags[0], "")),
+                p if p.starts_with("/repos/acme/mono/releases?per_page=100&page=1") => {
+                    let items: Vec<String> = tags.iter().map(|t| release_json(t, "")).collect();
+                    (200, vec![], format!("[{}]", items.join(",")))
+                }
+                "/repos/acme/mono/releases/tags/%40acme%2Fcli%401.2.0" => (200, vec![], release_json("@acme/cli@1.2.0", "")),
+                _ => (404, vec![], "{}".into()),
+            }
+        })
+        .await;
+        (base, seen)
+    }
+
+    #[tokio::test]
+    async fn compares_only_the_chosen_package_of_a_shared_repo() {
+        let (base, _) = package_repo(&["@acme/web@9.0.0", "@acme/cli@1.2.0", "@acme/cli@1.3.0", "@acme/cli@2.0.0-beta.1"]).await;
+        let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 3600).unwrap();
+
+        let undecided = client.fetch_repo_and_release("acme", "mono", None, false, false).await;
+        assert!(undecided.release.is_none() && undecided.error.is_none());
+        assert_eq!(undecided.tag_packages, ["@acme/cli", "@acme/web"]);
+
+        let chosen = client.fetch_repo_and_release("acme", "mono", Some("@acme/cli"), false, false).await;
+        assert_eq!(chosen.release.unwrap().tag_name, "@acme/cli@1.3.0");
+        let missing = client.fetch_repo_and_release("acme", "mono", Some("@acme/old"), false, false).await;
+        assert!(missing.release.is_none() && missing.error.is_none());
+
+        let tagged = client.fetch_release_by_tag("acme", "mono", Some("@acme/cli"), "1.2.0").await.unwrap();
+        assert_eq!(tagged.unwrap().display_version, "1.2.0");
+    }
+
+    #[tokio::test]
+    async fn uses_the_only_package_without_asking_and_skips_the_list_for_plain_tags() {
+        let (base, _) = package_repo(&["@acme/cli@1.3.0", "@acme/cli@1.2.0", "v0.9"]).await;
+        let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 3600).unwrap();
+        let single = client.fetch_repo_and_release("acme", "mono", None, false, false).await;
+        assert_eq!(single.release.unwrap().display_version, "1.3.0");
+        assert_eq!(single.tag_packages, ["@acme/cli"]);
+
+        let (base, seen) = package_repo(&["v2.0.0", "v1.0.0"]).await;
+        let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 3600).unwrap();
+        let plain = client.fetch_repo_and_release("acme", "mono", None, false, false).await;
+        assert_eq!(plain.release.unwrap().tag_name, "v2.0.0");
+        assert!(plain.tag_packages.is_empty());
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn finds_the_release_whose_file_digest_matches() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let base = spawn_mock_server(move |_, _| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let asset = |digest: &str| {
+                format!(r#"{{"name":"Sample_amd64.exe","size":1,"browser_download_url":"https://github.com/acme/mono/x","digest":{digest}}}"#)
+            };
+            let list = [
+                release_json("latest", &asset(r#""sha256:aa11""#)),
+                release_json("v2.2.4", &asset(r#""sha256:AA11""#)),
+                release_json("v2.2.1", &asset("null")),
+            ];
+            (200, vec![], format!("[{}]", list.join(",")))
+        })
+        .await;
+        let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 3600).unwrap();
+        let calls = || calls.load(std::sync::atomic::Ordering::SeqCst);
+
+        let found = client.find_release_by_digest("acme", "mono", None, "aa11").await.unwrap();
+        assert_eq!(found, Some(ReleaseFileMatch { tag: "v2.2.4".into(), file_name: "Sample_amd64.exe".into() }));
+        // 같은 해시가 없거나 `digest`를 제공하지 않으면 버전을 정하지 않고, 하루 동안 다시 찾지 않는다.
+        assert_eq!(client.find_release_by_digest("acme", "mono", None, "bb22").await.unwrap(), None);
+        assert_eq!(calls(), 2);
+        let cached = client.cached_release_by_digest("Acme/Mono", "BB22").await.unwrap();
+        assert_eq!(cached.found, None);
+        assert_eq!(client.cached_release_by_digest("acme/mono", "cc33").await.map(|c| c.found), None);
     }
 }

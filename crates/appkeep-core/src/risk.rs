@@ -1180,6 +1180,7 @@ mod tests {
                 local_identifier: None,
                 installed_scope: None,
                 installer_category: None,
+                confirmed_match: None,
             }),
             github: None,
             release: None,
@@ -1208,6 +1209,11 @@ mod tests {
             package: None,
             security: Default::default(),
             status_code: None,
+            version_evidence: None,
+            downloads_file: None,
+            received_file: None,
+            received_copies: Vec::new(),
+            no_update_file: false,
             check_meta: CheckMeta::default(),
         }
     }
@@ -1228,6 +1234,8 @@ mod tests {
             repo_renamed: false,
             archived: None,
             evidence: crate::model::LinkEvidence::UserManual,
+            package: None,
+            packages: Vec::new(),
         });
         assert_eq!(auto_risk_text(&tailremote), (UpdateRiskTier::WhenNeeded, "원격 접속 서비스".to_string()));
 
@@ -1380,6 +1388,7 @@ mod tests {
                 "kernel driver firmware bios breaking major change".into(),
             )),
             assets: vec![],
+            file_version: None,
         });
         evaluate_app_risk(&mut app, None);
         assert_eq!(app.update_risk.tier, UpdateRiskTier::Easy);

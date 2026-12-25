@@ -1,0 +1,109 @@
+/**
+ * @file selection.ts
+ * @brief 영향별 필터와 업데이트 선택 규칙(화면과 시험이 함께 쓰는 순수 함수)
+ */
+import type { AppEntry, UpdateRiskInfo } from "./types.ts";
+
+/** 필터와 단추에 쓰는 네 가지 영향. `unknown`은 JSON의 `one_by_one`과 `unclassified`를 합친 값이다. */
+export const IMPACTS = ["low", "medium", "high", "unknown"] as const;
+export type Impact = (typeof IMPACTS)[number];
+
+export function impactOf(app: { update_risk?: UpdateRiskInfo | null }): Impact {
+  const risk = app.update_risk;
+  if (risk?.tier === "easy") return "low";
+  if (risk?.tier === "when_needed") return "high";
+  return !risk || risk.unclassified ? "unknown" : "medium";
+}
+
+/** 아무것도 켜지 않으면 전체를 표시한다. */
+export function matchesImpact(app: AppEntry, active: readonly Impact[]): boolean {
+  return active.length === 0 || active.includes(impactOf(app));
+}
+
+export function countImpacts(apps: readonly AppEntry[]): Record<Impact, number> {
+  return apps.reduce(
+    (counts, app) => {
+      counts[impactOf(app)] += 1;
+      return counts;
+    },
+    { low: 0, medium: 0, high: 0, unknown: 0 },
+  );
+}
+
+/** 체크 칸 대신 행에 표시할 이유 */
+export type SelectBlock = "protected" | "tool" | "no_file";
+
+/** 앱에서 업데이트할 수 없는 항목의 이유. 고를 수 있으면 `null`이다. */
+export function selectBlock(app: AppEntry): SelectBlock | null {
+  if (app.protected) return "protected";
+  // 공개 저장소가 아닌 출처이거나 설치 옵션을 옮길 수 없는 도구에는 명령이 없다.
+  if ((app.management === "npm" || app.management === "uv") && !app.package?.update_command) return "tool";
+  return app.no_update_file ? "no_file" : null;
+}
+
+export function isUpdateRow(app: AppEntry): boolean {
+  return app.status === "outdated" || app.status === "recent";
+}
+
+export interface SelectAll {
+  /** "모두 선택"이 고르는 항목 */
+  ids: string[];
+  /** 영향 큼이라 뺀 수. 직접 골라야 한다. */
+  highExcluded: number;
+}
+
+/**
+ * 화면에 보이는 "업데이트 있음" 항목 가운데 한꺼번에 고를 것을 정한다.
+ * 영향 큼만 걸러 보고 있으면 사용자가 직접 고른 것으로 보고 포함한다.
+ */
+export function selectAllTargets(shown: readonly AppEntry[], active: readonly Impact[]): SelectAll {
+  const eligible = shown.filter((a) => selectBlock(a) === null && !a.github?.owner_changed);
+  const onlyHigh = active.length === 1 && active[0] === "high";
+  const picked = onlyHigh ? eligible : eligible.filter((a) => impactOf(a) !== "high");
+  return { ids: picked.map((a) => a.id), highExcluded: eligible.length - picked.length };
+}
+
+export type CheckState = "none" | "some" | "all";
+
+/** 따로 고른 영향 큼이 있어도 "모두 선택" 대상이 모두 골라졌으면 `all`이다. */
+export function selectAllState(
+  shown: readonly AppEntry[],
+  targetIds: readonly string[],
+  selected: readonly string[],
+): CheckState {
+  if (targetIds.length > 0 && targetIds.every((id) => selected.includes(id))) return "all";
+  return shown.some((a) => selected.includes(a.id)) ? "some" : "none";
+}
+
+/** 전체 체크 칸을 눌렀을 때의 선택. 보이지 않는 항목의 선택은 바꾸지 않는다. */
+export function toggleSelectAll(
+  shown: readonly AppEntry[],
+  targetIds: readonly string[],
+  selected: readonly string[],
+): string[] {
+  if (selectAllState(shown, targetIds, selected) === "all") {
+    const visible = new Set(shown.map((a) => a.id));
+    return selected.filter((id) => !visible.has(id));
+  }
+  return [...new Set([...selected, ...targetIds])];
+}
+
+export function countHidden(selected: readonly string[], visible: readonly AppEntry[]): number {
+  const ids = new Set(visible.map((a) => a.id));
+  return selected.filter((id) => !ids.has(id)).length;
+}
+
+/** 다시 확인한 뒤 업데이트할 것이 없어졌거나 막힌 항목의 선택을 푼다. */
+export function keepSelectable(selected: readonly string[], apps: readonly AppEntry[]): string[] {
+  const ids = new Set(apps.filter((a) => isUpdateRow(a) && selectBlock(a) === null).map((a) => a.id));
+  return selected.filter((id) => ids.has(id));
+}
+
+/** 상세에 표시할 항목. 고른 것이 목록에서 사라지면 보이는 첫 항목, 보이는 것이 없으면 비운다. */
+export function pickDetail(
+  selectedId: string | null,
+  listed: readonly AppEntry[],
+  visible: readonly AppEntry[],
+): AppEntry | null {
+  return listed.find((a) => a.id === selectedId) ?? visible[0] ?? null;
+}

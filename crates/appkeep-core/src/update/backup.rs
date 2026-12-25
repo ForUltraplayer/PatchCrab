@@ -2,6 +2,7 @@
 //! @brief 무설치 프로그램 백업 · 사용자 데이터/설정 보존 교체 · 자동 복원 · 되돌리기 · 이력 저장소
 
 use crate::message::Message;
+use crate::update::tool::ToolReinstall;
 use crate::model::SCHEMA_VERSION;
 use crate::{AppKeepError, Result};
 use chrono::Utc;
@@ -43,6 +44,9 @@ pub struct BackupRecord {
     pub executable_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_applied_version: Option<crate::state::AppliedPortableVersion>,
+    /// npm · uv 도구는 파일을 복사하지 않고 이전 버전을 다시 설치해 되돌린다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reinstall: Option<ToolReinstall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +103,8 @@ pub enum HistoryOutcome {
     NeedsVerification,
     Failed,
     RolledBack,
+    /// 삭제한 뒤 목록에서 없어진 것을 확인함
+    Uninstalled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +311,41 @@ pub fn create_portable_backup_with_space_check(
         rolled_back_at: None,
         executable_path: None,
         previous_applied_version: None,
+        reinstall: None,
+    };
+    save_backup_meta(&record)?;
+    Ok(record)
+}
+
+/// npm · uv 도구를 되돌릴 때 다시 설치할 버전을 기록한다. 파일은 복사하지 않는다.
+pub fn create_reinstall_record(
+    backups_dir: &Path,
+    app: &crate::model::AppEntry,
+    reinstall: ToolReinstall,
+) -> Result<BackupRecord> {
+    let now = Utc::now();
+    let backup_id = format!("bk-{}-{}", now.format("%Y%m%d%H%M%S"), now.timestamp_subsec_millis());
+    let backup_dir = backups_dir.join(sanitize_path_segment(&app.id)).join(&backup_id);
+    fs::create_dir_all(&backup_dir)?;
+    let record = BackupRecord {
+        backup_id,
+        app_id: app.id.clone(),
+        app_name: app.name.clone(),
+        from_version: Some(reinstall.version.clone()),
+        created_at: now.to_rfc3339(),
+        target_path: app.install_location.clone().unwrap_or_default(),
+        is_single_file: false,
+        payload_dir: backup_dir.join("payload").to_string_lossy().to_string(),
+        backup_dir: backup_dir.to_string_lossy().to_string(),
+        size_bytes: 0,
+        overwritten_files: Vec::new(),
+        added_files: Vec::new(),
+        preserved_config_files: Vec::new(),
+        skipped_symlinks: Vec::new(),
+        rolled_back_at: None,
+        executable_path: None,
+        previous_applied_version: None,
+        reinstall: Some(reinstall),
     };
     save_backup_meta(&record)?;
     Ok(record)
@@ -760,6 +801,7 @@ pub fn snapshot_pre_rollback_state(backup: &BackupRecord, guard_dir: &Path) -> R
         rolled_back_at: None,
         executable_path: None,
         previous_applied_version: None,
+        reinstall: None,
     })
 }
 

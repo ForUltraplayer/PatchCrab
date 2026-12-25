@@ -49,8 +49,11 @@ import { currentLanguage, messageText, t } from "../i18n.ts";
 import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../types.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { PackageCommand } from "./PackageCommand.tsx";
+import { ReceivedFiles } from "./ReceivedFiles.tsx";
 import { ReleaseNotesView } from "./ReleaseNotesView.tsx";
 import { SecurityNotice } from "./SecurityNotice.tsx";
+import { UninstallAction } from "./UninstallDialog.tsx";
+import { WingetLink, canLinkWinget } from "./WingetLink.tsx";
 
 const MAX_NOTE_LENGTH = 200;
 
@@ -76,6 +79,14 @@ interface DetailPaneProps {
   onToggleOriginHidden?: () => void;
   onUnregisterManual?: () => void;
   onRollback?: () => void;
+  /** 받은 파일에서 꺼내 둔 항목 */
+  receivedShown: boolean;
+  onSetReceivedShown: (shown: boolean) => void;
+  onOpenProgram: (id: string) => void;
+  onSetLinkPackage: (packageName: string | null) => void;
+  onSetWingetId: (packageId: string | null) => void;
+  onUninstall: () => void;
+  qaFindWinget?: boolean;
 }
 
 export function RiskGlyph({ tier, size = 12 }: { tier: UpdateRiskTier; size?: number }) {
@@ -208,6 +219,13 @@ export function DetailPane({
   onToggleOriginHidden,
   onUnregisterManual,
   onRollback,
+  receivedShown,
+  onSetReceivedShown,
+  onOpenProgram,
+  onSetLinkPackage,
+  onSetWingetId,
+  onUninstall,
+  qaFindWinget,
 }: DetailPaneProps) {
   const noteInputRef = useRef<HTMLInputElement>(null);
   const [noteDraft, setNoteDraft] = useState(app.note ?? "");
@@ -375,7 +393,63 @@ export function DetailPane({
         </div>
       </div>
 
+      {app.version_evidence && (
+        <p className="m-0 mt-2 break-words" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
+          {t("version_evidence.release_digest", {
+            repo: app.version_evidence.repo,
+            tag: app.version_evidence.tag,
+            file: app.version_evidence.file_name,
+          })}
+        </p>
+      )}
+
       {app.package && <PackageCommand key={app.id} pkg={app.package} />}
+
+      {app.received_file && (
+        <ReceivedFiles app={app} busy={busy} onSetShown={onSetReceivedShown} onOpenProgram={onOpenProgram} />
+      )}
+
+      {/* 한 저장소에 패키지가 여럿이면 고른 패키지의 릴리스만 비교한다. */}
+      {app.github && ((app.github.packages?.length ?? 0) > 1 || app.github.package) && (
+        <div
+          className="mt-4 rounded-md px-3.5 py-3"
+          style={{
+            backgroundColor: "var(--a-surface)",
+            border: "1px solid var(--a-border)",
+            fontSize: 13,
+          }}
+        >
+          <label htmlFor="tag-package-select" className="font-semibold">
+            {t("detail.tag_package")}
+          </label>
+          <p id="tag-package-hint" className="m-0 mt-1" style={{ color: "var(--a-ink-muted)" }}>
+            {t("detail.tag_package_hint")}
+          </p>
+          <select
+            id="tag-package-select"
+            aria-describedby="tag-package-hint"
+            disabled={busy}
+            value={app.github.package ?? ""}
+            onChange={(e) => onSetLinkPackage(e.target.value || null)}
+            className="mt-2 h-8 w-full rounded px-2 disabled:opacity-50"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-bg)",
+              border: "1px solid var(--a-border-strong)",
+              color: "var(--a-ink)",
+            }}
+          >
+            <option value="">{t("detail.tag_package_pick")}</option>
+            {[...new Set([...(app.github.packages ?? []), ...(app.github.package ? [app.github.package] : [])])].map(
+              (name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ),
+            )}
+          </select>
+        </div>
+      )}
 
       {/* 소유자/이름 변경 경고 */}
       {(app.github?.owner_changed || app.github?.repo_renamed) && (
@@ -533,7 +607,7 @@ export function DetailPane({
             {app.skipped_version ? t("action.unskip") : t("action.skip")}
           </button>
         )}
-        {!isTool && onToggleProtect && (
+        {onToggleProtect && !app.received_file && (
           <button
             type="button"
             disabled={busy}
@@ -613,6 +687,22 @@ export function DetailPane({
           >
             <Trash2 aria-hidden="true" size={13} />
             <span>{t("action.unregister")}</span>
+          </button>
+        )}
+        {receivedShown && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onSetReceivedShown(false)}
+            className="ak-transition inline-flex h-8 cursor-pointer items-center rounded-md px-2.5 disabled:opacity-50"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-ink-muted)",
+            }}
+          >
+            {t("received.put_back")}
           </button>
         )}
         {app.github && (
@@ -948,6 +1038,14 @@ export function DetailPane({
         </dl>
       </section>
 
+      {!app.received_file && (
+        <ReceivedFiles app={app} busy={busy} onSetShown={onSetReceivedShown} onOpenProgram={onOpenProgram} />
+      )}
+
+      {canLinkWinget(app) && (
+        <WingetLink key={app.id} app={app} busy={busy} autoFind={qaFindWinget} onSetWingetId={onSetWingetId} />
+      )}
+
       {/* 다운로드 기록 기반 출처 후보 (미확정) */}
       {!app.github && originCandidates.length > 0 && (
         <section
@@ -1133,7 +1231,7 @@ export function DetailPane({
       )}
 
       {/* 미연결 프로그램 후보 찾기 및 유력/약한 후보 구분 */}
-      {!app.github && !isTool && (
+      {!app.github && !isTool && !app.received_file && (
         <div className="mt-5 pt-4" style={{ borderTop: "1px solid var(--a-border)" }}>
           <div className="mb-2.5 flex items-center justify-between gap-2">
             <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>
@@ -1225,6 +1323,8 @@ export function DetailPane({
           <ReleaseNotesView text={app.release.release_notes?.content} />
         </div>
       )}
+
+      {!app.received_file && <UninstallAction app={app} busy={busy} onOpen={onUninstall} />}
     </aside>
   );
 }

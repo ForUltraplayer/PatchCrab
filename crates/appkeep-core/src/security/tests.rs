@@ -58,6 +58,8 @@ fn with_repo(mut app: AppEntry, repo: &str, latest: &str, age_days: i64, notes: 
         repo_renamed: false,
         archived: None,
         evidence: LinkEvidence::UserManual,
+        package: None,
+        packages: Vec::new(),
     });
     app.release = Some(ReleaseInfo {
         tag_name: latest.into(),
@@ -69,6 +71,7 @@ fn with_repo(mut app: AppEntry, repo: &str, latest: &str, age_days: i64, notes: 
         html_url: String::new(),
         release_notes: Some(UntrustedText::github_release_notes(notes.into())),
         assets: Vec::new(),
+        file_version: None,
     });
     app
 }
@@ -82,6 +85,7 @@ fn with_winget(mut app: AppEntry, id: &str, available: Option<&str>) -> AppEntry
         local_identifier: None,
         installed_scope: None,
         installer_category: None,
+        confirmed_match: None,
     });
     app
 }
@@ -485,7 +489,11 @@ fn package_status_and_exact_version_commands() {
     assert_eq!(git.security.no_information_reason, Some(NoInformationReason::NotCovered));
     assert!(!git.origin.confirmed);
 
-    assert!(crate::update::runner::choose_update_method(&npm).is_err());
+    // 공개 저장소에서 설치했고 명령을 만들 수 있는 도구만 앱에서 업데이트한다.
+    let method = |app: &AppEntry| crate::update::runner::choose_update_method(app).ok();
+    assert_eq!(method(&npm), Some(crate::update::UpdateMethod::Npm));
+    assert_eq!(method(&uv), Some(crate::update::UpdateMethod::Uv));
+    assert_eq!((method(&odd), method(&git)), (None, None));
     assert!(!npm.suggest_eligible);
     let (unknown, _) = crate::origin::classify_unknown_origin(&[npm, git], &BTreeSet::new());
     assert!(unknown.is_empty());

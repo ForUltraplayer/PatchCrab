@@ -2,7 +2,7 @@
 //! @brief 설정·캐시·인벤토리 경로 결정 및 원자적 JSON 저장소
 
 use crate::github::{
-    CachedOwnerProbe, CachedReleaseHistory, CachedRepoEntry, CachedSearchEntry,
+    CachedOwnerProbe, CachedReleaseDigest, CachedReleaseHistory, CachedRepoEntry, CachedSearchEntry,
     REPO_CACHE_FORMAT_VERSION,
 };
 use crate::model::{AppConfig, InventorySnapshot, SCHEMA_VERSION};
@@ -209,6 +209,9 @@ pub struct ApiCache {
     pub release_histories: HashMap<String, CachedReleaseHistory>,
     #[serde(default)]
     pub winget_descriptions: HashMap<String, CachedWingetDescription>,
+    /// `owner/repo#sha256` → 해시가 같은 릴리스
+    #[serde(default)]
+    pub release_digests: HashMap<String, CachedReleaseDigest>,
 }
 
 impl Default for ApiCache {
@@ -221,6 +224,7 @@ impl Default for ApiCache {
             search_queries: HashMap::new(),
             release_histories: HashMap::new(),
             winget_descriptions: HashMap::new(),
+            release_digests: HashMap::new(),
         }
     }
 }

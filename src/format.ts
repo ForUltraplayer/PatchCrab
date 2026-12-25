@@ -74,6 +74,7 @@ export function outcomeLabel(outcome: HistoryOutcome): { label: string; color: s
     user_cancelled: "var(--a-ink-muted)",
     needs_verification: "var(--a-recent)",
     rolled_back: "var(--a-ink-muted)",
+    uninstalled: "var(--a-accent)",
     failed: "var(--a-check)",
   }[outcome];
   return { label: t(`outcome.${outcome}`), color };

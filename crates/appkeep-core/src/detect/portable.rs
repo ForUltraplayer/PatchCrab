@@ -1,9 +1,9 @@
 //! @file portable.rs
 //! @brief 무설치(포터블) 프로그램 폴더 탐색 · PE 버전 · Zone.Identifier 출처 결합
 
-use crate::detect::pe_version;
+use crate::detect::{pe_version, received};
 use crate::detect::zone::{self, DownloadsOrigin};
-use crate::model::{ManualAppRegistration, SiteOrigin, SiteOriginEvidence};
+use crate::model::{DownloadsFileKind, ManualAppRegistration, SiteOrigin, SiteOriginEvidence};
 use crate::state::{AppliedPortableVersion, normalize_exe_path_key};
 use crate::{AppKeepError, Result};
 use std::collections::{HashMap, HashSet};
@@ -22,6 +22,7 @@ pub struct PortableRawEntry {
     pub downloads_origin: Option<DownloadsOrigin>,
     pub site_origin: Option<SiteOrigin>,
     pub manual_registered: bool,
+    pub downloads_file: Option<DownloadsFileKind>,
 }
 
 const SKIP_DIRS: &[&str] = &[
@@ -417,6 +418,7 @@ fn build_entry(
         downloads_origin,
         site_origin,
         manual_registered: false,
+        downloads_file: received::classify_downloads_file(exe_path, pe.as_ref()),
     }
 }
 
@@ -511,6 +513,7 @@ pub fn build_manual_portable_entry(
             downloads_origin: None,
             site_origin: None,
             manual_registered: true,
+            downloads_file: None,
         }
     };
     if let Some(custom) = reg.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
