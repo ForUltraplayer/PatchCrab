@@ -8,13 +8,18 @@ body:
         이슈는 누구나 볼 수 있습니다. 비밀번호, 토큰, 개인 경로를 적지 마세요. 진단 파일은 올리기 전에 열어서 내용을 확인하세요.
 
         Issues are public. Don't include passwords, tokens or personal paths. Open the diagnostics file and check it before you attach it.
+  - type: textarea
+    id: details
+    attributes:
+      label: 문제 정보 / Problem details
+      description: 실패한 결과의 "문제 정보 복사"를 눌러 붙여 넣으세요. 버전, 환경, 코드가 모두 들어 있습니다. / Paste the text from "Copy problem details" on the failed result. It includes the version, environment and codes.
+      render: text
   - type: input
     id: version
     attributes:
       label: AppKeep 버전 / AppKeep version
+      description: 문제 정보를 붙여 넣었으면 비워 두어도 됩니다. / You can leave this empty if you pasted the problem details.
       placeholder: 0.1.0
-    validations:
-      required: true
   - type: input
     id: code
     attributes:
@@ -27,12 +32,6 @@ body:
       description: 한 일, 기대한 결과, 실제 결과를 순서대로 적어 주세요. / What you did, what you expected, and what happened instead.
     validations:
       required: true
-  - type: textarea
-    id: details
-    attributes:
-      label: 문제 정보 / Problem details
-      description: 실패한 결과의 "문제 정보 복사"를 눌러 붙여 넣으세요. / Paste the text from "Copy problem details" on the failed result.
-      render: text
   - type: textarea
     id: diagnostics
     attributes:

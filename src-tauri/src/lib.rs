@@ -247,7 +247,7 @@ async fn preview_diagnostics(
     Ok(made)
 }
 
-/// 화면에 보여 준 내용을 그대로 저장한다. 저장 창을 여기서 띄워, 화면이 임의의 경로에 쓰지 못하게 한다.
+/// 화면에 보여 준 내용을 그대로 저장하고 그 폴더를 연다. 저장 창을 여기서 띄워, 화면이 임의의 경로에 쓰지 못하게 한다.
 #[tauri::command]
 async fn save_diagnostics(
     app_handle: tauri::AppHandle,
@@ -273,6 +273,10 @@ async fn save_diagnostics(
     };
     made.write(&path)?;
     let shown = path.display().to_string();
+    // 폴더를 열지 못해도 저장은 끝났다. 화면의 단추로 다시 열 수 있다.
+    if let Some(folder) = path.parent() {
+        let _ = shell_open(folder.as_os_str(), msg!(DesktopFolderFailed));
+    }
     *state.saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
     Ok(Some(shown))
 }
