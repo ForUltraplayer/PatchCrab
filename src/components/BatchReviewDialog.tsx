@@ -1,0 +1,331 @@
+/**
+ * @file BatchReviewDialog.tsx
+ * @brief 유력 저장소 후보 일괄 비교·선택 연결 대화상자(기본값 모두 체크 해제)
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ExternalLink, Star } from "lucide-react";
+import { openExternalUrl } from "../api.ts";
+import { formatDateShort, formatRawVersionForUi, safeHttpsUrl } from "../format.ts";
+import type { AppEntry, BatchLinkInput } from "../types.ts";
+
+interface BatchReviewDialogProps {
+  open: boolean;
+  apps: AppEntry[];
+  remainingCount: number;
+  busy: boolean;
+  onClose: () => void;
+  onConfirmLinks: (links: BatchLinkInput[]) => Promise<void>;
+}
+
+export function BatchReviewDialog({
+  open,
+  apps,
+  remainingCount,
+  busy,
+  onClose,
+  onConfirmLinks,
+}: BatchReviewDialogProps) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [selectedRepos, setSelectedRepos] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open) {
+      // 기본값은 항상 모두 체크 해제한다.
+      setSelectedRepos({});
+      if (!dialog.open) {
+        dialog.showModal();
+        // 첫 포커스를 제목으로 두어 닫기 버튼에 초기 테두리가 뜨지 않고 Tab으로 첫 체크박스에 진입한다.
+        titleRef.current?.focus();
+      }
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  const rows = useMemo(
+    () =>
+      apps
+        .map((app) => ({
+          app,
+          strong: app.candidates.filter((c) => c.strong_match),
+        }))
+        .filter((r) => r.strong.length > 0),
+    [apps],
+  );
+
+  const selectedLinks = useMemo<BatchLinkInput[]>(
+    () =>
+      Object.entries(selectedRepos)
+        .filter(([, repo]) => Boolean(repo))
+        .map(([app_id, repo]) => ({ app_id, repo })),
+    [selectedRepos],
+  );
+
+  const toggleSelection = (appId: string, repo: string) => {
+    setSelectedRepos((prev) => {
+      if (prev[appId] === repo) {
+        const next = { ...prev };
+        delete next[appId];
+        return next;
+      }
+      return { ...prev, [appId]: repo };
+    });
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="batch-review-title"
+      onClose={onClose}
+      className="m-auto w-[min(960px,95vw)] max-h-[86vh] flex-col rounded-lg p-0"
+      style={{
+        display: open ? "flex" : undefined,
+        backgroundColor: "var(--a-surface)",
+        border: "1px solid var(--a-border-strong)",
+        color: "var(--a-ink)",
+      }}
+    >
+      <div
+        className="shrink-0 px-5 py-4"
+        style={{ borderBottom: "1px solid var(--a-border)" }}
+      >
+        <h1
+          ref={titleRef}
+          id="batch-review-title"
+          tabIndex={-1}
+          className="m-0 font-semibold"
+          style={{ fontSize: 16, outline: "none" }}
+        >
+          유력 저장소 후보 검토
+        </h1>
+        <p className="m-0 mt-1" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
+          유력 후보 {rows.length}건을 모았습니다. 체크한 항목만 연결하며 기본값은 모두 선택 해제입니다.
+        </p>
+        {remainingCount > 0 && (
+          <p
+            className="m-0 mt-2 rounded-md px-3 py-1.5"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-banner-bg)",
+              border: "1px solid var(--a-banner-border)",
+              color: "var(--a-ink)",
+            }}
+          >
+            아직 검색하지 않은 프로그램이 {remainingCount}개 남아 있습니다. 닫은 뒤 이어서 찾을 수 있습니다.
+          </p>
+        )}
+      </div>
+
+      <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+        {rows.length === 0 ? (
+          <div
+            className="flex h-36 items-center justify-center p-6"
+            style={{ fontSize: 14, color: "var(--a-ink-muted)" }}
+          >
+            검토할 유력 저장소 후보가 없습니다.
+          </div>
+        ) : (
+          <>
+            <div
+              className="ak-review-head sticky top-0 z-10 px-5 py-2 font-medium"
+              style={{
+                backgroundColor: "var(--a-surface-subtle)",
+                borderBottom: "1px solid var(--a-border)",
+                fontSize: 12,
+                color: "var(--a-ink-subtle)",
+              }}
+            >
+              <span aria-hidden="true" />
+              <span>프로그램</span>
+              <span>게시자</span>
+              <span>저장소 · 근거</span>
+              <span className="text-right">별 수</span>
+              <span className="text-right">최근 릴리스</span>
+            </div>
+            <ul className="m-0 list-none p-0">
+              {rows.map(({ app, strong }) =>
+                strong.map((cand, cIdx) => {
+                  const checked = selectedRepos[app.id] === cand.full_name;
+                  const repoHref = safeHttpsUrl(cand.html_url);
+                  const latestTag = cand.latest_release_tag ?? null;
+                  const latestDate = cand.latest_release_date
+                    ? formatDateShort(cand.latest_release_date)
+                    : null;
+                  const versionText = formatRawVersionForUi(app.installed_version_raw);
+                  const checkboxId = `review-${app.id}-${cIdx}`;
+
+                  return (
+                    <li
+                      key={`${app.id}-${cand.full_name}`}
+                      className="ak-review-row px-5 py-3"
+                      style={{
+                        borderBottom: "1px solid var(--a-border)",
+                        backgroundColor: checked ? "var(--a-row-active)" : "transparent",
+                      }}
+                    >
+                      <div className="flex items-start pt-0.5">
+                        <input
+                          id={checkboxId}
+                          type="checkbox"
+                          checked={checked}
+                          aria-label={`${app.name}에 ${cand.full_name} 연결 선택`}
+                          onChange={() => toggleSelection(app.id, cand.full_name)}
+                          className="h-4 w-4 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="min-w-0">
+                        <label
+                          htmlFor={checkboxId}
+                          className="block cursor-pointer font-medium break-words"
+                          style={{ fontSize: 13 }}
+                        >
+                          {app.name}
+                          {app.disambiguator ? (
+                            <span
+                              className="ml-1.5 font-normal"
+                              style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
+                            >
+                              {app.disambiguator}
+                            </span>
+                          ) : null}
+                        </label>
+                        <div
+                          className="tabular-nums break-all"
+                          style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
+                        >
+                          설치 버전: {versionText}
+                        </div>
+                      </div>
+
+                      <div
+                        className="min-w-0 break-words"
+                        style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+                      >
+                        <span className="ak-review-mobile-label">게시자: </span>
+                        {app.publisher || "확인 안 됨"}
+                      </div>
+
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium break-all" style={{ fontSize: 13 }}>
+                            {cand.full_name}
+                          </span>
+                          {repoHref && (
+                            <button
+                              type="button"
+                              onClick={() => void openExternalUrl(repoHref)}
+                              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded px-1.5"
+                              style={{
+                                fontSize: 12,
+                                backgroundColor: "var(--a-surface-subtle)",
+                                border: "1px solid var(--a-border)",
+                                color: "var(--a-ink-muted)",
+                              }}
+                            >
+                              <ExternalLink aria-hidden="true" size={11} />
+                              <span>열기</span>
+                            </button>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+                          {cand.match_reason}
+                        </div>
+                      </div>
+
+                      <div
+                        className="tabular-nums ak-review-num"
+                        style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+                      >
+                        <span className="ak-review-mobile-label">별 수: </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Star aria-hidden="true" size={12} style={{ color: "var(--a-ink-subtle)" }} />
+                          <span>{cand.stars.toLocaleString()}</span>
+                        </span>
+                      </div>
+
+                      <div
+                        className="tabular-nums ak-review-num"
+                        style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
+                      >
+                        <span className="ak-review-mobile-label">최근 릴리스: </span>
+                        {latestTag || latestDate ? (
+                          <div className="inline-flex flex-col items-end ak-review-rel">
+                            {latestTag && (
+                              <span className="whitespace-nowrap" style={{ color: "var(--a-ink)" }}>
+                                {latestTag}
+                              </span>
+                            )}
+                            {latestDate && <span className="whitespace-nowrap">{latestDate}</span>}
+                          </div>
+                        ) : (
+                          <span>기록 없음</span>
+                        )}
+                      </div>
+                    </li>
+                  );
+                }),
+              )}
+            </ul>
+          </>
+        )}
+      </div>
+
+      <div
+        className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-5 py-3"
+        style={{
+          backgroundColor: "var(--a-surface-subtle)",
+          borderTop: "1px solid var(--a-border)",
+        }}
+      >
+        <div className="flex items-center gap-3" style={{ fontSize: 13 }}>
+          <span className="tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
+            선택한 항목 <strong style={{ color: "var(--a-ink)" }}>{selectedLinks.length}</strong>개
+          </span>
+          <button
+            type="button"
+            disabled={selectedLinks.length === 0 || busy}
+            onClick={() => setSelectedRepos({})}
+            className="cursor-pointer border-0 bg-transparent underline underline-offset-2 disabled:opacity-40"
+            style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+          >
+            모두 해제
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 cursor-pointer rounded-md px-3"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-ink)",
+            }}
+          >
+            닫기
+          </button>
+          <button
+            type="button"
+            disabled={selectedLinks.length === 0 || busy}
+            onClick={() => void onConfirmLinks(selectedLinks)}
+            className="h-8 cursor-pointer rounded-md px-3.5 font-medium disabled:opacity-50"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-accent)",
+              color: "var(--a-accent-text)",
+              border: 0,
+            }}
+          >
+            {busy ? "연결 중..." : `선택한 ${selectedLinks.length}개 연결`}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  );
+}

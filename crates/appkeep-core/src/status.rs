@@ -1,9 +1,229 @@
 //! @file status.rs
 //! @brief 화면·CLI 공용 상태 판정 및 요약 집계(단일 진실 원천)
 
-use crate::model::{AppEntry, AppStatus, ManagementChannel, ScanSummary};
+use crate::model::{AppEntry, AppStatus, ManagementChannel, RepoCandidate, ScanSummary};
 use crate::version::{self, VersionCompare};
 use chrono::{DateTime, Utc};
+
+const GAME_ARP_MARKERS: &[&str] = &[
+    "steam app ",
+    "riot game ",
+    "uplay install ",
+    "ubisoft connect install ",
+    "krinstall ",
+    "riot vanguard",
+];
+
+const GAME_PATH_MARKERS: &[&str] = &[
+    r"\steamapps\common\",
+    r"\steamlibrary\",
+    r"\epic games\",
+    r"\riot games\",
+    r"\gog galaxy\games\",
+    r"\ubisoft game launcher\games\",
+    r"\ea games\",
+    r"\origin games\",
+    r"\xboxgames\",
+    r"\games\",
+    r"\nexon\ngm\",
+];
+
+const GAME_PUBLISHER_MARKERS: &[&str] = &[
+    "blizzard entertainment",
+    "riot games",
+    "nexon",
+    "neople",
+    "square enix",
+    "capcom",
+    "bandai namco",
+    "electronic arts",
+    "ubisoft",
+    "epic games",
+    "valve",
+    "cd projekt red",
+    "hypergryph",
+    "kuro technology",
+    "happyelements",
+    "mihoyo",
+    "cognosphere",
+    "shift up",
+    "treyarch",
+    "activision",
+];
+
+const GAME_NAME_OR_ARP_MARKERS: &[&str] = &[
+    "anticheat",
+    "anti-cheat",
+    "game manager",
+    "vanguard",
+    "redlauncher",
+];
+
+const DRIVER_NAME_MARKERS: &[&str] = &[
+    "driver",
+    "drivers",
+    "드라이버",
+    "chipset",
+    "audio device",
+    "usb audio",
+    "virtual audio cable",
+    "vbcable",
+    "network connections",
+    "proset",
+];
+
+const DRIVER_ARP_MARKERS: &[&str] = &[
+    "driver",
+    "display.driver",
+    "hdaudio.driver",
+    "iodrivers",
+];
+
+const RUNTIME_NAME_MARKERS: &[&str] = &[
+    "redistributable",
+    "runtime",
+    "software development kit",
+    " sdk",
+    "sdk ",
+    "common components",
+    "license support",
+    "coreeditorfonts",
+    "webview2",
+    "directx",
+    "openal",
+    "physx",
+    "vulkan",
+];
+
+const WINDOWS_COMPONENT_NAME_MARKERS: &[&str] = &[
+    "windows",
+    "update health",
+    "compatibility",
+    "xbox",
+    "visual studio installer",
+    "office",
+    "edge",
+    "defender",
+    "store",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestExclusion {
+    Game,
+    Driver,
+    Runtime,
+    WindowsComponent,
+}
+
+/// 설치 정보(레지스트리 식별자·설치 경로·게시자·런처 키워드)로 게임/런처 항목인지 판별한다.
+pub fn is_game_entry(app: &AppEntry) -> bool {
+    if let Some(arp) = app.registry_arp_id.as_deref() {
+        let lower = arp.to_ascii_lowercase();
+        if GAME_ARP_MARKERS.iter().any(|m| lower.contains(m))
+            || GAME_NAME_OR_ARP_MARKERS.iter().any(|m| lower.contains(m))
+        {
+            return true;
+        }
+    }
+    if let Some(loc) = app.install_location.as_deref() {
+        let norm = loc.replace('/', "\\").to_ascii_lowercase();
+        let with_slash = if norm.ends_with('\\') {
+            norm
+        } else {
+            format!("{norm}\\")
+        };
+        if GAME_PATH_MARKERS.iter().any(|m| with_slash.contains(m)) {
+            return true;
+        }
+    }
+    if let Some(pub_name) = app.publisher.as_deref() {
+        let lower = pub_name.to_ascii_lowercase();
+        if GAME_PUBLISHER_MARKERS.iter().any(|m| lower.contains(m)) {
+            return true;
+        }
+    }
+    let name_lower = app.name.to_ascii_lowercase();
+    GAME_NAME_OR_ARP_MARKERS.iter().any(|m| name_lower.contains(m))
+}
+
+pub fn is_driver_entry(app: &AppEntry) -> bool {
+    let name_lower = app.name.to_lowercase();
+    if DRIVER_NAME_MARKERS.iter().any(|m| name_lower.contains(m)) {
+        return true;
+    }
+    if let Some(arp) = app.registry_arp_id.as_deref() {
+        let lower = arp.to_ascii_lowercase();
+        if DRIVER_ARP_MARKERS.iter().any(|m| lower.contains(m)) {
+            return true;
+        }
+    }
+    if let Some(loc) = app.install_location.as_deref() {
+        let norm = loc.replace('/', "\\").to_ascii_lowercase();
+        if norm.contains(r"\installer2\") {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn is_runtime_entry(app: &AppEntry) -> bool {
+    let name_lower = app.name.to_ascii_lowercase();
+    name_lower.starts_with("vs_")
+        || RUNTIME_NAME_MARKERS.iter().any(|m| name_lower.contains(m))
+}
+
+pub fn is_windows_component_entry(app: &AppEntry) -> bool {
+    let name_lower = app.name.to_ascii_lowercase();
+    if name_lower.starts_with("microsoft windows ") {
+        return true;
+    }
+    if let Some(pub_name) = app.publisher.as_deref()
+        && pub_name.to_ascii_lowercase().contains("microsoft")
+        && WINDOWS_COMPONENT_NAME_MARKERS
+            .iter()
+            .any(|m| name_lower.contains(m))
+    {
+        return true;
+    }
+    if let Some(loc) = app.install_location.as_deref() {
+        let norm = loc.replace('/', "\\").to_ascii_lowercase();
+        let trimmed = norm.trim_end_matches('\\');
+        if trimmed == r"c:\windows" || trimmed.starts_with(r"c:\windows\") {
+            return true;
+        }
+    }
+    false
+}
+
+/// 일괄 GitHub 저장소 검색에서 제외할 항목 유형을 반환한다.
+pub fn suggest_exclusion_reason(app: &AppEntry) -> Option<SuggestExclusion> {
+    if is_game_entry(app) {
+        return Some(SuggestExclusion::Game);
+    }
+    if is_driver_entry(app) {
+        return Some(SuggestExclusion::Driver);
+    }
+    if is_runtime_entry(app) {
+        return Some(SuggestExclusion::Runtime);
+    }
+    if is_windows_component_entry(app) {
+        return Some(SuggestExclusion::WindowsComponent);
+    }
+    None
+}
+
+/// 일괄 GitHub 저장소 검색 대상에 포함할 미연결 프로그램인지 판별한다.
+pub fn is_suggest_eligible(app: &AppEntry) -> bool {
+    !app.ignored
+        && app.github.is_none()
+        && app.winget.is_none()
+        && suggest_exclusion_reason(app).is_none()
+}
+
+/// 자동 연결하지 않은 항목 중 사용자가 바로 검토할 유력한 GitHub 저장소 후보가 있는지 판별한다.
+pub fn has_strong_candidate(candidates: &[RepoCandidate]) -> bool {
+    candidates.iter().any(|c| c.strong_match)
+}
 
 /// 하나의 프로그램 항목에 대해 상태, 사유, 표시용 최신 버전을 판정한다.
 pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
@@ -29,9 +249,12 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
     if app.ignored {
         app.status = AppStatus::Ignored;
         app.status_reason = "프로그램 무시됨".to_string();
+        app.suggest_eligible = false;
         populate_latest_from_sources(app);
         return;
     }
+
+    app.suggest_eligible = is_suggest_eligible(app);
 
     // 1. GitHub 릴리스가 확인된 경우 우선 판정
     if let Some(rel) = &app.release {
@@ -180,27 +403,35 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         return;
     }
 
-    // 4. 미연결 프로그램
+    // 4. GitHub·winget 모두 미연결인 프로그램
     app.latest_version_raw = None;
     app.latest_version_display = None;
-    if installed_raw.is_none()
-        || installed_raw
-            .as_deref()
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("unknown"))
-    {
+    if has_strong_candidate(&app.candidates) {
         app.status = AppStatus::NeedsCheck;
-        app.status_reason = "설치된 버전 미확인".to_string();
+        app.status_reason = "유력한 GitHub 저장소 후보 있음".to_string();
+    } else if is_game_entry(app) {
+        app.status = AppStatus::Untracked;
+        app.status_reason = "게임 런처 설치 항목".to_string();
     } else if let Some(err) = &app.check_meta.error
         && app.winget.is_some()
     {
         app.status = AppStatus::NeedsCheck;
         app.status_reason = format!("winget 확인 오류 ({err})");
     } else if app.winget.is_some() {
-        app.status = AppStatus::UpToDate;
-        app.status_reason = "winget 기준 최신".to_string();
+        if installed_raw.is_none()
+            || installed_raw
+                .as_deref()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("unknown"))
+        {
+            app.status = AppStatus::NeedsCheck;
+            app.status_reason = "설치된 버전 미확인".to_string();
+        } else {
+            app.status = AppStatus::UpToDate;
+            app.status_reason = "winget 기준 최신".to_string();
+        }
     } else {
-        app.status = AppStatus::NeedsCheck;
-        app.status_reason = "업데이트 출처 미연결".to_string();
+        app.status = AppStatus::Untracked;
+        app.status_reason = "연결된 업데이트 출처 없음".to_string();
     }
 }
 
@@ -233,10 +464,14 @@ pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
         recent: 0,
         needs_check: 0,
         up_to_date: 0,
+        untracked: 0,
         ignored: 0,
         winget_upgrades: 0,
         github_linked: 0,
         partial_failures: 0,
+        suggest_eligible: 0,
+        suggest_pending: 0,
+        suggest_strong_apps: 0,
     };
     for app in apps {
         match app.status {
@@ -244,6 +479,7 @@ pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
             AppStatus::Recent => s.recent += 1,
             AppStatus::NeedsCheck => s.needs_check += 1,
             AppStatus::UpToDate => s.up_to_date += 1,
+            AppStatus::Untracked => s.untracked += 1,
             AppStatus::Ignored => s.ignored += 1,
         }
         if app
@@ -258,6 +494,15 @@ pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
         }
         if app.check_meta.error.is_some() {
             s.partial_failures += 1;
+        }
+        if app.suggest_eligible {
+            s.suggest_eligible += 1;
+            if app.suggest_checked_at.is_none() {
+                s.suggest_pending += 1;
+            }
+        }
+        if !app.ignored && app.github.is_none() && has_strong_candidate(&app.candidates) {
+            s.suggest_strong_apps += 1;
         }
     }
     s
@@ -303,6 +548,9 @@ mod tests {
             candidates: Vec::new(),
             ignored: false,
             skipped_version: None,
+            suggest_checked_at: None,
+            suggest_eligible: false,
+            disambiguator: None,
             check_meta: CheckMeta::default(),
         }
     }
@@ -392,5 +640,135 @@ mod tests {
         let summary = summarize(&[app]);
         assert_eq!(summary.partial_failures, 1);
         assert_eq!(summary.up_to_date, 0);
+    }
+
+    #[test]
+    fn classifies_games_and_unlinked_apps_as_untracked_unless_linked_or_strong_candidate() {
+        let now = Utc::now();
+
+        // 게임 항목(미연결) -> untracked, needs_check 0건
+        let mut game = base_app(Some("Unknown"));
+        game.github = None;
+        game.registry_arp_id = Some(r"ARP\Machine\X64\Steam App 123456".into());
+        game.install_location = Some(r"D:\Steam\steamapps\common\SampleGame".into());
+        evaluate_app(&mut game, 3, now);
+        assert_eq!(game.status, AppStatus::Untracked);
+        assert_eq!(game.status_reason, "게임 런처 설치 항목");
+        let s = summarize(&[game.clone()]);
+        assert_eq!(s.needs_check, 0);
+        assert_eq!(s.untracked, 1);
+
+        // 게임 항목에 사용자가 저장소를 연결하면 일반 추적 목록으로 이동
+        game.github = Some(RepoLink {
+            owner: "acme".into(),
+            repo: "sample-game".into(),
+            full_name: "acme/sample-game".into(),
+            html_url: "https://github.com/acme/sample-game".into(),
+            original_full_name: None,
+            owner_changed: false,
+            repo_renamed: false,
+            evidence: LinkEvidence::UserManual,
+        });
+        game.installed_version_raw = Some("1.0.0".into());
+        game.release = Some(ReleaseInfo {
+            tag_name: "v1.1.0".into(),
+            display_version: "1.1.0".into(),
+            name: None,
+            published_at: Some((now - Duration::days(10)).to_rfc3339()),
+            age_days: None,
+            prerelease: false,
+            html_url: "https://github.com/acme/sample-game/releases/tag/v1.1.0".into(),
+            release_notes: None,
+        });
+        evaluate_app(&mut game, 3, now);
+        assert_eq!(game.status, AppStatus::Outdated);
+
+        // 출처 없는 일반 프로그램(버전 있음/없음) -> untracked
+        let mut commercial = base_app(Some("2.0.0"));
+        commercial.github = None;
+        evaluate_app(&mut commercial, 3, now);
+        assert_eq!(commercial.status, AppStatus::Untracked);
+
+        let mut no_ver = base_app(None);
+        no_ver.github = None;
+        evaluate_app(&mut no_ver, 3, now);
+        assert_eq!(no_ver.status, AppStatus::Untracked);
+
+        // 유력 후보가 있으면 needs_check
+        let mut with_strong = base_app(Some("1.0.0"));
+        with_strong.github = None;
+        with_strong.candidates.push(RepoCandidate {
+            full_name: "acme/demo".into(),
+            owner: "acme".into(),
+            html_url: "https://github.com/acme/demo".into(),
+            description: None,
+            stars: 500,
+            updated_at: None,
+            latest_release_date: Some("2026-12-01T00:00:00Z".into()),
+            latest_release_tag: Some("v2.0.0".into()),
+            publisher_matched: true,
+            version_matched: false,
+            strong_match: true,
+            match_reason: "저장소명·게시자 일치".into(),
+            confidence: 0.9,
+        });
+        evaluate_app(&mut with_strong, 3, now);
+        assert_eq!(with_strong.status, AppStatus::NeedsCheck);
+    }
+
+    #[test]
+    fn excludes_games_drivers_runtimes_and_windows_components_from_suggest() {
+        let now = Utc::now();
+
+        let mut game = base_app(Some("1.0.0"));
+        game.github = None;
+        game.publisher = Some("Blizzard Entertainment".into());
+        game.install_location = Some(r"D:\Games\SampleTitle".into());
+        evaluate_app(&mut game, 3, now);
+        assert!(!game.suggest_eligible);
+        assert_eq!(suggest_exclusion_reason(&game), Some(SuggestExclusion::Game));
+
+        let mut driver = base_app(Some("6.0.0"));
+        driver.github = None;
+        driver.name = "Sample USB Audio Device Driver".into();
+        evaluate_app(&mut driver, 3, now);
+        assert!(!driver.suggest_eligible);
+        assert_eq!(
+            suggest_exclusion_reason(&driver),
+            Some(SuggestExclusion::Driver)
+        );
+
+        let mut runtime = base_app(Some("14.0.0"));
+        runtime.github = None;
+        runtime.name = "Sample C++ Redistributable (x64)".into();
+        evaluate_app(&mut runtime, 3, now);
+        assert!(!runtime.suggest_eligible);
+        assert_eq!(
+            suggest_exclusion_reason(&runtime),
+            Some(SuggestExclusion::Runtime)
+        );
+
+        let mut win_comp = base_app(Some("5.0.0"));
+        win_comp.github = None;
+        win_comp.name = "Update Health Tools".into();
+        win_comp.publisher = Some("Microsoft Corporation".into());
+        evaluate_app(&mut win_comp, 3, now);
+        assert!(!win_comp.suggest_eligible);
+        assert_eq!(
+            suggest_exclusion_reason(&win_comp),
+            Some(SuggestExclusion::WindowsComponent)
+        );
+
+        let mut regular = base_app(Some("1.2.3"));
+        regular.github = None;
+        regular.name = "Sample Utility App".into();
+        regular.publisher = Some("Example Studio".into());
+        evaluate_app(&mut regular, 3, now);
+        assert!(regular.suggest_eligible);
+        assert_eq!(suggest_exclusion_reason(&regular), None);
+
+        let summary = summarize(&[game, driver, runtime, win_comp, regular]);
+        assert_eq!(summary.suggest_eligible, 1);
+        assert_eq!(summary.suggest_pending, 1);
     }
 }

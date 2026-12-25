@@ -29,6 +29,14 @@ const SKIP_DIRS: &[&str] = &[
     "logs",
     "temp",
     "tmp",
+    "previous",
+    "backup",
+    "backups",
+    "staging",
+    "old",
+    "rollback",
+    "ext-runtime",
+    "runtime",
 ];
 
 const SKIP_EXE_PREFIXES: &[&str] = &[
@@ -100,7 +108,11 @@ fn scan_dir_recursive(
         let file_name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
             let lower = file_name.to_ascii_lowercase();
-            if depth < max_depth && !SKIP_DIRS.contains(&lower.as_str()) {
+            if depth < max_depth
+                && !file_name.starts_with('.')
+                && !is_hidden_dir(&entry)
+                && !SKIP_DIRS.contains(&lower.as_str())
+            {
                 subdirs.push(path);
             }
         } else if path.is_file() {
@@ -139,6 +151,22 @@ fn scan_dir_recursive(
 
     for sub in subdirs {
         scan_dir_recursive(root, &sub, depth + 1, max_depth, downloads_map, seen_exe, results);
+    }
+}
+
+fn is_hidden_dir(entry: &fs::DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        entry
+            .metadata()
+            .is_ok_and(|m| (m.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        false
     }
 }
 
@@ -220,5 +248,36 @@ fn build_entry(
         executable_path: exe_path.to_string_lossy().to_string(),
         github_zone,
         downloads_origin,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_dot_and_backup_subdirectories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        let hidden_prev = root.join(".sample-update-1234").join("previous").join("tools");
+        fs::create_dir_all(&hidden_prev).unwrap();
+        fs::write(hidden_prev.join("node.exe"), b"fake").unwrap();
+
+        let backup_dir = root.join("MyApp").join("backup");
+        fs::create_dir_all(&backup_dir).unwrap();
+        fs::write(backup_dir.join("old.exe"), b"fake").unwrap();
+
+        let runtime_dir = root.join("runtime");
+        fs::create_dir_all(&runtime_dir).unwrap();
+        fs::write(runtime_dir.join("python.exe"), b"fake").unwrap();
+
+        let real_app = root.join("RealTool");
+        fs::create_dir_all(&real_app).unwrap();
+        fs::write(real_app.join("RealTool.exe"), b"fake").unwrap();
+
+        let entries = scan_portable_dirs(&[(root.to_path_buf(), 3)], &HashMap::new());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "RealTool");
     }
 }

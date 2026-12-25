@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA_VERSION: &str = "1.0";
+pub const SCHEMA_VERSION: &str = "1.2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -14,6 +14,7 @@ pub enum AppStatus {
     Recent,
     NeedsCheck,
     UpToDate,
+    Untracked,
     Ignored,
 }
 
@@ -100,10 +101,22 @@ pub struct WingetInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RepoCandidate {
     pub full_name: String,
+    #[serde(default)]
+    pub owner: String,
     pub html_url: String,
     pub description: Option<String>,
     pub stars: u64,
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub latest_release_date: Option<String>,
+    #[serde(default)]
+    pub latest_release_tag: Option<String>,
+    #[serde(default)]
+    pub publisher_matched: bool,
+    #[serde(default)]
+    pub version_matched: bool,
+    #[serde(default)]
+    pub strong_match: bool,
     pub match_reason: String,
     pub confidence: f32,
 }
@@ -144,6 +157,12 @@ pub struct AppEntry {
     pub candidates: Vec<RepoCandidate>,
     pub ignored: bool,
     pub skipped_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggest_checked_at: Option<String>,
+    #[serde(default)]
+    pub suggest_eligible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disambiguator: Option<String>,
     pub check_meta: CheckMeta,
 }
 
@@ -169,10 +188,17 @@ pub struct ScanSummary {
     pub recent: usize,
     pub needs_check: usize,
     pub up_to_date: usize,
+    pub untracked: usize,
     pub ignored: usize,
     pub winget_upgrades: usize,
     pub github_linked: usize,
     pub partial_failures: usize,
+    #[serde(default)]
+    pub suggest_eligible: usize,
+    #[serde(default)]
+    pub suggest_pending: usize,
+    #[serde(default)]
+    pub suggest_strong_apps: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

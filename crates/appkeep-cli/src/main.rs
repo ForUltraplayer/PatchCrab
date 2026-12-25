@@ -2,18 +2,19 @@
 //! @brief AppKeep AI 에이전트용 CLI (조회 전용 · JSON 스키마 버전 · 안정적 ID · dry-run)
 
 use appkeep_core::model::{
-    AppEntry, AppStatus, ManagementChannel, SCHEMA_VERSION,
-    ScanSummary,
+    AppEntry, AppStatus, ManagementChannel, SCHEMA_VERSION, ScanSummary,
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::{
-    AppKeepError, check_updates, load_config, save_config_and_refresh, scan_inventory,
-    split_full_name, status, suggest_repos, version,
+    AppKeepError, BatchSuggestOptions, check_updates, load_config, save_config_and_refresh,
+    scan_inventory, split_full_name, status, suggest_all_repos, suggest_repos, version,
 };
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const EXIT_OK: u8 = 0;
 const EXIT_ERROR: u8 = 1;
@@ -27,9 +28,12 @@ const HELP_EXAMPLES_AND_EXITS: &str = "\
   appkeep check --json
   appkeep check --id sample-app-1a2b3c4d --force --json
   appkeep list --outdated --json
+  appkeep list --untracked --json
   appkeep list --source both --query overlay --json
   appkeep show sample-app-1a2b3c4d --json
   appkeep suggest sample-app-1a2b3c4d --json
+  appkeep suggest --all --json
+  appkeep suggest --all --limit 10 --no-wait --json
   appkeep link sample-app-1a2b3c4d owner/repo --dry-run --json
   appkeep skip sample-app-1a2b3c4d 2.0.0 --dry-run --json
   appkeep ignore sample-app-1a2b3c4d --json
@@ -97,6 +101,9 @@ enum Commands {
         /// 최신(up_to_date) 항목만 표시
         #[arg(long)]
         up_to_date: bool,
+        /// 추적하지 않음(untracked) 항목만 표시
+        #[arg(long)]
+        untracked: bool,
         /// 무시/건너뜀(ignored) 항목만 표시
         #[arg(long)]
         ignored: bool,
@@ -125,8 +132,21 @@ enum Commands {
 
     /// 미연결 프로그램 이름으로 GitHub 저장소 후보를 검색함(자동 연결하지 않음)
     Suggest {
-        /// 안정적 프로그램 ID
-        id: String,
+        /// 안정적 프로그램 ID (--all과 함께 사용할 수 없음)
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<String>,
+        /// 추적하지 않는 검색 대상 프로그램 전체를 한꺼번에 검색함(게임·드라이버·런타임·Windows 구성 요소 제외)
+        #[arg(long)]
+        all: bool,
+        /// --all 실행 시 최대 검색 개수
+        #[arg(long, requires = "all")]
+        limit: Option<usize>,
+        /// 이전 검색 기록을 무시하고 다시 검색함
+        #[arg(long, requires = "all")]
+        force: bool,
+        /// 검색 API 한도에 도달해도 대기하지 않고 부분 저장 후 중단함
+        #[arg(long, requires = "all")]
+        no_wait: bool,
     },
 
     /// 프로그램에 GitHub 저장소를 수동 연결함
@@ -206,6 +226,7 @@ enum StatusArg {
     Recent,
     NeedsCheck,
     UpToDate,
+    Untracked,
     Ignored,
 }
 
@@ -216,6 +237,7 @@ impl From<StatusArg> for AppStatus {
             StatusArg::Recent => AppStatus::Recent,
             StatusArg::NeedsCheck => AppStatus::NeedsCheck,
             StatusArg::UpToDate => AppStatus::UpToDate,
+            StatusArg::Untracked => AppStatus::Untracked,
             StatusArg::Ignored => AppStatus::Ignored,
         }
     }
@@ -273,6 +295,22 @@ struct SuggestOutput {
     id: String,
     name: String,
     candidates: Vec<appkeep_core::model::RepoCandidate>,
+}
+
+#[derive(Serialize)]
+struct BatchSuggestOutput {
+    schema_version: &'static str,
+    privacy_notice: &'static str,
+    eligible: usize,
+    checked_now: usize,
+    skipped_cached: usize,
+    remaining: usize,
+    strong_apps_found: usize,
+    cancelled: bool,
+    rate_limited: bool,
+    rate_limit_reset_at: Option<String>,
+    errors: Vec<appkeep_core::BatchSuggestErrorItem>,
+    items: Vec<appkeep_core::BatchSuggestItem>,
 }
 
 #[derive(Serialize)]
@@ -355,12 +393,13 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 })?;
             } else {
                 println!(
-                    "스캔 완료: 전체 {}개 (업데이트 있음 {}, 새로 나옴 {}, 확인 필요 {}, 최신 {}, 무시 {}, winget 업그레이드 {})",
+                    "스캔 완료: 전체 {}개 (업데이트 있음 {}, 새로 나옴 {}, 확인 필요 {}, 최신 {}, 추적하지 않음 {}, 무시 {}, winget 업그레이드 {})",
                     summary.total,
                     summary.outdated,
                     summary.recent,
                     summary.needs_check,
                     summary.up_to_date,
+                    summary.untracked,
                     summary.ignored,
                     summary.winget_upgrades
                 );
@@ -437,6 +476,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             recent,
             needs_check,
             up_to_date,
+            untracked,
             ignored,
             unlinked,
             status: status_arg,
@@ -462,6 +502,9 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             }
             if up_to_date {
                 status_filters.push(AppStatus::UpToDate);
+            }
+            if untracked {
+                status_filters.push(AppStatus::Untracked);
             }
             if ignored {
                 status_filters.push(AppStatus::Ignored);
@@ -562,9 +605,91 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             Ok(EXIT_OK)
         }
 
-        Commands::Suggest { id } => {
+        Commands::Suggest {
+            id,
+            all,
+            limit,
+            force,
+            no_wait,
+        } => {
+            if all {
+                const PRIVACY_NOTICE: &str =
+                    "검색 대상 프로그램 이름이 GitHub 검색 API에 전송됨. 자동 연결하지 않으며 사용자가 검토 후 연결해야 함.";
+                eprintln!("참고: {PRIVACY_NOTICE}");
+                let cancel = Arc::new(AtomicBool::new(false));
+                let cancel_sig = Arc::clone(&cancel);
+                let sig_task = tokio::spawn(async move {
+                    if tokio::signal::ctrl_c().await.is_ok() {
+                        cancel_sig.store(true, Ordering::Relaxed);
+                        eprintln!("중단 요청됨: 지금까지 찾은 결과를 저장하고 종료합니다...");
+                    }
+                });
+                let progress = |p: appkeep_core::BatchSuggestProgress| {
+                    eprintln!("{}", p.message);
+                };
+                let opts = BatchSuggestOptions {
+                    limit,
+                    force,
+                    max_rate_limit_wait_secs: if no_wait { 0 } else { 65 },
+                };
+                let (_, _, report) =
+                    suggest_all_repos(&paths, opts, cancel, Some(&progress)).await?;
+                sig_task.abort();
+
+                let exit_code = if report.rate_limited {
+                    EXIT_PARTIAL_FAILURE
+                } else {
+                    EXIT_OK
+                };
+                if cli.json {
+                    print_json(&BatchSuggestOutput {
+                        schema_version: SCHEMA_VERSION,
+                        privacy_notice: PRIVACY_NOTICE,
+                        eligible: report.eligible,
+                        checked_now: report.checked_now,
+                        skipped_cached: report.skipped_cached,
+                        remaining: report.remaining,
+                        strong_apps_found: report.strong_apps_found,
+                        cancelled: report.cancelled,
+                        rate_limited: report.rate_limited,
+                        rate_limit_reset_at: report.rate_limit_reset_at,
+                        errors: report.errors,
+                        items: report.items,
+                    })?;
+                } else {
+                    println!(
+                        "저장소 후보 검색 완료: 대상 {}개 · 이번 검색 {}개 · 이전 결과 유지 {}개 · 남음 {}개 · 유력 후보 {}개",
+                        report.eligible,
+                        report.checked_now,
+                        report.skipped_cached,
+                        report.remaining,
+                        report.strong_apps_found
+                    );
+                    if report.cancelled {
+                        println!("중단됨: 지금까지 찾은 결과를 저장했으며 다시 실행하면 이어서 검색합니다.");
+                    }
+                    if report.rate_limited {
+                        println!("GitHub 검색 한도 도달: 지금까지 찾은 결과를 저장했습니다.");
+                    }
+                    for item in &report.items {
+                        if let Some(best) = item.strong_candidates.first() {
+                            println!(
+                                "  {} ({}) -> {} (★{}, {})",
+                                item.name,
+                                item.id,
+                                best.full_name,
+                                best.stars,
+                                best.match_reason
+                            );
+                        }
+                    }
+                }
+                return Ok(exit_code);
+            }
+
+            let target_id = id.expect("clap requires id when --all is absent");
             eprintln!("GitHub 저장소 후보를 검색하는 중...");
-            let (app, candidates) = suggest_repos(&paths, &id).await?;
+            let (app, candidates) = suggest_repos(&paths, &target_id).await?;
             if cli.json {
                 print_json(&SuggestOutput {
                     schema_version: SCHEMA_VERSION,
@@ -796,11 +921,12 @@ fn print_json<T: Serialize>(value: &T) -> appkeep_core::Result<()> {
 
 fn print_text_summary(summary: &ScanSummary, checked_at: Option<&str>) {
     println!(
-        "업데이트 있음 {} · 새로 나옴 {} · 확인 필요 {} · 최신 {} · 무시 {} (전체 {}, winget 업그레이드 {})",
+        "업데이트 있음 {} · 새로 나옴 {} · 확인 필요 {} · 최신 {} · 추적하지 않음 {} · 무시 {} (전체 {}, winget 업그레이드 {})",
         summary.outdated,
         summary.recent,
         summary.needs_check,
         summary.up_to_date,
+        summary.untracked,
         summary.ignored,
         summary.total,
         summary.winget_upgrades
@@ -816,6 +942,7 @@ fn status_label(status: AppStatus) -> &'static str {
         AppStatus::Recent => "새로 나옴",
         AppStatus::NeedsCheck => "확인 필요",
         AppStatus::UpToDate => "최신",
+        AppStatus::Untracked => "추적하지 않음",
         AppStatus::Ignored => "무시",
     }
 }
@@ -830,10 +957,16 @@ fn print_app_line(app: &AppEntry) {
     } else {
         ""
     };
+    let disambig = app
+        .disambiguator
+        .as_deref()
+        .map(|d| format!(" [{d}]"))
+        .unwrap_or_default();
     println!(
-        "[{}] {} ({}) | {} -> {} | {:?}{}",
+        "[{}] {}{} ({}) | {} -> {} | {:?}{}",
         status_label(app.status),
         app.name,
+        disambig,
         app.id,
         inst,
         latest,
@@ -843,7 +976,12 @@ fn print_app_line(app: &AppEntry) {
 }
 
 fn print_app_detail(app: &AppEntry) {
-    println!("{} ({})", app.name, app.id);
+    let disambig = app
+        .disambiguator
+        .as_deref()
+        .map(|d| format!(" [{d}]"))
+        .unwrap_or_default();
+    println!("{}{} ({})", app.name, disambig, app.id);
     println!("상태: {} — {}", status_label(app.status), app.status_reason);
     println!(
         "버전: {} -> {}",

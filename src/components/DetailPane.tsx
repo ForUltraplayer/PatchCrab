@@ -1,6 +1,6 @@
 /**
  * @file DetailPane.tsx
- * @brief 선택한 프로그램 상세 패널(버전 비교, 소유자 변경 경고, 근거, 후보 확정, 제작자 원문)
+ * @brief 선택한 프로그램 상세 패널(버전 비교, 소유자 변경, 날짜 미확인 안내, 후보 분리, 제작자 원문)
  */
 import {
   AlertTriangle,
@@ -12,6 +12,7 @@ import {
   EyeOff,
   HelpCircle,
   Link2,
+  MinusCircle,
   Search,
 } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
@@ -26,13 +27,15 @@ import {
   managementLabel,
   safeHttpsUrl,
 } from "../format.ts";
-import type { AppEntry, AppStatus } from "../types.ts";
+import type { AppEntry, AppStatus, RepoCandidate } from "../types.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { ReleaseNotesView } from "./ReleaseNotesView.tsx";
 
 interface DetailPaneProps {
   app: AppEntry;
   iconUri?: string | null;
+  minReleaseAgeDays: number;
+  expandWeakCandidates?: boolean;
   busy: boolean;
   suggestLoading: boolean;
   onBack: () => void;
@@ -56,14 +59,92 @@ export function StatusGlyph({ status, size = 14 }: { status: AppStatus; size?: n
       return (
         <CheckCircle2 aria-hidden="true" size={size} style={{ color: "var(--a-ink-subtle)" }} />
       );
+    case "untracked":
+      return (
+        <MinusCircle aria-hidden="true" size={size} style={{ color: "var(--a-ink-subtle)" }} />
+      );
     case "ignored":
       return <EyeOff aria-hidden="true" size={size} style={{ color: "var(--a-ink-subtle)" }} />;
   }
 }
 
+function CandidateRow({
+  cand,
+  weak,
+  busy,
+  onConfirm,
+}: {
+  cand: RepoCandidate;
+  weak: boolean;
+  busy: boolean;
+  onConfirm: (fullName: string) => void;
+}) {
+  const owner = cand.owner || cand.full_name.split("/")[0] || "알 수 없음";
+  const repoHref = safeHttpsUrl(cand.html_url);
+  const relDate = cand.latest_release_date
+    ? `최근 릴리스 ${cand.latest_release_tag ? `${cand.latest_release_tag} · ` : ""}${formatDateShort(cand.latest_release_date)}`
+    : "릴리스 기록 없음";
+
+  return (
+    <li
+      className="flex flex-wrap items-center justify-between gap-3 pb-2.5"
+      style={{ borderBottom: "1px solid var(--a-border)" }}
+    >
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="truncate font-medium" style={{ fontSize: 13 }}>
+          {cand.full_name}
+        </div>
+        <div
+          className="tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-0.5"
+          style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+        >
+          <span className="whitespace-nowrap">소유자 {owner}</span>
+          <span className="whitespace-nowrap">★{cand.stars.toLocaleString()}</span>
+          <span className="whitespace-nowrap">{relDate}</span>
+        </div>
+        <div style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{cand.match_reason}</div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {repoHref && (
+          <button
+            type="button"
+            onClick={() => void openExternalUrl(repoHref)}
+            className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2.5"
+            style={{
+              fontSize: 13,
+              backgroundColor: weak ? "var(--a-accent-soft)" : "var(--a-surface)",
+              border: weak ? 0 : "1px solid var(--a-border)",
+              color: weak ? "var(--a-accent)" : "var(--a-ink)",
+            }}
+          >
+            <ExternalLink aria-hidden="true" size={13} />
+            <span>{weak ? "저장소 열어 확인" : "저장소 열기"}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onConfirm(cand.full_name)}
+          className="ak-transition h-8 cursor-pointer rounded-md px-2.5 font-medium disabled:opacity-50"
+          style={{
+            fontSize: 13,
+            backgroundColor: weak ? "var(--a-surface)" : "var(--a-accent-soft)",
+            border: weak ? "1px solid var(--a-border)" : 0,
+            color: weak ? "var(--a-ink-muted)" : "var(--a-accent)",
+          }}
+        >
+          {weak ? "확인 후 연결" : "연결 확정"}
+        </button>
+      </div>
+    </li>
+  );
+}
+
 export function DetailPane({
   app,
   iconUri,
+  minReleaseAgeDays,
+  expandWeakCandidates = false,
   busy,
   suggestLoading,
   onBack,
@@ -85,12 +166,21 @@ export function DetailPane({
         }
       : {
           title: "출처 근거 없음",
-          detail: "설치 정보와 실행 파일에서 GitHub 주소를 찾지 못함",
+          detail:
+            app.status === "untracked"
+              ? formatReasonForUi(app.status_reason)
+              : "설치 정보와 실행 파일에서 GitHub 주소를 찾지 못함",
         };
   const hasLatest = Boolean(app.latest_version_raw);
   const installedRawText = formatRawVersionForUi(app.installed_version_raw);
   const latestRawText = hasLatest ? formatRawVersionForUi(app.latest_version_raw) : "확인 불가";
-  const canSkip = Boolean(app.latest_version_display || app.latest_version_raw || app.skipped_version);
+  const canSkip = Boolean(
+    app.latest_version_display || app.latest_version_raw || app.skipped_version,
+  );
+  const isWingetNoDate = Boolean(app.winget && !app.release?.published_at);
+
+  const strongCandidates = app.candidates.filter((c) => c.strong_match);
+  const weakCandidates = app.candidates.filter((c) => !c.strong_match);
 
   return (
     <aside
@@ -122,8 +212,13 @@ export function DetailPane({
           >
             {app.name}
           </h2>
-          <p className="m-0 mt-0.5 break-words" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-            {[app.publisher, managementLabel(app.management)].filter(Boolean).join(" · ")}
+          <p
+            className="m-0 mt-0.5 break-words"
+            style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+          >
+            {[app.publisher, app.disambiguator, managementLabel(app.management)]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
         </div>
       </div>
@@ -147,23 +242,27 @@ export function DetailPane({
         </div>
         <div className="tabular-nums text-right">
           <div style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>버전(원문 표기)</div>
-          <div className="font-semibold" style={{ fontSize: 14 }}>
+          <div className="font-semibold break-all" style={{ fontSize: 14 }}>
             <span style={{ color: "var(--a-ink-muted)", fontWeight: 400 }}>{installedRawText}</span>
-            <span style={{ color: "var(--a-ink-subtle)" }}> → </span>
-            <span
-              style={{
-                color:
-                  app.status === "outdated"
-                    ? "var(--a-accent)"
-                    : app.status === "recent"
-                      ? "var(--a-recent)"
-                      : app.status === "needs_check"
-                        ? "var(--a-check)"
-                        : "var(--a-ink)",
-              }}
-            >
-              {latestRawText}
-            </span>
+            {app.status !== "untracked" && (
+              <>
+                <span style={{ color: "var(--a-ink-subtle)" }}> → </span>
+                <span
+                  style={{
+                    color:
+                      app.status === "outdated"
+                        ? "var(--a-accent)"
+                        : app.status === "recent"
+                          ? "var(--a-recent)"
+                          : app.status === "needs_check"
+                            ? "var(--a-check)"
+                            : "var(--a-ink)",
+                  }}
+                >
+                  {latestRawText}
+                </span>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -220,7 +319,9 @@ export function DetailPane({
             }}
           />
           <div className="min-w-0 space-y-0.5">
-            <div className="break-words">{app.check_meta.error ?? "확인 중 문제가 발생했습니다."}</div>
+            <div className="break-words">
+              {app.check_meta.error ?? "확인 중 문제가 발생했습니다."}
+            </div>
             {app.check_meta.checked_at && (
               <div className="tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
                 마지막 확인: {formatDateShort(app.check_meta.checked_at)}{" "}
@@ -234,7 +335,7 @@ export function DetailPane({
         </div>
       )}
 
-      {/* 주요 동작: 동작 없는 업데이트 버튼 없음, 릴리스 페이지 열기만 제공 */}
+      {/* 주요 동작 */}
       <div className="mt-4 flex flex-wrap items-center gap-2">
         {releaseHref && (
           <button
@@ -351,13 +452,25 @@ export function DetailPane({
             </dd>
           </>
         )}
-        {app.release?.published_at && (
+        {app.release?.published_at ? (
           <>
             <dt style={{ color: "var(--a-ink-subtle)" }}>릴리스 날짜</dt>
             <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
               {formatDateShort(app.release.published_at)} ({formatAgeDays(app.release.age_days)})
             </dd>
           </>
+        ) : (
+          isWingetNoDate && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>릴리스 날짜</dt>
+              <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                <div>날짜 확인 안 됨</div>
+                <div style={{ color: "var(--a-ink-subtle)" }}>
+                  배포 날짜 정보가 없어 최소 경과일({minReleaseAgeDays}일) 판정을 하지 못했습니다.
+                </div>
+              </dd>
+            </>
+          )
         )}
         {app.check_meta.checked_at && (
           <>
@@ -369,17 +482,26 @@ export function DetailPane({
             </dd>
           </>
         )}
-        {app.install_location && (
+        {app.install_location ? (
           <>
             <dt style={{ color: "var(--a-ink-subtle)" }}>설치 위치</dt>
             <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
               {app.install_location}
             </dd>
           </>
+        ) : (
+          app.executable_path && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>실행 파일</dt>
+              <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
+                {app.executable_path}
+              </dd>
+            </>
+          )
         )}
       </dl>
 
-      {/* 미연결 프로그램 후보 찾기 및 한 번에 연결 확정 */}
+      {/* 미연결 프로그램 후보 찾기 및 유력/약한 후보 구분 */}
       {!app.github && (
         <div className="mt-5 pt-4" style={{ borderTop: "1px solid var(--a-border)" }}>
           <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -407,38 +529,55 @@ export function DetailPane({
               후보 찾기를 눌러 저장소를 검색하거나 직접 연결할 수 있습니다.
             </p>
           ) : (
-            <ul className="m-0 list-none space-y-2 p-0">
-              {app.candidates.map((cand) => (
-                <li
-                  key={cand.full_name}
-                  className="flex items-center justify-between gap-3 pb-2.5"
-                  style={{ borderBottom: "1px solid var(--a-border)" }}
+            <div className="space-y-3">
+              {strongCandidates.length > 0 && (
+                <ul className="m-0 list-none space-y-2.5 p-0">
+                  {strongCandidates.map((cand) => (
+                    <CandidateRow
+                      key={cand.full_name}
+                      cand={cand}
+                      weak={false}
+                      busy={busy}
+                      onConfirm={onConfirmCandidate}
+                    />
+                  ))}
+                </ul>
+              )}
+              {weakCandidates.length > 0 && (
+                <details
+                  open={expandWeakCandidates}
+                  className="pt-1"
+                  style={{
+                    borderTop:
+                      strongCandidates.length > 0 ? "1px solid var(--a-border)" : "none",
+                  }}
                 >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium" style={{ fontSize: 13 }}>
-                      {cand.full_name}
-                    </div>
-                    <div className="tabular-nums" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-                      {cand.match_reason} · ★{cand.stars.toLocaleString()}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onConfirmCandidate(cand.full_name)}
-                    className="ak-transition h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
-                    style={{
-                      fontSize: 13,
-                      backgroundColor: "var(--a-accent-soft)",
-                      color: "var(--a-accent)",
-                      border: 0,
-                    }}
+                  <summary
+                    className="cursor-pointer py-1.5 font-medium"
+                    style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
                   >
-                    연결 확정
-                  </button>
-                </li>
-              ))}
-            </ul>
+                    부분 일치·별 수가 적은 후보 {weakCandidates.length}건
+                  </summary>
+                  <p
+                    className="m-0 mt-1 mb-2.5"
+                    style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
+                  >
+                    저장소 이름이 일부만 일치하거나 별 수가 적습니다. 저장소를 먼저 열어 확인한 뒤 연결하세요.
+                  </p>
+                  <ul className="m-0 list-none space-y-2.5 p-0">
+                    {weakCandidates.map((cand) => (
+                      <CandidateRow
+                        key={cand.full_name}
+                        cand={cand}
+                        weak
+                        busy={busy}
+                        onConfirm={onConfirmCandidate}
+                      />
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
           )}
         </div>
       )}

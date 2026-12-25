@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use reqwest::header::{AUTHORIZATION, ETAG, IF_NONE_MATCH, LOCATION, RETRY_AFTER, USER_AGENT};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -72,6 +72,60 @@ pub struct CachedOwnerProbe {
     pub fetched_at: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SearchItemCache {
+    pub full_name: String,
+    pub owner: String,
+    pub html_url: String,
+    pub description: Option<String>,
+    pub stars: u64,
+    pub updated_at: Option<String>,
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CachedSearchEntry {
+    pub items: Vec<SearchItemCache>,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CachedReleaseHistory {
+    pub tags: Vec<String>,
+    pub latest_tag: Option<String>,
+    pub latest_date: Option<String>,
+    pub has_release: bool,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchOutcome {
+    pub candidates: Vec<RepoCandidate>,
+    pub rate_limit_remaining: Option<u32>,
+    pub rate_limit_reset_at: Option<String>,
+    pub from_cache: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum SearchError {
+    RateLimited { reset_at: Option<String> },
+    Other(String),
+}
+
+impl fmt::Display for SearchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SearchError::RateLimited { reset_at: Some(r) } => {
+                write!(f, "GitHub 검색 호출 한도 초과 (초기화: {r})")
+            }
+            SearchError::RateLimited { reset_at: None } => {
+                f.write_str("GitHub 검색 호출 한도 초과")
+            }
+            SearchError::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RepoCheckOutcome {
     pub resolved_full_name: Option<String>,
@@ -104,6 +158,16 @@ pub struct GitHubClient {
 struct ApiRepoResponse {
     full_name: String,
     html_url: String,
+    #[serde(default)]
+    owner: Option<ApiSearchOwner>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    stargazers_count: u64,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    archived: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,13 +187,24 @@ struct ApiSearchResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct ApiSearchOwner {
+    login: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct ApiSearchRepoItem {
     full_name: String,
+    owner: Option<ApiSearchOwner>,
     html_url: String,
     description: Option<String>,
     stargazers_count: u64,
     updated_at: Option<String>,
+    #[serde(default)]
+    archived: bool,
 }
+
+const STRONG_CANDIDATE_MIN_STARS: u64 = 100;
+const VERSION_MATCH_MIN_STARS: u64 = 20;
 
 impl GitHubClient {
     pub fn new(cache: ApiCache, cache_ttl_secs: i64) -> crate::Result<Self> {
@@ -280,6 +355,12 @@ impl GitHubClient {
                 .get(ETAG)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.to_string());
+            let rate_limit_remaining = resp
+                .headers()
+                .get("x-ratelimit-remaining")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u32>().ok());
+            let rate_limit_reset_at = parse_rate_limit_reset(&resp);
             let body = resp
                 .text()
                 .await
@@ -287,6 +368,8 @@ impl GitHubClient {
             return Ok(HttpFetchResult::Ok {
                 body,
                 etag: new_etag,
+                rate_limit_remaining,
+                rate_limit_reset_at,
             });
         }
 
@@ -421,7 +504,7 @@ impl GitHubClient {
             .get_json_with_redirects(&repo_url, cached.as_ref().and_then(|c| c.etag_repo.as_deref()))
             .await
         {
-            Ok(HttpFetchResult::Ok { body, etag }) => {
+            Ok(HttpFetchResult::Ok { body, etag, .. }) => {
                 if let Ok(parsed) = serde_json::from_str::<ApiRepoResponse>(&body) {
                     resolved_html_url = sanitize_html_url(&parsed.html_url, &parsed.full_name);
                     resolved_full_name = parsed.full_name;
@@ -458,7 +541,7 @@ impl GitHubClient {
         let (release, etag_release_out, from_cache) = if !include_prerelease {
             let latest_url = format!("{}/repos/{rel_owner}/{rel_repo}/releases/latest", self.api_base);
             match self.get_json_with_redirects(&latest_url, etag_release_in).await {
-                Ok(HttpFetchResult::Ok { body, etag }) => match serde_json::from_str::<ApiReleaseResponse>(&body) {
+                Ok(HttpFetchResult::Ok { body, etag, .. }) => match serde_json::from_str::<ApiReleaseResponse>(&body) {
                     Ok(item) => (Some(to_release_info(item, now)), etag, false),
                     Err(e) => {
                         return error_with_optional_cache(
@@ -558,80 +641,399 @@ impl GitHubClient {
         }
     }
 
+    /// 릴리스 태그 이력을 캐시 기반으로 조회한다(설치 버전 일치 여부 판정용).
+    async fn fetch_release_history(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<CachedReleaseHistory, HttpFetchError> {
+        let now = Utc::now();
+        let cache_key = format!("{owner}/{repo}").to_ascii_lowercase();
+        if let Some(cached) = self.cache.lock().await.release_histories.get(&cache_key)
+            && is_fresh(&cached.fetched_at, now, self.cache_ttl_secs)
+        {
+            return Ok(cached.clone());
+        }
+
+        let list_url = format!("{}/repos/{owner}/{repo}/releases?per_page=30", self.api_base);
+        let history = match self.get_json_with_redirects(&list_url, None).await {
+            Ok(HttpFetchResult::Ok { body, .. }) => {
+                let items: Vec<ApiReleaseResponse> = serde_json::from_str(&body)
+                    .map_err(|e| HttpFetchError::Other(format!("릴리스 목록 파싱 실패: {e}")))?;
+                let non_draft: Vec<&ApiReleaseResponse> =
+                    items.iter().filter(|r| !r.draft).collect();
+                let latest = non_draft
+                    .iter()
+                    .find(|r| !r.prerelease && !version::is_prerelease_tag(&r.tag_name))
+                    .or_else(|| non_draft.first());
+                CachedReleaseHistory {
+                    tags: non_draft.iter().map(|r| r.tag_name.clone()).collect(),
+                    latest_tag: latest.map(|r| r.tag_name.clone()),
+                    latest_date: latest.and_then(|r| r.published_at.clone()),
+                    has_release: !non_draft.is_empty(),
+                    fetched_at: now.to_rfc3339(),
+                }
+            }
+            Ok(HttpFetchResult::NotModified { .. }) => CachedReleaseHistory {
+                fetched_at: now.to_rfc3339(),
+                ..CachedReleaseHistory::default()
+            },
+            Err(HttpFetchError::NotFound) => CachedReleaseHistory {
+                fetched_at: now.to_rfc3339(),
+                ..CachedReleaseHistory::default()
+            },
+            Err(err) => return Err(err),
+        };
+
+        self.cache
+            .lock()
+            .await
+            .release_histories
+            .insert(cache_key, history.clone());
+        Ok(history)
+    }
+
+    /// 게시자가 단일 GitHub 소유자 형식일 때 검색 상위권 밖의 본인 저장소를 직접 확인한다.
+    async fn probe_publisher_repo(
+        &self,
+        publisher: &str,
+        cleaned_name: &str,
+    ) -> Result<Option<SearchItemCache>, HttpFetchError> {
+        let Some(owner) = valid_github_owner_candidate(publisher) else {
+            return Ok(None);
+        };
+        let mut slugs = Vec::new();
+        for raw_slug in [
+            cleaned_name.replace(' ', ""),
+            cleaned_name.replace(' ', "-"),
+        ] {
+            let trimmed = raw_slug.trim_matches('-');
+            if !trimmed.is_empty()
+                && trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+                && !slugs.iter().any(|s: &String| s.eq_ignore_ascii_case(trimmed))
+            {
+                slugs.push(trimmed.to_string());
+            }
+        }
+        let now = Utc::now();
+        for slug in slugs {
+            let cache_key = format!("probe:{owner}/{slug}").to_ascii_lowercase();
+            {
+                let guard = self.cache.lock().await;
+                if let Some(cached) = guard.owner_probes.get(&cache_key)
+                    && is_fresh(&cached.fetched_at, now, self.cache_ttl_secs)
+                    && cached.resolved_full_name.is_none()
+                {
+                    continue;
+                }
+            }
+            let url = format!("{}/repos/{owner}/{slug}", self.api_base);
+            match self.get_json_with_redirects(&url, None).await {
+                Ok(HttpFetchResult::Ok { body, .. }) => {
+                    let repo: ApiRepoResponse = serde_json::from_str(&body)
+                        .map_err(|e| HttpFetchError::Other(format!("저장소 응답 파싱 실패: {e}")))?;
+                    let safe_url = sanitize_html_url(&repo.html_url, &repo.full_name);
+                    let (split_owner, _) = crate::split_full_name(&repo.full_name).unwrap_or((owner, ""));
+                    let owner_login = repo
+                        .owner
+                        .map(|o| o.login)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| split_owner.to_string());
+                    self.cache.lock().await.owner_probes.insert(
+                        cache_key,
+                        CachedOwnerProbe {
+                            resolved_full_name: Some(repo.full_name.clone()),
+                            html_url: Some(safe_url.clone()),
+                            fetched_at: now.to_rfc3339(),
+                        },
+                    );
+                    return Ok(Some(SearchItemCache {
+                        full_name: repo.full_name,
+                        owner: owner_login,
+                        html_url: safe_url,
+                        description: repo.description,
+                        stars: repo.stargazers_count,
+                        updated_at: repo.updated_at,
+                        archived: repo.archived,
+                    }));
+                }
+                Err(HttpFetchError::NotFound) => {
+                    self.cache.lock().await.owner_probes.insert(
+                        cache_key,
+                        CachedOwnerProbe {
+                            resolved_full_name: None,
+                            html_url: None,
+                            fetched_at: now.to_rfc3339(),
+                        },
+                    );
+                }
+                Err(err) => return Err(err),
+                Ok(HttpFetchResult::NotModified { .. }) => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// 연결되지 않은 프로그램 이름으로 GitHub 저장소 후보를 검색하고 한도 정보를 함께 반환한다.
+    pub async fn search_candidates_detailed(
+        &self,
+        app_name: &str,
+        publisher: Option<&str>,
+        installed_version: Option<&str>,
+        probe_limit: usize,
+    ) -> Result<SearchOutcome, SearchError> {
+        let cleaned = clean_search_query(app_name);
+        if cleaned.is_empty() {
+            return Ok(SearchOutcome {
+                candidates: Vec::new(),
+                rate_limit_remaining: None,
+                rate_limit_reset_at: None,
+                from_cache: true,
+            });
+        }
+
+        let now = Utc::now();
+        let search_key = cleaned.to_ascii_lowercase();
+        let mut from_cache = false;
+        let mut rate_limit_remaining = None;
+        let mut rate_limit_reset_at = None;
+
+        let cached_items = {
+            let guard = self.cache.lock().await;
+            guard
+                .search_queries
+                .get(&search_key)
+                .filter(|c| is_fresh(&c.fetched_at, now, self.cache_ttl_secs))
+                .map(|c| c.items.clone())
+        };
+
+        let mut raw_items = if let Some(items) = cached_items {
+            from_cache = true;
+            items
+        } else {
+            let mut url = Url::parse(&format!("{}/search/repositories", self.api_base))
+                .map_err(|e| SearchError::Other(e.to_string()))?;
+            url.query_pairs_mut()
+                .append_pair("q", &format!("{cleaned} in:name"))
+                .append_pair("sort", "stars")
+                .append_pair("per_page", "5");
+
+            match self.get_json_with_redirects(url.as_str(), None).await {
+                Ok(HttpFetchResult::Ok {
+                    body,
+                    rate_limit_remaining: rem,
+                    rate_limit_reset_at: rst,
+                    ..
+                }) => {
+                    rate_limit_remaining = rem;
+                    rate_limit_reset_at = rst;
+                    let parsed: ApiSearchResponse = serde_json::from_str(&body)
+                        .map_err(|e| SearchError::Other(format!("검색 응답 파싱 실패: {e}")))?;
+                    let items: Vec<SearchItemCache> = parsed
+                        .items
+                        .into_iter()
+                        .map(|item| {
+                            let (split_owner, _) =
+                                crate::split_full_name(&item.full_name).unwrap_or(("", ""));
+                            let owner_login = item
+                                .owner
+                                .map(|o| o.login)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| split_owner.to_string());
+                            SearchItemCache {
+                                html_url: sanitize_html_url(&item.html_url, &item.full_name),
+                                full_name: item.full_name,
+                                owner: owner_login,
+                                description: item.description,
+                                stars: item.stargazers_count,
+                                updated_at: item.updated_at,
+                                archived: item.archived,
+                            }
+                        })
+                        .collect();
+                    self.cache.lock().await.search_queries.insert(
+                        search_key,
+                        CachedSearchEntry {
+                            items: items.clone(),
+                            fetched_at: now.to_rfc3339(),
+                        },
+                    );
+                    items
+                }
+                Err(HttpFetchError::RateLimited { reset_at }) => {
+                    return Err(SearchError::RateLimited { reset_at });
+                }
+                Err(HttpFetchError::NotFound) => Vec::new(),
+                Err(HttpFetchError::Other(e)) => {
+                    return Err(SearchError::Other(self.sanitize_error(&e)));
+                }
+                Ok(HttpFetchResult::NotModified { .. }) => Vec::new(),
+            }
+        };
+
+        // 검색 결과에 게시자 소유 저장소가 없을 때 직접 1회 조회한다.
+        if let Some(pub_name) = publisher
+            && !raw_items.iter().any(|i| i.owner.eq_ignore_ascii_case(pub_name.trim()))
+        {
+            match self.probe_publisher_repo(pub_name, &cleaned).await {
+                Ok(Some(found)) => {
+                    if !raw_items
+                        .iter()
+                        .any(|i| i.full_name.eq_ignore_ascii_case(&found.full_name))
+                    {
+                        raw_items.push(found);
+                    }
+                }
+                Err(HttpFetchError::RateLimited { reset_at }) => {
+                    return Err(SearchError::RateLimited { reset_at });
+                }
+                Ok(None) | Err(_) => {}
+            }
+        }
+
+        let norm_app = normalize_ident(&cleaned);
+        let pub_clean = clean_publisher_ident(publisher);
+        let mut seen_full = HashSet::new();
+        let mut candidates = Vec::new();
+
+        for (idx, item) in raw_items.into_iter().enumerate() {
+            if !seen_full.insert(item.full_name.to_ascii_lowercase()) {
+                continue;
+            }
+            let history = if idx < probe_limit || item.owner.eq_ignore_ascii_case(publisher.unwrap_or("").trim()) {
+                match crate::split_full_name(&item.full_name) {
+                    Some((o, r)) => match self.fetch_release_history(o, r).await {
+                        Ok(h) => Some(h),
+                        Err(HttpFetchError::RateLimited { reset_at }) => {
+                            return Err(SearchError::RateLimited { reset_at });
+                        }
+                        Err(_) => None,
+                    },
+                    None => None,
+                }
+            } else {
+                None
+            };
+
+            let cand = evaluate_candidate_match(
+                item,
+                &norm_app,
+                &pub_clean,
+                installed_version,
+                history.as_ref(),
+            );
+            candidates.push(cand);
+        }
+
+        candidates.sort_by(|a, b| {
+            b.strong_match
+                .cmp(&a.strong_match)
+                .then_with(|| b.confidence.total_cmp(&a.confidence))
+                .then_with(|| b.stars.cmp(&a.stars))
+        });
+
+        Ok(SearchOutcome {
+            candidates,
+            rate_limit_remaining,
+            rate_limit_reset_at,
+            from_cache,
+        })
+    }
+
     /// 연결되지 않은 프로그램 이름으로 GitHub 저장소 후보를 검색한다(자동 연결하지 않음).
     pub async fn search_candidates(
         &self,
         app_name: &str,
         publisher: Option<&str>,
     ) -> Result<Vec<RepoCandidate>, String> {
-        let cleaned = clean_search_query(app_name);
-        if cleaned.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut url = Url::parse(&format!("{}/search/repositories", self.api_base))
-            .map_err(|e| e.to_string())?;
-        url.query_pairs_mut()
-            .append_pair("q", &format!("{cleaned} in:name"))
-            .append_pair("sort", "stars")
-            .append_pair("per_page", "5");
+        self.search_candidates_detailed(app_name, publisher, None, 5)
+            .await
+            .map(|o| o.candidates)
+            .map_err(|e| e.to_string())
+    }
+}
 
-        let body = match self.get_json_with_redirects(url.as_str(), None).await {
-            Ok(HttpFetchResult::Ok { body, .. }) => body,
-            Err(HttpFetchError::RateLimited { reset_at }) => {
-                return Err(match reset_at {
-                    Some(r) => format!("GitHub 검색 호출 한도 초과 (초기화: {r})"),
-                    None => "GitHub 검색 호출 한도 초과".to_string(),
-                });
-            }
-            Err(HttpFetchError::NotFound) => return Ok(Vec::new()),
-            Err(HttpFetchError::Other(e)) => return Err(self.sanitize_error(&e)),
-            Ok(HttpFetchResult::NotModified { .. }) => return Ok(Vec::new()),
-        };
+fn evaluate_candidate_match(
+    item: SearchItemCache,
+    norm_app: &str,
+    pub_clean: &str,
+    installed_version: Option<&str>,
+    history: Option<&CachedReleaseHistory>,
+) -> RepoCandidate {
+    let (_, repo) = crate::split_full_name(&item.full_name).unwrap_or(("", ""));
+    let norm_repo = normalize_ident(repo);
+    let owner_norm = normalize_ident(&item.owner);
+    let exact_name = !norm_app.is_empty() && norm_repo == norm_app;
 
-        let parsed: ApiSearchResponse =
-            serde_json::from_str(&body).map_err(|e| format!("검색 응답 파싱 실패: {e}"))?;
-        let norm_name = cleaned.to_ascii_lowercase().replace([' ', '-', '_'], "");
-        let norm_pub = publisher
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .replace([' ', '-', '_'], "");
+    let publisher_matched = !pub_clean.is_empty()
+        && !owner_norm.is_empty()
+        && (owner_norm == pub_clean
+            || (pub_clean != norm_app
+                && pub_clean.len() >= 4
+                && owner_norm.len() >= 4
+                && (owner_norm.contains(pub_clean) || pub_clean.contains(&owner_norm))));
+    let distinct_publisher = publisher_matched && pub_clean != norm_app;
 
-        let candidates = parsed
-            .items
-            .into_iter()
-            .map(|item| {
-                let (owner, repo) = crate::split_full_name(&item.full_name).unwrap_or(("", ""));
-                let repo_norm = repo.to_ascii_lowercase().replace([' ', '-', '_'], "");
-                let owner_norm = owner.to_ascii_lowercase().replace([' ', '-', '_'], "");
-                let (confidence, reason) = if repo_norm == norm_name
-                    && !norm_pub.is_empty()
-                    && (owner_norm.contains(&norm_pub) || norm_pub.contains(&owner_norm))
-                {
-                    (0.92, "저장소명·게시자 일치".to_string())
-                } else if repo_norm == norm_name {
-                    (0.75, "저장소명 정확 일치 (사용자 확인 필요)".to_string())
-                } else if repo_norm.contains(&norm_name) || norm_name.contains(&repo_norm) {
-                    (0.55, "저장소명 부분 일치 (사용자 확인 필요)".to_string())
-                } else {
-                    (0.35, "검색어 유사 (사용자 확인 필요)".to_string())
-                };
-                RepoCandidate {
-                    html_url: sanitize_html_url(&item.html_url, &item.full_name),
-                    full_name: item.full_name,
-                    description: item.description,
-                    stars: item.stargazers_count,
-                    updated_at: item.updated_at,
-                    match_reason: reason,
-                    confidence,
-                }
-            })
-            .collect();
-        Ok(candidates)
+    let version_matched = match (installed_version, history) {
+        (Some(inst), Some(h)) if !inst.trim().is_empty() => h
+            .tags
+            .iter()
+            .any(|tag| version::compare_versions(inst, tag) == version::VersionCompare::Equal),
+        _ => false,
+    };
+
+    let has_release = history.is_some_and(|h| h.has_release);
+    let strong_match = !item.archived
+        && has_release
+        && exact_name
+        && ((publisher_matched
+            && (distinct_publisher || version_matched || item.stars >= STRONG_CANDIDATE_MIN_STARS))
+            || (version_matched && item.stars >= VERSION_MATCH_MIN_STARS));
+
+    let (confidence, reason) = if item.archived && exact_name {
+        (0.25, "보관된 저장소".to_string())
+    } else if exact_name && !has_release && history.is_some() {
+        (0.32, "저장소명 일치하나 릴리스 없음".to_string())
+    } else if strong_match && publisher_matched && version_matched {
+        (0.97, "저장소명·게시자·설치 버전 일치".to_string())
+    } else if strong_match && publisher_matched {
+        (0.92, "저장소명·게시자 일치".to_string())
+    } else if strong_match && version_matched {
+        (0.86, "저장소명·설치 버전 이력 일치".to_string())
+    } else if exact_name {
+        (0.45, "저장소명만 일치 (게시자·설치 버전 미일치)".to_string())
+    } else if !norm_app.is_empty() && (norm_repo.contains(norm_app) || norm_app.contains(&norm_repo)) {
+        (0.35, "저장소명 부분 일치".to_string())
+    } else {
+        (0.25, "검색어 유사".to_string())
+    };
+
+    RepoCandidate {
+        html_url: item.html_url,
+        full_name: item.full_name,
+        owner: item.owner,
+        description: item.description,
+        stars: item.stars,
+        updated_at: item.updated_at,
+        latest_release_date: history.and_then(|h| h.latest_date.clone()),
+        latest_release_tag: history.and_then(|h| h.latest_tag.clone()),
+        publisher_matched,
+        version_matched,
+        strong_match,
+        match_reason: reason,
+        confidence,
     }
 }
 
 enum HttpFetchResult {
-    Ok { body: String, etag: Option<String> },
+    Ok {
+        body: String,
+        etag: Option<String>,
+        rate_limit_remaining: Option<u32>,
+        rate_limit_reset_at: Option<String>,
+    },
     NotModified { etag: Option<String> },
 }
 
@@ -760,6 +1162,82 @@ fn is_fresh(rfc3339: &str, now: DateTime<Utc>, ttl_secs: i64) -> bool {
     (now - dt.with_timezone(&Utc)).num_seconds() < ttl_secs
 }
 
+fn normalize_ident(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn clean_publisher_ident(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return String::new();
+    };
+    let drop_words = [
+        "inc",
+        "ltd",
+        "llc",
+        "corp",
+        "corporation",
+        "co",
+        "gmbh",
+        "software",
+        "limited",
+        "project",
+        "the",
+        "team",
+        "studios",
+        "contributors",
+        "developers",
+        "dev",
+        "foundation",
+    ];
+    raw.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .filter(|t| !drop_words.contains(&t.to_ascii_lowercase().as_str()))
+        .map(|t| t.to_ascii_lowercase())
+        .collect()
+}
+
+fn valid_github_owner_candidate(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 2 || trimmed.len() > 39 || trimmed.contains(char::is_whitespace) {
+        return None;
+    }
+    if trimmed.starts_with('-') || trimmed.ends_with('-') {
+        return None;
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return None;
+    }
+    let blocked = [
+        "microsoft", "google", "apple", "adobe", "nvidia", "amd", "intel", "oracle", "meta",
+        "mozilla", "brave", "discord", "valve", "steam", "realtek", "qualcomm", "mediatek",
+        "hancom", "naver", "kakao",
+    ];
+    if blocked.contains(&trimmed.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn strip_hyphen_version_suffix(token: &str) -> &str {
+    let parts: Vec<(usize, &str)> = token.match_indices('-').collect();
+    for (pos, _) in parts {
+        let rest = &token[pos + 1..];
+        let starts_ver = rest.starts_with(|c: char| c.is_ascii_digit())
+            || (rest.starts_with(['v', 'V'])
+                && rest[1..].starts_with(|c: char| c.is_ascii_digit()));
+        if starts_ver && pos > 0 {
+            return &token[..pos];
+        }
+    }
+    token
+}
+
 fn clean_search_query(raw: &str) -> String {
     let drop_words = [
         "capture", "and", "analysis", "tool", "version", "x64", "x86", "64-bit", "32-bit",
@@ -767,7 +1245,7 @@ fn clean_search_query(raw: &str) -> String {
     ];
     let mut parts = Vec::new();
     for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']')) {
-        let t = tok.trim();
+        let t = strip_hyphen_version_suffix(tok.trim());
         if t.is_empty() {
             continue;
         }
@@ -971,5 +1449,156 @@ mod tests {
         assert!(limited.from_cache);
         assert!(limited.checked_at.is_some());
         assert_eq!(limited.release.unwrap().display_version, "2.0.0");
+    }
+
+    #[tokio::test]
+    async fn search_candidates_sets_strong_match_owner_and_latest_release_date() {
+        let base = spawn_mock_server(move |path, _req| {
+            if path.starts_with("/search/repositories") {
+                return (
+                    200,
+                    vec![],
+                    r#"{"items":[
+                        {"full_name":"acme/widget","owner":{"login":"acme"},"html_url":"https://github.com/acme/widget","description":"Main","stargazers_count":520,"updated_at":"2026-12-20T00:00:00Z"},
+                        {"full_name":"other/widget-fork","owner":{"login":"other"},"html_url":"https://github.com/other/widget-fork","description":"Fork","stargazers_count":300,"updated_at":"2026-12-10T00:00:00Z"},
+                        {"full_name":"tiny/widget","owner":{"login":"tiny"},"html_url":"https://github.com/tiny/widget","description":"Low stars","stargazers_count":5,"updated_at":"2026-12-01T00:00:00Z"}
+                    ]}"#.into(),
+                );
+            }
+            if path == "/repos/acme/widget/releases?per_page=30" {
+                return (
+                    200,
+                    vec![],
+                    r#"[{"tag_name":"v2.1.0","published_at":"2026-12-15T10:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/acme/widget/releases/tag/v2.1.0","body":null}]"#.into(),
+                );
+            }
+            (404, vec![], "{}".into())
+        })
+        .await;
+
+        let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 3600).unwrap();
+        let cands = client.search_candidates("Widget", Some("Acme")).await.unwrap();
+        assert_eq!(cands.len(), 3);
+        assert!(cands[0].strong_match);
+        assert!(cands[0].publisher_matched);
+        assert_eq!(cands[0].owner, "acme");
+        assert_eq!(cands[0].latest_release_tag.as_deref(), Some("v2.1.0"));
+        assert_eq!(
+            cands[0].latest_release_date.as_deref(),
+            Some("2026-12-15T10:00:00Z")
+        );
+        assert!(!cands[1].strong_match);
+        assert!(!cands[2].strong_match);
+    }
+
+    #[tokio::test]
+    async fn strong_match_supports_low_star_owner_and_version_history_while_rejecting_namesake() {
+        let base = spawn_mock_server(move |path, _req| {
+            if path.starts_with("/search/repositories") && path.contains("MyDeck") {
+                return (
+                    200,
+                    vec![],
+                    r#"{"items":[
+                        {"full_name":"popular/MyDeck","owner":{"login":"popular"},"html_url":"https://github.com/popular/MyDeck","description":"Other","stargazers_count":300,"updated_at":"2026-12-20T00:00:00Z"}
+                    ]}"#.into(),
+                );
+            }
+            if path == "/repos/SampleAuthor/MyDeck" {
+                return (
+                    200,
+                    vec![],
+                    r#"{"full_name":"SampleAuthor/MyDeck","owner":{"login":"SampleAuthor"},"html_url":"https://github.com/SampleAuthor/MyDeck","description":"Mine","stargazers_count":2,"updated_at":"2026-12-20T00:00:00Z","archived":false}"#.into(),
+                );
+            }
+            if path == "/repos/SampleAuthor/MyDeck/releases?per_page=30" {
+                return (
+                    200,
+                    vec![],
+                    r#"[{"tag_name":"v0.5.2","published_at":"2026-12-18T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/SampleAuthor/MyDeck/releases/tag/v0.5.2","body":null}]"#.into(),
+                );
+            }
+            if path == "/repos/popular/MyDeck/releases?per_page=30" {
+                return (
+                    200,
+                    vec![],
+                    r#"[{"tag_name":"v4.0.0","published_at":"2026-12-10T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/popular/MyDeck/releases/tag/v4.0.0","body":null}]"#.into(),
+                );
+            }
+            if path.starts_with("/search/repositories") && path.contains("FrameTool") {
+                return (
+                    200,
+                    vec![],
+                    r#"{"items":[
+                        {"full_name":"orgname/FrameTool","owner":{"login":"orgname"},"html_url":"https://github.com/orgname/FrameTool","description":"Frame","stargazers_count":900,"updated_at":"2026-12-20T00:00:00Z"},
+                        {"full_name":"archived-org/FrameTool","owner":{"login":"archived-org"},"html_url":"https://github.com/archived-org/FrameTool","description":"Old","stargazers_count":950,"updated_at":"2020-01-01T00:00:00Z","archived":true}
+                    ]}"#.into(),
+                );
+            }
+            if path == "/repos/orgname/FrameTool/releases?per_page=30" {
+                return (
+                    200,
+                    vec![],
+                    r#"[
+                        {"tag_name":"v1.9.3","published_at":"2026-12-20T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/orgname/FrameTool/releases/tag/v1.9.3","body":null},
+                        {"tag_name":"v1.7.8","published_at":"2025-05-01T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/orgname/FrameTool/releases/tag/v1.7.8","body":null}
+                    ]"#.into(),
+                );
+            }
+            if path.starts_with("/search/repositories") && path.contains("Lookalike") {
+                return (
+                    200,
+                    vec![],
+                    r#"{"items":[
+                        {"full_name":"stranger/Lookalike","owner":{"login":"stranger"},"html_url":"https://github.com/stranger/Lookalike","description":"Famous unrelated","stargazers_count":4200,"updated_at":"2026-12-20T00:00:00Z"}
+                    ]}"#.into(),
+                );
+            }
+            if path == "/repos/stranger/Lookalike/releases?per_page=30" {
+                return (
+                    200,
+                    vec![],
+                    r#"[{"tag_name":"v3.1.0","published_at":"2026-12-10T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/stranger/Lookalike/releases/tag/v3.1.0","body":null}]"#.into(),
+                );
+            }
+            (404, vec![], "{}".into())
+        })
+        .await;
+
+        let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 3600).unwrap();
+
+        // 1. 저스타(2개)라도 게시자==소유자면 직접 프로브로 찾아 유력 판정
+        let deck = client
+            .search_candidates_detailed("MyDeck", Some("SampleAuthor"), Some("0.5.2"), 5)
+            .await
+            .unwrap()
+            .candidates;
+        let mine = deck.iter().find(|c| c.full_name == "SampleAuthor/MyDeck").unwrap();
+        let other = deck.iter().find(|c| c.full_name == "popular/MyDeck").unwrap();
+        assert!(mine.strong_match);
+        assert!(mine.publisher_matched);
+        assert!(mine.version_matched);
+        assert!(!other.strong_match);
+
+        // 2. 게시자명이 달라도 릴리스 이력에 설치 버전이 있으면 유력, archived는 제외
+        let ft = client
+            .search_candidates_detailed("FrameTool-1.7.8-win-x64", Some("DifferentPub"), Some("1.7.8.0"), 5)
+            .await
+            .unwrap()
+            .candidates;
+        let real_ft = ft.iter().find(|c| c.full_name == "orgname/FrameTool").unwrap();
+        let arch_ft = ft.iter().find(|c| c.full_name == "archived-org/FrameTool").unwrap();
+        assert!(real_ft.strong_match);
+        assert!(real_ft.version_matched);
+        assert!(!arch_ft.strong_match);
+
+        // 3. 이름만 같은 유명 저장소(게시자·설치 버전 모두 미일치)는 비유력
+        let look = client
+            .search_candidates_detailed("Lookalike", Some("Lookalike"), Some("0.1.2"), 5)
+            .await
+            .unwrap()
+            .candidates;
+        assert_eq!(look.len(), 1);
+        assert!(!look[0].strong_match);
+        assert!(look[0].match_reason.contains("미일치"));
     }
 }

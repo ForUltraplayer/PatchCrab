@@ -1,7 +1,7 @@
 //! @file state.rs
 //! @brief 설정·캐시·인벤토리 경로 결정 및 원자적 JSON 저장소
 
-use crate::github::{CachedOwnerProbe, CachedRepoEntry};
+use crate::github::{CachedOwnerProbe, CachedReleaseHistory, CachedRepoEntry, CachedSearchEntry};
 use crate::model::{AppConfig, InventorySnapshot, SCHEMA_VERSION};
 use crate::Result;
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,10 @@ pub struct ApiCache {
     pub schema_version: String,
     pub repos: HashMap<String, CachedRepoEntry>,
     pub owner_probes: HashMap<String, CachedOwnerProbe>,
+    #[serde(default)]
+    pub search_queries: HashMap<String, CachedSearchEntry>,
+    #[serde(default)]
+    pub release_histories: HashMap<String, CachedReleaseHistory>,
 }
 
 impl Default for ApiCache {
@@ -78,6 +82,8 @@ impl Default for ApiCache {
             schema_version: SCHEMA_VERSION.to_string(),
             repos: HashMap::new(),
             owner_probes: HashMap::new(),
+            search_queries: HashMap::new(),
+            release_histories: HashMap::new(),
         }
     }
 }

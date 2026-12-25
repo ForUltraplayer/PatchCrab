@@ -9,6 +9,7 @@ export const GROUP_ORDER: AppStatus[] = [
   "recent",
   "needs_check",
   "up_to_date",
+  "untracked",
   "ignored",
 ];
 
@@ -17,6 +18,7 @@ export const STATUS_LABEL: Record<AppStatus, string> = {
   recent: "새로 나옴",
   needs_check: "확인 필요",
   up_to_date: "최신",
+  untracked: "추적하지 않음",
   ignored: "무시",
 };
 

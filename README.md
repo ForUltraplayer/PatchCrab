@@ -30,7 +30,10 @@ Windows 환경에서 GitHub 릴리스로 직접 설치한 프로그램, 무설�
 | 출처 연결 | 설치 정보 URL · 소유자 URL 해석 · NTFS `Zone.Identifier` · Downloads 아카이브 출처 정확 대조, 이름만 비슷한 저장소는 후보 제시만 수행, 수동 연결/변경/해제 |
 | 저장소 변경 추적 | GitHub 301/302 리다이렉트 추적, 소유자 변경(`owner_changed`) · 이름 변경(`repo_renamed`) 화면·CLI 표시 |
 | 버전 비교 | `v1.2.3`, `v.3.5.2`, `release-5.3.2`, 4자리 버전, 사전 릴리스(기본 제외), 비교 불가 시 `needs_check` 분류, winget+GitHub 단일 행 병합 |
-| 보호 장치 | 최소 릴리스 경과일(기본 3일) 미만 `recent` 분리, 프로그램 무시, 특정 버전 건너뛰기, 1시간 캐시 · ETag 조건부 요청 · 한도 초과 시 마지막 확인 결과 유지, HTTPS 전용, `gh auth token` 메모리 전용 사용 |
+| 분류 체계 | 확인 필요(`needs_check`) · 추적하지 않음(`untracked`) 분리 | 버전 비교 불가 · 확인 실패 · 유력 후보(`strong_match`) 보유 항목만 `needs_check`에 남기고, 게임 · 드라이버 · 런타임 · Windows 구성 요소 · 출처 미연결 항목은 `untracked`로 분리(사용자 연결 시 일반 추적 목록 이동) |
+| 중복 제거 | 숨김 업데이트 백업 폴더 제외 · 동일 이름 구분 표시 | `%LOCALAPPDATA%\Programs` 안의 `.` 시작 폴더 · 숨김 속성 · `previous`/`backup`/`runtime` 등 하위 백업 폴더를 제외하고, 서로 다른 설치본이 같은 이름을 가지면 범위 · 폴더 기반 `disambiguator`로 구분 표시 |
+| 저장소 한꺼번에 찾기 | 첫 실행 안내 · 일괄 검색 · 선택 연결 검토 | 추적하지 않는 프로그램 중 게임 · 드라이버 · 런타임 · Windows 구성 요소를 뺀 대상을 사용자 클릭 시에만 검색함(프로그램 이름이 GitHub 검색에 전송됨을 명시). 검색 API 한도 대기 · 취소 · 부분 저장 후 재개를 지원함. 검토 화면은 유력 후보만 모아 비교하고 체크박스는 기본 모두 해제 상태이며 체크한 항목만 연결함 |
+| 후보 제시 | 유력 후보 판정 강화 · 약한 후보 분리 | 보관되지 않고 릴리스가 있는 정확 일치 저장소 중 (고유 게시자 일치 · 게시자 일치+설치 버전 일치 · 게시자 일치+별 100 이상 · 설치 버전 이력 일치+별 20 이상)만 `strong_match=true`로 올림. 별 100 미만이라도 게시자가 소유자와 같으면 유력으로 판정하고, 이름만 같은 유명 저장소는 유력으로 올리지 않음. 게시자 직접 소유자 조회(Core REST API)로 저스타 본인 저장소도 탐색함 |
 | 형식 오류 방지 | `winget` 출력 형식이 변경되면 빈 목록이나 최신으로 오인하지 않고 `winget_error` · `needs_check` · CLI 종료 코드 `20`으로 보고 |
 | 화면 보안 | 릴리스 노트는 HTML·스크립트를 실행하지 않고 텍스트로만 표시함, 링크는 `https://` 주소만 기본 브라우저로 엶 |
 
@@ -49,6 +52,13 @@ npm run build
 cargo build --workspace
 ```
 
+- 설치 없이 직접 실행할 릴리스 빌드는 아래 명령으로 만듦
+
+```powershell
+cargo build --release -p appkeep-cli
+cargo build --release -p appkeep-desktop --features tauri/custom-protocol
+```
+
 - 자동 테스트를 실행하려면 아래 명령을 사용함
 
 ```powershell
@@ -57,10 +67,10 @@ cargo test --workspace
 
 ### 데스크톱 앱 실행
 
-- 위 빌드 완료 뒤 아래 명령으로 실행함
+- 위 릴리스 빌드 완료 뒤 아래 명령으로 실행함
 
 ```powershell
-& "E:\build-cache\appkeep\debug\appkeep-desktop.exe"
+& "E:\build-cache\appkeep\release\appkeep-desktop.exe"
 ```
 
 - 첫 실행 시 화면이 비어 있으면 상단 `새로 확인` 버튼을 눌러 설치 목록과 GitHub 릴리스를 조회함
@@ -70,7 +80,10 @@ cargo test --workspace
 ## 5. CLI 사용법 (AI 에이전트용)
 
 - 모든 명령의 표준 출력(stdout)에는 결과만, 진행·경고·오류는 표준 오류(stderr)에 출력함
-- 모든 명령이 `--json` 옵션을 지원하며 출력 최상위에 `schema_version: "1.0"`을 포함함
+- 모든 명령이 `--json` 옵션을 지원하며 출력 최상위에 `schema_version: "1.2"`를 포함함
+- `schema_version` 변경 이력
+  - `1.0` → `1.1`: `untracked` 상태 값, `summary.untracked`, 후보 메타 필드(`owner`, `latest_release_date`, `strong_match`) 추가
+  - `1.1` → `1.2`: 일괄 검색 메타(`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`) 추가(기존 필드 하위 호환 유지)
 - 같은 프로그램은 실행할 때마다 동일한 안정적 `id`를 유지함
 - 외부 릴리스 노트는 JSON의 `release.release_notes` 객체에 `untrusted: true`와 경고 문구를 함께 담아 반환함
 - 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `dirs add/remove`)은 모두 `--dry-run`을 지원함
@@ -104,6 +117,9 @@ appkeep check --id sample-app-1a2b3c4d --force --no-rescan --json
 # 업데이트 있음 항목만 필터링 (전체 목록 미출력)
 appkeep list --outdated --json
 
+# 추적하지 않음(게임·출처 없는 항목) 필터링
+appkeep list --untracked --json
+
 # 출처·검색어·개수 제한 필터링
 appkeep list --source both --query overlay --limit 10 --json
 
@@ -112,6 +128,10 @@ appkeep show sample-app-1a2b3c4d --json
 
 # 미연결 프로그램의 GitHub 저장소 후보 검색 (자동 연결 없음)
 appkeep suggest sample-app-1a2b3c4d --json
+
+# 검색 대상 미연결 프로그램 일괄 검색 (게임·드라이버·런타임·Windows 구성 요소 제외, 부분 저장·재개 지원)
+appkeep suggest --all --json
+appkeep suggest --all --limit 10 --no-wait --json
 
 # 저장소 수동 연결 미리 보기(--dry-run) 및 실제 저장
 appkeep link sample-app-1a2b3c4d owner/repo --dry-run --json

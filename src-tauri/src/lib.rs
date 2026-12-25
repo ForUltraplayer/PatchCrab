@@ -7,13 +7,35 @@ use appkeep_core::model::{
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::{
-    check_updates, icons, load_config, save_config_and_refresh, split_full_name, status,
+    BatchSuggestOptions, BatchSuggestReport, check_updates, icons, link_repos_batch as core_link_repos_batch,
+    load_config, save_config_and_refresh, split_full_name, status, suggest_all_repos,
     suggest_repos as core_suggest_repos, version,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Emitter, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
+
+#[derive(Default)]
+struct BatchSuggestState {
+    cancel_flag: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+#[derive(Deserialize)]
+struct BatchLinkInput {
+    app_id: String,
+    repo: String,
+}
+
+#[derive(Serialize)]
+struct BatchSuggestPayload {
+    snapshot: InventorySnapshot,
+    summary: ScanSummary,
+    report: BatchSuggestReport,
+}
 
 #[derive(Serialize)]
 struct InitialPayload {
@@ -26,6 +48,13 @@ struct InitialPayload {
 struct CheckPayload {
     snapshot: InventorySnapshot,
     summary: ScanSummary,
+}
+
+#[derive(Serialize)]
+struct SuggestPayload {
+    snapshot: InventorySnapshot,
+    summary: ScanSummary,
+    candidates: Vec<RepoCandidate>,
 }
 
 fn summarize_snapshot(snapshot: &InventorySnapshot) -> ScanSummary {
@@ -109,12 +138,91 @@ async fn get_app_icons(app_ids: Vec<String>) -> Result<HashMap<String, String>, 
 }
 
 #[tauri::command]
-async fn suggest_repos(app_id: String) -> Result<Vec<RepoCandidate>, String> {
+async fn suggest_repos(app_id: String) -> Result<SuggestPayload, String> {
     let paths = AppPaths::resolve();
     let (_, candidates) = core_suggest_repos(&paths, &app_id)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(candidates)
+    let snapshot = InventoryStore::new(paths.inventory_path())
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+    let summary = summarize_snapshot(&snapshot);
+    Ok(SuggestPayload {
+        snapshot,
+        summary,
+        candidates,
+    })
+}
+
+#[tauri::command]
+async fn run_batch_suggest(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, BatchSuggestState>,
+    force: bool,
+) -> Result<BatchSuggestPayload, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = state
+            .cancel_flag
+            .lock()
+            .map_err(|_| "검색 상태 잠금 실패".to_string())?;
+        if let Some(prev) = slot.replace(Arc::clone(&cancel)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let paths = AppPaths::resolve();
+    let handle = app_handle.clone();
+    let progress = move |p: appkeep_core::BatchSuggestProgress| {
+        let _ = handle.emit("batch-suggest-progress", &p);
+    };
+    let result = suggest_all_repos(
+        &paths,
+        BatchSuggestOptions {
+            limit: None,
+            force,
+            max_rate_limit_wait_secs: 65,
+        },
+        cancel,
+        Some(&progress),
+    )
+    .await;
+
+    if let Ok(mut slot) = state.cancel_flag.lock() {
+        *slot = None;
+    }
+
+    let (snapshot, summary, report) = result.map_err(|e| e.to_string())?;
+    Ok(BatchSuggestPayload {
+        snapshot,
+        summary,
+        report,
+    })
+}
+
+#[tauri::command]
+fn cancel_batch_suggest(state: tauri::State<'_, BatchSuggestState>) -> bool {
+    if let Ok(slot) = state.cancel_flag.lock()
+        && let Some(flag) = slot.as_ref()
+    {
+        flag.store(true, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+#[tauri::command]
+async fn link_repos_batch(links: Vec<BatchLinkInput>) -> Result<CheckPayload, String> {
+    let mut normalized = Vec::with_capacity(links.len());
+    for item in links {
+        normalized.push((item.app_id, parse_repo_input(&item.repo)?));
+    }
+    let paths = AppPaths::resolve();
+    let (snapshot, summary) = core_link_repos_batch(&paths, &normalized)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(CheckPayload { snapshot, summary })
 }
 
 fn parse_repo_input(raw: &str) -> Result<String, String> {
@@ -303,6 +411,7 @@ fn open_external_url(url: String) -> Result<(), String> {
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(BatchSuggestState::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let no_activate = std::env::var("APPKEEP_NO_ACTIVATE").ok().as_deref() == Some("1");
@@ -343,6 +452,9 @@ pub fn run() {
             run_check,
             get_app_icons,
             suggest_repos,
+            run_batch_suggest,
+            cancel_batch_suggest,
+            link_repos_batch,
             link_repo,
             unlink_repo,
             set_ignored,

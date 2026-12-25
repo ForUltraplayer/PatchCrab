@@ -101,6 +101,9 @@ pub fn merge_sources(
             candidates: Vec::new(),
             ignored: false,
             skipped_version: None,
+            suggest_checked_at: None,
+            suggest_eligible: false,
+            disambiguator: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -203,6 +206,9 @@ pub fn merge_sources(
                 candidates: Vec::new(),
                 ignored: false,
                 skipped_version: None,
+                suggest_checked_at: None,
+                suggest_eligible: false,
+                disambiguator: None,
                 check_meta: CheckMeta::default(),
             });
         }
@@ -228,11 +234,17 @@ pub fn merge_sources(
                     if a.sources.contains(&SourceKind::Portable) {
                         return false;
                     }
-                    let Some(loc) = a.install_location.as_deref() else {
+                    let loc_candidate = a.install_location.as_deref().or_else(|| {
+                        a.executable_path
+                            .as_deref()
+                            .and_then(|ep| Path::new(ep).parent().and_then(|p| p.to_str()))
+                    });
+                    let Some(loc) = loc_candidate else {
                         return false;
                     };
                     let norm_loc = normalize_path_key(loc);
                     !norm_loc.is_empty()
+                        && !is_generic_parent_dir(&norm_loc)
                         && (dk == norm_loc || dk.starts_with(&format!("{norm_loc}\\")))
                 })
             })
@@ -308,6 +320,9 @@ pub fn merge_sources(
             candidates: Vec::new(),
             ignored: false,
             skipped_version: None,
+            suggest_checked_at: None,
+            suggest_eligible: false,
+            disambiguator: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -315,8 +330,111 @@ pub fn merge_sources(
     for app in &mut apps {
         apply_config_overrides(app, config);
     }
+    assign_disambiguators(&mut apps);
 
     apps
+}
+
+fn is_generic_parent_dir(norm_path: &str) -> bool {
+    let trimmed = norm_path.trim_end_matches('\\');
+    if trimmed.len() <= 2 || trimmed.ends_with(':') {
+        return true;
+    }
+    let generic_suffixes = [
+        r"\windows",
+        r"\windows\system32",
+        r"\windows\syswow64",
+        r"\windows\installer",
+        r"\program files",
+        r"\program files (x86)",
+        r"\programdata",
+        r"\appdata\local",
+        r"\appdata\local\programs",
+        r"\appdata\roaming",
+        r"\desktop",
+        r"\downloads",
+        r"\tools",
+    ];
+    if generic_suffixes.iter().any(|s| trimmed.ends_with(s)) {
+        return true;
+    }
+    // `c:\users\<name>` 형태는 공용 사용자 루트이므로 부모 컨테이너로 쓰지 않는다.
+    let segs: Vec<&str> = trimmed.split('\\').collect();
+    segs.len() == 3 && segs[1] == "users"
+}
+
+/// 동일한 표시 이름을 가진 별도 설치 항목에 구분용 짧은 한국어 보조 표시를 부여한다.
+pub fn assign_disambiguators(apps: &mut [AppEntry]) {
+    for app in apps.iter_mut() {
+        app.disambiguator = None;
+    }
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, app) in apps.iter().enumerate() {
+        let key = app.name.trim().to_lowercase();
+        if !key.is_empty() {
+            groups.entry(key).or_default().push(idx);
+        }
+    }
+    for indices in groups.into_values() {
+        if indices.len() < 2 {
+            continue;
+        }
+        let base_labels: Vec<String> = indices
+            .iter()
+            .map(|&i| build_disambiguator_base(&apps[i]))
+            .collect();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for lbl in &base_labels {
+            *counts.entry(lbl.as_str()).or_insert(0) += 1;
+        }
+        for (pos, &idx) in indices.iter().enumerate() {
+            let base = &base_labels[pos];
+            if counts.get(base.as_str()).copied().unwrap_or(0) > 1 {
+                let extra = apps[idx]
+                    .install_location
+                    .as_deref()
+                    .or(apps[idx].executable_path.as_deref())
+                    .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+                    .map(|s| s.to_string())
+                    .or_else(|| apps[idx].installed_version_display.clone());
+                apps[idx].disambiguator = Some(match extra {
+                    Some(e) if !e.is_empty() => format!("{base} · {e}"),
+                    _ => base.clone(),
+                });
+            } else {
+                apps[idx].disambiguator = Some(base.clone());
+            }
+        }
+    }
+}
+
+fn build_disambiguator_base(app: &AppEntry) -> String {
+    if app.sources == [SourceKind::Portable] {
+        let folder = app
+            .install_location
+            .as_deref()
+            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
+        return match folder {
+            Some(f) if !f.is_empty() => format!("무설치 · {f}"),
+            _ => "무설치".to_string(),
+        };
+    }
+    if let Some(arp) = app.registry_arp_id.as_deref() {
+        let lower = arp.to_ascii_lowercase();
+        if lower.contains("steam app ") {
+            return "Steam".to_string();
+        }
+        if lower.contains(r"\user\") {
+            return "사용자 설치".to_string();
+        }
+        if lower.contains(r"\machine\") {
+            return "시스템 설치".to_string();
+        }
+    }
+    if app.sources == [SourceKind::Winget] {
+        return "winget".to_string();
+    }
+    "설치됨".to_string()
 }
 
 /// 사용자 수동 연결, 자동 연결 해제, 무시, 버전 건너뛰기를 앱 항목에 반영한다.
@@ -608,6 +726,53 @@ mod tests {
         assert_eq!(
             child.github.as_ref().map(|g| g.full_name.as_str()),
             Some("acme/child-app")
+        );
+    }
+
+    #[test]
+    fn merges_portable_via_registry_executable_parent_and_disambiguates_distinct_installs() {
+        let reg = vec![RegistryRawEntry {
+            arp_id: r"ARP\Machine\X64\SampleViewer".into(),
+            subkey: "SampleViewer".into(),
+            display_name: "SampleViewer".into(),
+            display_version: Some("1.5.0".into()),
+            publisher: Some("Acme".into()),
+            install_location: None,
+            executable_path: Some(r"C:\Apps\SampleViewer\viewer.exe".into()),
+            display_icon: None,
+            github_repo: None,
+            github_owner: None,
+            zone_github: None,
+        }];
+        let port = vec![
+            PortableRawEntry {
+                name: "SampleViewer".into(),
+                version: Some("1.5.0".into()),
+                publisher: Some("Acme".into()),
+                install_location: Some(r"C:\Apps\SampleViewer".into()),
+                executable_path: r"C:\Apps\SampleViewer\sub\helper_viewer.exe".into(),
+                github_zone: None,
+                downloads_origin: None,
+            },
+            PortableRawEntry {
+                name: "SampleViewer".into(),
+                version: Some("2.0.0".into()),
+                publisher: Some("Acme".into()),
+                install_location: Some(r"C:\Portable\SampleViewer-v2".into()),
+                executable_path: r"C:\Portable\SampleViewer-v2\viewer.exe".into(),
+                github_zone: None,
+                downloads_origin: None,
+            },
+        ];
+
+        let merged = merge_sources(reg, vec![], port, &HashMap::new(), &AppConfig::default());
+        assert_eq!(merged.len(), 2);
+        let reg_entry = merged.iter().find(|a| a.registry_arp_id.is_some()).unwrap();
+        let port_entry = merged.iter().find(|a| a.registry_arp_id.is_none()).unwrap();
+        assert_eq!(reg_entry.disambiguator.as_deref(), Some("시스템 설치"));
+        assert_eq!(
+            port_entry.disambiguator.as_deref(),
+            Some("무설치 · SampleViewer-v2")
         );
     }
 }

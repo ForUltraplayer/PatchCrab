@@ -3,8 +3,17 @@
  * @brief Tauri IPC 브리지 및 헤드리스 검증용 읽기 전용 JSON 로더
  */
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { CheckPayload, InitialPayload, QaPayload, RepoCandidate } from "./types.ts";
+import type {
+  BatchLinkInput,
+  BatchSuggestPayload,
+  BatchSuggestProgress,
+  CheckPayload,
+  InitialPayload,
+  QaPayload,
+  SuggestPayload,
+} from "./types.ts";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -42,7 +51,7 @@ export async function loadInitialState(): Promise<InitialPayload> {
   }
   return {
     config: {
-      schema_version: "1.0",
+      schema_version: "1.2",
       min_release_age_days: 3,
       include_prerelease: false,
       portable_dirs: [],
@@ -86,11 +95,39 @@ export async function getAppIcons(appIds: string[]): Promise<Record<string, stri
   return {};
 }
 
-export async function suggestRepos(appId: string): Promise<RepoCandidate[]> {
+export async function suggestRepos(appId: string): Promise<SuggestPayload> {
   if (!isTauriRuntime()) {
     throw new Error("데스크톱 앱에서 저장소 후보를 검색할 수 있습니다.");
   }
-  return invoke<RepoCandidate[]>("suggest_repos", { appId });
+  return invoke<SuggestPayload>("suggest_repos", { appId });
+}
+
+export async function runBatchSuggest(force: boolean): Promise<BatchSuggestPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 저장소를 한꺼번에 찾을 수 있습니다.");
+  }
+  return invoke<BatchSuggestPayload>("run_batch_suggest", { force });
+}
+
+export async function cancelBatchSuggest(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("cancel_batch_suggest");
+}
+
+export async function listenBatchSuggestProgress(
+  handler: (progress: BatchSuggestProgress) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<BatchSuggestProgress>("batch-suggest-progress", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function linkReposBatch(links: BatchLinkInput[]): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 선택한 저장소를 연결할 수 있습니다.");
+  }
+  return invoke<CheckPayload>("link_repos_batch", { links });
 }
 
 export async function linkRepo(appId: string, repo: string): Promise<CheckPayload> {

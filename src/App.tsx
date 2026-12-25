@@ -13,10 +13,14 @@ import {
   WifiOff,
 } from "lucide-react";
 import {
+  cancelBatchSuggest,
   getAppIcons,
   linkRepo,
+  linkReposBatch,
+  listenBatchSuggestProgress,
   loadInitialState,
   openExternalUrl,
+  runBatchSuggest,
   runCheck,
   setIgnored,
   setSkippedVersion,
@@ -25,6 +29,7 @@ import {
   updateSettings,
 } from "./api.ts";
 import { AppIcon } from "./components/AppIcon.tsx";
+import { BatchReviewDialog } from "./components/BatchReviewDialog.tsx";
 import { DetailPane, StatusGlyph } from "./components/DetailPane.tsx";
 import { LinkRepoDialog } from "./components/LinkRepoDialog.tsx";
 import { SettingsDialog, type ThemePreference } from "./components/SettingsDialog.tsx";
@@ -42,6 +47,8 @@ import type {
   AppConfig,
   AppEntry,
   AppStatus,
+  BatchLinkInput,
+  BatchSuggestProgress,
   InventorySnapshot,
   ManagementChannel,
   ScanSummary,
@@ -56,7 +63,7 @@ interface ContextMenuState {
 }
 
 const DEFAULT_CONFIG: AppConfig = {
-  schema_version: "1.0",
+  schema_version: "1.2",
   min_release_age_days: 3,
   include_prerelease: false,
   portable_dirs: [],
@@ -99,6 +106,10 @@ export function App() {
   const qaState = params.get("qaState");
   const initialSelectParam = params.get("select");
   const initialScrollParam = Number(params.get("scrollTop") ?? "0") || 0;
+  const expandGroupParam = params.get("expandGroup") as AppStatus | null;
+  const expandWeakParam = params.get("expandWeak") === "1";
+  const openReviewParam = params.get("openReview") === "1";
+  const qaBannerParam = params.get("qaBanner");
 
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [snapshot, setSnapshot] = useState<InventorySnapshot | null>(null);
@@ -108,6 +119,10 @@ export function App() {
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [suggestLoading, setSuggestLoading] = useState(false);
+  const [batchSuggesting, setBatchSuggesting] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchSuggestProgress | null>(null);
+  const [batchStatusNote, setBatchStatusNote] = useState<string | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(openReviewParam);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [offline, setOffline] = useState(
@@ -123,7 +138,8 @@ export function App() {
     recent: true,
     needs_check: true,
     up_to_date: false,
-    ignored: false,
+    untracked: expandGroupParam === "untracked",
+    ignored: expandGroupParam === "ignored",
   });
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -182,7 +198,11 @@ export function App() {
               : initial.snapshot.apps[0];
             if (target) {
               setSelectedId(target.id);
-              if (target.status === "up_to_date" || target.status === "ignored") {
+              if (
+                target.status === "up_to_date" ||
+                target.status === "untracked" ||
+                target.status === "ignored"
+              ) {
                 setExpandedGroups((prev) => ({ ...prev, [target.status]: true }));
               }
             }
@@ -207,7 +227,33 @@ export function App() {
     }
   }, [loading, initialScrollParam]);
 
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listenBatchSuggestProgress((p) => {
+      setBatchProgress(p);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
   const apps = snapshot?.apps ?? [];
+
+  const strongReviewApps = useMemo(
+    () =>
+      apps.filter(
+        (a) => !a.ignored && !a.github && a.candidates.some((c) => c.strong_match),
+      ),
+    [apps],
+  );
+  const suggestEligibleCount =
+    summary?.suggest_eligible ?? apps.filter((a) => a.suggest_eligible).length;
+  const suggestPendingCount =
+    summary?.suggest_pending ??
+    apps.filter((a) => a.suggest_eligible && !a.suggest_checked_at).length;
+  const suggestDoneCount = Math.max(0, suggestEligibleCount - suggestPendingCount);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -351,20 +397,72 @@ export function App() {
     setSuggestLoading(true);
     setErrorMsg(null);
     try {
-      const cands = await suggestRepos(app.id);
-      setSnapshot((prev) =>
-        prev
-          ? {
-              ...prev,
-              apps: prev.apps.map((a) => (a.id === app.id ? { ...a, candidates: cands } : a)),
-            }
-          : prev,
+      const res = await suggestRepos(app.id);
+      setSnapshot(res.snapshot);
+      setSummary(res.summary);
+      flash(
+        res.candidates.length > 0
+          ? `저장소 후보 ${res.candidates.length}건을 찾았습니다.`
+          : "일치하는 후보가 없습니다.",
       );
-      flash(cands.length > 0 ? `저장소 후보 ${cands.length}건을 찾았습니다.` : "일치하는 후보가 없습니다.");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setSuggestLoading(false);
+    }
+  };
+
+  const handleStartBatchSuggest = async (force: boolean) => {
+    setBatchSuggesting(true);
+    setBatchStatusNote(null);
+    setBatchProgress(null);
+    setErrorMsg(null);
+    try {
+      const res = await runBatchSuggest(force);
+      setSnapshot(res.snapshot);
+      setSummary(res.summary);
+      if (res.report.cancelled) {
+        setBatchStatusNote(
+          `검색을 중단했습니다. 찾은 결과를 저장했으며 ${res.report.remaining}개가 남았습니다.`,
+        );
+      } else if (res.report.rate_limited) {
+        setBatchStatusNote(
+          `GitHub 검색 한도에 도달해 ${res.report.checked_now}개까지 저장했습니다. 나중에 이어서 찾을 수 있습니다.`,
+        );
+      } else {
+        flash(
+          res.report.strong_apps_found > 0
+            ? `유력 저장소 후보 ${res.report.strong_apps_found}건을 찾았습니다.`
+            : "새로 찾은 유력 저장소 후보가 없습니다.",
+        );
+      }
+      if (res.report.strong_apps_found > 0) {
+        setReviewOpen(true);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBatchSuggesting(false);
+      setBatchProgress(null);
+    }
+  };
+
+  const handleCancelBatchSuggest = async () => {
+    await cancelBatchSuggest();
+  };
+
+  const handleConfirmBatchLinks = async (links: BatchLinkInput[]) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await linkReposBatch(links);
+      applyCheckResult(res);
+      setReviewOpen(false);
+      flash(`${links.length}개 프로그램의 저장소를 연결했습니다.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -716,6 +814,156 @@ export function App() {
               })}
             </div>
 
+            {/* 저장소 한꺼번에 찾기 안내 바 */}
+            {(batchSuggesting ||
+              qaBannerParam === "progress" ||
+              suggestPendingCount > 0 ||
+              strongReviewApps.length > 0 ||
+              batchStatusNote) && (
+              <div
+                className="shrink-0 px-4 py-2.5"
+                style={{
+                  backgroundColor: "var(--a-surface-subtle)",
+                  borderBottom: "1px solid var(--a-border)",
+                  fontSize: 13,
+                }}
+              >
+                {batchSuggesting || qaBannerParam === "progress" ? (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium tabular-nums">
+                        {batchProgress?.message ??
+                          `저장소 검색 중 (${Math.max(1, suggestDoneCount)} / ${Math.max(1, suggestEligibleCount)})`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelBatchSuggest()}
+                        className="h-7 shrink-0 cursor-pointer rounded-md px-2.5"
+                        style={{
+                          fontSize: 12,
+                          backgroundColor: "var(--a-surface)",
+                          border: "1px solid var(--a-border-strong)",
+                          color: "var(--a-ink)",
+                        }}
+                      >
+                        취소
+                      </button>
+                    </div>
+                    <progress
+                      value={
+                        batchProgress
+                          ? batchProgress.current
+                          : Math.max(1, suggestDoneCount)
+                      }
+                      max={
+                        batchProgress?.total ||
+                        Math.max(1, suggestEligibleCount)
+                      }
+                      className="h-1.5 w-full"
+                    />
+                  </div>
+                ) : suggestPendingCount > 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold tabular-nums">
+                        {suggestDoneCount > 0
+                          ? `이어서 찾아볼 프로그램 ${suggestPendingCount}개`
+                          : `저장소를 찾아볼 프로그램 ${suggestPendingCount}개`}
+                      </div>
+                      <p
+                        className="m-0 mt-0.5 break-words"
+                        style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
+                      >
+                        누를 때만 검색하며, 프로그램 이름이 GitHub 검색에 전송됩니다. 자동으로 연결하지 않습니다.
+                      </p>
+                      {batchStatusNote && (
+                        <p
+                          className="m-0 mt-0.5"
+                          style={{ fontSize: 12, color: "var(--a-recent)" }}
+                        >
+                          {batchStatusNote}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {strongReviewApps.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setReviewOpen(true)}
+                          className="h-8 shrink-0 cursor-pointer rounded-md px-2.5"
+                          style={{
+                            fontSize: 13,
+                            backgroundColor: "var(--a-surface)",
+                            border: "1px solid var(--a-border)",
+                            color: "var(--a-ink)",
+                          }}
+                        >
+                          후보 {strongReviewApps.length}개 검토
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy || checking}
+                        onClick={() => void handleStartBatchSuggest(false)}
+                        className="h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
+                        style={{
+                          fontSize: 13,
+                          backgroundColor: "var(--a-accent)",
+                          color: "var(--a-accent-text)",
+                          border: 0,
+                        }}
+                      >
+                        {suggestDoneCount > 0 ? "이어서 찾기" : "한꺼번에 찾기"}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold tabular-nums">
+                        검토할 유력 저장소 후보 {strongReviewApps.length}개
+                      </div>
+                      <p
+                        className="m-0 mt-0.5"
+                        style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
+                      >
+                        체크한 프로그램만 연결합니다. 기본값은 모두 선택 해제입니다.
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy || checking}
+                        onClick={() => void handleStartBatchSuggest(true)}
+                        className="h-8 shrink-0 cursor-pointer rounded-md px-2.5 disabled:opacity-50"
+                        style={{
+                          fontSize: 13,
+                          backgroundColor: "var(--a-surface)",
+                          border: "1px solid var(--a-border)",
+                          color: "var(--a-ink-muted)",
+                        }}
+                      >
+                        다시 찾기
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReviewOpen(true)}
+                        className="h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium"
+                        style={{
+                          fontSize: 13,
+                          backgroundColor: "var(--a-accent)",
+                          color: "var(--a-accent-text)",
+                          border: 0,
+                        }}
+                      >
+                        후보 검토
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div ref={listScrollRef} className="app-scroll min-h-0 flex-1 overflow-y-auto">
               {grouped.map((group) => {
                 const isOpen = expandedGroups[group.status];
@@ -792,7 +1040,7 @@ export function App() {
                                   setContextMenu({ x: e.clientX, y: e.clientY, app: item });
                                 }}
                                 aria-current={active ? "true" : undefined}
-                                className="ak-row ak-transition relative flex h-11 w-full cursor-pointer items-center gap-2.5 px-4 text-left"
+                                className="ak-row ak-transition relative flex min-h-11 w-full cursor-pointer items-center gap-2.5 px-4 py-1.5 text-left"
                                 style={{
                                   border: 0,
                                   color: "var(--a-ink)",
@@ -819,6 +1067,14 @@ export function App() {
                                   >
                                     {item.name}
                                   </span>
+                                  {item.disambiguator && (
+                                    <span
+                                      className="shrink-0 whitespace-nowrap"
+                                      style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
+                                    >
+                                      {item.disambiguator}
+                                    </span>
+                                  )}
                                   {changeLabel && (
                                     <span
                                       className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium"
@@ -902,6 +1158,8 @@ export function App() {
             <DetailPane
               app={selected}
               iconUri={icons[selected.id]}
+              minReleaseAgeDays={snapshot.min_release_age_days ?? config.min_release_age_days}
+              expandWeakCandidates={expandWeakParam}
               busy={busy}
               suggestLoading={suggestLoading}
               onBack={() => setMobileDetailOpen(false)}
@@ -983,6 +1241,15 @@ export function App() {
           </button>
         </div>
       )}
+
+      <BatchReviewDialog
+        open={reviewOpen}
+        apps={strongReviewApps}
+        remainingCount={suggestPendingCount}
+        busy={busy}
+        onClose={() => setReviewOpen(false)}
+        onConfirmLinks={handleConfirmBatchLinks}
+      />
 
       <LinkRepoDialog
         open={linkDialogApp !== null}
