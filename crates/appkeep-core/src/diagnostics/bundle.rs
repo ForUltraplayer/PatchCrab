@@ -104,13 +104,15 @@ impl Builder {
 pub async fn build(paths: &AppPaths, options: &Options<'_>) -> Result<Bundle> {
     let snapshot = InventoryStore::new(paths.inventory_path()).load().ok().flatten();
     let apps = snapshot.as_ref().map_or(&[][..], |s| s.apps.as_slice());
+    let config = load_config(paths).unwrap_or_default();
+    let history = HistoryStore::new(paths.history_path()).load().unwrap_or_default();
+    // 업데이트하다 없어진 프로그램은 목록에 없고 기록에만 있다.
     if let Some(id) = options.app_id
         && !apps.iter().any(|a| a.id == id)
+        && !history.iter().any(|r| r.app_id == id)
     {
         return Err(AppKeepError::NotFound(crate::message::Message::external(id)));
     }
-    let config = load_config(paths).unwrap_or_default();
-    let history = HistoryStore::new(paths.history_path()).load().unwrap_or_default();
     let targets = targets(options.app_id, &history);
     let cache = CacheStore::new(paths.cache_path()).load().unwrap_or_default();
     let has_token = GitHubClient::new(ApiCache::default(), DEFAULT_CACHE_TTL_SECS).is_ok_and(|c| c.has_token());
@@ -131,9 +133,8 @@ pub async fn build(paths: &AppPaths, options: &Options<'_>) -> Result<Bundle> {
     }
     let records: Vec<&HistoryRecord> =
         history.iter().take(RECENT_RECORDS).filter(|r| targets.contains(r.app_id.as_str())).collect();
-    let private: HashSet<&str> = apps.iter().filter(|a| is_private_tool(a)).map(|a| a.id.as_str()).collect();
     if !records.is_empty() {
-        out.json("history.json", records.iter().map(|r| record_value(r, private.contains(r.app_id.as_str()))).collect());
+        out.json("history.json", records.iter().map(|r| record_value(r, is_private_record(r, apps))).collect());
     }
     let run_ids: HashSet<&str> = records.iter().filter_map(|r| r.run_id.as_deref()).collect();
     let lines = log_lines(paths, &targets, &run_ids);
@@ -151,10 +152,12 @@ pub async fn build(paths: &AppPaths, options: &Options<'_>) -> Result<Bundle> {
         let public = |full: &str| cache_is_public(&cache, full, has_token);
         out.json("all-apps.json", apps.iter().map(|a| summary(a, &public)).collect());
     }
+    let mut listed: HashSet<&str> = selected.iter().map(|a| a.id.as_str()).collect();
+    let gone = records.iter().filter(|r| listed.insert(r.app_id.as_str())).map(|r| r.app_name.clone());
     Ok(Bundle {
         total_bytes: out.files.iter().map(|f| f.bytes).sum(),
         redactions: out.redactions,
-        apps: selected.iter().map(|a| a.name.clone()).collect(),
+        apps: selected.iter().map(|a| a.name.clone()).chain(gone).collect(),
         files: out.files,
     })
 }
@@ -297,6 +300,14 @@ fn last_plan_item(paths: &AppPaths, app: &AppEntry) -> Option<Value> {
     })
 }
 
+/// 목록에서 없어진 npm · uv 도구는 공개된 것인지 확인할 수 없어 이름을 가린다.
+fn is_private_record(record: &HistoryRecord, apps: &[AppEntry]) -> bool {
+    match apps.iter().find(|a| a.id == record.app_id) {
+        Some(app) => is_private_tool(app),
+        None => matches!(record.method.as_str(), "npm" | "uv"),
+    }
+}
+
 fn record_value(record: &HistoryRecord, private: bool) -> Value {
     let mut value = serde_json::to_value(record).unwrap_or_default();
     let Some(fields) = value.as_object_mut() else {
@@ -436,8 +447,9 @@ pub fn problem_text(paths: &AppPaths, app_id: &str) -> Result<String> {
         .find(|r| r.app_id == app_id)
         .ok_or_else(|| AppKeepError::NotFound(crate::message::Message::external(app_id)))?;
     let snapshot = InventoryStore::new(paths.inventory_path()).load().ok().flatten();
-    let app = snapshot.as_ref().and_then(|s| s.apps.iter().find(|a| a.id == app_id));
-    let private = app.is_some_and(is_private_tool);
+    let apps = snapshot.as_ref().map_or(&[][..], |s| s.apps.as_slice());
+    let app = apps.iter().find(|a| a.id == app_id);
+    let private = is_private_record(record, apps);
     let windows = windows_version();
     let rows = [
         ("AppKeep", Some(format!("{VERSION} ({COMMIT}, {})", std::env::consts::ARCH))),

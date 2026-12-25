@@ -185,6 +185,39 @@ async fn tells_what_happened_to_a_run_that_was_cut_off() {
     assert!(recover_with(&pc.paths, &runtime).await.is_some());
 }
 
+/// 업데이트하다 없어진 프로그램은 목록에 없다. 그때도 진단 파일을 만들 수 있고, 공개된 것인지 알 수 없는 도구의 이름은 가린다.
+#[tokio::test]
+async fn a_program_that_is_gone_can_still_be_diagnosed() {
+    let pc = Pc::new();
+    pc.save(Vec::new());
+    let record = |id: &str, name: &str, method: &str| {
+        serde_json::from_value(serde_json::json!({
+            "history_id": "hist-1", "app_id": id, "app_name": name, "timestamp": "2026-12-26T00:00:00+00:00",
+            "method": method, "from_version": "1.0.0", "to_version": "2.0.0", "artifact_name": null, "sha256": null,
+            "outcome": "failed", "message": format!("{name} 실패"), "next_action": null, "backup_id": null, "can_rollback": false,
+        }))
+        .unwrap()
+    };
+    let store = HistoryStore::new(pc.paths.history_path());
+    store.append(record("snake-1", "Snake3", "winget")).unwrap();
+    store.append(record("secret-corp-tool-1", "@secret-corp/tool", "npm")).unwrap();
+
+    let text = |made: &bundle::Bundle| {
+        let target = pc.path("gone.zip");
+        made.write(&target).unwrap();
+        unzip(&target).into_iter().map(|(name, text)| format!("{name}\n{text}")).collect::<String>()
+    };
+    let one = bundle::build(&pc.paths, &Options { app_id: Some("snake-1"), ..Options::default() }).await.unwrap();
+    assert_eq!(one.apps, ["Snake3"]);
+    assert!(text(&one).contains("Snake3") && !text(&one).contains("<private>"));
+
+    let all = text(&bundle::build(&pc.paths, &Options::default()).await.unwrap());
+    assert!(all.contains("Snake3") && all.contains("<private>") && !all.contains("secret-corp"), "{all}");
+    let copied = bundle::problem_text(&pc.paths, "secret-corp-tool-1").unwrap();
+    assert!(copied.contains("<private>") && !copied.contains("secret-corp"), "{copied}");
+    assert!(bundle::build(&pc.paths, &Options { app_id: Some("none"), ..Options::default() }).await.is_err());
+}
+
 /// 공개된 것을 확인하지 못한 도구는 도중에 꺼진 실행을 확인할 때도 이름을 로그에 적지 않는다.
 #[tokio::test]
 async fn a_cut_off_run_does_not_log_the_name_of_a_private_tool() {

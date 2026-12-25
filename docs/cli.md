@@ -238,8 +238,8 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 
 ### 동시에 실행했을 때
 
-- 앱이나 다른 터미널에서 업데이트, 삭제, 되돌리기를 실행하는 중이면 실행하지 않고 `error_i18n.code`가 `another_run_active`인 오류로 끝남. 앞의 실행이 끝난 뒤 다시 실행함
-- 앱이 꺼진 뒤에도 설치 프로그램이 계속 실행 중이면 `interrupted_still_running` 오류로 끝남. 설치 프로그램이 끝난 뒤 다시 실행함
+- 앱이나 다른 터미널에서 업데이트, 삭제, 되돌리기를 실행하는 중이면 실행하지 않고 `error_i18n.code`가 `another_run_active`인 오류와 종료 코드 `1`로 끝남. 앞의 실행이 끝난 뒤 다시 실행함
+- 앱이 꺼진 뒤에도 설치 프로그램이 계속 실행 중이면 `interrupted_still_running` 오류와 종료 코드 `1`로 끝남. 설치 프로그램이 끝난 뒤 다시 실행함
 - 조회와 계획 만들기는 다른 실행 중에도 할 수 있음
 
 ### 실행 중인 프로그램 닫기
@@ -353,7 +353,7 @@ appkeep uninstall sample-app-1a2b3c4d --plan uninstall-20260101000000-0123456789
 ## 진단 파일
 
 1. `appkeep diagnose`를 실행하면 들어갈 파일의 이름과 크기, 가린 곳의 수를 표시하고 아무것도 저장하지 않음
-2. 특정 프로그램의 자료만 넣으려면 `appkeep diagnose <id>`를 실행함. ID는 `list`나 `history`의 출력에서 얻음. 생략하면 최근 기록 50개에서 마지막 결과가 `failed`나 `needs_verification`인 프로그램을 모두 넣음
+2. 특정 프로그램의 자료만 넣으려면 `appkeep diagnose <id>`를 실행함. ID는 `list`나 `history`의 출력에서 얻음. 업데이트하다 없어져 목록에 없는 프로그램은 `history`의 ID를 사용함. 생략하면 최근 기록 50개에서 마지막 결과가 `failed`나 `needs_verification`인 프로그램을 모두 넣음
 3. `--out <파일.zip>`을 더하면 저장함. 확장자가 `.zip`이 아니면 저장하지 않고 오류로 끝나며, 같은 이름의 파일이 있으면 덮어씀
 4. ZIP을 열어 내용을 확인한 뒤 제보에 붙임. AppKeep은 이 파일을 보내지 않음
 
