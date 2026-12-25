@@ -2,11 +2,12 @@
  * @file UpdateModal.tsx
  * @brief 선택한 프로그램 업데이트 확인·진행·결과 대화상자(취소 가능/불가 단계 구분)
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
+  Hourglass,
   RefreshCw,
   Shield,
   ShieldAlert,
@@ -25,6 +26,15 @@ import {
 import { messageText, t } from "../i18n.ts";
 import { RiskGlyph } from "./DetailPane.tsx";
 import { impactOf } from "../selection.ts";
+import {
+  countAdmin,
+  finishedCounts,
+  finishedTotal,
+  isItemBlocked,
+  requiredChecks,
+  startBlock,
+  type StartCheck,
+} from "../updateRun.ts";
 import type {
   UpdateExecuteOptions,
   UpdatePlan,
@@ -43,6 +53,8 @@ interface UpdateModalProps {
   progress: UpdateProgressEvent | null;
   runResult: UpdateRunSummary | null;
   busy: boolean;
+  error: string | null;
+  onDismissError: () => void;
   onClose: () => void;
   onRefreshPlan: (assetOverrides?: Record<string, string>) => Promise<void>;
   onExcludeItems: (appIds: string[], assetOverrides?: Record<string, string>) => Promise<void>;
@@ -56,14 +68,6 @@ interface UpdateModalProps {
 /** npm · uv 도구는 파일이 아니라 설치 명령을 실행한다. */
 function isToolItem(item: UpdatePlanItem): boolean {
   return item.method === "npm" || item.method === "uv";
-}
-
-function isItemBlocked(item: UpdatePlanItem): boolean {
-  return (
-    Boolean(item.blocked_reason) ||
-    item.running_processes.length > 0 ||
-    item.needs_asset_selection
-  );
 }
 
 function formatAffectedApps(list: UpdatePlanItem[]): string {
@@ -134,6 +138,8 @@ export function UpdateModal({
   progress,
   runResult,
   busy,
+  error,
+  onDismissError,
   onClose,
   onRefreshPlan,
   onExcludeItems,
@@ -146,22 +152,17 @@ export function UpdateModal({
   const ref = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
 
-  const [allowUnverified, setAllowUnverified] = useState(false);
-  const [allowOwnerChange, setAllowOwnerChange] = useState(false);
-  const [allowProtected, setAllowProtected] = useState(false);
-  const [allowRecent, setAllowRecent] = useState(false);
-  const [allowVersionMismatch, setAllowVersionMismatch] = useState(false);
+  const blockedRef = useRef<HTMLDivElement>(null);
+  const checksRef = useRef<HTMLFieldSetElement>(null);
+
+  const [checked, setChecked] = useState<StartCheck[]>([]);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     if (open) {
-      setAllowUnverified(false);
-      setAllowOwnerChange(false);
-      setAllowProtected(false);
-      setAllowRecent(false);
-      setAllowVersionMismatch(false);
+      setChecked([]);
       if (!dialog.open) {
         dialog.showModal();
         titleRef.current?.focus();
@@ -176,63 +177,29 @@ export function UpdateModal({
 
   // 계획 ID, 대상 목록, 파일 선택이 바뀌면 별도 확인 체크를 모두 해제한다.
   useEffect(() => {
-    setAllowUnverified(false);
-    setAllowOwnerChange(false);
-    setAllowProtected(false);
-    setAllowRecent(false);
-    setAllowVersionMismatch(false);
+    setChecked([]);
   }, [planSignature]);
 
-  const blockedActiveItems = useMemo(() => items.filter(isItemBlocked), [items]);
-  const recentItems = useMemo(() => items.filter((i) => i.is_recent), [items]);
-  const ownerChangedItems = useMemo(() => items.filter((i) => i.owner_changed), [items]);
-  const unverifiedItems = useMemo(
-    () =>
-      items.filter(
-        (i) => !i.blocked_reason && i.selected_asset !== null && i.verification.kind === "none",
-      ),
-    [items],
-  );
-  const versionMismatchItems = useMemo(
-    () => items.filter((i) => !i.blocked_reason && Boolean(i.asset_version_mismatch)),
-    [items],
-  );
-  const protectedItems = useMemo(() => items.filter((i) => i.protected), [items]);
+  // 단계가 바뀌면 누르던 단추가 없어지므로 초점을 제목으로 옮긴다.
+  useEffect(() => {
+    titleRef.current?.focus();
+  }, [stage]);
 
-  const hasHardBlocked = blockedActiveItems.length > 0;
-  const hasRecent = recentItems.length > 0;
-  const hasOwnerChanged = ownerChangedItems.length > 0;
-  const hasUnverified = unverifiedItems.length > 0;
-  const hasVersionMismatch = versionMismatchItems.length > 0;
-  const hasProtected = protectedItems.length > 0;
+  const blockedActiveItems = items.filter(isItemBlocked);
+  const checks = requiredChecks(items);
+  const block = startBlock(items, busy, checked);
+  const adminCount = countAdmin(items);
 
-  const canStart = useMemo(() => {
-    if (!plan || items.length === 0 || busy) return false;
-    if (hasHardBlocked) return false;
-    if (hasRecent && !allowRecent) return false;
-    if (hasOwnerChanged && !allowOwnerChange) return false;
-    if (hasUnverified && !allowUnverified) return false;
-    if (hasVersionMismatch && !allowVersionMismatch) return false;
-    if (hasProtected && !allowProtected) return false;
-    return true;
-  }, [
-    plan,
-    items.length,
-    busy,
-    hasHardBlocked,
-    hasRecent,
-    allowRecent,
-    hasOwnerChanged,
-    allowOwnerChange,
-    hasUnverified,
-    allowUnverified,
-    hasVersionMismatch,
-    allowVersionMismatch,
-    hasProtected,
-    allowProtected,
-  ]);
+  const showBlock = () => {
+    const target =
+      block?.kind === "blocked_items"
+        ? blockedRef.current
+        : checksRef.current?.querySelector<HTMLInputElement>("input:not(:checked)");
+    target?.scrollIntoView({ block: "center" });
+    target?.focus({ preventScroll: true });
+  };
 
-  const highImpactCount = (plan?.items ?? []).filter((item) => impactOf(item) === "high").length;
+  const highImpactCount = items.filter((item) => impactOf(item) === "high").length;
   const titleText =
     stage === "confirm"
       ? t("update.title_confirm")
@@ -278,6 +245,38 @@ export function UpdateModal({
         )}
       </div>
 
+      {/* 창 뒤의 본문 오류 띠는 가려지므로 창이 열려 있는 동안의 오류는 여기에 표시한다. */}
+      {error && (
+        <div
+          role="alert"
+          data-testid="update-error"
+          className="flex shrink-0 items-start justify-between gap-3 px-5 py-2.5"
+          style={{
+            backgroundColor: "var(--a-error-bg)",
+            borderBottom: "1px solid var(--a-error-border)",
+            fontSize: 13,
+          }}
+        >
+          <span className="inline-flex min-w-0 items-start gap-2">
+            <XCircle
+              aria-hidden="true"
+              size={15}
+              className="mt-0.5 shrink-0"
+              style={{ color: "var(--a-check)" }}
+            />
+            <span className="min-w-0 break-words">{error}</span>
+          </span>
+          <button
+            type="button"
+            onClick={onDismissError}
+            className="shrink-0 cursor-pointer border-0 bg-transparent underline"
+            style={{ fontSize: 13, color: "var(--a-check)" }}
+          >
+            {t("update.dismiss_error")}
+          </button>
+        </div>
+      )}
+
       <div className="app-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {stage === "confirm" && plan && (
           <div className="flex flex-col gap-4">
@@ -296,6 +295,16 @@ export function UpdateModal({
                 <AlertTriangle aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
                 <span>{t("update.high_impact", { count: highImpactCount })}</span>
               </div>
+            )}
+            {adminCount > 0 && (
+              <p
+                data-testid="admin-count"
+                className="m-0 flex items-start gap-2.5 px-3.5"
+                style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+              >
+                <Shield aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
+                <span>{t("update.admin_count", { count: adminCount, total: items.length })}</span>
+              </p>
             )}
             {plan.running_as_admin && (
               <div
@@ -343,7 +352,9 @@ export function UpdateModal({
 
             {blockedActiveItems.length > 0 && (
               <div
+                ref={blockedRef}
                 role="status"
+                tabIndex={-1}
                 className="flex flex-wrap items-center justify-between gap-2.5 rounded-md px-3.5 py-2.5"
                 style={{
                   backgroundColor: "var(--a-error-bg)",
@@ -777,88 +788,6 @@ export function UpdateModal({
               })}
             </ul>
 
-            {(hasRecent ||
-              hasOwnerChanged ||
-              hasUnverified ||
-              hasVersionMismatch ||
-              hasProtected) && (
-              <div
-                className="flex flex-col gap-2 rounded-md p-3.5"
-                style={{
-                  backgroundColor: "var(--a-surface-subtle)",
-                  border: "1px solid var(--a-border)",
-                  fontSize: 13,
-                }}
-              >
-                <div className="font-semibold">{t("update.extra_checks")}</div>
-                {hasRecent && (
-                  <label className="flex cursor-pointer items-start gap-2">
-                    <input
-                      type="checkbox"
-                      checked={allowRecent}
-                      onChange={(e) => setAllowRecent(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      {t("update.allow_recent", { apps: formatAffectedApps(recentItems) })}
-                    </span>
-                  </label>
-                )}
-                {hasOwnerChanged && (
-                  <label className="flex cursor-pointer items-start gap-2">
-                    <input
-                      type="checkbox"
-                      checked={allowOwnerChange}
-                      onChange={(e) => setAllowOwnerChange(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      {t("update.allow_owner_change", { apps: formatAffectedApps(ownerChangedItems) })}
-                    </span>
-                  </label>
-                )}
-                {hasVersionMismatch && (
-                  <label className="flex cursor-pointer items-start gap-2">
-                    <input
-                      type="checkbox"
-                      checked={allowVersionMismatch}
-                      onChange={(e) => setAllowVersionMismatch(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      {t("update.allow_version_mismatch", { apps: formatAffectedApps(versionMismatchItems) })}
-                    </span>
-                  </label>
-                )}
-                {hasUnverified && (
-                  <label className="flex cursor-pointer items-start gap-2">
-                    <input
-                      type="checkbox"
-                      checked={allowUnverified}
-                      onChange={(e) => setAllowUnverified(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      {t("update.allow_unverified", { apps: formatAffectedApps(unverifiedItems) })}
-                    </span>
-                  </label>
-                )}
-                {hasProtected && (
-                  <label className="flex cursor-pointer items-start gap-2">
-                    <input
-                      type="checkbox"
-                      checked={allowProtected}
-                      onChange={(e) => setAllowProtected(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      {t("update.allow_protected", { apps: formatAffectedApps(protectedItems) })}
-                    </span>
-                  </label>
-                )}
-              </div>
-            )}
-
             {excludedItems.length > 0 && (
               <div
                 className="flex flex-col gap-2 rounded-md p-3.5"
@@ -918,49 +847,101 @@ export function UpdateModal({
         )}
 
         {stage === "running" && (
-          <div className="flex flex-col gap-4 py-6">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="font-semibold" style={{ fontSize: 15 }}>
-                  {progress?.app_name ?? t("update.preparing")}
+          <div className="flex flex-col gap-4 py-4">
+            {progress && (
+              <div className="flex flex-col gap-1.5">
+                <div className="tabular-nums flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                  <span id="update-position" className="font-semibold" style={{ fontSize: 14 }}>
+                    {t("update.position", { current: progress.item_index, total: progress.item_total })}
+                  </span>
+                  <span
+                    data-testid="finished-counts"
+                    style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+                  >
+                    {finishedCounts(progress.completed)
+                      .map(([outcome, count]) =>
+                        t("update.finished_count", { outcome: t(`outcome.${outcome}`), count }),
+                      )
+                      .join(" · ")}
+                  </span>
                 </div>
-                <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-                  {progress ? `${stageLabel(progress.stage)} · ${messageText(progress.message_i18n, progress.message)}` : t("update.starting")}
-                </div>
-              </div>
-              <span
-                className="rounded-md px-2.5 py-1 font-medium"
-                style={{
-                  fontSize: 12,
-                  backgroundColor: progress?.cancellable
-                    ? "var(--a-accent-soft)"
-                    : "var(--a-surface-subtle)",
-                  color: progress?.cancellable
-                    ? "var(--a-accent)"
-                    : "var(--a-ink-muted)",
-                }}
-              >
-                {progress?.cancellable ? t("update.cancellable") : t("update.not_cancellable")}
-              </span>
-            </div>
-            <progress
-              value={
-                progress?.total_bytes && progress.total_bytes > 0
-                  ? progress.downloaded_bytes
-                  : undefined
-              }
-              max={progress?.total_bytes ?? 1}
-              className="h-2 w-full"
-            />
-            {progress && progress.downloaded_bytes > 0 && (
-              <div
-                className="tabular-nums text-right"
-                style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
-              >
-                {formatBytes(progress.downloaded_bytes)}
-                {progress.total_bytes ? ` / ${formatBytes(progress.total_bytes)}` : ""}
+                <progress
+                  aria-labelledby="update-position"
+                  value={finishedTotal(progress.completed)}
+                  max={progress.item_total}
+                  className="ak-progress h-2 w-full"
+                />
               </div>
             )}
+            <div
+              className="flex flex-col gap-3 rounded-md p-3.5"
+              style={{ backgroundColor: "var(--a-bg)", border: "1px solid var(--a-border)" }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div role="status" className="min-w-0 flex-1">
+                  <div className="font-semibold break-words" style={{ fontSize: 15 }}>
+                    {progress?.app_name ?? t("update.preparing")}
+                  </div>
+                  <div className="break-words" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
+                    {progress ? `${stageLabel(progress.stage)} · ${messageText(progress.message_i18n, progress.message)}` : t("update.starting")}
+                  </div>
+                </div>
+                <span
+                  className="shrink-0 rounded-md px-2.5 py-1 font-medium"
+                  style={{
+                    fontSize: 12,
+                    backgroundColor: progress?.cancellable
+                      ? "var(--a-accent-soft)"
+                      : "var(--a-surface-subtle)",
+                    color: progress?.cancellable
+                      ? "var(--a-accent)"
+                      : "var(--a-ink-muted)",
+                  }}
+                >
+                  {progress?.cancellable ? t("update.cancellable") : t("update.not_cancellable")}
+                </span>
+              </div>
+              <div role="status">
+                {progress?.waiting_for && (
+                  <div
+                    data-testid="update-waiting"
+                    className="flex items-start gap-2.5 rounded-md px-3 py-2"
+                    style={{
+                      backgroundColor: "var(--a-banner-bg)",
+                      border: "1px solid var(--a-banner-border)",
+                      fontSize: 13,
+                    }}
+                  >
+                    <Hourglass
+                      aria-hidden="true"
+                      size={15}
+                      className="mt-0.5 shrink-0"
+                      style={{ color: "var(--a-recent)" }}
+                    />
+                    <span>{t(`update.waiting.${progress.waiting_for}`)}</span>
+                  </div>
+                )}
+              </div>
+              <progress
+                aria-label={progress ? stageLabel(progress.stage) : t("update.preparing")}
+                value={
+                  progress?.stage === "download" && progress.total_bytes
+                    ? progress.downloaded_bytes
+                    : undefined
+                }
+                max={progress?.total_bytes || 1}
+                className="ak-progress h-2 w-full"
+              />
+              {progress?.stage === "download" && progress.downloaded_bytes > 0 && (
+                <div
+                  className="tabular-nums text-right"
+                  style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
+                >
+                  {formatBytes(progress.downloaded_bytes)}
+                  {progress.total_bytes ? ` / ${formatBytes(progress.total_bytes)}` : ""}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1087,6 +1068,39 @@ export function UpdateModal({
         )}
       </div>
 
+      {/* 목록이 길어도 실행 조건이 가려지지 않도록 스크롤 영역 밖에 둔다. */}
+      {stage === "confirm" && checks.length > 0 && (
+        <fieldset
+          ref={checksRef}
+          data-testid="start-checks"
+          className="app-scroll m-0 flex min-w-0 shrink-0 flex-col gap-2 overflow-y-auto border-0 px-5 py-3"
+          style={{
+            maxHeight: "min(30vh, 220px)",
+            borderTop: "1px solid var(--a-border-strong)",
+            fontSize: 13,
+          }}
+        >
+          <legend className="float-left w-full p-0 font-semibold">{t("update.extra_checks")}</legend>
+          {checks.map(({ check, items: affected }) => (
+            <label key={check} className="flex cursor-pointer items-start gap-2">
+              <input
+                type="checkbox"
+                checked={checked.includes(check)}
+                onChange={(e) =>
+                  setChecked((prev) =>
+                    e.target.checked ? [...prev, check] : prev.filter((c) => c !== check),
+                  )
+                }
+                className="mt-0.5 shrink-0"
+              />
+              <span className="min-w-0 break-words">
+                {t(`update.check.${check}`, { apps: formatAffectedApps(affected) })}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+
       <div
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-5 py-3"
         style={{
@@ -1114,7 +1128,27 @@ export function UpdateModal({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        {stage === "confirm" && (
+          <div role="status" id="update-start-reason" className="min-w-0 flex-1 basis-56 text-right" style={{ fontSize: 13 }}>
+            {block &&
+              (block.kind === "blocked_items" || block.kind === "unchecked" ? (
+                <button
+                  type="button"
+                  onClick={showBlock}
+                  className="cursor-pointer border-0 bg-transparent p-0 text-right font-medium underline underline-offset-2"
+                  style={{ fontSize: 13, color: "var(--a-check)" }}
+                >
+                  {t(`update.start_block.${block.kind}`, { count: block.count })}
+                </button>
+              ) : (
+                <span style={{ color: "var(--a-ink-muted)" }}>
+                  {t(`update.start_block.${block.kind}`)}
+                </span>
+              ))}
+          </div>
+        )}
+
+        <div className="ml-auto flex items-center gap-2">
           {stage === "confirm" && (
             <>
               <button
@@ -1132,23 +1166,24 @@ export function UpdateModal({
               </button>
               <button
                 type="button"
-                disabled={!canStart}
-                onClick={() =>
+                // 꺼져 있어도 초점을 받아 이유를 읽을 수 있게 한다.
+                aria-disabled={block !== null}
+                aria-describedby={block ? "update-start-reason" : undefined}
+                onClick={() => {
+                  if (block) {
+                    showBlock();
+                    return;
+                  }
                   void onExecute({
-                    allow_unverified: allowUnverified,
-                    allow_owner_change: allowOwnerChange,
-                    allow_protected: allowProtected,
-                    allow_recent: allowRecent,
-                    allow_version_mismatch: allowVersionMismatch,
-                  })
-                }
-                className="h-8 cursor-pointer rounded-md px-3.5 font-medium disabled:opacity-50"
-                style={{
-                  fontSize: 13,
-                  backgroundColor: "var(--a-accent)",
-                  color: "var(--a-accent-text)",
-                  border: 0,
+                    allow_unverified: checked.includes("allow_unverified"),
+                    allow_owner_change: checked.includes("allow_owner_change"),
+                    allow_protected: checked.includes("allow_protected"),
+                    allow_recent: checked.includes("allow_recent"),
+                    allow_version_mismatch: checked.includes("allow_version_mismatch"),
+                  });
                 }}
+                className="ak-run-btn h-8 cursor-pointer rounded-md px-3.5 font-medium"
+                style={{ fontSize: 13 }}
               >
                 {busy ? t("update.preparing_button") : t("update.start", { count: items.length })}
               </button>
@@ -1159,13 +1194,8 @@ export function UpdateModal({
               type="button"
               disabled={!progress?.cancellable}
               onClick={() => void onCancelRun()}
-              className="h-8 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
-              style={{
-                fontSize: 13,
-                backgroundColor: "var(--a-surface)",
-                border: "1px solid var(--a-border-strong)",
-                color: "var(--a-ink)",
-              }}
+              className="ak-cancel-btn h-8 cursor-pointer rounded-md px-3 font-medium"
+              style={{ fontSize: 13 }}
             >
               {progress?.cancellable ? t("common.cancel") : t("update.cannot_cancel")}
             </button>

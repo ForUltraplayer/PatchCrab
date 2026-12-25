@@ -513,6 +513,8 @@
   "core.winget_id_not_matched": "The confirmed winget ID ({package_id}) doesn't match the installed app",
   "core.winget_id_check_failed": "Couldn't look up the confirmed winget ID ({package_id})",
   "core.release_version_format_differs": "The installed version ({installed}) and the release version ({latest}) use different formats, so they can't be compared",
+  "core.executable_up_to_date": "Up to date: {name} is version {file}, which is at or above the latest version ({latest}). The install record still shows an older version ({installed}).",
+  "core.executable_version_unclear": "{name} is version {file}, above the latest version ({latest}), but it may not use this app's version numbers. The install record shows {installed}. Check the version in the app itself.",
   "core.tag_package_required": "The repository has {count} packages. Choose which one to compare",
   "core.tag_package_no_release": "No release found for the package {package}",
   "core.winget_id_invalid": "A winget ID must look like `Publisher.Name`: {package_id}",

@@ -493,6 +493,8 @@
   "core.winget_id_not_matched": "確定した winget ID ({package_id}) がインストール済みのアプリと一致しません",
   "core.winget_id_check_failed": "確定した winget ID ({package_id}) を照会できませんでした",
   "core.release_version_format_differs": "現在のバージョン ({installed}) とリリースのバージョン ({latest}) の形式が異なるため比較できません",
+  "core.executable_up_to_date": "実行ファイル {name} のバージョン ({file}) が最新バージョン ({latest}) 以上のため、最新と判定しました。インストール情報には以前のバージョン ({installed}) が残っています。",
+  "core.executable_version_unclear": "実行ファイル {name} のバージョン ({file}) は最新バージョン ({latest}) より新しいものの、同じアプリのバージョンか確認できません。インストール情報のバージョンは {installed} です。アプリでバージョンを確認してください。",
   "core.tag_package_required": "リポジトリに {count} 個のパッケージがあります。比較するパッケージを選んでください",
   "core.tag_package_no_release": "パッケージ {package} のリリースが見つかりません",
   "core.winget_id_invalid": "winget ID は `発行元.名前` の形式で指定してください: {package_id}",

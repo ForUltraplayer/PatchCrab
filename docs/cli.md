@@ -192,6 +192,28 @@ appkeep rollback sample-app-1a2b3c4d --backup backup-0123456789ab --dry-run --js
 appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 ```
 
+## 업데이트 진행 상황 JSON
+
+- `--progress-json`을 붙이면 진행 상황이 바뀔 때마다 stderr에 JSON을 한 줄씩 출력함
+- 이미 끝난 항목 수는 `completed`에 있으며, 지금 진행 중인 항목은 포함하지 않음
+- 계획을 만든 뒤 목록에서 없어진 프로그램은 진행 줄 없이 실패로 끝나므로 `item_index`가 하나 건너뛸 수 있음
+- `waiting_for`는 응답이 필요할 수 있다는 뜻이며, 권한 확인 창이 실제로 떠 있는지는 알 수 없음
+
+| 필드 | 내용 |
+|---|---|
+| `item_index` · `item_total` | 계획에서 이 항목의 순서(1부터) · 계획의 전체 항목 수 |
+| `completed` | 끝난 항목의 결과별 개수: `succeeded` · `reboot_required` · `user_cancelled` · `needs_verification` · `failed` |
+| `stage` | `preflight` · `download` · `verify` · `backup` · `apply` · `post_verify` |
+| `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치가 끝나기를 기다림<br>`null`: 기다리는 창 없음 |
+| `cancellable` | `true`이면 `Ctrl+C`로 취소할 수 있음 |
+| `downloaded_bytes` · `total_bytes` | 받은 크기 · 전체 크기(모르면 `null`) |
+
+- 아래는 형식을 보이기 위한 예시이며 실제 실행 결과가 아님
+
+```json
+{"app_id":"sample-app-1a2b3c4d","app_name":"Sample App","item_index":3,"item_total":50,"completed":{"succeeded":1,"reboot_required":0,"user_cancelled":0,"needs_verification":0,"failed":1},"waiting_for":"installer_window","stage":"apply","cancellable":false,"downloaded_bytes":45120000,"total_bytes":45120000,"message":"설치 파일을 실행하는 중... (취소 불가)","message_i18n":{"code":"progress_installer_open"}}
+```
+
 ## 삭제 절차
 
 1. `appkeep uninstall <id> --json`을 실행하면 아무것도 지우지 않고 계획을 돌려줌
@@ -292,6 +314,7 @@ appkeep show missing-00000000 --json
 | `2.0` 내 추가 필드 | 도구 정보(`package`), 보안 정보(`security`), 상태 사유 코드(`status_code`), 도구 목록 조회 실패(`tool_scan_errors`), `summary.known_exploited`, `summary.vulnerable`, `management` · `sources` · `origin.kind`의 `npm` · `uv` 값 | 버전 번호 · 기존 필드 의미 유지 · npm/uv 도구는 `status_reason` 빈 문자열, `status_code`로 사유 전달 |
 | `2.0` 내 다국어 · 영향 추가 필드 | 문장 필드 옆 `<필드>_i18n`(코드 · 값), `update_risk.unclassified`, 설정 `language`(`system` · `ko` · `en` · `ja`) | 버전 번호 · 기존 한국어 문장 필드 유지 |
 | `2.0` 내 7차 추가 필드 | 프로그램: `version_evidence`(버전 확인 근거) · `downloads_file` · `received_file` · `received_copies` · `no_update_file`<br>저장소 · 릴리스: `github.package` · `github.packages` · `release.file_version`<br>winget: `winget.confirmed_match`(`matched` · `not_matched` · `check_failed`)<br>요약: `summary.received_files`(받은 파일은 `summary.total` 등 다른 개수에서 제외)<br>계획: `method`의 `npm` · `uv` 값, `command` · `install_location`, `block_code`의 `admin_required` 값<br>백업 · 기록: `backup.reinstall`, `outcome`의 `uninstalled` 값<br>설정: `winget_ids` · `link_packages` · `received_shown` | 버전 번호 · 기존 필드 의미 유지 |
+| `2.0` 내 10차 추가 필드 | 프로그램: `executable_version.version`(실행 파일 버전) · `executable_version.same_product`(실행 파일의 제품 이름과 프로그램 이름 일치 여부)<br>상태 사유 코드: `executable_up_to_date` · `executable_version_unclear`<br>진행 상황: `item_index` · `item_total` · `completed` · `waiting_for` | 버전 번호 · 기존 필드 의미 유지 · `installed_version_raw`는 설치 정보의 값 유지 |
 
 ## 데이터 저장 위치
 

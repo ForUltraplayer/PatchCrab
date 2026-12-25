@@ -168,6 +168,7 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         received_file: None,
         received_copies: Vec::new(),
         no_update_file: false,
+        executable_version: None,
         check_meta: CheckMeta::default(),
     }
 }
@@ -480,6 +481,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         received_file: None,
         received_copies: Vec::new(),
         no_update_file: false,
+        executable_version: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -902,6 +904,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         received_file: None,
         received_copies: Vec::new(),
         no_update_file: false,
+        executable_version: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -1792,6 +1795,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         received_file: None,
         received_copies: Vec::new(),
         no_update_file: false,
+        executable_version: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![app]);
@@ -1937,6 +1941,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         received_file: None,
         received_copies: Vec::new(),
         no_update_file: false,
+        executable_version: None,
         check_meta: CheckMeta::default(),
     };
 
@@ -2395,4 +2400,113 @@ Available Upgrades:
         res_mm.results[0].reason
     );
     assert!(res_mm.results[0].next_action.is_some());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn progress_reports_position_finished_counts_and_waiting() {
+    use appkeep_core::update::{OutcomeCounts, ProgressWait, UpdateProgressEvent};
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let details = "\
+(1/3) Sample Notes [Example.Notes]
+Version: 1.0.0
+Publisher: Example Org
+Origin Source: winget
+Installed Scope: User
+Installer Category: exe
+Available Upgrades:
+  winget [2.0.0]
+(2/3) Sample Broken [Example.Broken]
+Version: 1.0.0
+Publisher: Example Org
+Origin Source: winget
+Installed Scope: Machine
+Installer Category: exe
+Available Upgrades:
+  winget [2.0.0]
+(3/3) Sample Gone [Example.Gone]
+Version: 1.0.0
+Publisher: Example Org
+Origin Source: winget
+Installed Scope: User
+Installer Category: exe
+Available Upgrades:
+  winget [2.0.0]
+";
+    let mut apps = appkeep_core::detect::merge::merge_sources(
+        vec![],
+        appkeep_core::detect::winget::parse_winget_details(details, true).unwrap(),
+        vec![],
+        &HashMap::new(),
+        &appkeep_core::model::AppConfig::default(),
+    );
+    for (app, name) in apps.iter_mut().zip(["Notes", "Broken", "Gone"]) {
+        assert!(app.name.ends_with(name));
+        appkeep_core::status::evaluate_app(app, 3, Utc::now());
+    }
+    apps[1].registry_arp_id = Some(r"ARP\Machine\X64\SampleBroken".into());
+
+    let setup = b"fake-setup".to_vec();
+    let digest = format!("sha256:{}", sha256_hex(&setup));
+    let base = spawn_asset_server(HashMap::from([("/setup.exe".to_string(), setup)])).await;
+    let mut installer = portable_app("sample-setup-1", r"C:\Sample\Setup", format!("{base}/setup.exe"), Some(digest), false);
+    installer.sources = vec![SourceKind::Registry];
+    installer.release.as_mut().unwrap().assets[0].name = "FakePortable-2.0.0-setup.exe".into();
+    apps.push(installer);
+
+    let ids = apps.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+    save_snap(&paths, apps.clone());
+    let planning = UpdateRuntime { mock_running_processes: Some(vec![]), ..Default::default() };
+    let plan = prepare_update_plan_with_client(&paths, &ids, &HashMap::new(), None, Some(&planning)).await.unwrap();
+    // 계획을 만든 뒤 목록에서 없어진 프로그램은 진행 알림 없이 실패로 끝난다.
+    apps.remove(2);
+    save_snap(&paths, apps);
+
+    let fake_winget = tmp.path().join("winget.cmd");
+    fs::write(&fake_winget, "@echo off\r\necho %* | findstr Broken >nul && exit /b 1\r\nexit /b 0\r\n").unwrap();
+    let fake_setup = tmp.path().join("setup.cmd");
+    fs::write(&fake_setup, "@exit /b 0\r\n").unwrap();
+    let run = |admin: bool| {
+        let (paths, plan_id) = (paths.clone(), plan.plan_id.clone());
+        let runtime = UpdateRuntime {
+            allow_insecure_localhost: true,
+            winget_exe: Some(fake_winget.to_string_lossy().into()),
+            mock_installer_command_override: Some(fake_setup.to_string_lossy().into()),
+            mock_running_processes: Some(vec![]),
+            mock_reprobed_version: Some("2.0.0".into()),
+            mock_running_as_admin: Some(admin),
+            ..Default::default()
+        };
+        async move {
+            let events = std::sync::Mutex::new(Vec::<UpdateProgressEvent>::new());
+            let record = |event| events.lock().unwrap().push(event);
+            let summary = execute_update_plan_with_runtime(
+                &paths,
+                &plan_id,
+                &UpdateExecuteOptions::default(),
+                Arc::new(AtomicBool::new(false)),
+                &runtime,
+                Some(&record),
+            )
+            .await
+            .unwrap();
+            assert_eq!((summary.succeeded, summary.failed), (2, 2), "{:?}", summary.results);
+            events.into_inner().unwrap()
+        }
+    };
+
+    let events = run(false).await;
+    let counts = |succeeded, failed| OutcomeCounts { succeeded, failed, ..Default::default() };
+    let mut seen = events.iter().map(|e| (e.item_index, e.item_total, e.completed)).collect::<Vec<_>>();
+    seen.dedup();
+    assert_eq!(seen, [(1, 4, counts(0, 0)), (2, 4, counts(1, 0)), (4, 4, counts(1, 2))]);
+    let waits = |events: &[UpdateProgressEvent]| {
+        events.iter().filter(|e| e.stage == "apply").map(|e| e.waiting_for).collect::<Vec<_>>()
+    };
+    assert_eq!(waits(&events), [None, Some(ProgressWait::AdminApproval), Some(ProgressWait::InstallerWindow)]);
+    assert!(events.iter().filter(|e| e.stage != "apply").all(|e| e.waiting_for.is_none()));
+
+    // 이미 관리자 권한으로 실행 중이면 권한 확인 창이 뜨지 않는다.
+    assert_eq!(waits(&run(true).await), [None, None, Some(ProgressWait::InstallerWindow)]);
 }

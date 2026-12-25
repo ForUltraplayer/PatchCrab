@@ -1,6 +1,9 @@
 //! @file pe_version.rs
 //! @brief Windows PE 실행 파일 버전 리소스 조회 · 파일/폴더명 버전 추출
 
+use crate::detect::received::name_key;
+use crate::model::{AppEntry, ExecutableVersion, SourceKind};
+use crate::version::{self, VersionCompare};
 use regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -40,6 +43,48 @@ impl PeMetadata {
             })
             .map(|s| s.trim().to_string())
     }
+}
+
+/// 제거 · 설치 · 업데이트 프로그램의 버전은 본 프로그램의 버전이 아니다.
+const HELPER_EXE_MARKERS: [&str; 6] = ["unins", "install", "setup", "update", "crash", "bootstrap"];
+
+/// 설치 등록이 있는 프로그램의 실행 파일 버전을 읽는다. 무설치 프로그램은 설치된 버전 자체를 실행 파일에서 읽으므로 제외한다.
+pub fn read_executable_versions(apps: &mut [AppEntry]) {
+    for app in apps {
+        app.executable_version = app
+            .executable_path
+            .as_deref()
+            .filter(|_| app.sources.iter().any(|s| matches!(s, SourceKind::Registry | SourceKind::Winget)))
+            .map(Path::new)
+            .filter(|path| !is_helper_exe(path))
+            .and_then(read_pe_metadata)
+            .and_then(|meta| executable_version(&app.name, &meta));
+    }
+}
+
+fn is_helper_exe(path: &Path) -> bool {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    HELPER_EXE_MARKERS.iter().any(|marker| stem.contains(marker))
+}
+
+/// 제품 버전과 파일 버전이 다르면 낮은 쪽을 쓴다. 한쪽만 다른 번호 체계인 파일을 새 버전으로 보지 않기 위해서다.
+fn executable_version(app_name: &str, meta: &PeMetadata) -> Option<ExecutableVersion> {
+    let version = [&meta.product_version, &meta.file_version]
+        .into_iter()
+        .flatten()
+        // 오래된 도구는 `3,0,0,10` 또는 `4, 0, 0, 2`로 적는다.
+        .map(|raw| raw.replace(", ", ".").replace(',', "."))
+        .filter(|raw| version::parse_version(raw).is_ok())
+        .reduce(|a, b| match version::compare_versions(&a, &b) {
+            VersionCompare::Newer => b,
+            _ => a,
+        })?;
+    let name = name_key(app_name);
+    let same_product = [&meta.product_name, &meta.file_description]
+        .into_iter()
+        .flatten()
+        .any(|label| name_key(label) == name);
+    Some(ExecutableVersion { version, same_product })
 }
 
 /// 폴더명이나 파일 스템에서 `1.2.3` 형식 버전을 추출한다.
@@ -224,5 +269,35 @@ mod tests {
         assert_eq!(strip_version_from_name("Notepad++"), "Notepad++");
         assert_eq!(strip_version_from_name("App2.0"), "App2.0");
         assert_eq!(strip_version_from_name("v5.1"), "v5.1");
+    }
+
+    #[test]
+    fn reads_the_lower_version_and_matches_the_product_name() {
+        let read = |app: &str, product: &str, file: &str, name: &str| {
+            let text = |s: &str| (!s.is_empty()).then(|| s.to_string());
+            executable_version(
+                app,
+                &PeMetadata {
+                    product_version: text(product),
+                    file_version: text(file),
+                    product_name: text(name),
+                    ..PeMetadata::default()
+                },
+            )
+            .map(|v| (v.version, v.same_product))
+        };
+        let some = |version: &str, same| Some((version.to_string(), same));
+        assert_eq!(read("Sample Game", "0.0.6.903", "0.0.6.903", "Sample Game"), some("0.0.6.903", true));
+        assert_eq!(read("Sample 1.2.0 (64-bit)", "1.4.0", "1.4.0.0", "SAMPLE"), some("1.4.0", true));
+        assert_eq!(read("Sample-ex", "1.3.9.2055", "1.3.9.2055", "Sample"), some("1.3.9.2055", false));
+        assert_eq!(read("Sample", "262.10968.63.0", "1.0.0", "Sample"), some("1.0.0", true));
+        assert_eq!(read("Sample", "4, 0, 0, 2", "4,0,0,2", "Sample"), some("4.0.0.2", true));
+        assert_eq!(read("Sample", "26.12 (26.12.154.2)", "26.12.154.2", "Sample"), some("26.12.154.2", true));
+        assert_eq!(read("Sample", "", "", "Sample"), None);
+
+        for helper in ["unins000.exe", "Uninstall-Sample.exe", "Update.exe", "sample-setup.exe", "UnityCrashHandler64.exe"] {
+            assert!(is_helper_exe(Path::new(helper)), "{helper}");
+        }
+        assert!(!is_helper_exe(Path::new(r"D:\Sample\launcher\sample_launcher.exe")));
     }
 }

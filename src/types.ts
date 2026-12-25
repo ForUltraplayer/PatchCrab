@@ -453,6 +453,7 @@ export interface AppEntry {
   received_file?: ReceivedFile | null;
   received_copies?: ReceivedCopy[];
   no_update_file?: boolean;
+  executable_version?: { version: string; same_product: boolean } | null;
   check_meta: CheckMeta;
 }
 
@@ -690,9 +691,17 @@ export interface UpdateExecuteOptions {
   allow_version_mismatch: boolean;
 }
 
+/** 끝난 항목의 결과별 개수 */
+export type OutcomeCounts = Record<Exclude<HistoryOutcome, "rolled_back" | "uninstalled">, number>;
+
 export interface UpdateProgressEvent {
   app_id: string;
   app_name: string;
+  /** 계획에서 이 항목의 순서(1부터) */
+  item_index: number;
+  item_total: number;
+  completed: OutcomeCounts;
+  waiting_for: "installer_window" | "admin_approval" | null;
   stage: string;
   cancellable: boolean;
   downloaded_bytes: number;

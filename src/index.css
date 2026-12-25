@@ -312,6 +312,71 @@ dialog::backdrop {
   background: rgb(0 0 0 / 0.44);
 }
 
+.ak-run-btn {
+  background-color: var(--a-accent);
+  border: 1px solid var(--a-accent);
+  color: var(--a-accent-text);
+}
+
+.ak-cancel-btn {
+  background-color: var(--a-surface);
+  border: 1px solid var(--a-border-strong);
+  color: var(--a-ink);
+}
+
+/* 흐리게만 하면 어두운 테마에서 켜진 단추처럼 보여 채움과 테두리를 함께 바꾼다. */
+:is(.ak-run-btn, .ak-cancel-btn):is(:disabled, [aria-disabled="true"]) {
+  background-color: transparent;
+  border: 1px dashed var(--a-border-strong);
+  color: var(--a-ink-subtle);
+  cursor: not-allowed;
+}
+
+/* 초기화 스타일의 테두리 값 때문에 기본 막대 모양과 움직임이 꺼지므로 직접 그린다. */
+.ak-progress {
+  --ak-progress-duration: 1.6s;
+  appearance: none;
+  container-type: inline-size;
+  overflow: clip;
+  border: 0 solid;
+  border-radius: 4px;
+  background-color: var(--a-border-strong);
+}
+
+.ak-progress::-webkit-progress-bar {
+  background-color: transparent;
+}
+
+.ak-progress::-webkit-progress-value {
+  background-color: var(--a-accent);
+  border-radius: 4px;
+}
+
+.ak-progress:indeterminate::-webkit-progress-value {
+  animation: ak-progress-slide var(--ak-progress-duration) infinite linear;
+}
+
+@keyframes ak-progress-slide {
+  from,
+  to {
+    inline-size: 30%;
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}
+
+/* 멈추면 막대가 사라져 진행 중인지 알 수 없으므로 끄지 않고 느리게 한다. */
+@media (prefers-reduced-motion: reduce) {
+  .ak-progress {
+    --ak-progress-duration: 10s;
+  }
+}
+
 .ak-review-head {
   display: grid;
   grid-template-columns: 28px minmax(145px, 1.15fr) minmax(95px, 0.8fr) minmax(200px, 1.45fr) 78px 118px;
@@ -375,6 +440,10 @@ dialog::backdrop {
 @media (forced-colors: active) {
   :where(button, a, input, select, summary, [tabindex]):focus-visible {
     outline: 2px solid Highlight;
+  }
+  :is(.ak-run-btn, .ak-cancel-btn):is(:disabled, [aria-disabled="true"]) {
+    border-color: GrayText;
+    color: GrayText;
   }
 }
 

@@ -777,6 +777,14 @@ pub enum WingetMatch {
     CheckFailed,
 }
 
+/// 설치된 실행 파일의 버전 리소스에서 읽은 값
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutableVersion {
+    pub version: String,
+    /// 실행 파일의 제품 이름이나 설명이 프로그램 이름과 같음
+    pub same_product: bool,
+}
+
 /// 파일에 버전 정보가 없는 프로그램의 버전을 정한 근거
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
@@ -1011,6 +1019,9 @@ pub struct AppEntry {
     /// 새 릴리스는 있으나 이 PC에서 앱으로 설치할 수 있는 배포 파일이 없음
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_update_file: bool,
+    /// 설치 정보와 별도로 읽은 실행 파일의 버전. 설치 등록이 있는 프로그램만 채운다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_version: Option<ExecutableVersion>,
     pub check_meta: CheckMeta,
 }
 

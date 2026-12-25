@@ -8,7 +8,7 @@ use crate::model::{
 };
 use crate::security::range::{self, VersionScheme};
 use crate::update::{UpdateMethod, asset, runner};
-use crate::version::{self, ReleaseVersionBasis, VersionCompare};
+use crate::version::{self, FileVersionVerdict, ReleaseVersionBasis, VersionCompare};
 use chrono::{DateTime, Utc};
 use std::cmp::Ordering;
 
@@ -235,6 +235,7 @@ pub fn has_strong_candidate(candidates: &[RepoCandidate]) -> bool {
 /// 하나의 프로그램 항목에 대해 상태, 사유, 표시용 최신 버전을 판정한다.
 pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
     evaluate_sources(app, min_release_age_days, now);
+    apply_executable_version(app);
     app.no_update_file = matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
         && matches!(
             runner::choose_update_method(app),
@@ -259,6 +260,37 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         app.status = AppStatus::NeedsCheck;
         app.set_status_reason(reason);
     }
+}
+
+/// 프로그램이 스스로 업데이트하면서 설치 정보를 바꾸지 않은 경우를 실행 파일의 버전으로 가려낸다.
+fn apply_executable_version(app: &mut AppEntry) {
+    if !matches!(app.status, AppStatus::Outdated | AppStatus::Recent) {
+        return;
+    }
+    let (Some(exe), Some(path), Some(latest)) =
+        (&app.executable_version, &app.executable_path, &app.latest_version_raw)
+    else {
+        return;
+    };
+    let verdict = version::judge_file_version(&exe.version, latest, exe.same_product);
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let installed = app.installed_version_raw.as_deref().unwrap_or("-");
+    let file = version::display_version(&exe.version);
+    let latest = version::display_version(latest);
+    let (status, reason) = match verdict {
+        FileVersionVerdict::KeepRegistered => return,
+        FileVersionVerdict::UpToDate => (
+            AppStatus::UpToDate,
+            msg!(ExecutableUpToDate, name = name, file = file, latest = latest, installed = installed),
+        ),
+        FileVersionVerdict::Unclear => (
+            AppStatus::NeedsCheck,
+            msg!(ExecutableVersionUnclear, name = name, file = file, latest = latest, installed = installed),
+        ),
+    };
+    app.status = status;
+    app.status_code = None;
+    app.set_status_reason(reason);
 }
 
 /// 비교에 쓸 릴리스 버전을 정한다. 태그와 설치 버전의 형식이 달라 비교할 수 없으면 `true`를 돌려준다.
@@ -758,6 +790,7 @@ mod tests {
             received_file: None,
             received_copies: Vec::new(),
             no_update_file: false,
+            executable_version: None,
             check_meta: CheckMeta::default(),
         }
     }
@@ -1125,5 +1158,56 @@ mod tests {
         assert_eq!(check(&["Demo-2.0.0-setup.exe"]), (AppStatus::Outdated, false));
         assert_eq!(check(&["demo-2.0.0-macos.dmg", "demo-2.0.0.tar.gz"]), (AppStatus::Outdated, true));
         assert_eq!(check(&[]), (AppStatus::Outdated, true));
+    }
+
+    #[test]
+    fn uses_the_executable_version_when_registration_is_stale() {
+        use crate::message::MessageCode;
+        let winget = |installed: &str, latest: &str, file: &str, same_product: bool| {
+            let mut app = base_app(Some(installed));
+            app.github = None;
+            app.winget = Some(crate::model::WingetInfo {
+                confirmed_match: None,
+                ..confirmed(WingetMatch::Matched, Some(latest))
+            });
+            app.executable_path = Some(r"D:\Games\Sample\sample_launcher.exe".into());
+            app.executable_version = Some(crate::model::ExecutableVersion { version: file.into(), same_product });
+            evaluate_app(&mut app, 3, Utc::now());
+            app
+        };
+        let updated = winget("0.0.0.74", "0.0.6.212", "0.0.6.903", true);
+        assert_eq!(updated.status, AppStatus::UpToDate);
+        let reason = updated.status_reason_i18n.as_ref().unwrap();
+        assert_eq!(reason.code, MessageCode::ExecutableUpToDate);
+        for part in ["sample_launcher.exe", "0.0.0.74", "0.0.6.212", "0.0.6.903"] {
+            assert!(updated.status_reason.contains(part), "{}", updated.status_reason);
+        }
+        // 설치 정보의 값은 업데이트 계획과 보안 판정이 쓰므로 바꾸지 않는다.
+        assert_eq!(updated.installed_version_raw.as_deref(), Some("0.0.0.74"));
+        assert_eq!(updated.latest_version_raw.as_deref(), Some("0.0.6.212"));
+
+        let unclear = winget("0.0.0.74", "0.0.6.212", "0.0.6.903", false);
+        assert_eq!(unclear.status, AppStatus::NeedsCheck);
+        assert_eq!(unclear.status_reason_i18n.unwrap().code, MessageCode::ExecutableVersionUnclear);
+        assert_eq!(winget("0.15.6", "0.18.2", "1.0.0.0", true).status, AppStatus::Outdated);
+        assert_eq!(winget("0.0.0.74", "0.0.6.212", "0.0.5.1", true).status, AppStatus::Outdated);
+
+        // GitHub 릴리스와 최근 출시에도 같은 기준을 쓰고, 건너뛴 버전과 무시는 그대로 둔다.
+        let github = |change: fn(&mut AppEntry)| {
+            let mut app = base_app(Some("1.0.0"));
+            app.release = Some(release("v1.4.0", &[]));
+            app.executable_path = Some(r"C:\Apps\Demo\demo.exe".into());
+            app.executable_version = Some(crate::model::ExecutableVersion { version: "1.4.0.0".into(), same_product: true });
+            change(&mut app);
+            evaluate_app(&mut app, 3, Utc::now());
+            app.status
+        };
+        assert_eq!(github(|_| ()), AppStatus::UpToDate);
+        assert_eq!(
+            github(|a| a.release.as_mut().unwrap().published_at = Some(Utc::now().to_rfc3339())),
+            AppStatus::UpToDate
+        );
+        assert_eq!(github(|a| a.ignored = true), AppStatus::Ignored);
+        assert_eq!(github(|a| a.skipped_version = Some("1.4.0".into())), AppStatus::Ignored);
     }
 }

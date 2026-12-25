@@ -350,6 +350,50 @@ pub fn release_version_basis(installed: &str, tag: &str, file: &str) -> ReleaseV
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileVersionVerdict {
+    /// 근거가 없어 설치 정보로 정한 판정을 유지함
+    KeepRegistered,
+    /// 이미 최신 버전 이상으로 업데이트됨
+    UpToDate,
+    /// 파일 버전이 더 높지만 같은 번호 체계인지 확실하지 않음
+    Unclear,
+}
+
+/// 설치 정보보다 높은 실행 파일 버전으로 "업데이트 있음"을 거둘지 정한다.
+///
+/// 번호 체계와 제품 이름이 모두 맞을 때만 최신으로 보고, 하나만 맞으면 확실하지 않은 것으로 둔다.
+/// 둘 다 다르면 다른 제품의 실행 파일로 보고 기존 판정을 유지한다.
+pub fn judge_file_version(file: &str, latest: &str, same_product: bool) -> FileVersionVerdict {
+    let (Ok(file), Ok(latest)) = (parse_version(file), parse_version(latest)) else {
+        return FileVersionVerdict::KeepRegistered;
+    };
+    let significant = |segments: &[u64]| {
+        let len = segments.iter().rposition(|n| *n != 0).map_or(1, |i| i + 1);
+        segments[..len].to_vec()
+    };
+    let (file, latest_digits) = (significant(&file.segments), significant(&latest.segments));
+    let order = file.cmp(&latest_digits);
+    if order == Ordering::Less
+        // 파일 버전에는 시험판 표시와 개정 번호가 없어 숫자가 같으면 앞뒤를 정할 수 없다.
+        || (order == Ordering::Equal && (latest.prerelease.is_some() || latest.revision.is_some()))
+        // .NET · npm 기본값 1.0.0과 Cargo · Tauri 기본값 0.1.0은 업데이트해도 그대로인 경우가 많다.
+        || file == [1]
+        || file == [0, 1]
+        // `3.0.0.0`처럼 주 버전만 있는 값은 최신 버전과 정확히 같을 때만 쓴다.
+        || (file.len() == 1 && order != Ordering::Equal)
+    {
+        return FileVersionVerdict::KeepRegistered;
+    }
+    let same_numbering = file.first() == latest.segments.first()
+        && (file.len() <= latest.segments.len() || file.starts_with(&latest.segments));
+    match (same_numbering, same_product) {
+        (true, true) => FileVersionVerdict::UpToDate,
+        (false, false) => FileVersionVerdict::KeepRegistered,
+        _ => FileVersionVerdict::Unclear,
+    }
+}
+
 pub fn compare_versions(installed: &str, latest: &str) -> VersionCompare {
     let left = match parse_version(installed) {
         Ok(v) => v,
@@ -524,6 +568,40 @@ mod tests {
             ("8.0.5604", "v8.0.6", "8.0.6.6012", Unclear),
         ] {
             assert_eq!(release_version_basis(installed, tag, file), expected, "{installed} {tag} {file}");
+        }
+    }
+
+    #[test]
+    fn trusts_file_version_only_when_numbering_and_product_match() {
+        use FileVersionVerdict::{KeepRegistered, Unclear, UpToDate};
+        for (file, latest, same_product, expected) in [
+            // 프로그램이 스스로 업데이트해 설치 정보만 낡음
+            ("0.0.6.903", "0.0.6.212", true, UpToDate),
+            ("2.4.0.0", "v2.4.0", true, UpToDate),
+            ("4.0.4220", "4.0", true, UpToDate),
+            ("2.0.0.0", "v2.0.0", true, UpToDate),
+            // 최신보다 낮으면 업데이트가 남아 있음
+            ("0.0.6.100", "0.0.6.212", true, KeepRegistered),
+            ("2026.09.27.232945", "2026.12.12", true, KeepRegistered),
+            // 개발 도구가 넣는 고정값이나 주 버전만 있는 값
+            ("1.0.0.0", "v0.18.2", true, KeepRegistered),
+            ("1.0.0+749344ea", "v0.18.2", true, KeepRegistered),
+            ("1.0.0.0", "v1.0.0", true, KeepRegistered),
+            ("0.1.0", "v0.0.9", true, KeepRegistered),
+            ("3.0.0.0", "2.5.1", true, KeepRegistered),
+            // 다른 제품의 실행 파일이고 번호 체계도 다름
+            ("1.3.9.2055", "v1.0.3", false, KeepRegistered),
+            ("51.1052.0.0", "11.2.0", false, KeepRegistered),
+            // 한쪽 근거만 있음
+            ("0.0.6.903", "0.0.6.212", false, Unclear),
+            ("5.7.4.0", "1.3.0", true, Unclear),
+            ("1.5.2.1234", "1.5.0", true, Unclear),
+            // 시험판인지 파일 버전으로는 알 수 없음
+            ("2.0.0.0", "v2.0.0-beta.3", true, KeepRegistered),
+            ("2026.7", "2026.07-1", true, KeepRegistered),
+            ("알 수 없음", "1.2.0", true, KeepRegistered),
+        ] {
+            assert_eq!(judge_file_version(file, latest, same_product), expected, "{file} {latest} {same_product}");
         }
     }
 }

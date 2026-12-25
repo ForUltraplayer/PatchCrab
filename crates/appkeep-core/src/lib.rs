@@ -192,6 +192,7 @@ pub async fn scan_inventory_with_paths(
         }
     }
     detect::received::apply(&mut apps, config);
+    detect::pe_version::read_executable_versions(&mut apps);
     let release_digests = CacheStore::new(paths.cache_path())
         .load()
         .unwrap_or_default()
@@ -423,6 +424,8 @@ async fn check_updates_with_filter(
             detect::merge::apply_config_overrides(app, config);
         }
         detect::received::apply(&mut snap.apps, config);
+        // 프로그램이 그사이 스스로 업데이트했을 수 있다.
+        detect::pe_version::read_executable_versions(&mut snap.apps);
         (snap, Vec::new())
     };
 
@@ -1971,6 +1974,7 @@ mod tests {
             received_file: None,
             received_copies: Vec::new(),
             no_update_file: false,
+            executable_version: None,
             check_meta: CheckMeta::default(),
         }
     }

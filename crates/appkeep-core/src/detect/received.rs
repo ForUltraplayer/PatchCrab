@@ -146,7 +146,7 @@ fn compact(raw: &str) -> String {
 }
 
 /// 표시 이름 비교용. 한글 등 ASCII가 아닌 이름도 다루며 붙은 버전만 뺀다.
-fn name_key(raw: &str) -> String {
+pub(super) fn name_key(raw: &str) -> String {
     let without_parens = raw.split(" (").next().unwrap_or(raw);
     pe_version::strip_version_from_name(without_parens)
         .chars()
