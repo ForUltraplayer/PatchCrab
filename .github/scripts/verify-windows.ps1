@@ -144,9 +144,17 @@ foreach ($lang in 'ko', 'en', 'ja') {
 
 # 5. winget이 이 구조에서 내는 설치 항목 ID를 남긴다.
 if (Get-Command winget -ErrorAction SilentlyContinue) {
-    $ids = winget list --details --output-locale en-US --disable-interactivity --accept-source-agreements |
-        Select-String 'Local Identifier: (ARP\\\w+\\\w+)' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Group-Object
-    Write-Result "INFO winget identifiers | $(($ids | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
+    $output = winget list --details --output-locale en-US --disable-interactivity --accept-source-agreements
+    $wingetCode = $LASTEXITCODE
+    $ids = $output | Select-String 'Local Identifier: (ARP\\\w+\\\w+)' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value } | Group-Object
+    if ($ids) {
+        Write-Result "INFO winget identifiers | $(($ids | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
+    } else {
+        # 오래된 winget은 --details를 모른다. 이유를 알 수 있게 첫 줄들을 남긴다.
+        $head = $output | Where-Object { $_ -match '\w' } | Select-Object -First 4
+        Write-Result "INFO winget identifiers | none, winget $(winget --version) exit ${wingetCode}: $($head -join ' / ')"
+    }
 } else {
     Write-Result 'INFO winget identifiers | winget not found'
 }
@@ -222,3 +230,5 @@ if ($failures.Count) {
     Write-Host "Failed: $($failures -join ', ')"
     exit 1
 }
+# 적지 않으면 마지막으로 실행한 winget의 종료 코드가 이 스크립트의 결과가 된다.
+exit 0
