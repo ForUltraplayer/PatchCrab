@@ -1,6 +1,7 @@
 //! @file winget.rs
 //! @brief `winget list --details --output-locale en-US` 구조화 파싱 · 조회
 
+use crate::message::Message;
 use std::collections::HashMap;
 use tokio::process::Command;
 
@@ -35,7 +36,7 @@ pub fn is_catalog_package_id(id: &str) -> bool {
 pub fn parse_winget_details(
     output: &str,
     expect_upgrades: bool,
-) -> Result<Vec<WingetRawEntry>, String> {
+) -> Result<Vec<WingetRawEntry>, Message> {
     let trimmed_all = output.trim();
     if trimmed_all.is_empty() {
         return Ok(Vec::new());
@@ -169,14 +170,14 @@ pub fn parse_winget_details(
     }
 
     if entries.is_empty() {
-        return Err("winget 출력 형식이 예상과 다름: 구조화 항목 헤더를 찾지 못함".to_string());
+        return Err(msg!(WingetHeaderMissing));
     }
     if non_header_lines > 0 && recognized_fields == 0 {
-        return Err("winget 상세 필드 형식이 예상과 다름: 기준 필드를 찾지 못함".to_string());
+        return Err(msg!(WingetFieldsMissing));
     }
     if expect_upgrades && !entries.iter().any(|e| e.available_version.is_some()) {
         return Err(
-            "winget 업그레이드 목록에서 Available Upgrades 값을 파싱하지 못함".to_string(),
+            msg!(WingetUpgradesMissing),
         );
     }
 
@@ -274,8 +275,8 @@ pub fn combine_winget_lists(
 }
 
 /// winget 전체 목록과 업그레이드 가능 목록(`--include-unknown`)을 병렬 조회한다.
-/// 형식 불일치나 실행 실패 시 빈 목록을 정상으로 간주하지 않고 오류 문자열을 반환한다.
-pub async fn scan_winget() -> (Vec<WingetRawEntry>, Option<String>) {
+/// 형식 불일치나 실행 실패 시 빈 목록을 정상으로 간주하지 않고 오류를 반환한다.
+pub async fn scan_winget() -> (Vec<WingetRawEntry>, Option<Message>) {
     let mut errors = Vec::new();
     let (all_res, up_res) = tokio::join!(
         run_winget(&[
@@ -301,22 +302,20 @@ pub async fn scan_winget() -> (Vec<WingetRawEntry>, Option<String>) {
     let all_entries = match all_res.and_then(|text| parse_winget_details(&text, false)) {
         Ok(items) => items,
         Err(err) => {
-            errors.push(format!("winget 전체 목록 조회 오류: {err}"));
+            errors.push(msg!(WingetListFailed, detail = err));
             Vec::new()
         }
     };
     let upgrade_entries = match up_res.and_then(|text| parse_winget_details(&text, true)) {
         Ok(items) => items,
         Err(err) => {
-            errors.push(format!("winget 업그레이드 목록 조회 오류: {err}"));
+            errors.push(msg!(WingetUpgradeListFailed, detail = err));
             Vec::new()
         }
     };
-    let error = if errors.is_empty() {
-        None
-    } else {
-        Some(errors.join(" | "))
-    };
+    let error = errors
+        .into_iter()
+        .reduce(|first, second| msg!(WingetBothFailed, first = first, second = second));
     (combine_winget_lists(all_entries, upgrade_entries), error)
 }
 
@@ -389,7 +388,7 @@ pub async fn fetch_winget_description(package_id: &str) -> Option<String> {
     parse_winget_show_description(&output)
 }
 
-async fn run_winget(args: &[&str]) -> Result<String, String> {
+async fn run_winget(args: &[&str]) -> Result<String, Message> {
     let exe = resolve_winget_exe();
     let mut cmd = Command::new(&exe);
     cmd.args(args);
@@ -399,12 +398,12 @@ async fn run_winget(args: &[&str]) -> Result<String, String> {
     let output = cmd
         .output()
         .await
-        .map_err(|e| format!("winget 실행 실패({exe}): {e}"))?;
+        .map_err(|e| msg!(WingetLaunchFailed, exe = exe, detail = e))?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     // 일부 항목이 없거나 경고가 섞여도 stdout에 결과가 있으면 파싱한다.
     if !output.status.success() && stdout.trim().is_empty() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("종료 코드 {:?}: {stderr}", output.status.code()));
+        return Err(msg!(WingetExitCode, code = format!("{:?}", output.status.code()), detail = stderr));
     }
     Ok(stdout)
 }

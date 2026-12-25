@@ -1,0 +1,95 @@
+# 용어집
+
+화면과 CLI의 문구를 쓰거나 번역할 때 따르는 기준임
+
+## 규칙
+
+- 같은 대상은 언어마다 아래의 한 가지 말로 표기함
+- 제품 이름은 `locales/<언어>/shared.json`의 `app_name`에서만 정하고, 다른 문장에서는 `{app}`으로 씀
+- 어떤 프로그램이나 업데이트도 "안전"하다고 읽히는 말로 표시하지 않음
+- "정보 없음"은 자료가 없다는 뜻으로만 쓰고, 문제가 없다는 뜻으로 쓰지 않음
+- 저장소 소개, 릴리스 노트, 보안 공지 제목, winget 출력은 번역하지 않고 원문으로 표시함
+- 영어와 일본어는 한국어 문장을 직역하지 않고 Windows 앱에서 쓰는 짧은 표현으로 씀
+
+## 업데이트 영향
+
+| JSON 값 | 한국어 | 영어 | 일본어 |
+|---|---|---|---|
+| `tier`: `easy` | 영향 작음 | Low impact | 影響 小 |
+| `tier`: `one_by_one` | 영향 보통 | Medium impact | 影響 中 |
+| `tier`: `when_needed` | 영향 큼 | High impact | 影響 大 |
+| `tier`: `one_by_one`, `unclassified`: `true` | 영향 모름 | Unknown impact | 影響 不明 |
+
+- 영향 모름의 선택과 업데이트 동작은 영향 보통과 같음
+
+## 상태
+
+| JSON 값 | 한국어 | 영어 | 일본어 |
+|---|---|---|---|
+| `outdated` | 업데이트 있음 | Update available | 更新あり |
+| `recent` | 새로 나옴 | Just released | リリース直後 |
+| `needs_check` | 확인 필요 | Needs review | 要確認 |
+| `up_to_date` | 최신 | Up to date | 最新 |
+| `untracked` | 추적하지 않음 | Not tracked | 追跡なし |
+| `ignored` | 무시 | Ignored | 無視 |
+
+## 대상
+
+| 한국어 | 영어 | 일본어 |
+|---|---|---|
+| 프로그램 | app | アプリ |
+| 업데이트 | update | 更新 |
+| 업데이트 구분 | Update impact | 更新の影響 |
+| 설치 버전 | installed version | 現在のバージョン |
+| 저장소 | repository | リポジトリ |
+| 미연결 | Not linked | 未リンク |
+| 출처 | Source | 入手元 |
+| 출처 모름 | Unknown source | 入手元不明 |
+| 업데이트 출처 | Update source | 更新元 |
+| 후보 | match | 候補 |
+| 유력 후보 | likely match | 有力候補 |
+| 배포 파일 | release file | 配布ファイル |
+| 무설치 | portable | ポータブル |
+| 백업 | backup | バックアップ |
+| 기록 | History | 履歴 |
+| 다운로드 보관함 | Downloaded archives | ダウンロード済みの圧縮ファイル |
+| 직접 지정 | Set by you | 手動指定 |
+
+## 동작
+
+| 한국어 | 영어 | 일본어 |
+|---|---|---|
+| 새로 확인 | Check for updates | 更新を確認 |
+| 연결 | Link | リンク |
+| 연결 해제 | Unlink | リンクを解除 |
+| 직접 등록 | Add app | 手動登録 |
+| 등록 해제 | Remove from list | 登録を解除 |
+| 건너뛰기 | Skip | スキップ |
+| 되돌리기 | Roll back | 元に戻す |
+| 덮어쓰지 않음 | Don't overwrite | 上書きしない |
+| 보호 해제 | Allow overwriting | 上書きを許可 |
+| 출처를 찾지 않음 | Don't look for source | 入手元を探さない |
+
+## 보안
+
+| 한국어 | 영어 | 일본어 |
+|---|---|---|
+| 보안 수정 | Security fix | セキュリティ修正 |
+| 보안 공지 | security advisory | セキュリティアドバイザリ |
+| 취약함 | Vulnerable | 脆弱性あり |
+| 실제 공격에 쓰임 | Used in real attacks | 実際の攻撃で悪用 |
+| 정보 없음 | No information | 情報なし |
+| 심각도 | Severity | 深刻度 |
+| 심각 · 높음 · 보통 · 낮음 | Critical · High · Medium · Low | 重大 · 高 · 中 · 低 |
+
+## 언어 파일
+
+| 파일 | 내용 |
+|---|---|
+| `locales/<언어>/shared.json` | 화면과 CLI가 함께 쓰는 문구, 핵심 코드의 코드별 문장(`core.*`) |
+| `locales/<언어>/ui.json` | 화면 문구 |
+| `locales/<언어>/cli.json` | CLI 문구와 도움말 |
+
+- 같은 키가 `shared.json`과 다른 파일에 모두 있으면 `ui.json` 또는 `cli.json`의 값을 사용함
+- 개수에 따라 문장이 달라지면 `{"one": "...", "other": "..."}`로 쓰고, `count`가 아닌 값을 기준으로 하면 `by`에 그 이름을 적음
+- 키를 추가하면 세 언어에 모두 넣은 뒤 `cargo test -p appkeep-i18n`으로 누락 여부를 확인함

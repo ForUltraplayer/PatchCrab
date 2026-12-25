@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, Star } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
 import { formatDateShort, formatVersionForUi, safeHttpsUrl } from "../format.ts";
+import { currentLanguage, messageText, t, tNodes } from "../i18n.ts";
 import type { AppEntry, BatchLinkInput } from "../types.ts";
 
 interface BatchReviewDialogProps {
@@ -99,10 +100,10 @@ export function BatchReviewDialog({
           className="m-0 font-semibold"
           style={{ fontSize: 16, outline: "none" }}
         >
-          유력 저장소 후보 검토
+          {t("review.title")}
         </h1>
         <p className="m-0 mt-1" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-          유력 후보 {rows.length}건을 모았습니다. 연결할 프로그램을 골라 주세요.
+          {t("review.hint", { count: rows.length })}
         </p>
         {remainingCount > 0 && (
           <p
@@ -114,7 +115,7 @@ export function BatchReviewDialog({
               color: "var(--a-ink)",
             }}
           >
-            아직 검색하지 않은 프로그램이 {remainingCount}개 남아 있습니다. 닫은 뒤 이어서 찾을 수 있습니다.
+            {t("review.remaining", { count: remainingCount })}
           </p>
         )}
       </div>
@@ -125,7 +126,7 @@ export function BatchReviewDialog({
             className="flex h-36 items-center justify-center p-6"
             style={{ fontSize: 14, color: "var(--a-ink-muted)" }}
           >
-            검토할 유력 저장소 후보가 없습니다.
+            {t("review.empty")}
           </div>
         ) : (
           <>
@@ -139,11 +140,11 @@ export function BatchReviewDialog({
               }}
             >
               <span aria-hidden="true" />
-              <span>프로그램</span>
-              <span>게시자</span>
-              <span>저장소 · 근거</span>
-              <span className="text-right">별 수</span>
-              <span className="text-right">최근 릴리스</span>
+              <span>{t("review.app")}</span>
+              <span>{t("review.publisher")}</span>
+              <span>{t("review.repo")}</span>
+              <span className="text-right">{t("review.stars")}</span>
+              <span className="text-right">{t("review.latest_release")}</span>
             </div>
             <ul className="m-0 list-none p-0">
               {rows.map(({ app, strong }) =>
@@ -174,7 +175,7 @@ export function BatchReviewDialog({
                           id={checkboxId}
                           type="checkbox"
                           checked={checked}
-                          aria-label={`${app.name}에 ${cand.full_name} 연결 선택`}
+                          aria-label={t("review.select_label", { name: app.name, repo: cand.full_name })}
                           onChange={() => toggleSelection(app.id, cand.full_name)}
                           className="h-4 w-4 cursor-pointer"
                         />
@@ -192,7 +193,7 @@ export function BatchReviewDialog({
                               className="ml-1.5 font-normal"
                               style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
                             >
-                              {app.disambiguator}
+                              {messageText(app.disambiguator_i18n, app.disambiguator)}
                             </span>
                           ) : null}
                         </label>
@@ -200,7 +201,7 @@ export function BatchReviewDialog({
                           className="tabular-nums break-all"
                           style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
                         >
-                          설치 버전: {versionText}
+                          {t("review.installed", { version: versionText })}
                         </div>
                       </div>
 
@@ -208,8 +209,8 @@ export function BatchReviewDialog({
                         className="min-w-0 break-words"
                         style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
                       >
-                        <span className="ak-review-mobile-label">게시자: </span>
-                        {app.publisher || "확인 안 됨"}
+                        <span className="ak-review-mobile-label">{t("review.publisher")}: </span>
+                        {app.publisher || t("unknown")}
                       </div>
 
                       <div className="min-w-0 space-y-0.5">
@@ -230,12 +231,12 @@ export function BatchReviewDialog({
                               }}
                             >
                               <ExternalLink aria-hidden="true" size={11} />
-                              <span>열기</span>
+                              <span>{t("review.open")}</span>
                             </button>
                           )}
                         </div>
                         <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-                          {cand.match_reason}
+                          {messageText(cand.match_reason_i18n, cand.match_reason)}
                         </div>
                       </div>
 
@@ -243,10 +244,10 @@ export function BatchReviewDialog({
                         className="tabular-nums ak-review-num"
                         style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
                       >
-                        <span className="ak-review-mobile-label">별 수: </span>
+                        <span className="ak-review-mobile-label">{t("review.stars")}: </span>
                         <span className="inline-flex items-center gap-1">
                           <Star aria-hidden="true" size={12} style={{ color: "var(--a-ink-subtle)" }} />
-                          <span>{cand.stars.toLocaleString()}</span>
+                          <span>{cand.stars.toLocaleString(currentLanguage())}</span>
                         </span>
                       </div>
 
@@ -254,7 +255,7 @@ export function BatchReviewDialog({
                         className="tabular-nums ak-review-num"
                         style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
                       >
-                        <span className="ak-review-mobile-label">최근 릴리스: </span>
+                        <span className="ak-review-mobile-label">{t("review.latest_release")}: </span>
                         {latestTag || latestDate ? (
                           <div className="inline-flex flex-col items-end ak-review-rel">
                             {latestTag && (
@@ -265,7 +266,7 @@ export function BatchReviewDialog({
                             {latestDate && <span className="whitespace-nowrap">{latestDate}</span>}
                           </div>
                         ) : (
-                          <span>기록 없음</span>
+                          <span>{t("common.no_record")}</span>
                         )}
                       </div>
                     </li>
@@ -286,7 +287,17 @@ export function BatchReviewDialog({
       >
         <div className="flex items-center gap-3" style={{ fontSize: 13 }}>
           <span className="tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
-            선택한 항목 <strong style={{ color: "var(--a-ink)" }}>{selectedLinks.length}</strong>개
+            {tNodes(
+              "review.selected",
+              { count: selectedLinks.length },
+              {
+                count: (
+                  <strong key="count" style={{ color: "var(--a-ink)" }}>
+                    {selectedLinks.length}
+                  </strong>
+                ),
+              },
+            )}
           </span>
           <button
             type="button"
@@ -295,7 +306,7 @@ export function BatchReviewDialog({
             className="cursor-pointer border-0 bg-transparent underline underline-offset-2 disabled:opacity-40"
             style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
           >
-            모두 해제
+            {t("review.clear")}
           </button>
         </div>
 
@@ -311,7 +322,7 @@ export function BatchReviewDialog({
               color: "var(--a-ink)",
             }}
           >
-            닫기
+            {t("common.close")}
           </button>
           <button
             type="button"
@@ -325,7 +336,7 @@ export function BatchReviewDialog({
               border: 0,
             }}
           >
-            {busy ? "연결 중..." : `선택한 ${selectedLinks.length}개 연결`}
+            {busy ? t("review.linking") : t("review.submit", { count: selectedLinks.length })}
           </button>
         </div>
       </div>

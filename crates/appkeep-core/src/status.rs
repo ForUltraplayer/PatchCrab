@@ -249,7 +249,7 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
 
     if app.ignored {
         app.status = AppStatus::Ignored;
-        app.status_reason = "프로그램 무시됨".to_string();
+        app.set_status_reason(msg!(AppIgnored));
         app.suggest_eligible = false;
         populate_latest_from_sources(app);
         return;
@@ -271,25 +271,25 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
 
         let Some(inst) = installed_raw.as_deref() else {
             app.status = AppStatus::NeedsCheck;
-            app.status_reason = "설치된 버전을 확인할 수 없음".to_string();
+            app.set_status_reason(msg!(InstalledVersionUnavailable));
             return;
         };
 
         if version::is_winget_less_than(inst) {
             if is_skipped(app, &latest_disp, &latest_raw) {
                 app.status = AppStatus::Ignored;
-                app.status_reason = format!("버전 {latest_disp} 건너뜀");
+                app.set_status_reason(msg!(VersionSkipped, version = latest_disp));
             } else if is_too_recent(rel.age_days, min_release_age_days)
                 && !is_no_wait_fix(app, &latest_raw)
             {
                 let age = rel.age_days.unwrap_or(0);
                 app.status = AppStatus::Recent;
-                app.status_reason = format!("릴리스 후 {age}일 경과 (최소 {min_release_age_days}일 미만)");
+                app.set_status_reason(msg!(ReleaseTooRecent, age = age, min_days = min_release_age_days));
             } else {
                 app.status = AppStatus::Outdated;
                 app.status_code =
                     is_no_wait_fix(app, &latest_raw).then_some(StatusCode::SecurityFixNoWait);
-                app.status_reason = "GitHub 새 릴리스 있음".to_string();
+                app.set_status_reason(msg!(GithubReleaseAvailable));
             }
             return;
         }
@@ -298,23 +298,22 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
             VersionCompare::Older => {
                 if is_skipped(app, &latest_disp, &latest_raw) {
                     app.status = AppStatus::Ignored;
-                    app.status_reason = format!("버전 {latest_disp} 건너뜀");
+                    app.set_status_reason(msg!(VersionSkipped, version = latest_disp));
                 } else if is_too_recent(rel.age_days, min_release_age_days)
                     && !is_no_wait_fix(app, &latest_raw)
                 {
                     let age = rel.age_days.unwrap_or(0);
                     app.status = AppStatus::Recent;
-                    app.status_reason =
-                        format!("릴리스 후 {age}일 경과 (최소 {min_release_age_days}일 미만)");
+                    app.set_status_reason(msg!(ReleaseTooRecent, age = age, min_days = min_release_age_days));
                 } else {
                     app.status = AppStatus::Outdated;
                     app.status_code =
                         is_no_wait_fix(app, &latest_raw).then_some(StatusCode::SecurityFixNoWait);
-                    app.status_reason = if app.check_meta.stale_due_to_rate_limit {
-                        "GitHub 새 릴리스 있음 (호출 한도로 캐시 표시)".to_string()
+                    app.set_status_reason(if app.check_meta.stale_due_to_rate_limit {
+                        msg!(GithubReleaseAvailableCached)
                     } else {
-                        "GitHub 새 릴리스 있음".to_string()
-                    };
+                        msg!(GithubReleaseAvailable)
+                    });
                 }
             }
             VersionCompare::Equal | VersionCompare::Newer => {
@@ -330,23 +329,23 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
                     app.latest_version_display = Some(wg_disp.clone());
                     if is_skipped(app, &wg_disp, wg_avail) {
                         app.status = AppStatus::Ignored;
-                        app.status_reason = format!("버전 {wg_disp} 건너뜀");
+                        app.set_status_reason(msg!(VersionSkipped, version = wg_disp));
                     } else {
                         app.status = AppStatus::Outdated;
-                        app.status_reason = "winget 업그레이드 있음".to_string();
+                        app.set_status_reason(msg!(WingetUpgradeAvailable));
                     }
                     return;
                 }
                 app.status = AppStatus::UpToDate;
-                app.status_reason = if app.check_meta.stale_due_to_rate_limit {
-                    "최신 (호출 한도로 마지막 확인 결과 표시)".to_string()
+                app.set_status_reason(if app.check_meta.stale_due_to_rate_limit {
+                    msg!(UpToDateLastResult)
                 } else {
-                    "최신".to_string()
-                };
+                    msg!(UpToDate)
+                });
             }
             VersionCompare::Incomparable(reason) => {
                 app.status = AppStatus::NeedsCheck;
-                app.status_reason = format!("버전 비교 불가 ({reason})");
+                app.set_status_reason(msg!(VersionIncomparable, reason = reason));
             }
         }
         return;
@@ -364,21 +363,21 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
 
         let Some(inst) = installed_raw.as_deref() else {
             app.status = AppStatus::NeedsCheck;
-            app.status_reason = "현재 버전 미확인 (winget 업그레이드 후보)".to_string();
+            app.set_status_reason(msg!(WingetCandidateVersionUnknown));
             return;
         };
         if inst.trim().eq_ignore_ascii_case("unknown") {
             app.status = AppStatus::NeedsCheck;
-            app.status_reason = "현재 버전 미확인 (winget 업그레이드 후보)".to_string();
+            app.set_status_reason(msg!(WingetCandidateVersionUnknown));
             return;
         }
         if version::is_winget_less_than(inst) {
             if is_skipped(app, &wg_disp, &wg_avail) {
                 app.status = AppStatus::Ignored;
-                app.status_reason = format!("버전 {wg_disp} 건너뜀");
+                app.set_status_reason(msg!(VersionSkipped, version = wg_disp));
             } else {
                 app.status = AppStatus::Outdated;
-                app.status_reason = "winget 업그레이드 있음".to_string();
+                app.set_status_reason(msg!(WingetUpgradeAvailable));
             }
             return;
         }
@@ -386,19 +385,19 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
             VersionCompare::Older => {
                 if is_skipped(app, &wg_disp, &wg_avail) {
                     app.status = AppStatus::Ignored;
-                    app.status_reason = format!("버전 {wg_disp} 건너뜀");
+                    app.set_status_reason(msg!(VersionSkipped, version = wg_disp));
                 } else {
                     app.status = AppStatus::Outdated;
-                    app.status_reason = "winget 업그레이드 있음".to_string();
+                    app.set_status_reason(msg!(WingetUpgradeAvailable));
                 }
             }
             VersionCompare::Equal | VersionCompare::Newer => {
                 app.status = AppStatus::UpToDate;
-                app.status_reason = "최신".to_string();
+                app.set_status_reason(msg!(UpToDate));
             }
             VersionCompare::Incomparable(reason) => {
                 app.status = AppStatus::NeedsCheck;
-                app.status_reason = format!("버전 비교 불가 ({reason})");
+                app.set_status_reason(msg!(VersionIncomparable, reason = reason));
             }
         }
         return;
@@ -409,11 +408,11 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         app.latest_version_raw = None;
         app.latest_version_display = None;
         app.status = AppStatus::NeedsCheck;
-        app.status_reason = app
-            .check_meta
-            .error
-            .clone()
-            .unwrap_or_else(|| "GitHub 릴리스 확인 필요".to_string());
+        app.set_status_reason(
+            app.check_meta
+                .error_message()
+                .unwrap_or_else(|| msg!(GithubReleaseNotChecked)),
+        );
         return;
     }
 
@@ -422,15 +421,15 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
     app.latest_version_display = None;
     if has_strong_candidate(&app.candidates) {
         app.status = AppStatus::NeedsCheck;
-        app.status_reason = "유력한 GitHub 저장소 후보 있음".to_string();
+        app.set_status_reason(msg!(StrongCandidateFound));
     } else if is_game_entry(app) {
         app.status = AppStatus::Untracked;
-        app.status_reason = "게임 런처 설치 항목".to_string();
-    } else if let Some(err) = &app.check_meta.error
+        app.set_status_reason(msg!(GameLauncherItem));
+    } else if let Some(err) = app.check_meta.error_message()
         && app.winget.is_some()
     {
         app.status = AppStatus::NeedsCheck;
-        app.status_reason = format!("winget 확인 오류 ({err})");
+        app.set_status_reason(msg!(WingetCheckFailed, detail = err));
     } else if app.winget.is_some() {
         if installed_raw.is_none()
             || installed_raw
@@ -438,14 +437,14 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("unknown"))
         {
             app.status = AppStatus::NeedsCheck;
-            app.status_reason = "설치된 버전 미확인".to_string();
+            app.set_status_reason(msg!(InstalledVersionUnknown));
         } else {
             app.status = AppStatus::UpToDate;
-            app.status_reason = "winget 기준 최신".to_string();
+            app.set_status_reason(msg!(WingetUpToDate));
         }
     } else {
         app.status = AppStatus::Untracked;
-        app.status_reason = "연결된 업데이트 출처 없음".to_string();
+        app.set_status_reason(msg!(NoUpdateSource));
     }
 }
 
@@ -460,7 +459,7 @@ fn evaluate_package(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
     let installed = app.installed_version_raw.clone();
     let skipped = app.skipped_version.clone();
     let no_wait = app.security.no_wait_version.clone();
-    app.status_reason = String::new();
+    (app.status_reason, app.status_reason_i18n) = (String::new(), None);
     app.latest_version_raw = None;
     app.latest_version_display = None;
     let Some(pkg) = app.package.as_mut() else {
@@ -498,7 +497,7 @@ fn evaluate_package(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
                     }
                 }
                 if skipped.as_deref() == Some(latest.as_str()) {
-                    app.status_reason = format!("버전 {latest} 건너뜀");
+                    app.set_status_reason(msg!(VersionSkipped, version = latest));
                     (AppStatus::Ignored, StatusCode::PackageUpdateAvailable)
                 } else if no_wait.as_deref() == Some(latest.as_str()) {
                     (AppStatus::Outdated, StatusCode::SecurityFixNoWait)
@@ -623,6 +622,7 @@ mod tests {
             latest_version_display: None,
             status: AppStatus::NeedsCheck,
             status_reason: String::new(),
+            status_reason_i18n: None,
             management: ManagementChannel::Github,
             sources: vec![SourceKind::Registry],
             install_location: None,
@@ -650,8 +650,10 @@ mod tests {
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: crate::model::UpdateRiskInfo::default(),
             installed_at: None,
             first_seen_at: None,
@@ -834,6 +836,7 @@ mod tests {
             version_matched: false,
             strong_match: true,
             match_reason: "저장소명·게시자 일치".into(),
+            match_reason_i18n: None,
             confidence: 0.9,
         });
         evaluate_app(&mut with_strong, 3, now);

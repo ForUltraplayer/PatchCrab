@@ -1,6 +1,7 @@
 //! @file backup.rs
 //! @brief 무설치 프로그램 백업 · 사용자 데이터/설정 보존 교체 · 자동 복원 · 되돌리기 · 이력 저장소
 
+use crate::message::Message;
 use crate::model::SCHEMA_VERSION;
 use crate::{AppKeepError, Result};
 use chrono::Utc;
@@ -52,35 +53,37 @@ pub struct OverlayOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayError {
     RolledBack {
-        cause: String,
+        cause: Message,
     },
     RollbackFailed {
-        cause: String,
-        rollback_error: String,
+        cause: Message,
+        rollback_error: Message,
         backup_dir: String,
         target_path: String,
     },
     PrecheckFailed {
-        cause: String,
+        cause: Message,
     },
 }
 
 impl fmt::Display for OverlayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OverlayError::PrecheckFailed { cause } => write!(f, "{cause}"),
-            OverlayError::RolledBack { cause } => {
-                write!(f, "교체 실패 (원래 상태로 복원됨): {cause}")
-            }
+            OverlayError::PrecheckFailed { cause } => cause.fmt(f),
+            OverlayError::RolledBack { cause } => msg!(ReplaceRolledBack, cause = cause).fmt(f),
             OverlayError::RollbackFailed {
                 cause,
                 rollback_error,
                 backup_dir,
                 target_path,
-            } => write!(
-                f,
-                "교체 실패 및 자동 복원 실패: {cause} / 복원 오류: {rollback_error} / 백업 위치: {backup_dir} / 대상 위치: {target_path}"
-            ),
+            } => msg!(
+                ReplaceRestoreFailedPaths,
+                cause = cause,
+                restore_error = rollback_error,
+                backup_path = backup_dir,
+                target_path = target_path
+            )
+            .fmt(f),
         }
     }
 }
@@ -111,7 +114,11 @@ pub struct HistoryRecord {
     pub sha256: Option<String>,
     pub outcome: HistoryOutcome,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_i18n: Option<Message>,
     pub next_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_action_i18n: Option<Message>,
     pub backup_id: Option<String>,
     pub can_rollback: bool,
 }
@@ -225,10 +232,7 @@ pub fn create_portable_backup_with_space_check(
     free_space_override: Option<u64>,
 ) -> Result<BackupRecord> {
     if !target_path.exists() {
-        return Err(AppKeepError::InvalidInput(format!(
-            "백업 대상 경로가 없음: {}",
-            target_path.display()
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(BackupTargetMissing, path = target_path.display())));
     }
 
     let is_single_file = target_path.is_file();
@@ -243,11 +247,7 @@ pub fn create_portable_backup_with_space_check(
     if let Some(free) = free_bytes
         && free < required_bytes
     {
-        return Err(AppKeepError::InvalidInput(format!(
-            "백업에 필요한 디스크 여유 공간이 부족합니다 (필요 약 {} MB, 남은 공간 {} MB).",
-            (required_bytes + 1_048_575) / 1_048_576,
-            free / 1_048_576
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(BackupDiskSpaceLow, required_mb = (required_bytes + 1_048_575) / 1_048_576, free_mb = free / 1_048_576)));
     }
 
     let now = Utc::now();
@@ -264,7 +264,7 @@ pub fn create_portable_backup_with_space_check(
     let size_bytes = if is_single_file {
         let file_name = target_path
             .file_name()
-            .ok_or_else(|| AppKeepError::InvalidInput("백업 파일 이름 확인 불가".into()))?;
+            .ok_or_else(|| AppKeepError::InvalidInput(msg!(BackupFileNameUnknown)))?;
         let dst = payload_dir.join(file_name);
         match fs::copy(target_path, &dst) {
             Ok(n) => n,
@@ -353,7 +353,7 @@ pub fn find_replacement_exe_in_dir(dir: &Path, expected_exe_name: &str) -> Resul
     let expected = expected_exe_name.trim();
     if expected.is_empty() {
         return Err(AppKeepError::InvalidInput(
-            "기존 실행 파일 이름을 알 수 없어 교체할 수 없습니다.".into(),
+            msg!(ReplaceExeNameUnknown),
         ));
     }
     let mut files = Vec::new();
@@ -375,12 +375,8 @@ pub fn find_replacement_exe_in_dir(dir: &Path, expected_exe_name: &str) -> Resul
 
     match matches.len() {
         1 => Ok(matches.into_iter().next().unwrap()),
-        0 => Err(AppKeepError::InvalidInput(format!(
-            "새 배포 파일에서 기존 실행 파일({expected})과 일치하는 파일을 찾지 못했습니다."
-        ))),
-        n => Err(AppKeepError::InvalidInput(format!(
-            "새 배포 파일에 같은 이름의 실행 파일({expected})이 {n}개 있어 안전하게 고를 수 없습니다."
-        ))),
+        0 => Err(AppKeepError::InvalidInput(msg!(ReplaceExeNotFound, file = expected))),
+        n => Err(AppKeepError::InvalidInput(msg!(ReplaceExeAmbiguous, file = expected, count = n))),
     }
 }
 
@@ -408,23 +404,23 @@ pub fn apply_portable_overlay_with_hooks(
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| OverlayError::PrecheckFailed {
-                cause: "대상 실행 파일 이름 확인 불가".into(),
+                cause: msg!(TargetExeNameUnknown),
             })?;
         let replacement = find_replacement_exe_in_dir(staging_dir, file_name).map_err(|e| {
             OverlayError::PrecheckFailed {
-                cause: e.to_string(),
+                cause: e.message(),
             }
         })?;
         backup.overwritten_files = vec![file_name.to_string()];
         backup.added_files.clear();
         backup.preserved_config_files.clear();
         save_backup_meta(backup).map_err(|e| OverlayError::PrecheckFailed {
-            cause: format!("교체 목록 저장 실패: {e}"),
+            cause: msg!(ReplaceListSaveFailed, detail = e),
         })?;
 
         if fail_on_rel_path.is_some_and(|p| p.eq_ignore_ascii_case(file_name)) {
             return Err(OverlayError::PrecheckFailed {
-                cause: "주입된 파일 교체 실패 (대상 파일 미변경)".into(),
+                cause: msg!(InjectedFailure, path = file_name),
             });
         }
         if let Err(err) = fs::copy(&replacement, target_path) {
@@ -435,11 +431,11 @@ pub fn apply_portable_overlay_with_hooks(
                 fail_rollback_on_rel,
             ) {
                 Ok(()) => Err(OverlayError::RolledBack {
-                    cause: err.to_string(),
+                    cause: Message::external(&err),
                 }),
                 Err(rb_err) => Err(OverlayError::RollbackFailed {
-                    cause: err.to_string(),
-                    rollback_error: rb_err.to_string(),
+                    cause: Message::external(&err),
+                    rollback_error: rb_err.message(),
                     backup_dir: backup.backup_dir.clone(),
                     target_path: backup.target_path.clone(),
                 }),
@@ -454,7 +450,7 @@ pub fn apply_portable_overlay_with_hooks(
     let mut staged_skipped = Vec::new();
     collect_relative_files_strict(staging_dir, staging_dir, &mut staged_files, &mut staged_skipped)
         .map_err(|e| OverlayError::PrecheckFailed {
-            cause: format!("교체 대상 파일 목록 확인 실패: {e}"),
+            cause: msg!(ReplaceListReadFailed, detail = e),
         })?;
 
     // 1단계: 대상 폴더를 건드리기 전에 덮어쓸·추가할·보존할 파일 목록을 계산해 저장한다.
@@ -487,7 +483,7 @@ pub fn apply_portable_overlay_with_hooks(
     backup.added_files = planned_add;
     backup.preserved_config_files = preserved_configs.clone();
     save_backup_meta(backup).map_err(|e| OverlayError::PrecheckFailed {
-        cause: format!("교체 목록 저장 실패: {e}"),
+        cause: msg!(ReplaceListSaveFailed, detail = e),
     })?;
 
     // 보존할 설정 파일의 새 기본본은 대상 폴더 밖(백업 폴더/new-defaults)에 복사해 안내한다.
@@ -498,11 +494,11 @@ pub fn apply_portable_overlay_with_hooks(
             let default_dst = new_defaults_root.join(rel);
             if let Some(parent) = default_dst.parent() {
                 fs::create_dir_all(parent).map_err(|e| OverlayError::PrecheckFailed {
-                    cause: format!("새 기본 설정 파일 보관 실패: {e}"),
+                    cause: msg!(NewConfigKeepFailed, detail = e),
                 })?;
             }
             fs::copy(&src, &default_dst).map_err(|e| OverlayError::PrecheckFailed {
-                cause: format!("새 기본 설정 파일 복사 실패: {e}"),
+                cause: msg!(NewConfigCopyFailed, detail = e),
             })?;
         }
     }
@@ -529,7 +525,7 @@ pub fn apply_portable_overlay_with_hooks(
                     &applied_overwrite,
                     &applied_add,
                     &created_dirs,
-                    format!("폴더 생성 실패 ({rel_str}): {err}"),
+                    msg!(FolderCreateFailed, path = rel_str, detail = err),
                     fail_rollback_on_rel,
                 );
             }
@@ -547,7 +543,7 @@ pub fn apply_portable_overlay_with_hooks(
                 &applied_overwrite,
                 &applied_add,
                 &created_dirs,
-                format!("파일 교체 중 오류 발생 ({rel_str})"),
+                msg!(ReplaceFileError, path = rel_str),
                 fail_rollback_on_rel,
             );
         }
@@ -557,7 +553,7 @@ pub fn apply_portable_overlay_with_hooks(
                 &applied_overwrite,
                 &applied_add,
                 &created_dirs,
-                format!("파일 복사 실패 ({rel_str}): {err}"),
+                msg!(FileCopyFailed, path = rel_str, detail = err),
                 fail_rollback_on_rel,
             );
         }
@@ -573,7 +569,7 @@ fn handle_overlay_failure(
     applied_overwrite: &[String],
     applied_add: &[String],
     created_dirs: &[PathBuf],
-    cause: String,
+    cause: Message,
     fail_rollback_on_rel: Option<&str>,
 ) -> std::result::Result<OverlayOutcome, OverlayError> {
     let rb = restore_portable_backup_subset(
@@ -589,7 +585,7 @@ fn handle_overlay_failure(
         Ok(()) => Err(OverlayError::RolledBack { cause }),
         Err(rb_err) => Err(OverlayError::RollbackFailed {
             cause,
-            rollback_error: rb_err.to_string(),
+            rollback_error: rb_err.message(),
             backup_dir: backup.backup_dir.clone(),
             target_path: backup.target_path.clone(),
         }),
@@ -642,17 +638,15 @@ fn restore_portable_backup_subset(
     if backup.is_single_file {
         let file_name = target
             .file_name()
-            .ok_or_else(|| AppKeepError::InvalidInput("대상 파일 이름 확인 불가".into()))?;
+            .ok_or_else(|| AppKeepError::InvalidInput(msg!(TargetFileNameUnknown)))?;
         if let Some(name) = file_name.to_str()
             && fail_on_rel_path.is_some_and(|p| p.eq_ignore_ascii_case(name))
         {
-            return Err(AppKeepError::Io(std::io::Error::other(format!(
-                "주입된 복원 실패 ({name})"
-            ))));
+            return Err(AppKeepError::Io(std::io::Error::other(msg!(InjectedFailure, path = name))));
         }
         let src = payload.join(file_name);
         if !src.exists() {
-            return Err(AppKeepError::NotFound("백업 원본 파일을 찾지 못함".into()));
+            return Err(AppKeepError::NotFound(msg!(BackupSourceMissing)));
         }
         if target.exists() && files_match_size_and_sha256(&src, target).unwrap_or(false) {
             return Ok(());
@@ -660,7 +654,7 @@ fn restore_portable_backup_subset(
         fs::copy(&src, target)?;
         if !files_match_size_and_sha256(&src, target)? {
             return Err(AppKeepError::Io(std::io::Error::other(
-                "복원 뒤 크기·SHA-256 검증이 백업 원본과 일치하지 않습니다.",
+                msg!(RestoreVerifyFailed),
             )));
         }
         return Ok(());
@@ -668,24 +662,20 @@ fn restore_portable_backup_subset(
 
     if overwritten_files.is_empty() && added_files.is_empty() {
         return Err(AppKeepError::InvalidInput(
-            "백업에 교체된 파일 목록이 기록되어 있지 않아 안전하게 복원할 수 없습니다.".into(),
+            msg!(BackupListMissing),
         ));
     }
 
     for added in added_files {
         let rel = validate_relative_entry(added)?;
         if fail_on_rel_path.is_some_and(|p| p.eq_ignore_ascii_case(added)) {
-            return Err(AppKeepError::Io(std::io::Error::other(format!(
-                "주입된 추가 파일 삭제 실패 ({added})"
-            ))));
+            return Err(AppKeepError::Io(std::io::Error::other(msg!(InjectedFailure, path = added))));
         }
         let p = target.join(&rel);
         if p.exists() && p.is_file() {
             fs::remove_file(&p)?;
             if p.exists() {
-                return Err(AppKeepError::Io(std::io::Error::other(format!(
-                    "추가된 파일 삭제 확인 실패 ({added})"
-                ))));
+                return Err(AppKeepError::Io(std::io::Error::other(msg!(AddedFileDeleteFailed, path = added))));
             }
         }
     }
@@ -693,15 +683,11 @@ fn restore_portable_backup_subset(
     for rel_str in overwritten_files {
         let rel = validate_relative_entry(rel_str)?;
         if fail_on_rel_path.is_some_and(|p| p.eq_ignore_ascii_case(rel_str)) {
-            return Err(AppKeepError::Io(std::io::Error::other(format!(
-                "주입된 백업 파일 복원 실패 ({rel_str})"
-            ))));
+            return Err(AppKeepError::Io(std::io::Error::other(msg!(InjectedFailure, path = rel_str))));
         }
         let src = payload.join(&rel);
         if !src.exists() {
-            return Err(AppKeepError::NotFound(format!(
-                "백업 원본 파일 누락: {rel_str}"
-            )));
+            return Err(AppKeepError::NotFound(msg!(BackupSourceFileMissing, path = rel_str)));
         }
         let dst = target.join(&rel);
         // 대상이 백업과 크기·해시가 이미 같으면 쓰지 않고 성공 처리해 잠긴 파일 오탐을 막는다.
@@ -713,9 +699,7 @@ fn restore_portable_backup_subset(
         }
         fs::copy(&src, &dst)?;
         if !files_match_size_and_sha256(&src, &dst)? {
-            return Err(AppKeepError::Io(std::io::Error::other(format!(
-                "복원 뒤 크기·SHA-256 검증 실패 ({rel_str})"
-            ))));
+            return Err(AppKeepError::Io(std::io::Error::other(msg!(RestoreVerifyFileFailed, path = rel_str))));
         }
     }
     Ok(())
@@ -736,7 +720,7 @@ pub fn snapshot_pre_rollback_state(backup: &BackupRecord, guard_dir: &Path) -> R
     if backup.is_single_file {
         let file_name = target
             .file_name()
-            .ok_or_else(|| AppKeepError::InvalidInput("대상 파일 이름 확인 불가".into()))?;
+            .ok_or_else(|| AppKeepError::InvalidInput(msg!(TargetFileNameUnknown)))?;
         if target.exists() {
             fs::copy(target, payload_dir.join(file_name))?;
         }
@@ -925,10 +909,7 @@ fn remove_dir_inside_root(dir: &Path, canon_root: &Path) -> Result<bool> {
         return Ok(false);
     };
     if !canon_dir.starts_with(canon_root) || canon_dir == *canon_root {
-        return Err(AppKeepError::InvalidInput(format!(
-            "백업 루트 밖 경로 삭제 시도를 차단함: {}",
-            dir.display()
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(BackupDeleteOutsideRoot, path = dir.display())));
     }
     fs::remove_dir_all(&canon_dir)?;
     Ok(true)
@@ -936,15 +917,11 @@ fn remove_dir_inside_root(dir: &Path, canon_root: &Path) -> Result<bool> {
 
 fn validate_relative_entry(raw: &str) -> Result<PathBuf> {
     if raw.is_empty() || raw.contains('\0') || raw.contains(':') {
-        return Err(AppKeepError::InvalidInput(format!(
-            "잘못된 백업 상대 경로: {raw}"
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(BackupPathInvalid, path = raw)));
     }
     let norm = raw.replace('\\', "/");
     if norm.starts_with('/') {
-        return Err(AppKeepError::InvalidInput(format!(
-            "절대 경로가 백업 목록에 포함됨: {raw}"
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(BackupPathAbsolute, path = raw)));
     }
     let mut out = PathBuf::new();
     for comp in Path::new(&norm).components() {
@@ -952,16 +929,12 @@ fn validate_relative_entry(raw: &str) -> Result<PathBuf> {
             Component::Normal(seg) => out.push(seg),
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(AppKeepError::InvalidInput(format!(
-                    "안전하지 않은 백업 상대 경로: {raw}"
-                )));
+                return Err(AppKeepError::InvalidInput(msg!(BackupPathUnsafe, path = raw)));
             }
         }
     }
     if out.as_os_str().is_empty() {
-        return Err(AppKeepError::InvalidInput(format!(
-            "빈 백업 상대 경로: {raw}"
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(BackupPathEmpty, path = raw)));
     }
     Ok(out)
 }
@@ -1036,7 +1009,7 @@ fn collect_relative_files_strict(
         } else if meta.is_file() {
             let rel = path
                 .strip_prefix(root)
-                .map_err(|e| AppKeepError::InvalidInput(format!("상대 경로 계산 실패: {e}")))?;
+                .map_err(|e| AppKeepError::InvalidInput(msg!(BackupRelativePathFailed, detail = e)))?;
             out.push(rel.to_path_buf());
         }
     }
@@ -1280,7 +1253,9 @@ mod tests {
                 sha256: None,
                 outcome: HistoryOutcome::Succeeded,
                 message: "ok".into(),
+                message_i18n: None,
                 next_action: None,
+                next_action_i18n: None,
                 backup_id: None,
                 can_rollback: false,
             })

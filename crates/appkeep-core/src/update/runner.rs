@@ -2,7 +2,10 @@
 //! @brief 업데이트 계획 수립 · 지문 대조 · 단계별 실행(취소 가능/불가) · 사후 버전 재확인 · 되돌리기
 
 use crate::github::GitHubClient;
-use crate::model::{AppEntry, AppStatus, ManagementChannel, SCHEMA_VERSION, SourceKind};
+use crate::message::{Message, Param};
+use crate::model::{
+    AppEntry, AppStatus, ManagementChannel, SCHEMA_VERSION, SourceKind, sentence,
+};
 use crate::security::{self, cache::SecurityCacheStore};
 use crate::state::{
     AppPaths, AppliedPortableVersion, CacheStore, InventoryStore, PortableVersionStore,
@@ -93,7 +96,32 @@ pub struct VerificationInfo {
     pub kind: VerificationKind,
     pub expected_sha256: Option<String>,
     pub checksum_asset_name: Option<String>,
+    /// 파일 이름이 아니라 출처 설명일 때만 채운다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum_asset_name_i18n: Option<Message>,
     pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning_i18n: Option<Message>,
+}
+
+impl VerificationInfo {
+    fn new(
+        kind: VerificationKind,
+        expected_sha256: Option<String>,
+        checksum_source: Option<Message>,
+        warning: Option<Message>,
+    ) -> Self {
+        let (checksum_asset_name, checksum_asset_name_i18n) = sentence(checksum_source);
+        let (warning, warning_i18n) = sentence(warning);
+        Self {
+            kind,
+            expected_sha256,
+            checksum_asset_name,
+            checksum_asset_name_i18n,
+            warning,
+            warning_i18n,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,21 +148,31 @@ pub struct UpdatePlanItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_version_warning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_version_warning_i18n: Option<Message>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer_format_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_format_warning_i18n: Option<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_code: Option<BlockCode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason_i18n: Option<Message>,
     pub verification: VerificationInfo,
     pub requires_admin: bool,
     pub running_processes: Vec<String>,
     pub can_rollback: bool,
     pub owner_changed: bool,
     pub owner_change_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_change_detail_i18n: Option<Message>,
     pub is_recent: bool,
     pub release_age_days: Option<i64>,
     pub protected: bool,
     pub modified_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_warning_i18n: Option<Message>,
     #[serde(default)]
     pub update_risk: crate::model::UpdateRiskInfo,
     pub fingerprint: String,
@@ -174,6 +212,7 @@ pub struct UpdateProgressEvent {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub message: String,
+    pub message_i18n: Message,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,7 +227,11 @@ pub struct UpdateItemResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_code: Option<BlockCode>,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_i18n: Option<Message>,
     pub next_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_action_i18n: Option<Message>,
     pub artifact_name: Option<String>,
     pub sha256: Option<String>,
     pub signer_comparison: SignerComparison,
@@ -210,6 +253,8 @@ pub struct UpdateRunSummary {
     pub failed: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history_warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_warnings_i18n: Vec<Message>,
     pub results: Vec<UpdateItemResult>,
 }
 
@@ -218,6 +263,8 @@ pub struct RollbackOutcome {
     pub backup: BackupRecord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_warning_i18n: Option<Message>,
 }
 
 /// 실행 경로 주입 구조체(운영 코드에서는 기본 OS 경로·HTTPS 전용만 사용한다).
@@ -262,9 +309,7 @@ impl PlanStore {
             .collect();
         let path = self.0.join(format!("{safe_id}.json"));
         if !path.exists() {
-            return Err(AppKeepError::NotFound(format!(
-                "업데이트 계획을 찾지 못함: {plan_id}"
-            )));
+            return Err(AppKeepError::NotFound(msg!(PlanNotFound, plan_id = plan_id)));
         }
         let text = fs::read_to_string(path)?;
         Ok(serde_json::from_str(&text)?)
@@ -281,14 +326,8 @@ pub fn choose_update_method(app: &AppEntry) -> Result<UpdateMethod> {
                 Ok(UpdateMethod::GithubInstaller)
             }
         }
-        ManagementChannel::Npm | ManagementChannel::Uv => Err(AppKeepError::InvalidInput(format!(
-            "npm · uv 도구는 AppKeep에서 업데이트하지 않음. 상세의 업데이트 명령을 복사해 직접 실행: {}",
-            app.name
-        ))),
-        ManagementChannel::Unmanaged => Err(AppKeepError::InvalidInput(format!(
-            "연결된 업데이트 출처가 없음: {}",
-            app.name
-        ))),
+        ManagementChannel::Npm | ManagementChannel::Uv => Err(AppKeepError::InvalidInput(msg!(ToolUpdateByCommand, name = &app.name))),
+        ManagementChannel::Unmanaged => Err(AppKeepError::InvalidInput(msg!(NoUpdateSourceFor, name = &app.name))),
     }
 }
 
@@ -344,12 +383,12 @@ pub async fn prepare_update_plan_with_client(
 ) -> Result<UpdatePlan> {
     if app_ids.is_empty() {
         return Err(AppKeepError::InvalidInput(
-            "업데이트할 프로그램을 1개 이상 선택하세요.".into(),
+            msg!(SelectAtLeastOne),
         ));
     }
     let snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
-        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요.".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(UpdateScanRequired)))?;
 
     let config = load_config(paths).unwrap_or_default();
     let running_as_admin = runtime
@@ -365,7 +404,7 @@ pub async fn prepare_update_plan_with_client(
             .apps
             .iter()
             .find(|a| &a.id == app_id)
-            .ok_or_else(|| AppKeepError::NotFound(app_id.clone()))?;
+            .ok_or_else(|| AppKeepError::NotFound(Message::external(app_id)))?;
 
         let method = choose_update_method(app)?;
         let to_version = match method {
@@ -396,20 +435,19 @@ pub async fn prepare_update_plan_with_client(
                 if running_as_admin && is_user_portable_winget(app) {
                     block_code = Some(BlockCode::AdminContextProhibited);
                     blocked_reason = Some(
-                        "사용자 범위 포터블(winget) 프로그램은 관리자 권한에서 업데이트할 수 없습니다. AppKeep을 닫고 일반 권한으로 다시 열거나 이번에 제외하세요."
-                            .into(),
+                        msg!(UserPortableAdminBlocked),
                     );
                 }
                 (
                     None,
                     Vec::new(),
                     false,
-                    VerificationInfo {
-                        kind: VerificationKind::ChecksumFile,
-                        expected_sha256: None,
-                        checksum_asset_name: Some("winget 매니페스트 해시 검증".into()),
-                        warning: None,
-                    },
+                    VerificationInfo::new(
+                        VerificationKind::ChecksumFile,
+                        None,
+                        Some(msg!(ChecksumWingetManifest)),
+                        None,
+                    ),
                 )
             }
             UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable => {
@@ -429,9 +467,7 @@ pub async fn prepare_update_plan_with_client(
                         picked = Some(found);
                         needs_sel = false;
                     } else {
-                        return Err(AppKeepError::InvalidInput(format!(
-                            "지정한 배포 파일을 찾지 못함: {override_name}"
-                        )));
+                        return Err(AppKeepError::InvalidInput(msg!(AssetNotFound, file = override_name)));
                     }
                 }
 
@@ -457,8 +493,7 @@ pub async fn prepare_update_plan_with_client(
                         ) {
                             block_code = Some(BlockCode::UnsupportedAssetFormat);
                             blocked_reason = Some(
-                                "선택한 파일은 직접 실행할 수 없는 형식입니다. 릴리스 페이지에서 직접 받아 설치하세요."
-                                    .into(),
+                                msg!(AssetNotRunnableDownload),
                             );
                         }
                     }
@@ -481,18 +516,16 @@ pub async fn prepare_update_plan_with_client(
                         BlockCode::NoExecutableAsset
                     });
                     blocked_reason = Some(if only_archives {
-                        "직접 실행할 수 있는 설치 파일(.exe/.msi)이 없고 압축 파일만 제공됩니다. 릴리스 페이지에서 직접 받아 설치하세요."
-                            .into()
+                        msg!(OnlyArchivesDownload)
                     } else {
-                        "받을 수 있는 Windows 배포 파일이 없습니다. 릴리스 페이지에서 직접 확인하세요."
-                            .into()
+                        msg!(NoWindowsAssetCheck)
                     });
-                    VerificationInfo {
-                        kind: VerificationKind::None,
-                        expected_sha256: None,
-                        checksum_asset_name: None,
-                        warning: blocked_reason.clone(),
-                    }
+                    VerificationInfo::new(
+                        VerificationKind::None,
+                        None,
+                        None,
+                        blocked_reason.clone(),
+                    )
                 };
                 (picked, candidates, needs_sel, ver_info)
             }
@@ -506,8 +539,8 @@ pub async fn prepare_update_plan_with_client(
             ),
         };
 
-        let modified_warning = if let Some(w) = &app.modified_warning {
-            Some(w.clone())
+        let modified_warning = if app.modified_warning.is_some() {
+            stored(&app.modified_warning, &app.modified_warning_i18n)
         } else if let Some(client) = github_client {
             detect_local_modification(app, client).await
         } else {
@@ -526,11 +559,11 @@ pub async fn prepare_update_plan_with_client(
             .as_ref()
             .filter(|g| g.owner_changed)
             .map(|g| {
-                format!(
-                    "{} → {}",
-                    g.original_full_name.as_deref().unwrap_or("이전 소유자"),
-                    g.full_name
-                )
+                let from: Param = match &g.original_full_name {
+                    Some(name) => name.into(),
+                    None => msg!(OwnerPrevious).into(),
+                };
+                msg!(OwnerChange, from = from, to = &g.full_name)
             });
 
         let fingerprint = compute_item_fingerprint(
@@ -543,6 +576,12 @@ pub async fn prepare_update_plan_with_client(
             winget_source.as_deref(),
         );
 
+        let (asset_version_warning, asset_version_warning_i18n) = sentence(asset_version_warning);
+        let (installer_format_warning, installer_format_warning_i18n) =
+            sentence(installer_format_warning);
+        let (blocked_reason, blocked_reason_i18n) = sentence(blocked_reason);
+        let (owner_change_detail, owner_change_detail_i18n) = sentence(owner_change_detail);
+        let (modified_warning, modified_warning_i18n) = sentence(modified_warning);
         items.push(UpdatePlanItem {
             app_id: app.id.clone(),
             app_name: app.name.clone(),
@@ -560,19 +599,24 @@ pub async fn prepare_update_plan_with_client(
             asset_version_mismatch,
             asset_version_not_newer,
             asset_version_warning,
+            asset_version_warning_i18n,
             installer_format_warning,
+            installer_format_warning_i18n,
             block_code,
             blocked_reason,
+            blocked_reason_i18n,
             verification,
             requires_admin: sys::requires_admin_for_app(app),
             running_processes,
             can_rollback: method == UpdateMethod::GithubPortable,
             owner_changed,
             owner_change_detail,
+            owner_change_detail_i18n,
             is_recent: app.status == AppStatus::Recent,
             release_age_days: app.release.as_ref().and_then(|r| r.age_days),
             protected: app.protected,
             modified_warning,
+            modified_warning_i18n,
             update_risk: crate::risk::compute_app_risk(
                 app,
                 config.risk_overrides.get(&app.canonical_key).copied(),
@@ -607,12 +651,12 @@ async fn resolve_verification_info(
     github_client: Option<&GitHubClient>,
 ) -> VerificationInfo {
     if let Some(digest_hex) = &asset.digest {
-        return VerificationInfo {
-            kind: VerificationKind::GithubDigest,
-            expected_sha256: Some(digest_hex.clone()),
-            checksum_asset_name: Some("GitHub 릴리스 digest".into()),
-            warning: None,
-        };
+        return VerificationInfo::new(
+            VerificationKind::GithubDigest,
+            Some(digest_hex.clone()),
+            Some(msg!(ChecksumGithubDigest)),
+            None,
+        );
     }
     if let (Some(client), Some(sum_asset)) =
         (github_client, asset::find_checksum_asset(all_assets, &asset.name))
@@ -625,21 +669,21 @@ async fn resolve_verification_info(
             kind: VerificationKind::ChecksumFile,
             expected_sha256: Some(hash),
             checksum_asset_name: Some(sum_asset.name.clone()),
+            checksum_asset_name_i18n: None,
             warning: None,
+            warning_i18n: None,
         };
     }
-    VerificationInfo {
-        kind: VerificationKind::None,
-        expected_sha256: None,
-        checksum_asset_name: None,
-        warning: Some(
-            "SHA-256 검증 정보를 찾지 못했습니다. 진행하려면 별도 확인이 필요합니다.".into(),
-        ),
-    }
+    VerificationInfo::new(
+        VerificationKind::None,
+        None,
+        None,
+        Some(msg!(ChecksumMissingConfirm)),
+    )
 }
 
 /// 설치된 실행 파일이 같은 버전의 공식 배포 파일 해시와 다르면 직접 수정 보호 경고를 반환한다.
-pub async fn detect_local_modification(app: &AppEntry, client: &GitHubClient) -> Option<String> {
+pub async fn detect_local_modification(app: &AppEntry, client: &GitHubClient) -> Option<Message> {
     let gh = app.github.as_ref()?;
     let exe_str = app.executable_path.as_deref()?;
     let exe_path = Path::new(exe_str);
@@ -664,8 +708,7 @@ pub async fn detect_local_modification(app: &AppEntry, client: &GitHubClient) ->
     let actual = verify::compute_file_sha256(exe_path).ok()?;
     if !actual.eq_ignore_ascii_case(&expected) {
         Some(
-            "설치된 실행 파일이 같은 버전의 공식 배포 파일과 다릅니다. 직접 수정한 프로그램이라면 '덮어쓰지 않음' 보호를 권장합니다."
-                .to_string(),
+            msg!(LocallyModified),
         )
     } else {
         None
@@ -697,7 +740,7 @@ pub async fn execute_update_plan_with_runtime(
     let inv_store = InventoryStore::new(paths.inventory_path());
     let mut snapshot = inv_store
         .load()?
-        .ok_or_else(|| AppKeepError::InvalidInput("인벤토리가 없습니다.".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(InventoryMissing)))?;
     let history = HistoryStore::new(paths.history_path());
 
     let mut results = Vec::new();
@@ -705,7 +748,7 @@ pub async fn execute_update_plan_with_runtime(
     let mut inventory_dirty = false;
 
     for item in &plan.items {
-        let emit = |stage: &str, cancellable: bool, dl: u64, total: Option<u64>, msg: String| {
+        let emit = |stage: &str, cancellable: bool, dl: u64, total: Option<u64>, msg: Message| {
             if let Some(cb) = on_progress {
                 cb(UpdateProgressEvent {
                     app_id: item.app_id.clone(),
@@ -714,7 +757,8 @@ pub async fn execute_update_plan_with_runtime(
                     cancellable,
                     downloaded_bytes: dl,
                     total_bytes: total,
-                    message: msg,
+                    message: msg.to_string(),
+                    message_i18n: msg,
                 });
             }
         };
@@ -725,8 +769,8 @@ pub async fn execute_update_plan_with_runtime(
                 HistoryOutcome::Failed,
                 None,
                 None,
-                "인벤토리에서 프로그램을 찾지 못했습니다.",
-                Some("목록을 새로 확인한 뒤 다시 계획을 세우세요."),
+                msg!(ResultAppMissing),
+                Some(msg!(NextReplan)),
                 None,
                 None,
                 SignerComparison::Skipped,
@@ -743,7 +787,7 @@ pub async fn execute_update_plan_with_runtime(
             true,
             0,
             None,
-            "계획 일치 여부와 안전 조건을 확인하는 중...".into(),
+            msg!(ProgressPreflight),
         );
         if cancel.load(Ordering::Relaxed) {
             let res = make_result(
@@ -751,7 +795,7 @@ pub async fn execute_update_plan_with_runtime(
                 HistoryOutcome::UserCancelled,
                 None,
                 Some(BlockCode::UserCancelled),
-                "사용자가 실행 전에 취소했습니다.",
+                msg!(ResultCancelledBeforeRun),
                 None,
                 None,
                 None,
@@ -801,8 +845,8 @@ pub async fn execute_update_plan_with_runtime(
                 HistoryOutcome::Failed,
                 None,
                 Some(BlockCode::PlanDrifted),
-                "계획을 만든 뒤 버전·배포 파일·해시 정보가 바뀌어 실행하지 않았습니다.",
-                Some("새로 확인 후 업데이트 계획을 다시 생성하세요."),
+                msg!(ResultPlanDrifted),
+                Some(msg!(NextRecreatePlan)),
                 item.selected_asset.as_ref().map(|a| a.name.clone()),
                 None,
                 SignerComparison::Skipped,
@@ -821,8 +865,8 @@ pub async fn execute_update_plan_with_runtime(
                 HistoryOutcome::Failed,
                 None,
                 Some(code),
-                &msg,
-                Some(&next),
+                msg,
+                Some(next),
                 item.selected_asset.as_ref().map(|a| a.name.clone()),
                 None,
                 SignerComparison::Skipped,
@@ -893,7 +937,8 @@ pub async fn execute_update_plan_with_runtime(
         user_cancelled: 0,
         needs_verification: 0,
         failed: 0,
-        history_warnings,
+        history_warnings: history_warnings.iter().map(Message::to_string).collect(),
+        history_warnings_i18n: history_warnings,
         results,
     };
     for r in &summary.results {
@@ -919,12 +964,19 @@ fn is_user_portable_winget(app: &AppEntry) -> bool {
     })
 }
 
+/// 코드가 없는 이전 형식의 문장은 원문으로 쓴다.
+fn stored(text: &Option<String>, message: &Option<Message>) -> Option<Message> {
+    message
+        .clone()
+        .or_else(|| text.as_ref().map(Message::external))
+}
+
 fn check_safety_gates(
     item: &UpdatePlanItem,
     app: &AppEntry,
     options: &UpdateExecuteOptions,
     runtime: &UpdateRuntime,
-) -> Option<(BlockCode, String, String)> {
+) -> Option<(BlockCode, Message, Message)> {
     let running_as_admin = runtime
         .mock_running_as_admin
         .unwrap_or_else(sys::is_process_elevated);
@@ -936,9 +988,8 @@ fn check_safety_gates(
     {
         return Some((
             BlockCode::AdminContextProhibited,
-            "사용자 범위 포터블(winget) 프로그램은 관리자 권한에서 업데이트할 수 없습니다."
-                .into(),
-            "AppKeep을 닫은 뒤 일반 권한으로 다시 열거나 이 항목을 제외하고 진행하세요.".into(),
+            msg!(UserPortableAdminRefused),
+            msg!(NextReopenOrExclude),
         ));
     }
     if let Some(code @ (BlockCode::NoExecutableAsset | BlockCode::UnsupportedAssetFormat | BlockCode::AssetVersionNotNewer)) =
@@ -946,10 +997,9 @@ fn check_safety_gates(
     {
         return Some((
             code,
-            item.blocked_reason
-                .clone()
-                .unwrap_or_else(|| "실행할 수 없는 배포 파일 상태입니다.".into()),
-            "릴리스 페이지를 직접 열어 확인하세요.".into(),
+            stored(&item.blocked_reason, &item.blocked_reason_i18n)
+                .unwrap_or_else(|| msg!(AssetStateNotRunnable)),
+            msg!(NextOpenReleasePage),
         ));
     }
     if matches!(
@@ -959,8 +1009,8 @@ fn check_safety_gates(
         let Some(sel) = &item.selected_asset else {
             return Some((
                 BlockCode::NoExecutableAsset,
-                "받을 수 있는 Windows 배포 파일이 없습니다.".into(),
-                "릴리스 페이지에서 직접 받아 설치하세요.".into(),
+                msg!(NoWindowsAsset),
+                msg!(NextInstallFromReleasePage),
             ));
         };
         if item.method == UpdateMethod::GithubInstaller
@@ -971,17 +1021,16 @@ fn check_safety_gates(
         {
             return Some((
                 BlockCode::UnsupportedAssetFormat,
-                "선택한 파일은 직접 실행할 수 없는 형식입니다.".into(),
-                "릴리스 페이지에서 직접 받아 설치하세요.".into(),
+                msg!(AssetNotRunnable),
+                msg!(NextInstallFromReleasePage),
             ));
         }
         if item.asset_version_not_newer {
             return Some((
                 BlockCode::AssetVersionNotNewer,
-                item.asset_version_warning
-                    .clone()
-                    .unwrap_or_else(|| "배포 파일 버전이 현재 설치 버전 이하입니다.".into()),
-                "릴리스 페이지에 새 버전 파일이 올라왔는지 확인하세요.".into(),
+                stored(&item.asset_version_warning, &item.asset_version_warning_i18n)
+                    .unwrap_or_else(|| msg!(AssetNotNewerShort)),
+                msg!(NextCheckNewAsset),
             ));
         }
     }
@@ -990,45 +1039,44 @@ fn check_safety_gates(
     if app.protected && !options.allow_protected {
         return Some((
             BlockCode::ProtectedApp,
-            "덮어쓰지 않음으로 보호된 프로그램입니다.".into(),
-            "보호를 해제하거나 --allow-protected 옵션으로 명시 확인하세요.".into(),
+            msg!(ResultProtected),
+            msg!(NextAllowProtected),
         ));
     }
     if item.owner_changed && !options.allow_owner_change {
         return Some((
             BlockCode::OwnerChanged,
-            "저장소 소유자가 변경된 프로그램입니다.".into(),
-            "변경된 소유자를 확인한 뒤 별도 확인 옵션(--allow-owner-change)을 지정하세요.".into(),
+            msg!(ResultOwnerChanged),
+            msg!(NextAllowOwnerChange),
         ));
     }
     if item.is_recent && !options.allow_recent {
         return Some((
             BlockCode::RecentRelease,
-            "최소 경과일 미만(새로 나옴) 릴리스입니다.".into(),
-            "경과일을 확인한 뒤 별도 확인 옵션(--allow-recent)을 지정하세요.".into(),
+            msg!(ResultRecentRelease),
+            msg!(NextAllowRecent),
         ));
     }
     if item.needs_asset_selection {
         return Some((
             BlockCode::AssetSelectionRequired,
-            "설치할 배포 파일 후보가 여러 개이거나 모호해 선택이 필요합니다.".into(),
-            "확인 화면 또는 --asset 옵션으로 사용할 파일을 고르세요.".into(),
+            msg!(ResultAssetAmbiguous),
+            msg!(NextSelectAsset),
         ));
     }
     if item.asset_version_mismatch && !options.allow_version_mismatch {
         return Some((
             BlockCode::AssetVersionMismatch,
-            item.asset_version_warning
-                .clone()
-                .unwrap_or_else(|| "배포 파일 버전이 릴리스 버전과 다릅니다.".into()),
-            "파일 내용을 확인한 뒤 별도 확인 옵션(--allow-version-mismatch)을 지정하세요.".into(),
+            stored(&item.asset_version_warning, &item.asset_version_warning_i18n)
+                .unwrap_or_else(|| msg!(AssetVersionMismatchShort)),
+            msg!(NextAllowVersionMismatch),
         ));
     }
     if item.verification.kind == VerificationKind::None && !options.allow_unverified {
         return Some((
             BlockCode::UnverifiedAsset,
-            "SHA-256 검증 정보가 없어 자동 실행을 차단했습니다.".into(),
-            "릴리스 페이지를 확인한 뒤 별도 확인 옵션(--allow-unverified)을 지정하세요.".into(),
+            msg!(ResultUnverified),
+            msg!(NextAllowUnverified),
         ));
     }
     let running = match &runtime.mock_running_processes {
@@ -1041,8 +1089,8 @@ fn check_safety_gates(
     if !running.is_empty() {
         return Some((
             BlockCode::RunningProcess,
-            format!("프로그램이 실행 중입니다: {}", running.join(", ")),
-            "강제 종료하지 않습니다. 프로그램을 직접 닫은 뒤 다시 확인하세요.".into(),
+            msg!(ResultAppRunning, processes = running.join(", ")),
+            msg!(NextCloseApp),
         ));
     }
     None
@@ -1055,7 +1103,7 @@ async fn run_winget_update<F>(
     emit: &F,
 ) -> UpdateItemResult
 where
-    F: Fn(&str, bool, u64, Option<u64>, String) + Sync,
+    F: Fn(&str, bool, u64, Option<u64>, Message) + Sync,
 {
     let Some(pkg_id) = item.winget_id.as_deref().filter(|s| !s.is_empty()) else {
         return make_result(
@@ -1063,8 +1111,8 @@ where
             HistoryOutcome::Failed,
             None,
             None,
-            "정확한 winget 패키지 ID가 없습니다.",
-            Some("목록을 새로 확인하세요."),
+            msg!(ResultWingetIdMissing),
+            Some(msg!(NextRefreshList)),
             None,
             None,
             SignerComparison::Skipped,
@@ -1077,7 +1125,7 @@ where
         false,
         0,
         None,
-        format!("winget으로 {pkg_id} 업데이트 실행 중 (취소 불가)..."),
+        msg!(ProgressWingetRun, package_id = pkg_id),
     );
     let exe = runtime
         .winget_exe
@@ -1113,8 +1161,8 @@ where
                 HistoryOutcome::Failed,
                 None,
                 None,
-                &format!("winget 실행 실패: {e}"),
-                Some("winget 설치 상태를 확인하세요."),
+                msg!(WingetRunFailed, detail = e),
+                Some(msg!(NextCheckWinget)),
                 Some(pkg_id.to_string()),
                 None,
                 SignerComparison::Skipped,
@@ -1130,7 +1178,7 @@ where
             HistoryOutcome::UserCancelled,
             None,
             Some(BlockCode::UserCancelled),
-            "사용자가 업데이트 또는 권한 요청을 취소했습니다.",
+            msg!(ResultCancelledPermission),
             None,
             Some(pkg_id.to_string()),
             None,
@@ -1143,8 +1191,8 @@ where
             HistoryOutcome::Failed,
             None,
             Some(BlockCode::RebootRequiredBeforeInstall),
-            "이전 작업으로 인한 재부팅이 필요해 설치를 시작하지 못했습니다 (종료 코드 0x8A15010A).",
-            Some("작업을 저장하고 PC를 재부팅한 뒤 업데이트를 다시 실행하세요."),
+            msg!(ResultRebootBeforeInstall),
+            Some(msg!(NextRebootAndRetry)),
             Some(pkg_id.to_string()),
             None,
             SignerComparison::Skipped,
@@ -1156,8 +1204,8 @@ where
             HistoryOutcome::Failed,
             None,
             Some(BlockCode::WingetInUse),
-            &format!("프로그램 또는 파일이 사용 중이어서 업데이트하지 못했습니다 (0x{:08X}).", code as u32),
-            Some("실행 중인 프로그램과 관련 창을 모두 닫은 뒤 다시 시도하세요."),
+            msg!(ResultInUse, code = format!("{:08X}", code as u32)),
+            Some(msg!(NextCloseAllAndRetry)),
             Some(pkg_id.to_string()),
             None,
             SignerComparison::Skipped,
@@ -1169,8 +1217,8 @@ where
             HistoryOutcome::Failed,
             None,
             Some(BlockCode::WingetInstallInProgress),
-            "다른 설치 작업이 이미 진행 중입니다 (0x8A150102).",
-            Some("진행 중인 설치가 끝난 뒤 다시 시도하세요."),
+            msg!(ResultInstallInProgress),
+            Some(msg!(NextWaitInstall)),
             Some(pkg_id.to_string()),
             None,
             SignerComparison::Skipped,
@@ -1182,11 +1230,8 @@ where
             HistoryOutcome::Failed,
             None,
             Some(BlockCode::AdminContextProhibited),
-            &format!(
-                "관리자 권한으로 실행 중이어서 winget이 이 프로그램의 업데이트를 거부했습니다 (0x{:08X}).",
-                code as u32
-            ),
-            Some("AppKeep을 닫은 뒤 일반 권한으로 다시 열어 업데이트를 실행하세요."),
+            msg!(ResultAdminRefused, code = format!("{:08X}", code as u32)),
+            Some(msg!(NextReopenNormal)),
             Some(pkg_id.to_string()),
             None,
             SignerComparison::Skipped,
@@ -1198,8 +1243,8 @@ where
             HistoryOutcome::Failed,
             None,
             Some(BlockCode::WingetInstallerTypeMismatch),
-            "현재 설치된 방식과 새 패키지의 설치 형식이 달라 winget으로 자동 업데이트할 수 없습니다 (0x8A15008E).",
-            Some("기존 설치 방식을 확인한 뒤 릴리스 페이지나 공식 설치 파일로 직접 업데이트하세요."),
+            msg!(ResultInstallerTypeMismatch),
+            Some(msg!(NextUpdateManually)),
             Some(pkg_id.to_string()),
             None,
             SignerComparison::Skipped,
@@ -1212,7 +1257,7 @@ where
                 false,
                 0,
                 None,
-                "설치된 버전을 다시 확인하는 중...".into(),
+                msg!(ProgressPostVerify),
             );
             let new_ver = reprobe_version(app, runtime).await;
             make_result(
@@ -1220,8 +1265,8 @@ where
                 HistoryOutcome::RebootRequired,
                 new_ver,
                 None,
-                &format!("업데이트를 마쳤지만 적용을 위해 PC 재부팅이 필요합니다 (0x{:08X}).", code as u32),
-                Some("작업을 저장한 뒤 PC를 다시 시작하세요."),
+                msg!(ResultRebootToFinishCode, code = format!("{:08X}", code as u32)),
+                Some(msg!(NextRestartPc)),
                 Some(pkg_id.to_string()),
                 None,
                 SignerComparison::Skipped,
@@ -1235,7 +1280,7 @@ where
                 false,
                 0,
                 None,
-                "설치된 버전을 다시 확인하는 중...".into(),
+                msg!(ProgressPostVerify),
             );
             let new_ver = reprobe_version(app, runtime).await;
             classify_post_verify(
@@ -1254,8 +1299,8 @@ where
             HistoryOutcome::Failed,
             None,
             None,
-            &format!("winget 업데이트 실패 (종료 코드 {raw_code} / 0x{:08X})", raw_code as u32),
-            Some("프로그램을 닫고 권한과 네트워크 상태를 확인한 뒤 다시 시도하세요."),
+            msg!(ResultWingetFailed, exit_code = raw_code, code = format!("{:08X}", raw_code as u32)),
+            Some(msg!(NextCheckPermissionNetwork)),
             Some(pkg_id.to_string()),
             None,
             SignerComparison::Skipped,
@@ -1276,7 +1321,7 @@ async fn run_github_update<F>(
     emit: &F,
 ) -> UpdateItemResult
 where
-    F: Fn(&str, bool, u64, Option<u64>, String) + Sync,
+    F: Fn(&str, bool, u64, Option<u64>, Message) + Sync,
 {
     let Some(sel) = &item.selected_asset else {
         return make_result(
@@ -1284,8 +1329,8 @@ where
             HistoryOutcome::Failed,
             None,
             Some(BlockCode::NoExecutableAsset),
-            "다운로드할 배포 파일이 없습니다.",
-            Some("릴리스 페이지를 직접 열어 확인하세요."),
+            msg!(ResultNoAssetToDownload),
+            Some(msg!(NextOpenReleasePage)),
             None,
             None,
             SignerComparison::Skipped,
@@ -1304,7 +1349,7 @@ where
         true,
         0,
         Some(sel.size),
-        format!("{} 다운로드 중...", sel.name),
+        msg!(ProgressDownload, file = &sel.name),
     );
     let dl_cb = |bytes: u64, total: Option<u64>| {
         emit(
@@ -1312,7 +1357,7 @@ where
             true,
             bytes,
             total,
-            format!("{} 다운로드 중...", sel.name),
+            msg!(ProgressDownload, file = &sel.name),
         );
     };
     let dl = match verify::download_file_with_sha256(
@@ -1337,8 +1382,8 @@ where
                 },
                 None,
                 cancelled.then_some(BlockCode::UserCancelled),
-                &e.to_string(),
-                Some("네트워크 상태를 확인한 뒤 다시 시도하세요."),
+                e.message(),
+                Some(msg!(NextCheckNetwork)),
                 Some(sel.name.clone()),
                 None,
                 SignerComparison::Skipped,
@@ -1353,7 +1398,7 @@ where
         true,
         dl.bytes,
         Some(dl.bytes),
-        "파일 해시와 서명을 검증하는 중...".into(),
+        msg!(ProgressVerify),
     );
     if let Some(expected) = item.verification.expected_sha256.as_deref()
         && let Err(e) = verify::verify_sha256_or_delete(&dl.file_path, &dl.sha256, expected)
@@ -1364,8 +1409,8 @@ where
             HistoryOutcome::Failed,
             None,
             None,
-            &e.to_string(),
-            Some("손상되었거나 변조된 파일일 수 있으므로 배포 페이지를 확인하세요."),
+            e.message(),
+            Some(msg!(NextMaybeTampered)),
             Some(sel.name.clone()),
             Some(dl.sha256),
             SignerComparison::Skipped,
@@ -1387,8 +1432,8 @@ where
             HistoryOutcome::Failed,
             None,
             None,
-            "새 배포 파일의 서명자가 기존 프로그램과 다르거나 서명이 사라졌습니다.",
-            Some("배포 출처와 릴리스 공지를 직접 확인하세요."),
+            msg!(ResultSignerChanged),
+            Some(msg!(NextCheckSource)),
             Some(sel.name.clone()),
             Some(dl.sha256),
             signer_cmp,
@@ -1404,7 +1449,7 @@ where
             HistoryOutcome::UserCancelled,
             None,
             Some(BlockCode::UserCancelled),
-            "사용자가 적용 전에 취소했습니다.",
+            msg!(ResultCancelledBeforeApply),
             None,
             Some(sel.name.clone()),
             Some(dl.sha256),
@@ -1428,8 +1473,8 @@ where
                     HistoryOutcome::Failed,
                     None,
                     None,
-                    "무설치 프로그램 경로를 확인할 수 없습니다.",
-                    Some("프로그램 위치를 확인한 뒤 목록을 새로 확인하세요."),
+                    msg!(ResultPortablePathUnknown),
+                    Some(msg!(NextCheckLocation)),
                     Some(sel.name.clone()),
                     Some(dl.sha256),
                     signer_cmp,
@@ -1460,8 +1505,8 @@ where
                             HistoryOutcome::Failed,
                             None,
                             None,
-                            &e.to_string(),
-                            Some("보안 기준을 통과하지 못한 압축 파일이므로 릴리스 페이지를 확인하세요."),
+                            e.message(),
+                            Some(msg!(NextArchiveRejected)),
                             Some(sel.name.clone()),
                             Some(dl.sha256),
                             signer_cmp,
@@ -1513,8 +1558,8 @@ where
                                     HistoryOutcome::Failed,
                                     None,
                                     None,
-                                    "압축 안의 실행 파일 서명자가 기존 프로그램과 다르거나 서명이 사라졌습니다.",
-                                    Some("배포 출처와 릴리스 공지를 직접 확인하세요."),
+                                    msg!(ResultArchiveSignerChanged),
+                                    Some(msg!(NextCheckSource)),
                                     Some(sel.name.clone()),
                                     Some(dl.sha256),
                                     signer_cmp,
@@ -1547,8 +1592,8 @@ where
                         HistoryOutcome::Failed,
                         None,
                         None,
-                        "교체할 기존 실행 파일 이름을 확인할 수 없어 단일 실행 파일 교체를 중단했습니다.",
-                        Some("프로그램 폴더의 실행 파일 위치를 확인한 뒤 다시 스캔하세요."),
+                        msg!(ResultExeNameUnknown),
+                        Some(msg!(NextCheckExeLocation)),
                         Some(sel.name.clone()),
                         Some(dl.sha256),
                         signer_cmp,
@@ -1566,7 +1611,7 @@ where
                         HistoryOutcome::Failed,
                         None,
                         None,
-                        &format!("임시 폴더 생성 실패: {e}"),
+                        msg!(TempFolderFailed, detail = e),
                         None,
                         Some(sel.name.clone()),
                         Some(dl.sha256),
@@ -1582,7 +1627,7 @@ where
                         HistoryOutcome::Failed,
                         None,
                         None,
-                        &format!("파일 준비 실패: {e}"),
+                        msg!(FilePrepareFailed, detail = e),
                         None,
                         Some(sel.name.clone()),
                         Some(dl.sha256),
@@ -1600,7 +1645,7 @@ where
                 true,
                 dl.bytes,
                 Some(dl.bytes),
-                "기존 폴더를 백업하는 중...".into(),
+                msg!(ProgressBackup),
             );
             let mut bk = match backup::create_portable_backup_with_space_check(
                 &app.id,
@@ -1618,8 +1663,8 @@ where
                         HistoryOutcome::Failed,
                         None,
                         None,
-                        &format!("백업 생성 실패: {e}"),
-                        Some("디스크 여유 공간과 권한을 확인하세요."),
+                        msg!(ResultBackupFailed, detail = e),
+                        Some(msg!(NextCheckDisk)),
                         Some(sel.name.clone()),
                         Some(dl.sha256),
                         signer_cmp,
@@ -1646,7 +1691,7 @@ where
                     HistoryOutcome::UserCancelled,
                     None,
                     Some(BlockCode::UserCancelled),
-                    "사용자가 파일 교체 직전에 취소했습니다.",
+                    msg!(ResultCancelledBeforeReplace),
                     None,
                     Some(sel.name.clone()),
                     Some(dl.sha256),
@@ -1661,7 +1706,7 @@ where
                 false,
                 dl.bytes,
                 Some(dl.bytes),
-                "새 파일로 교체하는 중 (취소 불가)...".into(),
+                msg!(ProgressReplace),
             );
             let overlay_outcome = match backup::apply_portable_overlay_with_hooks(
                 &effective_stage,
@@ -1679,8 +1724,8 @@ where
                         HistoryOutcome::Failed,
                         None,
                         None,
-                        &format!("교체 준비 실패 (대상 파일 변경 없음): {cause}"),
-                        Some("배포 파일 구성과 기존 실행 파일 이름을 확인하세요."),
+                        msg!(ResultReplacePrecheckFailed, cause = cause),
+                        Some(msg!(NextCheckAssetLayout)),
                         Some(sel.name.clone()),
                         Some(dl.sha256),
                         signer_cmp,
@@ -1696,8 +1741,8 @@ where
                         HistoryOutcome::Failed,
                         None,
                         None,
-                        &format!("교체 실패 (원래 상태로 복원됨): {cause}"),
-                        Some("프로그램이 닫혀 있는지 확인하고 다시 시도하세요."),
+                        msg!(ReplaceRolledBack, cause = cause),
+                        Some(msg!(NextCheckClosed)),
                         Some(sel.name.clone()),
                         Some(dl.sha256),
                         signer_cmp,
@@ -1717,10 +1762,8 @@ where
                         HistoryOutcome::Failed,
                         None,
                         None,
-                        &format!("교체 실패 및 자동 복원 실패: {cause} (복원 오류: {rollback_error})"),
-                        Some(&format!(
-                            "백업 폴더({backup_dir}\\payload)의 파일을 대상 위치({target_path})로 직접 복사해 복원하세요."
-                        )),
+                        msg!(ResultReplaceRestoreFailed, cause = cause, restore_error = rollback_error),
+                        Some(msg!(NextRestoreManually, backup_path = backup_dir, target_path = target_path)),
                         Some(sel.name.clone()),
                         Some(dl.sha256),
                         signer_cmp,
@@ -1742,7 +1785,7 @@ where
                 false,
                 dl.bytes,
                 Some(dl.bytes),
-                "설치된 버전을 다시 확인하는 중...".into(),
+                msg!(ProgressPostVerify),
             );
             let new_ver = reprobe_version(app, runtime).await;
             let installed_has_pe_version = installed_exe_path
@@ -1780,11 +1823,12 @@ where
                 exe_sha256: exe_sha.to_string(),
                 applied_at: Utc::now().to_rfc3339(),
             }) {
-                let warn = format!("적용된 버전 기록 저장에 실패했습니다: {e}");
-                result.next_action = Some(match result.next_action.take() {
-                    Some(prev) => format!("{prev} ({warn})"),
-                    None => warn,
-                });
+                let warn = msg!(VersionRecordFailed, detail = e);
+                (result.next_action, result.next_action_i18n) =
+                    sentence(Some(match result.next_action_i18n.take() {
+                        Some(prev) => msg!(NextWithWarning, action = prev, warning = warn),
+                        None => warn,
+                    }));
             }
             result
         }
@@ -1799,8 +1843,8 @@ where
                     HistoryOutcome::Failed,
                     None,
                     Some(BlockCode::UnsupportedAssetFormat),
-                    "실행할 수 없는 파일 형식입니다.",
-                    Some("릴리스 페이지에서 직접 받아 설치하세요."),
+                    msg!(ResultFormatNotRunnable),
+                    Some(msg!(NextInstallFromReleasePage)),
                     Some(sel.name.clone()),
                     Some(dl.sha256),
                     signer_cmp,
@@ -1823,7 +1867,7 @@ where
                 false,
                 dl.bytes,
                 Some(dl.bytes),
-                "설치 프로그램을 여는 중 (취소 불가)...".into(),
+                msg!(ProgressInstallerOpen),
             );
 
             let exec_outcome = if let Some(override_cmd) = &runtime.mock_installer_command_override {
@@ -1833,7 +1877,7 @@ where
                 cmd.creation_flags(CREATE_NO_WINDOW);
                 match cmd.status().await {
                     Ok(s) => ShellExecOutcome::Exited(s.code().unwrap_or(-1)),
-                    Err(e) => ShellExecOutcome::Failed(format!("설치 파일 실행 실패: {e}")),
+                    Err(e) => ShellExecOutcome::Failed(msg!(InstallerLaunchFailed, detail = e)),
                 }
             } else {
                 let is_msi = sel.kind == AssetKind::InstallerMsi;
@@ -1862,7 +1906,7 @@ where
                 .await
                 {
                     Ok(o) => o,
-                    Err(e) => ShellExecOutcome::Failed(format!("설치 실행 작업 실패: {e}")),
+                    Err(e) => ShellExecOutcome::Failed(msg!(InstallerTaskFailed, detail = e)),
                 }
             };
 
@@ -1875,7 +1919,7 @@ where
                         HistoryOutcome::UserCancelled,
                         None,
                         Some(BlockCode::UserCancelled),
-                        "사용자가 설치 또는 관리자 권한 요청을 취소했습니다.",
+                        msg!(ResultInstallCancelled),
                         None,
                         Some(sel.name.clone()),
                         Some(dl.sha256),
@@ -1891,8 +1935,8 @@ where
                         HistoryOutcome::Failed,
                         None,
                         None,
-                        &msg,
-                        Some("관리자 권한 승인 여부와 설치 파일 상태를 확인하세요."),
+                        msg,
+                        Some(msg!(NextCheckAdminApproval)),
                         Some(sel.name.clone()),
                         Some(dl.sha256),
                         signer_cmp,
@@ -1909,7 +1953,7 @@ where
                     HistoryOutcome::UserCancelled,
                     None,
                     Some(BlockCode::UserCancelled),
-                    "사용자가 설치 또는 관리자 권한 요청을 취소했습니다.",
+                    msg!(ResultInstallCancelled),
                     None,
                     Some(sel.name.clone()),
                     Some(dl.sha256),
@@ -1924,7 +1968,7 @@ where
                 false,
                 dl.bytes,
                 Some(dl.bytes),
-                "설치된 버전을 다시 확인하는 중...".into(),
+                msg!(ProgressPostVerify),
             );
             let new_ver = reprobe_version(app, runtime).await;
             classify_post_verify(
@@ -2010,8 +2054,8 @@ fn classify_portable_post_verify(
             HistoryOutcome::NeedsVerification,
             None,
             None,
-            "실행 파일에 버전 정보가 없고 배포 파일의 체크섬 검증도 없어 새 버전 적용을 자동으로 확정하지 못했습니다.",
-            Some("목록을 새로 확인하거나 프로그램을 열어 버전을 직접 확인하세요."),
+            msg!(ResultNoVersionNoChecksum),
+            Some(msg!(NextCheckVersionManually)),
             artifact_name,
             sha256,
             signer_comparison,
@@ -2028,20 +2072,16 @@ fn classify_portable_post_verify(
 
     if hash_matched && let Some(ver) = target_ver {
         let mut reason =
-            "실행 파일에 버전 정보가 없어 검증된 배포 파일의 주 실행 파일 SHA-256 일치로 업데이트를 확인했습니다."
-                .to_string();
+            msg!(ResultHashConfirmed);
         if !preserved_config_files.is_empty() {
-            reason.push_str(&format!(
-                " 기존 설정 파일 {}개를 유지했습니다.",
-                preserved_config_files.len()
-            ));
+            reason = msg!(ResultConfigKept, summary = reason, count = preserved_config_files.len());
         }
         return make_result(
             item,
             HistoryOutcome::Succeeded,
             Some(ver.to_string()),
             None,
-            &reason,
+            reason,
             None,
             artifact_name,
             sha256,
@@ -2056,8 +2096,8 @@ fn classify_portable_post_verify(
         HistoryOutcome::NeedsVerification,
         None,
         None,
-        "실행 파일에 버전 정보가 없고 설치된 주 실행 파일의 SHA-256이 배포 파일과 일치하지 않아 업데이트를 확정하지 못했습니다.",
-        Some("설치 폴더의 실행 파일 상태를 확인하고 필요하면 되돌리기를 실행하세요."),
+        msg!(ResultHashMismatch),
+        Some(msg!(NextCheckFolderRollback)),
         artifact_name,
         sha256,
         signer_comparison,
@@ -2094,8 +2134,8 @@ fn classify_post_verify(
             HistoryOutcome::RebootRequired,
             new_ver,
             None,
-            "업데이트를 마쳤지만 적용을 위해 PC 재부팅이 필요합니다.",
-            Some("작업을 저장한 뒤 PC를 다시 시작하세요."),
+            msg!(ResultRebootToFinish),
+            Some(msg!(NextRestartPc)),
             artifact_name,
             sha256,
             signer_comparison,
@@ -2105,19 +2145,16 @@ fn classify_post_verify(
     }
 
     if version_advanced {
-        let mut reason = "설치된 버전이 새 버전으로 확인되었습니다.".to_string();
+        let mut reason = msg!(ResultVersionConfirmed);
         if !preserved_config_files.is_empty() {
-            reason.push_str(&format!(
-                " 기존 설정 파일 {}개를 유지했습니다.",
-                preserved_config_files.len()
-            ));
+            reason = msg!(ResultConfigKept, summary = reason, count = preserved_config_files.len());
         }
         return make_result(
             item,
             HistoryOutcome::Succeeded,
             new_ver,
             None,
-            &reason,
+            reason,
             None,
             artifact_name,
             sha256,
@@ -2133,8 +2170,8 @@ fn classify_post_verify(
             HistoryOutcome::NeedsVerification,
             new_ver,
             None,
-            "실행은 끝났지만 설치된 버전이 새 버전으로 확인되지 않았습니다.",
-            Some("목록을 새로 확인하거나 프로그램을 열어 버전을 직접 확인하세요."),
+            msg!(ResultVersionNotConfirmed),
+            Some(msg!(NextCheckVersionManually)),
             artifact_name,
             sha256,
             signer_comparison,
@@ -2149,8 +2186,8 @@ fn classify_post_verify(
             HistoryOutcome::Failed,
             new_ver,
             None,
-            &format!("설치가 끝나지 않음(취소했거나 실패함, 종료 코드 {exit_code})"),
-            Some("설치 창에서 취소했다면 다시 시도하고, 실패했다면 프로그램 종료 여부와 권한을 확인하세요."),
+            msg!(ResultInstallNotFinished, exit_code = exit_code),
+            Some(msg!(NextRetryInstall)),
             artifact_name,
             sha256,
             signer_comparison,
@@ -2164,8 +2201,8 @@ fn classify_post_verify(
         HistoryOutcome::Failed,
         new_ver,
         None,
-        &format!("업데이트 실패 (종료 코드 {exit_code})"),
-        Some("프로그램을 닫고 권한을 확인한 뒤 다시 시도하세요."),
+        msg!(ResultUpdateFailed, exit_code = exit_code),
+        Some(msg!(NextCheckPermission)),
         artifact_name,
         sha256,
         signer_comparison,
@@ -2180,14 +2217,15 @@ fn make_result(
     outcome: HistoryOutcome,
     verified_version: Option<String>,
     block_code: Option<BlockCode>,
-    reason: &str,
-    next_action: Option<&str>,
+    reason: Message,
+    next_action: Option<Message>,
     artifact_name: Option<String>,
     sha256: Option<String>,
     signer_comparison: SignerComparison,
     backup_id: Option<String>,
     preserved_config_files: Vec<PreservedConfigFile>,
 ) -> UpdateItemResult {
+    let (next_action, next_action_i18n) = sentence(next_action);
     UpdateItemResult {
         app_id: item.app_id.clone(),
         app_name: item.app_name.clone(),
@@ -2198,7 +2236,9 @@ fn make_result(
         outcome,
         block_code,
         reason: reason.to_string(),
-        next_action: next_action.map(str::to_string),
+        reason_i18n: Some(reason),
+        next_action,
+        next_action_i18n,
         artifact_name,
         sha256,
         signer_comparison,
@@ -2211,7 +2251,7 @@ fn make_result(
 fn record_history_nonfatal(
     store: &HistoryStore,
     res: &UpdateItemResult,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Message>,
 ) {
     let now = Utc::now();
     match store.append(HistoryRecord {
@@ -2226,17 +2266,15 @@ fn record_history_nonfatal(
         sha256: res.sha256.clone(),
         outcome: res.outcome,
         message: res.reason.clone(),
+        message_i18n: res.reason_i18n.clone(),
         next_action: res.next_action.clone(),
+        next_action_i18n: res.next_action_i18n.clone(),
         backup_id: res.backup_id.clone(),
         can_rollback: res.can_rollback,
     }) {
-        Ok(Some(corrupt_path)) => warnings.push(format!(
-            "기존 기록 파일이 손상되어 별도 보존했습니다: {corrupt_path}"
-        )),
+        Ok(Some(corrupt_path)) => warnings.push(msg!(HistoryCorruptPreserved, path = corrupt_path)),
         Ok(None) => {}
-        Err(e) => warnings.push(format!(
-            "업데이트 결과는 완료되었지만 기록 저장에 실패했습니다: {e}"
-        )),
+        Err(e) => warnings.push(msg!(HistorySaveFailed, detail = e)),
     }
 }
 
@@ -2272,11 +2310,9 @@ pub fn rollback_app_with_runtime(
         if let Some(req_id) = backup_id
             && all_backups.iter().any(|b| b.backup_id == req_id && b.rolled_back_at.is_some())
         {
-            return Err(AppKeepError::InvalidInput(format!(
-                "이미 되돌리기를 완료한 백업입니다: {req_id}"
-            )));
+            return Err(AppKeepError::InvalidInput(msg!(BackupAlreadyUsed, backup_id = req_id)));
         }
-        return Err(AppKeepError::NotFound(format!("되돌릴 백업이 없음: {app_id}")));
+        return Err(AppKeepError::NotFound(msg!(NoBackupFor, app_id = app_id)));
     }
 
     let latest_active = active_backups[0];
@@ -2284,21 +2320,14 @@ pub fn rollback_app_with_runtime(
         Some(req_id) => {
             if let Some(found) = all_backups.iter().find(|b| b.backup_id == req_id) {
                 if found.rolled_back_at.is_some() {
-                    return Err(AppKeepError::InvalidInput(format!(
-                        "이미 되돌리기를 완료한 백업입니다: {req_id}"
-                    )));
+                    return Err(AppKeepError::InvalidInput(msg!(BackupAlreadyUsed, backup_id = req_id)));
                 }
                 if found.backup_id != latest_active.backup_id {
-                    return Err(AppKeepError::InvalidInput(format!(
-                        "파일 섞임을 막기 위해 가장 최근 백업({})부터 차례로만 되돌릴 수 있습니다.",
-                        latest_active.backup_id
-                    )));
+                    return Err(AppKeepError::InvalidInput(msg!(BackupOrderRequired, backup_id = &latest_active.backup_id)));
                 }
                 found.clone()
             } else {
-                return Err(AppKeepError::NotFound(format!(
-                    "되돌릴 백업을 찾지 못함: {req_id}"
-                )));
+                return Err(AppKeepError::NotFound(msg!(BackupNotFound, backup_id = req_id)));
             }
         }
         None => latest_active.clone(),
@@ -2324,14 +2353,11 @@ pub fn rollback_app_with_runtime(
         };
         let Some(cur) = current_target else {
             return Err(AppKeepError::InvalidInput(
-                "현재 프로그램 설치 위치를 확인할 수 없어 되돌리기를 중단했습니다.".into(),
+                msg!(RollbackLocationUnknown),
             ));
         };
         if normalize_path_cmp(cur) != normalize_path_cmp(&backup.target_path) {
-            return Err(AppKeepError::InvalidInput(format!(
-                "백업 대상 위치({})가 현재 프로그램 위치({})와 달라 되돌리기를 차단했습니다.",
-                backup.target_path, cur
-            )));
+            return Err(AppKeepError::InvalidInput(msg!(RollbackLocationDiffers, backup_path = backup.target_path, app_path = cur)));
         }
 
         let running = match &runtime.mock_running_processes {
@@ -2342,18 +2368,12 @@ pub fn rollback_app_with_runtime(
             ),
         };
         if !running.is_empty() {
-            return Err(AppKeepError::InvalidInput(format!(
-                "프로그램이 실행 중이라 되돌릴 수 없습니다: {}. 직접 닫은 뒤 다시 시도하세요.",
-                running.join(", ")
-            )));
+            return Err(AppKeepError::InvalidInput(msg!(RollbackAppRunning, processes = running.join(", "))));
         }
     } else if let Some(running) = &runtime.mock_running_processes
         && !running.is_empty()
     {
-        return Err(AppKeepError::InvalidInput(format!(
-            "프로그램이 실행 중이라 되돌릴 수 없습니다: {}. 직접 닫은 뒤 다시 시도하세요.",
-            running.join(", ")
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(RollbackAppRunning, processes = running.join(", "))));
     } else {
         let target_dir = if backup.is_single_file {
             None
@@ -2363,10 +2383,7 @@ pub fn rollback_app_with_runtime(
         let target_exe = backup.is_single_file.then_some(backup.target_path.as_str());
         let running = sys::find_running_processes_for_app(target_dir, target_exe);
         if !running.is_empty() {
-            return Err(AppKeepError::InvalidInput(format!(
-                "프로그램이 실행 중이라 되돌릴 수 없습니다: {}. 직접 닫은 뒤 다시 시도하세요.",
-                running.join(", ")
-            )));
+            return Err(AppKeepError::InvalidInput(msg!(RollbackAppRunning, processes = running.join(", "))));
         }
     }
 
@@ -2383,14 +2400,9 @@ pub fn rollback_app_with_runtime(
         return match backup::restore_portable_backup(&guard) {
             Ok(()) => {
                 let _ = fs::remove_dir_all(&guard_dir);
-                Err(AppKeepError::InvalidInput(format!(
-                    "되돌리기 도중 실패하여 되돌리기 전 상태로 복원했습니다: {err}"
-                )))
+                Err(AppKeepError::InvalidInput(msg!(RollbackRestored, detail = err)))
             }
-            Err(guard_err) => Err(AppKeepError::InvalidInput(format!(
-                "되돌리기 실패 및 직전 상태 복원 실패: {err} / 직전 복원 오류: {guard_err} / 백업 위치: {} / 직전 상태 위치: {}",
-                backup.backup_dir, guard.backup_dir
-            ))),
+            Err(guard_err) => Err(AppKeepError::InvalidInput(msg!(RollbackRestoreFailed, detail = err, guard_detail = guard_err, backup_path = backup.backup_dir, guard_path = guard.backup_dir))),
         };
     }
 
@@ -2426,6 +2438,7 @@ pub fn rollback_app_with_runtime(
     }
 
     let now = Utc::now();
+    let rolled_back = msg!(RolledBack);
     let history_warning = match HistoryStore::new(paths.history_path()).append(HistoryRecord {
         history_id: format!("hist-{}", now.timestamp_millis()),
         app_id: backup.app_id.clone(),
@@ -2437,18 +2450,22 @@ pub fn rollback_app_with_runtime(
         artifact_name: None,
         sha256: None,
         outcome: HistoryOutcome::RolledBack,
-        message: "백업에서 이전 버전으로 되돌렸습니다.".into(),
+        message: rolled_back.to_string(),
+        message_i18n: Some(rolled_back),
         next_action: None,
+        next_action_i18n: None,
         backup_id: Some(backup.backup_id.clone()),
         can_rollback: false,
     }) {
-        Ok(Some(corrupt)) => Some(format!("기존 기록 파일이 손상되어 별도 보존했습니다: {corrupt}")),
+        Ok(Some(corrupt)) => Some(msg!(HistoryCorruptPreserved, path = corrupt)),
         Ok(None) => None,
-        Err(e) => Some(format!("되돌리기는 완료되었지만 기록 저장에 실패했습니다: {e}")),
+        Err(e) => Some(msg!(RollbackHistoryFailed, detail = e)),
     };
+    let (history_warning, history_warning_i18n) = sentence(history_warning);
     Ok(RollbackOutcome {
         backup,
         history_warning,
+        history_warning_i18n,
     })
 }
 
@@ -2474,24 +2491,31 @@ mod tests {
             asset_version_mismatch: false,
             asset_version_not_newer: false,
             asset_version_warning: None,
+            asset_version_warning_i18n: None,
             installer_format_warning: None,
+            installer_format_warning_i18n: None,
             block_code: None,
             blocked_reason: None,
+            blocked_reason_i18n: None,
             verification: VerificationInfo {
                 kind: VerificationKind::GithubDigest,
                 expected_sha256: Some("aaaa".into()),
                 checksum_asset_name: None,
+                checksum_asset_name_i18n: None,
                 warning: None,
+                warning_i18n: None,
             },
             requires_admin: false,
             running_processes: vec![],
             can_rollback: true,
             owner_changed: false,
             owner_change_detail: None,
+            owner_change_detail_i18n: None,
             is_recent: false,
             release_age_days: Some(20),
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: crate::model::UpdateRiskInfo::default(),
             fingerprint: "fp".into(),
         }

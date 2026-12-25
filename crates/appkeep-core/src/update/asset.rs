@@ -2,6 +2,7 @@
 //! @brief Windows 릴리스 자산 선택 및 SHA-256 체크섬 파일 탐색·파싱
 
 use crate::detect::registry::is_pure_guid_subkey;
+use crate::message::Message;
 use crate::model::{AppEntry, InstallerKind, ReleaseAsset, SourceKind};
 use crate::version::{self, VersionCompare};
 use regex::Regex;
@@ -32,6 +33,8 @@ pub struct AssetChoice {
     pub kind: AssetKind,
     pub score: i32,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reason_i18n: Vec<Message>,
 }
 
 /// GitHub API `digest` 필드(`sha256:<64hex>`)에서 소문자 64자 SHA-256 해시를 추출한다.
@@ -191,7 +194,7 @@ pub struct AssetVersionCheck {
     pub detected: Option<String>,
     pub mismatch: bool,
     pub not_newer: bool,
-    pub warning: Option<String>,
+    pub warning: Option<Message>,
 }
 
 /// 자산 파일 이름에서 버전 문자열을 추출한다.
@@ -227,9 +230,7 @@ pub fn check_asset_version(
         )
     {
         return AssetVersionCheck {
-            warning: Some(format!(
-                "배포 파일 버전({detected})이 현재 설치 버전({inst}) 이하입니다. 새 버전 파일이 올라오지 않았으므로 실행을 차단했습니다."
-            )),
+            warning: Some(msg!(AssetNotNewer, asset_version = &detected, installed_version = inst)),
             detected: Some(detected),
             mismatch: true,
             not_newer: true,
@@ -244,9 +245,7 @@ pub fn check_asset_version(
     {
         let target_disp = version::display_version(target);
         return AssetVersionCheck {
-            warning: Some(format!(
-                "배포 파일 버전({detected})이 릴리스 버전({target_disp})과 다릅니다. 파일 내용을 확인한 뒤 진행하세요."
-            )),
+            warning: Some(msg!(AssetVersionMismatch, asset_version = &detected, release_version = target_disp)),
             detected: Some(detected),
             mismatch: true,
             not_newer: false,
@@ -281,13 +280,13 @@ pub fn infer_installer_kind(app: &AppEntry) -> InstallerKind {
 }
 
 /// 현재 설치 형식과 다른 설치 파일 형식이 선택되었을 때 중복 설치 경고를 반환한다.
-pub fn installer_format_mismatch_warning(app: &AppEntry, selected: &AssetChoice) -> Option<String> {
+pub fn installer_format_mismatch_warning(app: &AppEntry, selected: &AssetChoice) -> Option<Message> {
     match (infer_installer_kind(app), selected.kind) {
         (InstallerKind::Msi, AssetKind::InstallerExe | AssetKind::PortableExe) => Some(
-            "현재 MSI로 설치되어 있지만 EXE 파일이 선택되었습니다. 설치 형식이 달라 프로그램이 두 개로 중복 설치될 수 있습니다.".into(),
+            msg!(InstallerExeOverMsi),
         ),
         (InstallerKind::Exe, AssetKind::InstallerMsi) => Some(
-            "현재 EXE 설치 파일로 설치되어 있지만 MSI 파일이 선택되었습니다. 설치 형식이 달라 프로그램이 두 개로 중복 설치될 수 있습니다.".into(),
+            msg!(InstallerMsiOverExe),
         ),
         _ => None,
     }
@@ -406,17 +405,17 @@ pub fn select_assets_for_app(
 
         if lower.contains("win") {
             score += 15;
-            reasons.push("Windows");
+            reasons.push(Message::external("Windows"));
         }
         if target_is_arm64 && is_arm {
             score += 40;
-            reasons.push("ARM64");
+            reasons.push(Message::external("ARM64"));
         } else if !target_is_arm64 && is_x64 {
             score += 40;
-            reasons.push("x64");
+            reasons.push(Message::external("x64"));
         } else if !target_is_arm64 && is_x86 {
             score -= 30;
-            reasons.push("x86");
+            reasons.push(Message::external("x86"));
         }
         if lower.contains("debug") || lower.contains("symbols") {
             score -= 60;
@@ -426,11 +425,11 @@ pub fn select_assets_for_app(
             match kind {
                 AssetKind::PortableZip => {
                     score += if lower.contains("portable") { 45 } else { 30 };
-                    reasons.push("무설치 압축");
+                    reasons.push(msg!(AssetPortableArchive));
                 }
                 AssetKind::PortableExe => {
                     score += 25;
-                    reasons.push("단일 실행 파일");
+                    reasons.push(msg!(AssetSingleExe));
                 }
                 AssetKind::InstallerExe | AssetKind::InstallerMsi | AssetKind::UnsupportedArchive => {}
             }
@@ -438,44 +437,47 @@ pub fn select_assets_for_app(
             match (current_kind, kind) {
                 (InstallerKind::Msi, AssetKind::InstallerMsi) => {
                     score += 55;
-                    reasons.push("MSI 설치 파일 · 현재 형식 일치");
+                    reasons.push(msg!(AssetMsiSameFormat));
                 }
                 (InstallerKind::Msi, AssetKind::InstallerExe) => {
                     score += 15;
-                    reasons.push("EXE 설치 파일 · 현재 MSI와 다름");
+                    reasons.push(msg!(AssetExeDiffersMsi));
                 }
                 (InstallerKind::Msi, AssetKind::PortableExe) => {
                     score += 5;
-                    reasons.push("실행 파일 · 현재 MSI와 다름");
+                    reasons.push(msg!(AssetExecutableDiffersMsi));
                 }
                 (InstallerKind::Exe, AssetKind::InstallerExe) => {
                     score += 55;
-                    reasons.push("설치 파일 · 현재 형식 일치");
+                    reasons.push(msg!(AssetInstallerSameFormat));
                 }
                 (InstallerKind::Exe, AssetKind::InstallerMsi) => {
                     score += 15;
-                    reasons.push("MSI 설치 파일 · 현재 EXE와 다름");
+                    reasons.push(msg!(AssetMsiDiffersExe));
                 }
                 (InstallerKind::Exe, AssetKind::PortableExe) => {
                     score += 25;
-                    reasons.push("실행 파일");
+                    reasons.push(msg!(AssetExecutable));
                 }
                 (_, AssetKind::InstallerExe) => {
                     score += 40;
-                    reasons.push("설치 파일");
+                    reasons.push(msg!(AssetInstaller));
                 }
                 (_, AssetKind::InstallerMsi) => {
                     score += 35;
-                    reasons.push("MSI 설치 파일");
+                    reasons.push(msg!(AssetMsiInstaller));
                 }
                 (_, AssetKind::PortableExe) => {
                     score += 15;
-                    reasons.push("실행 파일");
+                    reasons.push(msg!(AssetExecutable));
                 }
                 (_, AssetKind::PortableZip | AssetKind::UnsupportedArchive) => {}
             }
         }
 
+        if reasons.is_empty() {
+            reasons.push(msg!(AssetGenericWindows));
+        }
         choices.push(AssetChoice {
             name: a.name.clone(),
             size: a.size,
@@ -483,11 +485,12 @@ pub fn select_assets_for_app(
             digest: parse_sha256_digest(a.digest.as_deref()),
             kind,
             score,
-            reason: if reasons.is_empty() {
-                "일반 Windows 후보".to_string()
-            } else {
-                reasons.join(" · ")
-            },
+            reason: reasons
+                .iter()
+                .map(Message::to_string)
+                .collect::<Vec<_>>()
+                .join(" · "),
+            reason_i18n: reasons,
         });
     }
 
@@ -521,6 +524,7 @@ mod tests {
             latest_version_display: Some("2.0.0".into()),
             status: AppStatus::Outdated,
             status_reason: String::new(),
+            status_reason_i18n: None,
             management: ManagementChannel::Github,
             sources,
             install_location: None,
@@ -538,8 +542,10 @@ mod tests {
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: crate::model::UpdateRiskInfo::default(),
             installed_at: None,
             first_seen_at: None,

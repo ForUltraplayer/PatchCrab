@@ -1,6 +1,8 @@
 //! @file lib.rs
 //! @brief AppKeep 핵심 라이브러리 진입점 · 공통 스캔/확인/상태 변경 오케스트레이션
 
+#[macro_use]
+pub mod message;
 pub mod detect;
 pub mod github;
 pub mod icons;
@@ -15,6 +17,7 @@ pub mod version;
 
 use chrono::{DateTime, Utc};
 use github::{GitHubClient, RepoCheckOutcome, SearchError};
+use message::{Message, MessageCode};
 use model::{
     AppConfig, AppEntry, AppStatus, InventorySnapshot, LinkEvidence, ManualAppRegistration,
     PackageManager, RegisterOutcome, RepoCandidate, RepoLink, SCHEMA_VERSION, ScanSummary,
@@ -37,26 +40,50 @@ const WINGET_DESC_CACHE_TTL_SECS: i64 = 7 * 24 * 3600;
 const WINGET_DESC_BATCH_LIMIT: usize = 15;
 const GITHUB_CONCURRENCY: usize = 6;
 
+/// `Display`는 기존 JSON `error` 필드와 같은 한국어 문장이다. 화면과 CLI는 [`AppKeepError::message`]의 코드로 문장을 만든다.
 #[derive(Debug, Error)]
+#[error("{}", self.compat_message())]
 pub enum AppKeepError {
-    #[error("설정/상태 입출력 오류: {0}")]
     Io(#[from] std::io::Error),
-    #[error("JSON 직렬화 오류: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("잘못된 입력: {0}")]
-    InvalidInput(String),
-    #[error("프로그램 ID를 찾지 못함: {0}")]
-    NotFound(String),
-    #[error("외부 명령 오류: {0}")]
-    Command(String),
-    #[error("GitHub API 오류: {0}")]
-    GitHub(String),
+    InvalidInput(Message),
+    NotFound(Message),
+    Command(Message),
+    GitHub(Message),
+}
+
+impl AppKeepError {
+    fn compat_message(&self) -> Message {
+        match self {
+            Self::Io(e) => msg!(ErrorIo, detail = e),
+            Self::Json(e) => msg!(ErrorJson, detail = e.to_string()),
+            Self::InvalidInput(m) => msg!(ErrorInvalidInput, detail = m),
+            Self::NotFound(m) => msg!(ErrorNotFound, detail = m),
+            Self::Command(m) => msg!(ErrorCommand, detail = m),
+            Self::GitHub(m) => msg!(ErrorGithub, detail = m),
+        }
+    }
+
+    pub fn message(&self) -> Message {
+        match self {
+            // 프로그램 ID가 아닌 대상(업데이트 계획, 백업)은 안쪽 문장이 이미 대상을 밝힌다.
+            Self::NotFound(m) if m.code != MessageCode::External => m.clone(),
+            _ => self.compat_message(),
+        }
+    }
+}
+
+/// 데스크톱 명령은 오류를 코드와 값으로 화면에 넘긴다.
+impl From<AppKeepError> for Message {
+    fn from(e: AppKeepError) -> Self {
+        e.message()
+    }
 }
 
 pub type Result<T> = std::result::Result<T, AppKeepError>;
 
 /// 설치된 프로그램 전체를 탐지해 병합하고 설정(수동 연결, 무시, 건너뛰기)을 적용한다.
-pub async fn scan_inventory(config: &AppConfig, now: DateTime<Utc>) -> (InventorySnapshot, Vec<String>) {
+pub async fn scan_inventory(config: &AppConfig, now: DateTime<Utc>) -> (InventorySnapshot, Vec<Message>) {
     scan_inventory_with_paths(&AppPaths::resolve(), config, now).await
 }
 
@@ -65,7 +92,7 @@ pub async fn scan_inventory_with_paths(
     paths: &AppPaths,
     config: &AppConfig,
     now: DateTime<Utc>,
-) -> (InventorySnapshot, Vec<String>) {
+) -> (InventorySnapshot, Vec<Message>) {
     let mut warnings = Vec::new();
     let downloads_map = detect::zone::scan_downloads_zone_map();
 
@@ -149,7 +176,7 @@ pub async fn scan_inventory_with_paths(
     if let Some(err) = &winget_error {
         for app in &mut apps {
             if app.winget.is_some() && app.github.is_none() {
-                app.check_meta.error = Some(err.clone());
+                app.check_meta.set_error(Some(err.clone()));
             }
         }
     }
@@ -172,7 +199,7 @@ pub async fn scan_inventory_with_paths(
         security::refresh_app(app, &security_cache, config.min_release_age_days, now);
     }
     if can_save_origin && let Err(err) = origin_store.save(&origin_data) {
-        warnings.push(format!("출처 기록 저장 실패: {err}"));
+        warnings.push(msg!(OriginSaveFailed, detail = err));
     }
     risk::apply_risk_to_apps(&mut apps, config);
     sort_apps(&mut apps);
@@ -182,9 +209,11 @@ pub async fn scan_inventory_with_paths(
         scanned_at: now.to_rfc3339(),
         checked_at: None,
         min_release_age_days: config.min_release_age_days,
-        winget_error,
+        winget_error: winget_error.as_ref().map(Message::to_string),
+        winget_error_i18n: winget_error,
         tool_scan_errors,
-        warnings: warnings.clone(),
+        warnings: warnings.iter().map(Message::to_string).collect(),
+        warnings_i18n: warnings.clone(),
         apps,
         download_archives,
     };
@@ -200,7 +229,7 @@ pub async fn check_updates(
     only_id: Option<&str>,
     force: bool,
     rescan: bool,
-    on_progress: Option<&(dyn Fn(String) + Send + Sync)>,
+    on_progress: Option<&(dyn Fn(Message) + Send + Sync)>,
 ) -> Result<(InventorySnapshot, ScanSummary)> {
     let single = only_id.map(|id| {
         let mut s = HashSet::new();
@@ -217,12 +246,12 @@ async fn check_updates_with_filter(
     only_ids: Option<&HashSet<String>>,
     force: bool,
     rescan: bool,
-    on_progress: Option<&(dyn Fn(String) + Send + Sync)>,
+    on_progress: Option<&(dyn Fn(Message) + Send + Sync)>,
 ) -> Result<(InventorySnapshot, ScanSummary)> {
     let now = Utc::now();
     let (mut snapshot, scan_warnings) = if rescan || existing.is_none() {
         if let Some(cb) = on_progress {
-            cb("설치된 프로그램 목록을 검색하는 중...".to_string());
+            cb(msg!(ProgressListing));
         }
         let (mut snap, warns) = scan_inventory_with_paths(paths, config, now).await;
         // 이전 확인 결과를 보존해 캐시/한도 초과 시에도 확인 시각과 마지막 결과를 잃지 않는다.
@@ -267,7 +296,7 @@ async fn check_updates_with_filter(
                     }
                     if winget_failed && app.winget.is_none() && old.winget.is_some() {
                         app.winget = old.winget.clone();
-                        app.check_meta.error = snap.winget_error.clone();
+                        app.check_meta.set_error(snap.winget_error_i18n.clone());
                     }
                     if let (Some(curr_gh), Some(old_gh)) = (&mut app.github, &old.github)
                         && curr_gh.evidence == old_gh.evidence
@@ -290,7 +319,7 @@ async fn check_updates_with_filter(
                         continue;
                     }
                     if winget_failed && old_app.winget.is_some() {
-                        old_app.check_meta.error = snap.winget_error.clone();
+                        old_app.check_meta.set_error(snap.winget_error_i18n.clone());
                         snap.apps.push(old_app);
                     } else if old_app
                         .package
@@ -318,7 +347,7 @@ async fn check_updates_with_filter(
             .iter()
             .find(|id| !snapshot.apps.iter().any(|a| &a.id == *id))
     {
-        return Err(AppKeepError::NotFound(missing.clone()));
+        return Err(AppKeepError::NotFound(Message::external(missing)));
     }
 
     let cache_store = CacheStore::new(paths.cache_path());
@@ -326,9 +355,9 @@ async fn check_updates_with_filter(
     let client = Arc::new(GitHubClient::new(cache, DEFAULT_CACHE_TTL_SECS)?);
     if let Some(cb) = on_progress {
         if client.has_token() {
-            cb("GitHub 인증 토큰을 메모리에서 사용함 (gh auth token)".to_string());
+            cb(msg!(ProgressTokenUsed));
         } else {
-            cb("GitHub 비인증 모드로 확인함 (호출 한도가 낮음)".to_string());
+            cb(msg!(ProgressAnonymous));
         }
     }
 
@@ -349,7 +378,7 @@ async fn check_updates_with_filter(
         .collect();
 
     if let Some(cb) = on_progress {
-        cb(format!("GitHub 저장소 {}개를 확인하는 중...", targets.len()));
+        cb(msg!(ProgressCheckingRepos, count = targets.len()));
     }
 
     let sem = Arc::new(Semaphore::new(GITHUB_CONCURRENCY));
@@ -372,7 +401,7 @@ async fn check_updates_with_filter(
     for handle in handles {
         let (idx, outcome) = handle
             .await
-            .map_err(|e| AppKeepError::GitHub(format!("비동기 작업 실패: {e}")))?;
+            .map_err(|e| AppKeepError::GitHub(msg!(AsyncTaskFailed, detail = e)))?;
         let app = &mut snapshot.apps[idx];
         match outcome {
             SingleCheckResult::Resolved {
@@ -401,8 +430,8 @@ async fn check_updates_with_filter(
                 }
             }
             SingleCheckResult::NotLinked { error } => {
-                if let Some(err) = error {
-                    app.check_meta.error = Some(err);
+                if error.is_some() {
+                    app.check_meta.set_error(error);
                 }
             }
         }
@@ -410,7 +439,7 @@ async fn check_updates_with_filter(
 
     if rate_limited_seen {
         extra_warnings.push(
-            "GitHub API 호출 한도에 도달하여 일부 항목은 마지막 확인 결과를 유지함".to_string(),
+            msg!(RateLimitKeptPrevious),
         );
     }
 
@@ -436,7 +465,7 @@ async fn check_updates_with_filter(
 
     // 보안 자료는 릴리스 확인이 끝난 뒤 조회해 GitHub 호출 한도를 먼저 쓰지 않는다.
     if let Some(cb) = on_progress {
-        cb("npm · PyPI 최신 버전과 보안 자료를 확인하는 중...".to_string());
+        cb(msg!(ProgressSecurity));
     }
     let security_store = SecurityCacheStore::new(paths.security_cache_path());
     let mut security_cache = security_store.load();
@@ -463,7 +492,8 @@ async fn check_updates_with_filter(
 
     snapshot.checked_at = Some(now.to_rfc3339());
     snapshot.min_release_age_days = config.min_release_age_days;
-    snapshot.warnings = dedup_warnings(extra_warnings);
+    snapshot.warnings_i18n = dedup_warnings(extra_warnings);
+    snapshot.warnings = snapshot.warnings_i18n.iter().map(Message::to_string).collect();
 
     // 캐시와 인벤토리를 영속화한다(토큰은 절대 포함되지 않음).
     let mut cache_snapshot = client.export_cache().await;
@@ -567,7 +597,7 @@ enum SingleCheckResult {
         release_outcome: RepoCheckOutcome,
     },
     NotLinked {
-        error: Option<String>,
+        error: Option<Message>,
     },
 }
 
@@ -640,7 +670,7 @@ fn apply_release_outcome(app: &mut AppEntry, outcome: RepoCheckOutcome, now: Dat
     app.check_meta.from_cache = outcome.from_cache;
     app.check_meta.stale_due_to_rate_limit = outcome.stale_due_to_rate_limit;
     app.check_meta.rate_limit_reset_at = outcome.rate_limit_reset_at;
-    app.check_meta.error = outcome.error;
+    app.check_meta.set_error(outcome.error);
 
     if let Some(checked_at) = outcome.checked_at {
         app.check_meta.checked_at = Some(checked_at);
@@ -722,12 +752,10 @@ fn status_rank(s: AppStatus) -> u8 {
     }
 }
 
-fn dedup_warnings(warnings: Vec<String>) -> Vec<String> {
+fn dedup_warnings(mut warnings: Vec<Message>) -> Vec<Message> {
     let mut seen = HashSet::new();
+    warnings.retain(|w| seen.insert(w.to_string()));
     warnings
-        .into_iter()
-        .filter(|w| seen.insert(w.clone()))
-        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -755,6 +783,7 @@ pub struct BatchSuggestProgress {
     pub app_name: String,
     pub stage: String,
     pub message: String,
+    pub message_i18n: Message,
     pub waiting_secs: Option<u64>,
     pub strong_found: usize,
 }
@@ -764,6 +793,7 @@ pub struct BatchSuggestErrorItem {
     pub app_id: String,
     pub app_name: String,
     pub error: String,
+    pub error_i18n: Message,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -797,12 +827,12 @@ pub async fn suggest_repos(
     let inv_store = InventoryStore::new(paths.inventory_path());
     let mut snapshot = inv_store
         .load()?
-        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(ScanRequired)))?;
     let idx = snapshot
         .apps
         .iter()
         .position(|a| a.id == app_id)
-        .ok_or_else(|| AppKeepError::NotFound(app_id.to_string()))?;
+        .ok_or_else(|| AppKeepError::NotFound(Message::external(app_id)))?;
 
     let cache_store = CacheStore::new(paths.cache_path());
     let cache = cache_store.load().unwrap_or_default();
@@ -816,7 +846,7 @@ pub async fn suggest_repos(
             5,
         )
         .await
-        .map_err(|e| AppKeepError::GitHub(e.to_string()))?;
+        .map_err(|e| AppKeepError::GitHub(e.message()))?;
 
     let now = Utc::now();
     let config = load_config(paths).unwrap_or_default();
@@ -855,7 +885,7 @@ async fn suggest_all_with_client(
     let config = load_config(paths).unwrap_or_default();
     let mut snapshot = inv_store
         .load()?
-        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(ScanRequired)))?;
 
     let eligible_indices: Vec<usize> = snapshot
         .apps
@@ -898,13 +928,15 @@ async fn suggest_all_with_client(
 
         if let Some(cb) = on_progress {
             let strong_found = count_strong_apps(&snapshot.apps);
+            let message = msg!(ProgressSuggest, current = pos + 1, total = total, name = &app_name);
             cb(BatchSuggestProgress {
                 current: pos + 1,
                 total,
                 app_id: app_id.clone(),
                 app_name: app_name.clone(),
                 stage: "searching".to_string(),
-                message: format!("{}/{} 검색 중: {app_name}", pos + 1, total),
+                message: message.to_string(),
+                message_i18n: message,
                 waiting_secs: None,
                 strong_found,
             });
@@ -970,7 +1002,8 @@ async fn suggest_all_with_client(
                 errors.push(BatchSuggestErrorItem {
                     app_id,
                     app_name,
-                    error: err,
+                    error: err.to_string(),
+                    error_i18n: err,
                 });
             }
         }
@@ -1072,13 +1105,15 @@ async fn wait_with_cancel(
             && let Some(cb) = on_progress
         {
             last_reported = left;
+            let message = msg!(ProgressSuggestWait, seconds = left);
             cb(BatchSuggestProgress {
                 current,
                 total,
                 app_id: app_id.to_string(),
                 app_name: app_name.to_string(),
                 stage: "rate_limit_wait".to_string(),
-                message: format!("검색 한도 초기화 대기 중 ({left}초 남음)"),
+                message: message.to_string(),
+                message_i18n: message,
                 waiting_secs: Some(left),
                 strong_found,
             });
@@ -1093,26 +1128,24 @@ pub async fn link_repos_batch(
     links: &[(String, String)],
 ) -> Result<(InventorySnapshot, ScanSummary)> {
     if links.is_empty() {
-        return Err(AppKeepError::InvalidInput("연결할 항목이 없음".into()));
+        return Err(AppKeepError::InvalidInput(msg!(NothingToLink)));
     }
     let mut config = load_config(paths)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     let snap = inv_store
         .load()?
-        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(ScanRequired)))?;
 
     let mut target_ids = HashSet::new();
     for (app_id, repo) in links {
         let Some((owner, name)) = split_full_name(repo) else {
-            return Err(AppKeepError::InvalidInput(format!(
-                "저장소 형식은 owner/repo여야 함: {repo}"
-            )));
+            return Err(AppKeepError::InvalidInput(msg!(RepoFormatInvalid, repo = repo)));
         };
         let app = snap
             .apps
             .iter()
             .find(|a| &a.id == app_id)
-            .ok_or_else(|| AppKeepError::NotFound(app_id.clone()))?;
+            .ok_or_else(|| AppKeepError::NotFound(Message::external(app_id)))?;
         config.unlinked.remove(&app.canonical_key);
         config
             .links
@@ -1121,7 +1154,7 @@ pub async fn link_repos_batch(
     }
 
     let refreshed = save_config_and_refresh(paths, &config)?
-        .ok_or_else(|| AppKeepError::InvalidInput("인벤토리를 갱신하지 못함".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(InventoryUpdateFailed)))?;
 
     check_updates_with_filter(
         paths,
@@ -1279,12 +1312,12 @@ pub fn set_app_note(
     let inv_store = InventoryStore::new(paths.inventory_path());
     let snap = inv_store
         .load()?
-        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(ScanRequired)))?;
     let app = snap
         .apps
         .into_iter()
         .find(|a| a.id == app_id)
-        .ok_or_else(|| AppKeepError::NotFound(app_id.to_string()))?;
+        .ok_or_else(|| AppKeepError::NotFound(Message::external(app_id)))?;
 
     let normalized = match note {
         Some(raw) => model::normalize_note(raw)?,
@@ -1316,12 +1349,12 @@ pub fn set_origin_hidden(
     let inv_store = InventoryStore::new(paths.inventory_path());
     let snap = inv_store
         .load()?
-        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(ScanRequired)))?;
     let app = snap
         .apps
         .into_iter()
         .find(|a| a.id == app_id)
-        .ok_or_else(|| AppKeepError::NotFound(app_id.to_string()))?;
+        .ok_or_else(|| AppKeepError::NotFound(Message::external(app_id)))?;
 
     let before = config.origin_hidden.contains(&app.canonical_key);
     if !dry_run {
@@ -1357,8 +1390,10 @@ pub fn register_manual_app(
         checked_at: None,
         min_release_age_days: config.min_release_age_days,
         winget_error: None,
+        winget_error_i18n: None,
         tool_scan_errors: Vec::new(),
         warnings: Vec::new(),
+        warnings_i18n: Vec::new(),
         apps: Vec::new(),
         download_archives: Vec::new(),
     });
@@ -1389,7 +1424,7 @@ pub fn register_manual_app(
     let mut built = detect::merge::merge_sources(vec![], vec![], vec![raw], &HashMap::new(), &config)
         .into_iter()
         .next()
-        .ok_or_else(|| AppKeepError::InvalidInput("직접 등록 항목 생성 실패".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(RegisterFailed)))?;
     built.manual_registered = true;
     built.first_seen_at = Some(now.to_rfc3339());
 
@@ -1447,12 +1482,12 @@ pub fn unregister_manual_app(
     let inv_store = InventoryStore::new(paths.inventory_path());
     let mut snapshot = inv_store
         .load()?
-        .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요".into()))?;
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(ScanRequired)))?;
     let idx = snapshot
         .apps
         .iter()
         .position(|a| a.id == app_id)
-        .ok_or_else(|| AppKeepError::NotFound(app_id.to_string()))?;
+        .ok_or_else(|| AppKeepError::NotFound(Message::external(app_id)))?;
     let target = snapshot.apps[idx].clone();
     let exe_key = target
         .executable_path
@@ -1464,7 +1499,7 @@ pub fn unregister_manual_app(
     });
     if !in_manual && !target.manual_registered {
         return Err(AppKeepError::InvalidInput(
-            "직접 등록한 무설치 프로그램만 등록 해제할 수 있음".into(),
+            msg!(UnregisterManualOnly),
         ));
     }
 
@@ -1605,6 +1640,7 @@ mod tests {
             latest_version_display: None,
             status: AppStatus::Untracked,
             status_reason: "연결된 업데이트 출처 없음".into(),
+            status_reason_i18n: None,
             management: ManagementChannel::Unmanaged,
             sources: vec![SourceKind::Registry],
             install_location: None,
@@ -1622,8 +1658,10 @@ mod tests {
             suggest_checked_at: None,
             suggest_eligible: true,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: model::UpdateRiskInfo::default(),
             installed_at: None,
             first_seen_at: None,
@@ -1735,8 +1773,10 @@ mod tests {
             checked_at: Some(now),
             min_release_age_days: 3,
             winget_error: None,
+            winget_error_i18n: None,
             tool_scan_errors: Vec::new(),
             warnings: vec![],
+            warnings_i18n: Vec::new(),
             apps: vec![
                 untracked_entry("alpha-11111111", "Alpha", "acme", "1.0.0"),
                 untracked_entry("beta-22222222", "Beta", "betaorg", "2.0.0"),
@@ -1857,8 +1897,10 @@ mod tests {
                 checked_at: None,
                 min_release_age_days: 3,
                 winget_error: None,
+                winget_error_i18n: None,
                 tool_scan_errors: Vec::new(),
                 warnings: vec![],
+                warnings_i18n: Vec::new(),
                 apps: vec![app_a.clone(), app_b.clone()],
                 download_archives: vec![],
             })

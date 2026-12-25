@@ -102,6 +102,7 @@ name = "appkeep-cli"
 version = "0.1.0"
 dependencies = [
  "appkeep-core",
+ "appkeep-i18n",
  "chrono",
  "clap",
  "serde",
@@ -139,6 +140,7 @@ name = "appkeep-desktop"
 version = "0.1.0"
 dependencies = [
  "appkeep-core",
+ "appkeep-i18n",
  "chrono",
  "serde",
  "serde_json",
@@ -147,6 +149,16 @@ dependencies = [
  "tauri-plugin-dialog",
  "tokio",
  "url",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "appkeep-i18n"
+version = "0.1.0"
+dependencies = [
+ "appkeep-core",
+ "serde",
+ "serde_json",
  "windows-sys 0.60.2",
 ]
 

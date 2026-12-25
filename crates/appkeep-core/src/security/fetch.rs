@@ -163,7 +163,7 @@ pub async fn refresh(
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|e| crate::AppKeepError::Command(format!("HTTP 클라이언트 생성 실패: {e}")))?;
+        .map_err(|e| crate::AppKeepError::Command(msg!(HttpClientFailed, detail = e)))?;
     let http = Http {
         client,
         endpoints: Arc::new(endpoints),

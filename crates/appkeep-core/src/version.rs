@@ -1,6 +1,7 @@
 //! @file version.rs
 //! @brief 버전 문자열 정규화 · 비교 · 사전 릴리스 및 winget `< X` 형식 처리
 
+use crate::message::Message;
 use regex::Regex;
 use std::cmp::Ordering;
 use std::sync::LazyLock;
@@ -64,7 +65,7 @@ pub enum VersionCompare {
     Older,
     Equal,
     Newer,
-    Incomparable(String),
+    Incomparable(Message),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,16 +129,16 @@ pub fn parse_winget_less_than(raw: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn parse_version(raw: &str) -> Result<ParsedVersion, String> {
+pub fn parse_version(raw: &str) -> Result<ParsedVersion, Message> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("빈 버전 문자열".to_string());
+        return Err(msg!(VersionEmpty));
     }
     if trimmed.eq_ignore_ascii_case("unknown") || trimmed.eq_ignore_ascii_case("n/a") {
-        return Err("버전 미확인".to_string());
+        return Err(msg!(VersionUnknown));
     }
     if is_winget_less_than(trimmed) {
-        return Err(format!("상한 범위 표기({trimmed})"));
+        return Err(msg!(VersionUpperBound, raw = trimmed));
     }
 
     // 빌드 메타데이터(+hash) 제거
@@ -177,7 +178,7 @@ pub fn parse_version(raw: &str) -> Result<ParsedVersion, String> {
 
     let caps = VERSION_RE
         .captures(core)
-        .ok_or_else(|| format!("비표준 버전 형식({trimmed})"))?;
+        .ok_or_else(|| msg!(VersionNonstandard, raw = trimmed))?;
 
     let segments = parse_numeric_segments(&caps[1])?;
     if segments.len() == 1 && caps.get(2).is_none() && trimmed.chars().all(|c| c.is_ascii_digit())
@@ -194,7 +195,7 @@ pub fn parse_version(raw: &str) -> Result<ParsedVersion, String> {
                 // `2025.12-1` vs `2026.07-1` 같은 패키징 개정판
                 let rev = tail
                     .parse::<u64>()
-                    .map_err(|_| format!("개정 번호 파싱 실패({trimmed})"))?;
+                    .map_err(|_| msg!(VersionRevisionUnreadable, raw = trimmed))?;
                 (Some(rev), None)
             } else {
                 let idents = tail
@@ -224,16 +225,16 @@ pub fn parse_version(raw: &str) -> Result<ParsedVersion, String> {
     })
 }
 
-fn parse_numeric_segments(s: &str) -> Result<Vec<u64>, String> {
+fn parse_numeric_segments(s: &str) -> Result<Vec<u64>, Message> {
     let mut out = Vec::new();
     for part in s.split('.') {
         let n = part
             .parse::<u64>()
-            .map_err(|_| format!("버전 숫자 오버플로({s})"))?;
+            .map_err(|_| msg!(VersionNumberOverflow, raw = s))?;
         out.push(n);
     }
     if out.is_empty() {
-        return Err("버전 숫자 없음".to_string());
+        return Err(msg!(VersionNoNumbers));
     }
     Ok(out)
 }
@@ -280,11 +281,11 @@ pub fn is_prerelease_tag(tag: &str) -> bool {
 pub fn compare_versions(installed: &str, latest: &str) -> VersionCompare {
     let left = match parse_version(installed) {
         Ok(v) => v,
-        Err(reason) => return VersionCompare::Incomparable(format!("설치 버전 {reason}")),
+        Err(reason) => return VersionCompare::Incomparable(msg!(InstalledVersionProblem, reason = reason)),
     };
     let right = match parse_version(latest) {
         Ok(v) => v,
-        Err(reason) => return VersionCompare::Incomparable(format!("최신 버전 {reason}")),
+        Err(reason) => return VersionCompare::Incomparable(msg!(LatestVersionProblem, reason = reason)),
     };
 
     let max_len = left.segments.len().max(right.segments.len());

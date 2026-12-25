@@ -25,27 +25,27 @@ import {
 } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
 import {
-  RISK_TIER_LABEL,
-  SIGNATURE_EXPLANATION,
-  STATUS_LABEL,
   describeEvidence,
   formatAgeDays,
   formatArchivedStatus,
   formatDateShort,
+  formatDateTime,
   formatDescriptionSource,
   formatOriginEvidence,
   formatOriginMatchReason,
-  formatRawVersionForUi,
   formatPackageOrigin,
   formatSignatureStatus,
   formatStatusReason,
   formatTimeShort,
   getAppRisk,
   isConfirmedVulnerable,
-  managementLabel,
+  formatVersionForUi,
+  riskReasonText,
   riskTierColors,
+  riskTierLabel,
   safeHttpsUrl,
 } from "../format.ts";
+import { currentLanguage, messageText, t } from "../i18n.ts";
 import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../types.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { PackageCommand } from "./PackageCommand.tsx";
@@ -121,30 +121,34 @@ function CandidateRow({
   busy: boolean;
   onConfirm: (fullName: string) => void;
 }) {
-  const owner = cand.owner || cand.full_name.split("/")[0] || "알 수 없음";
+  const owner = cand.owner || cand.full_name.split("/")[0] || t("candidate.unknown_owner");
   const repoHref = safeHttpsUrl(cand.html_url);
   const relDate = cand.latest_release_date
-    ? `최근 릴리스 ${cand.latest_release_tag ? `${cand.latest_release_tag} · ` : ""}${formatDateShort(cand.latest_release_date)}`
-    : "릴리스 기록 없음";
+    ? t("candidate.latest_release", {
+        release: [cand.latest_release_tag, formatDateShort(cand.latest_release_date)]
+          .filter(Boolean)
+          .join(" · "),
+      })
+    : t("candidate.no_release");
 
   return (
     <li
       className="flex flex-wrap items-center justify-between gap-3 pb-2.5"
       style={{ borderBottom: "1px solid var(--a-border)" }}
     >
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="truncate font-medium" style={{ fontSize: 13 }}>
+      <div className="min-w-0 flex-[1_1_15rem] space-y-0.5">
+        <div className="break-words font-medium" style={{ fontSize: 13 }}>
           {cand.full_name}
         </div>
         <div
           className="tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-0.5"
           style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
         >
-          <span className="whitespace-nowrap">소유자 {owner}</span>
-          <span className="whitespace-nowrap">★{cand.stars.toLocaleString()}</span>
+          <span className="whitespace-nowrap">{t("candidate.owner", { owner })}</span>
+          <span className="whitespace-nowrap">★{cand.stars.toLocaleString(currentLanguage())}</span>
           <span className="whitespace-nowrap">{relDate}</span>
         </div>
-        <div style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{cand.match_reason}</div>
+        <div style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{messageText(cand.match_reason_i18n, cand.match_reason)}</div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {repoHref && (
@@ -160,7 +164,7 @@ function CandidateRow({
             }}
           >
             <ExternalLink aria-hidden="true" size={13} />
-            <span>{weak ? "저장소 열어 확인" : "저장소 열기"}</span>
+            <span>{weak ? t("candidate.open_to_check") : t("detail.open_repo")}</span>
           </button>
         )}
         <button
@@ -175,7 +179,7 @@ function CandidateRow({
             color: weak ? "var(--a-ink-muted)" : "var(--a-accent)",
           }}
         >
-          {weak ? "확인 후 연결" : "연결 확정"}
+          {weak ? t("candidate.link_after_check") : t("common.confirm_link")}
         </button>
       </div>
     </li>
@@ -229,7 +233,7 @@ export function DetailPane({
     ? describeEvidence(app.github.evidence)
     : app.winget && app.winget.package_id
       ? {
-          title: "winget 패키지",
+          title: t("detail.winget_package"),
           detail: app.winget.package_id,
         }
       : app.package
@@ -243,19 +247,19 @@ export function DetailPane({
             detail: `${app.origin_site.host} (${app.origin_site.url})`,
           }
         : {
-            title: "기록 없음",
+            title: t("common.no_record"),
             detail:
               app.origin_candidates && app.origin_candidates.length > 0
-                ? "아래 출처 후보를 확인해 직접 연결하세요."
-                : "설치 정보와 실행 파일에서 확인된 출처 기록이 없음",
+                ? t("detail.no_origin_with_candidates")
+                : t("detail.no_origin"),
           };
   const sigDisplay = formatSignatureStatus(app.signature);
   const archivedText = formatArchivedStatus(app.github?.archived);
   const originCandidates = app.origin_candidates ?? [];
   const descriptions = app.descriptions ?? [];
   const hasLatest = Boolean(app.latest_version_raw);
-  const installedRawText = formatRawVersionForUi(app.installed_version_raw);
-  const latestRawText = hasLatest ? formatRawVersionForUi(app.latest_version_raw) : "확인 불가";
+  const installedRawText = formatVersionForUi(app.installed_version_raw);
+  const latestRawText = hasLatest ? formatVersionForUi(app.latest_version_raw) : t("version.latest_unknown");
   const canSkip = Boolean(
     app.latest_version_display || app.latest_version_raw || app.skipped_version,
   );
@@ -268,7 +272,7 @@ export function DetailPane({
     if (!onSaveNote) return;
     const single = noteDraft.replace(/\r\n/g, " ").replace(/[\r\n]/g, " ").trim();
     if ([...single].length > MAX_NOTE_LENGTH) {
-      setNoteError(`메모는 ${MAX_NOTE_LENGTH}자 이하만 저장할 수 있습니다.`);
+      setNoteError(t("detail.note_too_long", { max: MAX_NOTE_LENGTH }));
       return;
     }
     setNoteError(null);
@@ -282,7 +286,7 @@ export function DetailPane({
 
   return (
     <aside
-      aria-label="선택한 프로그램 상세"
+      aria-label={t("detail.label")}
       className="ak-detail-pane app-scroll min-h-0 overflow-y-auto px-6 py-5"
       style={{ backgroundColor: "var(--a-bg)" }}
     >
@@ -298,7 +302,7 @@ export function DetailPane({
         }}
       >
         <ArrowLeft aria-hidden="true" size={14} />
-        <span>목록으로</span>
+        <span>{t("detail.back")}</span>
       </button>
 
       <div className="flex items-start gap-3.5">
@@ -314,7 +318,11 @@ export function DetailPane({
             className="m-0 mt-0.5 break-words"
             style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
           >
-            {[app.publisher, app.disambiguator, managementLabel(app.management)]
+            {[
+              app.publisher,
+              messageText(app.disambiguator_i18n, app.disambiguator),
+              t(`management.${app.management}`),
+            ]
               .filter(Boolean)
               .join(" · ")}
           </p>
@@ -334,14 +342,14 @@ export function DetailPane({
         <div className="space-y-1">
           <div className="flex items-center gap-1.5" style={{ fontSize: 13, fontWeight: 600 }}>
             <StatusGlyph status={app.status} />
-            <span>{STATUS_LABEL[app.status]}</span>
+            <span>{t(`status.${app.status}`)}</span>
           </div>
           <p className="m-0" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
             {formatStatusReason(app)}
           </p>
         </div>
         <div className="tabular-nums text-right">
-          <div style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>버전(원문 표기)</div>
+          <div style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{t("detail.raw_version")}</div>
           <div className="font-semibold break-all" style={{ fontSize: 14 }}>
             <span style={{ color: "var(--a-ink-muted)", fontWeight: 400 }}>{installedRawText}</span>
             {app.status !== "untracked" && (
@@ -387,7 +395,7 @@ export function DetailPane({
           />
           <div className="min-w-0">
             <div className="font-semibold">
-              {app.github.owner_changed ? "소유자 변경됨" : "저장소 이름 변경됨"}
+              {app.github.owner_changed ? t("detail.owner_changed") : t("detail.repo_renamed")}
             </div>
             <div className="break-all" style={{ color: "var(--a-ink-muted)" }}>
               {app.github.original_full_name} → {app.github.full_name}
@@ -413,7 +421,7 @@ export function DetailPane({
               className="mt-0.5 shrink-0"
               style={{ color: "var(--a-check)" }}
             />
-            <span>{app.modified_warning}</span>
+            <span>{messageText(app.modified_warning_i18n, app.modified_warning)}</span>
           </span>
           {onToggleProtect && (
             <button
@@ -428,7 +436,7 @@ export function DetailPane({
                 color: "var(--a-ink)",
               }}
             >
-              덮어쓰지 않음으로 보호
+              {t("common.set_dont_overwrite")}
             </button>
           )}
         </div>
@@ -460,14 +468,13 @@ export function DetailPane({
           />
           <div className="min-w-0 space-y-0.5">
             <div className="break-words">
-              {app.check_meta.error ?? "확인 중 문제가 발생했습니다."}
+              {messageText(app.check_meta.error_i18n, app.check_meta.error) || t("detail.check_problem")}
             </div>
             {app.check_meta.checked_at && (
               <div className="tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
-                마지막 확인: {formatDateShort(app.check_meta.checked_at)}{" "}
-                {formatTimeShort(app.check_meta.checked_at)}
+                {t("detail.last_checked", { time: formatDateTime(app.check_meta.checked_at) })}
                 {app.check_meta.rate_limit_reset_at
-                  ? ` · 초기화 예정: ${formatTimeShort(app.check_meta.rate_limit_reset_at)}`
+                  ? ` · ${t("detail.reset_at", { time: formatTimeShort(app.check_meta.rate_limit_reset_at) })}`
                   : ""}
               </div>
             )}
@@ -490,7 +497,7 @@ export function DetailPane({
             }}
           >
             <ExternalLink aria-hidden="true" size={14} />
-            <span>릴리스 페이지 열기</span>
+            <span>{t("common.open_release_page")}</span>
           </button>
         )}
         {!isTool && (
@@ -507,7 +514,7 @@ export function DetailPane({
             }}
           >
             <Link2 aria-hidden="true" size={14} />
-            <span>{app.github ? "저장소 변경" : "저장소 직접 연결"}</span>
+            <span>{app.github ? t("action.change_repo") : t("action.link_repo")}</span>
           </button>
         )}
         {canSkip && (
@@ -523,7 +530,7 @@ export function DetailPane({
               color: "var(--a-ink-muted)",
             }}
           >
-            {app.skipped_version ? "건너뛰기 해제" : "이 버전 건너뛰기"}
+            {app.skipped_version ? t("action.unskip") : t("action.skip")}
           </button>
         )}
         {!isTool && onToggleProtect && (
@@ -540,7 +547,7 @@ export function DetailPane({
             }}
           >
             <Shield aria-hidden="true" size={13} />
-            <span>{app.protected ? "보호 해제" : "덮어쓰지 않음"}</span>
+            <span>{app.protected ? t("action.unprotect") : t("common.dont_overwrite")}</span>
           </button>
         )}
         {hasBackup && onRollback && (
@@ -557,7 +564,7 @@ export function DetailPane({
             }}
           >
             <RotateCcw aria-hidden="true" size={13} />
-            <span>이전 버전으로 되돌리기</span>
+            <span>{t("action.rollback_previous")}</span>
           </button>
         )}
         <button
@@ -572,7 +579,7 @@ export function DetailPane({
             color: "var(--a-ink-muted)",
           }}
         >
-          {app.ignored ? "무시 해제" : "무시"}
+          {app.ignored ? t("action.unignore") : t("action.ignore")}
         </button>
         {isUnmanaged && onToggleOriginHidden && (
           <button
@@ -588,7 +595,7 @@ export function DetailPane({
             }}
           >
             {app.origin_hidden ? <Eye aria-hidden="true" size={13} /> : <EyeOff aria-hidden="true" size={13} />}
-            <span>{app.origin_hidden ? "출처 모름에 다시 표시" : "출처를 찾지 않음"}</span>
+            <span>{app.origin_hidden ? t("action.show_unknown") : t("unknown_origin.hide")}</span>
           </button>
         )}
         {app.manual_registered && onUnregisterManual && (
@@ -605,7 +612,7 @@ export function DetailPane({
             }}
           >
             <Trash2 aria-hidden="true" size={13} />
-            <span>등록 해제</span>
+            <span>{t("action.unregister")}</span>
           </button>
         )}
         {app.github && (
@@ -621,7 +628,7 @@ export function DetailPane({
               color: "var(--a-ink-subtle)",
             }}
           >
-            연결 해제
+            {t("action.unlink")}
           </button>
         )}
       </div>
@@ -646,7 +653,7 @@ export function DetailPane({
               }}
             >
               <RiskGlyph tier={riskInfo.tier} size={12} />
-              <span>{RISK_TIER_LABEL[riskInfo.tier]}</span>
+              <span>{riskTierLabel(riskInfo.tier, riskInfo.unclassified)}</span>
             </span>
             {riskInfo.source === "user" && (
               <span
@@ -658,7 +665,7 @@ export function DetailPane({
                   border: "1px solid var(--a-border)",
                 }}
               >
-                직접 지정
+                {t("common.set_by_user")}
               </span>
             )}
           </div>
@@ -675,12 +682,12 @@ export function DetailPane({
                 color: "var(--a-accent)",
               }}
             >
-              자동 판정으로 되돌리기
+              {t("detail.risk_reset")}
             </button>
           )}
         </div>
         <p id="risk-tier-reason" className="m-0" style={{ color: "var(--a-ink-muted)" }}>
-          {riskInfo.reason}
+          {riskReasonText(riskInfo)}
         </p>
         {onSetRiskOverride && (
           <div className="flex flex-wrap items-center gap-2">
@@ -688,7 +695,7 @@ export function DetailPane({
               htmlFor="risk-tier-select"
               style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
             >
-              업데이트 구분 변경
+              {t("detail.risk_change")}
             </label>
             <select
               id="risk-tier-select"
@@ -704,9 +711,11 @@ export function DetailPane({
                 color: "var(--a-ink)",
               }}
             >
-              <option value="easy">편하게</option>
-              <option value="one_by_one">하나씩</option>
-              <option value="when_needed">필요할 때만</option>
+              {(["easy", "one_by_one", "when_needed"] as const).map((tier) => (
+                <option key={tier} value={tier}>
+                  {riskTierLabel(tier, tier === riskInfo.tier && riskInfo.unclassified)}
+                </option>
+              ))}
             </select>
           </div>
         )}
@@ -715,16 +724,16 @@ export function DetailPane({
       {!securityFirst && <SecurityNotice app={app} />}
 
       {/* 출처 칸 */}
-      <section aria-label="출처 정보" className="mt-5">
+      <section aria-label={t("detail.source_section")} className="mt-5">
         <h3 className="m-0 mb-2.5 font-semibold" style={{ fontSize: 13 }}>
-          출처
+          {t("detail.source")}
         </h3>
         <dl
           className="m-0 grid grid-cols-[108px_minmax(0,1fr)] gap-x-3 gap-y-2.5"
           style={{ fontSize: 13 }}
         >
-          <dt style={{ color: "var(--a-ink-subtle)" }}>받은 곳 · 근거</dt>
-          <dd className="m-0 min-w-0 break-all">
+          <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.source_evidence")}</dt>
+          <dd className="m-0 min-w-0 break-words">
             <div className="flex flex-wrap items-center gap-1.5 font-medium">
               <span>{app.github ? app.github.full_name : evidence.title}</span>
               {app.origin?.confirmed === false && app.origin_site && (
@@ -737,7 +746,7 @@ export function DetailPane({
                     border: "1px solid var(--a-border)",
                   }}
                 >
-                  미확정
+                  {t("detail.unconfirmed")}
                 </span>
               )}
             </div>
@@ -755,7 +764,7 @@ export function DetailPane({
                   className="underline underline-offset-2"
                   style={{ color: "var(--a-ink)" }}
                 >
-                  패키지 페이지 열기
+                  {t("detail.open_package")}
                 </a>
               </div>
             )}
@@ -770,7 +779,7 @@ export function DetailPane({
                   className="underline underline-offset-2"
                   style={{ color: "var(--a-ink)" }}
                 >
-                  저장소 열기
+                  {t("detail.open_repo")}
                 </a>
               </div>
             )}
@@ -778,7 +787,7 @@ export function DetailPane({
 
           {!isTool && (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>서명한 회사</dt>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.signer")}</dt>
               <dd className="m-0 min-w-0 break-words">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span
@@ -801,27 +810,27 @@ export function DetailPane({
                   )}
                 </div>
                 <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-                  {SIGNATURE_EXPLANATION}
+                  {t("signature.explanation")}
                 </div>
               </dd>
             </>
           )}
 
-          <dt style={{ color: "var(--a-ink-subtle)" }}>설치 날짜</dt>
+          <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.installed_at")}</dt>
           <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
-            {app.installed_at ? formatDateShort(app.installed_at) : "확인 안 됨"}
+            {app.installed_at ? formatDateShort(app.installed_at) : t("unknown")}
           </dd>
 
-          <dt style={{ color: "var(--a-ink-subtle)" }}>처음 발견</dt>
+          <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.first_seen")}</dt>
           <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
             {app.first_seen_at
               ? formatDateShort(app.first_seen_at)
-              : "이 기능이 생긴 뒤부터 기록"}
+              : t("detail.first_seen_pending")}
           </dd>
 
           {descriptions.length > 0 && (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>소개</dt>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.description")}</dt>
               <dd className="m-0 min-w-0 space-y-2">
                 {descriptions.map((desc) => (
                   <div
@@ -846,12 +855,14 @@ export function DetailPane({
 
           {app.github && (app.release?.published_at || archivedText) && (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>저장소 상태</dt>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.repo_status")}</dt>
               <dd className="m-0 tabular-nums space-y-0.5" style={{ color: "var(--a-ink-muted)" }}>
                 {app.release?.published_at && (
                   <div>
-                    마지막 릴리스 {formatDateShort(app.release.published_at)} (
-                    {formatAgeDays(app.release.age_days)})
+                    {t("detail.last_release", {
+                      date: formatDateShort(app.release.published_at),
+                      age: formatAgeDays(app.release.age_days),
+                    })}
                   </div>
                 )}
                 {archivedText && (
@@ -861,7 +872,7 @@ export function DetailPane({
                       fontWeight: app.github.archived ? 600 : 400,
                     }}
                   >
-                    보관 여부: {archivedText}
+                    {t("detail.archived", { status: archivedText })}
                   </div>
                 )}
               </dd>
@@ -870,7 +881,7 @@ export function DetailPane({
 
           {app.winget && app.winget.package_id && (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>패키지 ID</dt>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.package_id")}</dt>
               <dd className="m-0 tabular-nums break-all" style={{ color: "var(--a-ink-muted)" }}>
                 {app.winget.package_id}
               </dd>
@@ -879,11 +890,11 @@ export function DetailPane({
 
           {!app.github && isWingetNoDate && (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>릴리스 날짜</dt>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.release_date")}</dt>
               <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
-                <div>날짜 확인 안 됨</div>
+                <div>{t("detail.release_date_unknown")}</div>
                 <div style={{ color: "var(--a-ink-subtle)" }}>
-                  배포 날짜 정보가 없어 최소 경과일({minReleaseAgeDays}일) 판정을 하지 못했습니다.
+                  {t("detail.release_date_reason", { count: minReleaseAgeDays })}
                 </div>
               </dd>
             </>
@@ -891,7 +902,7 @@ export function DetailPane({
 
           {app.package?.published_at && (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>최신 버전 배포</dt>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.package_published")}</dt>
               <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
                 {formatDateShort(app.package.published_at)} ({formatAgeDays(app.package.age_days)})
               </dd>
@@ -900,27 +911,26 @@ export function DetailPane({
 
           {app.package?.checked_at && (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>확인 시각</dt>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.checked_at")}</dt>
               <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
-                {formatDateShort(app.package.checked_at)} {formatTimeShort(app.package.checked_at)}
+                {formatDateTime(app.package.checked_at)}
               </dd>
             </>
           )}
 
           {!app.package && app.check_meta.checked_at && (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>확인 시각</dt>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.checked_at")}</dt>
               <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
-                {formatDateShort(app.check_meta.checked_at)}{" "}
-                {formatTimeShort(app.check_meta.checked_at)}
-                {app.check_meta.from_cache ? " · 저장된 결과" : ""}
+                {formatDateTime(app.check_meta.checked_at)}
+                {app.check_meta.from_cache ? ` · ${t("detail.from_cache")}` : ""}
               </dd>
             </>
           )}
 
           {app.install_location ? (
             <>
-              <dt style={{ color: "var(--a-ink-subtle)" }}>설치 위치</dt>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.install_location")}</dt>
               <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
                 {app.install_location}
               </dd>
@@ -928,7 +938,7 @@ export function DetailPane({
           ) : (
             app.executable_path && (
               <>
-                <dt style={{ color: "var(--a-ink-subtle)" }}>실행 파일</dt>
+                <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.executable")}</dt>
                 <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
                   {app.executable_path}
                 </dd>
@@ -941,13 +951,13 @@ export function DetailPane({
       {/* 다운로드 기록 기반 출처 후보 (미확정) */}
       {!app.github && originCandidates.length > 0 && (
         <section
-          aria-label="다운로드 기록 출처 후보"
+          aria-label={t("detail.origin_candidates_label")}
           className="mt-5 pt-4"
           style={{ borderTop: "1px solid var(--a-border)" }}
         >
           <div className="mb-2 flex items-center gap-2">
             <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>
-              다운로드 기록에서 찾은 후보
+              {t("detail.origin_candidates")}
             </h3>
             <span
               className="rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
@@ -958,11 +968,11 @@ export function DetailPane({
                 border: "1px solid var(--a-banner-border)",
               }}
             >
-              후보 · 미확정
+              {t("detail.origin_candidate_badge")}
             </span>
           </div>
           <p className="m-0 mb-2.5" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-            해시가 아닌 파일 이름 · 내부 실행 파일 이름 · 버전으로 찾았습니다. 확정하기 전에는 업데이트에 사용하지 않습니다.
+            {t("detail.origin_candidates_hint")}
           </p>
           <ul className="m-0 list-none space-y-2.5 p-0">
             {originCandidates.map((cand) => {
@@ -983,9 +993,9 @@ export function DetailPane({
                         {cand.github_repo ?? cand.download_site ?? cand.file_name}
                       </div>
                       <div style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
-                        기록 파일: {cand.file_name} ·{" "}
+                        {t("detail.record_file", { file: cand.file_name })} ·{" "}
                         <span className="whitespace-nowrap">
-                          발견 {formatDateShort(cand.first_seen_at)}
+                          {t("detail.found_at", { date: formatDateShort(cand.first_seen_at) })}
                         </span>
                       </div>
                       <ul className="m-0 list-disc pl-4" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
@@ -1008,7 +1018,7 @@ export function DetailPane({
                           }}
                         >
                           <ExternalLink aria-hidden="true" size={12} />
-                          <span>열어 확인</span>
+                          <span>{t("detail.open_to_check")}</span>
                         </button>
                       )}
                       {cand.github_repo && (
@@ -1024,7 +1034,7 @@ export function DetailPane({
                             color: "var(--a-accent)",
                           }}
                         >
-                          연결 확정
+                          {t("common.confirm_link")}
                         </button>
                       )}
                     </div>
@@ -1039,14 +1049,14 @@ export function DetailPane({
       {/* 한 줄 메모 */}
       {onSaveNote && (
         <section
-          aria-label="한 줄 메모"
+          aria-label={t("detail.note")}
           className="mt-5 pt-4"
           style={{ borderTop: "1px solid var(--a-border)" }}
         >
           <form onSubmit={(e) => void handleNoteSubmit(e)} className="space-y-2" style={{ fontSize: 13 }}>
             <div className="flex items-center justify-between gap-2">
               <label htmlFor="detail-note-input" className="font-semibold">
-                한 줄 메모
+                {t("detail.note")}
               </label>
               <span className="tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
                 {noteChars}/{MAX_NOTE_LENGTH}
@@ -1071,7 +1081,7 @@ export function DetailPane({
                     e.preventDefault();
                   }
                 }}
-                placeholder="왜 받았는지 한 줄로 기록 (검색에 포함됨)"
+                placeholder={t("detail.note_placeholder")}
                 className="h-8 min-w-0 flex-1 rounded-md px-2.5 outline-none"
                 style={{
                   fontSize: 13,
@@ -1091,7 +1101,7 @@ export function DetailPane({
                   color: "var(--a-accent)",
                 }}
               >
-                저장
+                {t("common.save")}
               </button>
               {app.note && (
                 <button
@@ -1106,12 +1116,12 @@ export function DetailPane({
                     color: "var(--a-ink-muted)",
                   }}
                 >
-                  삭제
+                  {t("common.delete")}
                 </button>
               )}
             </div>
             <p id="detail-note-hint" className="m-0" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-              목록 검색에서 메모 내용도 함께 찾습니다.
+              {t("detail.note_hint")}
             </p>
             {noteError && (
               <p id="detail-note-error" role="alert" className="m-0" style={{ fontSize: 12, color: "var(--a-check)" }}>
@@ -1127,7 +1137,7 @@ export function DetailPane({
         <div className="mt-5 pt-4" style={{ borderTop: "1px solid var(--a-border)" }}>
           <div className="mb-2.5 flex items-center justify-between gap-2">
             <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>
-              GitHub 저장소 후보
+              {t("detail.repo_candidates")}
             </h3>
             <button
               type="button"
@@ -1142,12 +1152,12 @@ export function DetailPane({
               }}
             >
               <Search aria-hidden="true" size={13} />
-              <span>{suggestLoading ? "찾는 중..." : "후보 찾기"}</span>
+              <span>{suggestLoading ? t("detail.searching") : t("detail.find_candidates")}</span>
             </button>
           </div>
           {app.candidates.length === 0 ? (
             <p className="m-0" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-              후보 찾기를 눌러 저장소를 검색하거나 직접 연결할 수 있습니다.
+              {t("detail.find_hint")}
             </p>
           ) : (
             <div className="flex flex-col gap-3">
@@ -1177,13 +1187,13 @@ export function DetailPane({
                     className="cursor-pointer py-1.5 font-medium"
                     style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
                   >
-                    부분 일치·별 수가 적은 후보 {weakCandidates.length}건
+                    {t("detail.weak_candidates", { count: weakCandidates.length })}
                   </summary>
                   <p
                     className="m-0 mt-1 mb-2.5"
                     style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
                   >
-                    저장소 이름이 일부만 일치하거나 별 수가 적습니다. 저장소를 먼저 열어 확인한 뒤 연결하세요.
+                    {t("detail.weak_hint")}
                   </p>
                   <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
                     {weakCandidates.map((cand) => (
@@ -1208,9 +1218,9 @@ export function DetailPane({
         <div className="mt-5 pt-4" style={{ borderTop: "1px solid var(--a-border)" }}>
           <div className="mb-2 flex items-baseline justify-between gap-2">
             <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>
-              릴리스 노트
+              {t("detail.release_notes")}
             </h3>
-            <span style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>제작자가 쓴 원문</span>
+            <span style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{t("detail.release_notes_origin")}</span>
           </div>
           <ReleaseNotesView text={app.release.release_notes?.content} />
         </div>

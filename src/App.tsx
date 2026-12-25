@@ -61,20 +61,27 @@ import { UpdateModal, type UpdateModalStage } from "./components/UpdateModal.tsx
 import { VersionDiff } from "./components/VersionDiff.tsx";
 import {
   GROUP_ORDER,
-  RISK_TIER_LABEL,
-  STATUS_LABEL,
   formatAgeDays,
   formatSignatureStatus,
   formatTimeShort,
   formatToolScanError,
-  formatUnknownOriginExclusion,
   getAppRisk,
-  managementLabel,
   repoChangeLabel,
+  riskReasonText,
   riskTierColors,
+  riskTierLabel,
   safeHttpsUrl,
   signatureSortRank,
 } from "./format.ts";
+import {
+  currentLanguage,
+  errorText,
+  messageText,
+  setCurrentLanguage,
+  t,
+  tNodes,
+  type TextKey,
+} from "./i18n.ts";
 import type {
   AppConfig,
   AppEntry,
@@ -84,6 +91,8 @@ import type {
   BatchSuggestProgress,
   HistoryRecord,
   InventorySnapshot,
+  Language,
+  LanguageSetting,
   ManagementChannel,
   ScanSummary,
   UnknownOriginExclusion,
@@ -134,13 +143,13 @@ const DEFAULT_CONFIG: AppConfig = {
   manual_apps: [],
 };
 
-const SOURCE_TABS: Array<{ key: SourceFilter; label: string }> = [
-  { key: "all", label: "전체" },
-  { key: "github", label: "GitHub" },
-  { key: "winget", label: "winget" },
-  { key: "tools", label: "npm · uv" },
-  { key: "unmanaged", label: "미연결" },
-  { key: "unknown_origin", label: "출처 모름" },
+const SOURCE_TABS: Array<{ key: SourceFilter; label: TextKey }> = [
+  { key: "all", label: "tab.all" },
+  { key: "github", label: "management.github" },
+  { key: "winget", label: "management.winget" },
+  { key: "tools", label: "tab.tools" },
+  { key: "unmanaged", label: "tab.unmanaged" },
+  { key: "unknown_origin", label: "tab.unknown_origin" },
 ];
 
 function applyThemePreference(pref: ThemePreference) {
@@ -234,7 +243,9 @@ export function App() {
     ignored: expandGroupParam === "ignored",
   });
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(params.get("qaSettings") === "1");
+  const [, setLanguage] = useState<Language>(currentLanguage());
+  const [systemLanguage, setSystemLanguage] = useState<Language>(currentLanguage());
   const [linkDialogApp, setLinkDialogApp] = useState<AppEntry | null>(null);
   const [theme, setTheme] = useState<ThemePreference>(() => {
     const t = params.get("theme");
@@ -250,6 +261,12 @@ export function App() {
   const searchRef = useRef<HTMLInputElement>(null);
   const listScrollRef = useRef<HTMLDivElement>(null);
   const keyboardNavRef = useRef(false);
+
+  // 문구 함수는 모듈의 현재 언어를 쓰므로 상태도 바꿔 화면 전체를 다시 그린다.
+  const applyLanguage = useCallback((next: Language) => {
+    setCurrentLanguage(next);
+    setLanguage(next);
+  }, []);
 
   const flash = useCallback((msg: string) => {
     setNotice(msg);
@@ -277,6 +294,8 @@ export function App() {
         }
         const initial = await loadInitialState();
         if (!active) return;
+        applyLanguage(initial.language);
+        setSystemLanguage(initial.system_language);
         setConfig(initial.config);
         if (qaState === "empty") {
           setSnapshot(null);
@@ -330,7 +349,7 @@ export function App() {
         }
         if (qaState === "offline") setOffline(true);
       } catch (err) {
-        if (active) setErrorMsg(err instanceof Error ? err.message : String(err));
+        if (active) setErrorMsg(errorText(err));
       } finally {
         if (active && qaState !== "loading") setLoading(false);
       }
@@ -339,7 +358,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [qaState, initialSelectParam]);
+  }, [qaState, initialSelectParam, applyLanguage]);
 
   useEffect(() => {
     if (!loading && initialScrollParam > 0 && listScrollRef.current) {
@@ -631,9 +650,9 @@ export function App() {
       const res = await runCheck(true, true);
       setSnapshot(res.snapshot);
       setSummary(res.summary);
-      flash("최신 버전 확인을 마쳤습니다.");
+      flash(t("flash.checked"));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setChecking(false);
     }
@@ -653,11 +672,11 @@ export function App() {
       setSummary(res.summary);
       flash(
         res.candidates.length > 0
-          ? `저장소 후보 ${res.candidates.length}건을 찾았습니다.`
-          : "일치하는 후보가 없습니다.",
+          ? t("flash.candidates_found", { count: res.candidates.length })
+          : t("flash.candidates_none"),
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setSuggestLoading(false);
     }
@@ -674,24 +693,24 @@ export function App() {
       setSummary(res.summary);
       if (res.report.cancelled) {
         setBatchStatusNote(
-          `검색을 중단했습니다. 찾은 결과를 저장했으며 ${res.report.remaining}개가 남았습니다.`,
+          t("flash.suggest_cancelled", { count: res.report.remaining }),
         );
       } else if (res.report.rate_limited) {
         setBatchStatusNote(
-          `GitHub 검색 한도에 도달해 ${res.report.checked_now}개까지 저장했습니다. 나중에 이어서 찾을 수 있습니다.`,
+          t("flash.suggest_limited", { count: res.report.checked_now }),
         );
       } else {
         flash(
           res.report.strong_apps_found > 0
-            ? `유력 저장소 후보 ${res.report.strong_apps_found}건을 찾았습니다.`
-            : "새로 찾은 유력 저장소 후보가 없습니다.",
+            ? t("flash.strong_found", { count: res.report.strong_apps_found })
+            : t("flash.strong_none"),
         );
       }
       if (res.report.strong_apps_found > 0) {
         setReviewOpen(true);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBatchSuggesting(false);
       setBatchProgress(null);
@@ -709,9 +728,9 @@ export function App() {
       const res = await linkReposBatch(links);
       applyCheckResult(res);
       setReviewOpen(false);
-      flash(`${links.length}개 프로그램의 저장소를 연결했습니다.`);
+      flash(t("flash.linked_batch", { count: links.length }));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -724,9 +743,9 @@ export function App() {
       const res = await linkRepo(app.id, repo);
       applyCheckResult(res);
       setLinkDialogApp(null);
-      flash(`${repo} 저장소와 연결했습니다.`);
+      flash(t("flash.linked", { repo }));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -738,9 +757,9 @@ export function App() {
     try {
       const res = await unlinkRepo(app.id);
       applyCheckResult(res);
-      flash("저장소 연결을 해제했습니다.");
+      flash(t("flash.unlinked"));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -752,9 +771,9 @@ export function App() {
     try {
       const res = await setIgnored(app.id, !app.ignored);
       applyCheckResult(res);
-      flash(app.ignored ? "무시를 해제했습니다." : "이 프로그램을 무시했습니다.");
+      flash(app.ignored ? t("flash.unignored") : t("flash.ignored"));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -769,9 +788,9 @@ export function App() {
         : app.latest_version_display ?? app.latest_version_raw ?? null;
       const res = await setSkippedVersion(app.id, next);
       applyCheckResult(res);
-      flash(next ? `${next} 버전을 건너뜁니다.` : "버전 건너뛰기를 해제했습니다.");
+      flash(next ? t("flash.skipped", { version: next }) : t("flash.unskipped"));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -790,16 +809,16 @@ export function App() {
             }
           : prev,
       );
-      flash(nextNote ? "메모를 저장했습니다." : "메모를 삭제했습니다.");
+      flash(nextNote ? t("flash.note_saved") : t("flash.note_deleted"));
       return;
     }
     setBusy(true);
     try {
       const res = await setAppNote(app.id, nextNote);
       applyCheckResult(res);
-      flash(nextNote ? "메모를 저장했습니다." : "메모를 삭제했습니다.");
+      flash(nextNote ? t("flash.note_saved") : t("flash.note_deleted"));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -829,16 +848,16 @@ export function App() {
             }
           : prev,
       );
-      flash(nextHidden ? "출처 모름 묶음에서 숨겼습니다." : "출처 모름 묶음에 다시 표시합니다.");
+      flash(nextHidden ? t("flash.origin_hidden") : t("flash.origin_shown"));
       return;
     }
     setBusy(true);
     try {
       const res = await setOriginHidden(app.id, nextHidden);
       applyCheckResult(res);
-      flash(nextHidden ? "출처 모름 묶음에서 숨겼습니다." : "출처 모름 묶음에 다시 표시합니다.");
+      flash(nextHidden ? t("flash.origin_hidden") : t("flash.origin_shown"));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -851,7 +870,7 @@ export function App() {
   ) => {
     if (!isTauriRuntime()) {
       setRegisterOpen(false);
-      flash("데스크톱 앱에서 실제 등록이 저장됩니다.");
+      flash(t("flash.register_desktop"));
       return;
     }
     setBusy(true);
@@ -865,11 +884,11 @@ export function App() {
       if (window.innerWidth < 840) setMobileDetailOpen(true);
       flash(
         res.outcome === "already_exists"
-          ? "이미 목록에 있는 프로그램이어서 해당 항목을 열었습니다."
-          : "무설치 프로그램을 등록했습니다.",
+          ? t("flash.register_exists")
+          : t("flash.registered"),
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -878,16 +897,16 @@ export function App() {
   const handleUnregisterManual = async (app: AppEntry) => {
     setErrorMsg(null);
     if (!isTauriRuntime()) {
-      flash("데스크톱 앱에서 등록을 해제할 수 있습니다.");
+      flash(t("flash.unregister_desktop"));
       return;
     }
     setBusy(true);
     try {
       const res = await unregisterManualApp(app.id);
       applyCheckResult(res);
-      flash("등록을 해제했습니다(파일은 삭제되지 않음).");
+      flash(t("flash.unregistered"));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -900,6 +919,7 @@ export function App() {
     showDownloadArchives: boolean,
     backupMaxCount: number,
     backupMaxMb: number,
+    languageSetting: LanguageSetting,
   ) => {
     setBusy(true);
     setErrorMsg(null);
@@ -911,14 +931,16 @@ export function App() {
         showDownloadArchives,
         backupMaxCount,
         backupMaxMb,
+        languageSetting,
       );
+      applyLanguage(res.language);
       setConfig(res.config);
       if (res.snapshot) setSnapshot(res.snapshot);
       if (res.summary) setSummary(res.summary);
       setSettingsOpen(false);
-      flash("설정을 저장했습니다.");
+      flash(t("flash.settings_saved"));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -952,12 +974,14 @@ export function App() {
             const current = getAppRisk(item);
             const autoTier = current.auto_tier ?? current.tier;
             const autoReason = current.auto_reason ?? current.reason;
+            const autoReasonCode = current.auto_reason_i18n ?? current.reason_i18n;
             if (tier === null) {
               return {
                 ...item,
                 update_risk: {
                   tier: autoTier,
                   reason: autoReason,
+                  reason_i18n: autoReasonCode,
                   source: "auto",
                 },
               };
@@ -966,16 +990,21 @@ export function App() {
               ...item,
               update_risk: {
                 tier,
-                reason: `사용자 직접 지정 (자동 판정: ${RISK_TIER_LABEL[autoTier]})`,
+                reason: "",
+                reason_i18n: {
+                  code: "risk_user_set",
+                  params: { tier: { code: `risk_${autoTier}` } },
+                },
                 source: "user",
                 auto_tier: autoTier,
                 auto_reason: autoReason,
+                auto_reason_i18n: autoReasonCode,
               },
             };
           }),
         };
       });
-      flash(tier === null ? "자동 판정으로 되돌렸습니다." : "업데이트 구분을 변경했습니다.");
+      flash(tier === null ? t("flash.risk_reset") : t("flash.risk_set"));
       return;
     }
 
@@ -984,9 +1013,9 @@ export function App() {
       const res = await setRiskOverride(app.id, tier);
       setSnapshot(res.snapshot);
       setSummary(res.summary);
-      flash(tier === null ? "자동 판정으로 되돌렸습니다." : "업데이트 구분을 변경했습니다.");
+      flash(tier === null ? t("flash.risk_reset") : t("flash.risk_set"));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -1007,7 +1036,7 @@ export function App() {
       setUpdateProgress(null);
       setUpdateModalOpen(true);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -1060,7 +1089,7 @@ export function App() {
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -1099,7 +1128,7 @@ export function App() {
       setSelectedUpdateIds([]);
       await refreshHistory();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
       setUpdateStage("confirm");
     }
   };
@@ -1115,14 +1144,14 @@ export function App() {
       }
       flash(
         app.protected
-          ? "덮어쓰지 않음 보호를 해제했습니다."
-          : "덮어쓰지 않음으로 보호했습니다.",
+          ? t("flash.unprotected")
+          : t("flash.protected"),
       );
       if (updateModalOpen && updateStage === "confirm") {
         await handleRefreshUpdatePlan();
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -1136,12 +1165,12 @@ export function App() {
       applyCheckResult(res);
       await refreshHistory();
       if (res.history_warning) {
-        setErrorMsg(res.history_warning);
+        setErrorMsg(messageText(res.history_warning_i18n, res.history_warning));
       } else {
-        flash("이전 버전으로 되돌렸습니다.");
+        flash(t("flash.rolled_back"));
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -1151,10 +1180,11 @@ export function App() {
     qaState === "ratelimit" || apps.some((a) => a.check_meta.stale_due_to_rate_limit);
   const wingetErrorText =
     qaState === "ratelimit"
-      ? "winget 출력 형식이 예상과 다름: 구조화 항목 헤더를 찾지 못함"
-      : snapshot?.winget_error ?? null;
+      ? messageText({ code: "winget_header_missing" })
+      : messageText(snapshot?.winget_error_i18n, snapshot?.winget_error);
   const toolErrorText = (snapshot?.tool_scan_errors ?? []).map(formatToolScanError).join(" · ");
 
+  const lastCheckedText = formatTimeShort(snapshot?.checked_at ?? snapshot?.scanned_at);
   const outdatedCount = summary?.outdated ?? 0;
   const recentCount = summary?.recent ?? 0;
   const needsCheckCount = summary?.needs_check ?? 0;
@@ -1177,27 +1207,37 @@ export function App() {
             className="m-0 shrink-0 font-semibold tracking-tight"
             style={{ fontSize: 16, letterSpacing: "-0.02em" }}
           >
-            AppKeep
+            {t("app_name")}
           </h1>
           {summary && (
             <p
               className="m-0 tabular-nums"
               style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
             >
-              업데이트{" "}
-              <strong style={{ color: "var(--a-accent)", fontWeight: 600 }}>
-                {outdatedCount}
-              </strong>
-              건 · 새로 나옴 {recentCount}건 · 확인 필요 {needsCheckCount}건 · 마지막 확인{" "}
-              {formatTimeShort(snapshot?.checked_at ?? snapshot?.scanned_at)}
+              {tNodes(
+                "header.summary",
+                {
+                  count: outdatedCount,
+                  recent: recentCount,
+                  needs_check: needsCheckCount,
+                  time: lastCheckedText,
+                },
+                {
+                  count: (
+                    <strong key="count" style={{ color: "var(--a-accent)", fontWeight: 600 }}>
+                      {outdatedCount.toLocaleString(currentLanguage())}
+                    </strong>
+                  ),
+                },
+              )}
             </p>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <div className="relative flex items-center">
             <label htmlFor="appkeep-search" className="visually-hidden">
-              프로그램 검색
+              {t("header.search_label")}
             </label>
             <Search
               aria-hidden="true"
@@ -1216,7 +1256,7 @@ export function App() {
                   e.preventDefault();
                 }
               }}
-              placeholder="검색 (/)"
+              placeholder={t("header.search_placeholder")}
               className="ak-transition h-8 w-44 rounded-md pl-8 pr-2.5 outline-none sm:w-52"
               style={{
                 fontSize: 13,
@@ -1243,7 +1283,7 @@ export function App() {
               size={14}
               className={checking ? "animate-spin" : undefined}
             />
-            <span>{checking ? "확인 중" : "새로 확인"}</span>
+            <span>{checking ? t("header.checking") : t("header.check")}</span>
           </button>
           <button
             type="button"
@@ -1260,7 +1300,7 @@ export function App() {
             }}
           >
             <FolderPlus aria-hidden="true" size={14} />
-            <span>직접 등록</span>
+            <span>{t("header.register")}</span>
           </button>
           <button
             type="button"
@@ -1277,11 +1317,11 @@ export function App() {
             }}
           >
             <History aria-hidden="true" size={14} />
-            <span>기록</span>
+            <span>{t("header.history")}</span>
           </button>
           <button
             type="button"
-            aria-label="설정 열기"
+            aria-label={t("header.settings")}
             onClick={() => setSettingsOpen(true)}
             className="ak-transition inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md"
             style={{
@@ -1311,8 +1351,7 @@ export function App() {
               <span className="inline-flex items-center gap-2">
                 <WifiOff aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
                 <span>
-                  오프라인 상태입니다. 마지막 확인 결과(
-                  {formatTimeShort(snapshot?.checked_at ?? snapshot?.scanned_at)})를 표시합니다.
+                  {t("banner.offline", { time: lastCheckedText })}
                 </span>
               </span>
             </div>
@@ -1329,8 +1368,7 @@ export function App() {
             >
               <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
               <span>
-                GitHub 호출 한도에 도달했습니다. 마지막 확인 결과(
-                {formatTimeShort(snapshot?.checked_at ?? snapshot?.scanned_at)})를 유지합니다.
+                {t("banner.rate_limited", { time: lastCheckedText })}
               </span>
             </div>
           )}
@@ -1360,7 +1398,7 @@ export function App() {
             >
               <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-check)" }} />
               <span className="break-words">
-                Windows 패키지 확인에 실패했습니다(최신으로 처리하지 않음): {wingetErrorText}
+                {t("banner.winget_failed", { reason: wingetErrorText })}
               </span>
             </div>
           )}
@@ -1381,7 +1419,7 @@ export function App() {
                 className="cursor-pointer border-0 bg-transparent underline"
                 style={{ fontSize: 13, color: "var(--a-check)" }}
               >
-                닫기
+                {t("common.close")}
               </button>
             </div>
           )}
@@ -1391,18 +1429,18 @@ export function App() {
       {/* 불러오는 중 */}
       {loading ? (
         <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
-          <progress aria-label="프로그램 목록 불러오는 중" className="w-56" />
+          <progress aria-label={t("list.loading_label")} className="w-56" />
           <p className="m-0" style={{ fontSize: 14, color: "var(--a-ink-muted)" }}>
-            설치된 프로그램 목록을 불러오는 중입니다...
+            {t("list.loading")}
           </p>
         </main>
       ) : !snapshot || snapshot.apps.length === 0 ? (
         <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <h2 className="m-0 font-semibold" style={{ fontSize: 16 }}>
-            아직 확인한 프로그램 목록이 없습니다
+            {t("list.never_checked")}
           </h2>
           <p className="m-0" style={{ fontSize: 14, color: "var(--a-ink-muted)" }}>
-            새로 확인 버튼을 눌러 설치된 프로그램과 최신 버전을 조회하세요.
+            {t("list.never_checked_hint")}
           </p>
           <button
             type="button"
@@ -1416,7 +1454,7 @@ export function App() {
             }}
           >
             <RefreshCw aria-hidden="true" size={14} />
-            <span>새로 확인</span>
+            <span>{t("header.check")}</span>
           </button>
         </main>
       ) : (
@@ -1426,14 +1464,14 @@ export function App() {
         >
           {/* 좌측: 출처 탭 + 고정 머리글 묶음 목록 */}
           <section
-            aria-label="프로그램 목록"
+            aria-label={t("list.label")}
             className="ak-list-pane flex min-h-0 flex-col"
             style={{ backgroundColor: "var(--a-surface)" }}
           >
             {/* 출처별 필터 탭 */}
             <div
               role="tablist"
-              aria-label="출처 필터"
+              aria-label={t("list.source_filter")}
               className="flex shrink-0 items-center gap-1 overflow-x-auto px-3 py-1.5"
               style={{
                 backgroundColor: "var(--a-surface)",
@@ -1459,7 +1497,7 @@ export function App() {
                       color: active ? "var(--a-ink)" : "var(--a-ink-muted)",
                     }}
                   >
-                    <span>{tab.label}</span>
+                    <span>{t(tab.label)}</span>
                     {badgeCount !== null && (
                       <span
                         className="tabular-nums font-normal"
@@ -1491,8 +1529,12 @@ export function App() {
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium tabular-nums">
-                        {batchProgress?.message ??
-                          `저장소 검색 중 (${Math.max(1, suggestDoneCount)} / ${Math.max(1, suggestEligibleCount)})`}
+                        {batchProgress
+                          ? messageText(batchProgress.message_i18n, batchProgress.message)
+                          : t("suggest.progress", {
+                              current: Math.max(1, suggestDoneCount),
+                              total: Math.max(1, suggestEligibleCount),
+                            })}
                       </span>
                       <button
                         type="button"
@@ -1505,7 +1547,7 @@ export function App() {
                           color: "var(--a-ink)",
                         }}
                       >
-                        취소
+                        {t("common.cancel")}
                       </button>
                     </div>
                     <progress
@@ -1526,14 +1568,14 @@ export function App() {
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold tabular-nums">
                         {suggestDoneCount > 0
-                          ? `이어서 찾아볼 프로그램 ${suggestPendingCount}개`
-                          : `저장소를 찾아볼 프로그램 ${suggestPendingCount}개`}
+                          ? t("suggest.pending_more", { count: suggestPendingCount })
+                          : t("suggest.pending", { count: suggestPendingCount })}
                       </div>
                       <p
                         className="m-0 mt-0.5 break-words"
                         style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
                       >
-                        누를 때만 검색하며, 프로그램 이름이 GitHub 검색에 전송됩니다. 자동으로 연결하지 않습니다.
+                        {t("suggest.privacy")}
                       </p>
                       {batchStatusNote && (
                         <p
@@ -1557,7 +1599,7 @@ export function App() {
                             color: "var(--a-ink)",
                           }}
                         >
-                          후보 {strongReviewApps.length}개 검토
+                          {t("suggest.review_count", { count: strongReviewApps.length })}
                         </button>
                       )}
                       <button
@@ -1572,7 +1614,7 @@ export function App() {
                           border: 0,
                         }}
                       >
-                        {suggestDoneCount > 0 ? "이어서 찾기" : "한꺼번에 찾기"}
+                        {suggestDoneCount > 0 ? t("suggest.continue") : t("suggest.start")}
                       </button>
                     </div>
                   </div>
@@ -1580,13 +1622,13 @@ export function App() {
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold tabular-nums">
-                        검토할 유력 저장소 후보 {strongReviewApps.length}개
+                        {t("suggest.review_ready", { count: strongReviewApps.length })}
                       </div>
                       <p
                         className="m-0 mt-0.5"
                         style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
                       >
-                        연결할 프로그램을 골라 주세요.
+                        {t("suggest.pick")}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -1602,7 +1644,7 @@ export function App() {
                           color: "var(--a-ink-muted)",
                         }}
                       >
-                        다시 찾기
+                        {t("suggest.again")}
                       </button>
                       <button
                         type="button"
@@ -1615,7 +1657,7 @@ export function App() {
                           border: 0,
                         }}
                       >
-                        후보 검토
+                        {t("suggest.review")}
                       </button>
                     </div>
                   </div>
@@ -1635,14 +1677,17 @@ export function App() {
                     }}
                   >
                     <div className="tabular-nums font-semibold">
-                      출처 모름 {unknownOriginData.shown.length}개
+                      {t("unknown_origin.heading", { count: unknownOriginData.shown.length })}
                     </div>
                     <p
                       className="m-0 mt-0.5 tabular-nums"
                       style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
                     >
-                      서명 없음 {unknownOriginData.unsigned} · 확인하지 못함{" "}
-                      {unknownOriginData.unchecked} · 서명 있음 {unknownOriginData.signed} (유효 서명은 제외하지 않고 아래에 정렬)
+                      {t("unknown_origin.counts", {
+                        unsigned: unknownOriginData.unsigned,
+                        unchecked: unknownOriginData.unchecked,
+                        signed: unknownOriginData.signed,
+                      })}
                     </p>
                   </div>
 
@@ -1673,7 +1718,7 @@ export function App() {
                                 <AppIcon name={item.name} dataUri={icons[item.id]} size={24} />
                                 <div className="min-w-0 flex-1 space-y-0.5">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="truncate font-medium" style={{ fontSize: 14 }}>
+                                    <span className="break-words font-medium" style={{ fontSize: 14 }}>
                                       {item.name}
                                     </span>
                                     <span
@@ -1704,16 +1749,16 @@ export function App() {
                                           color: "var(--a-accent)",
                                         }}
                                       >
-                                        후보 있음
+                                        {t("unknown_origin.has_candidates")}
                                       </span>
                                     )}
                                   </div>
                                   <div
-                                    className="truncate"
+                                    className="break-words"
                                     style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
                                   >
-                                    {item.publisher || "게시자 확인 안 됨"}
-                                    {item.note ? ` · 메모: ${item.note}` : ""}
+                                    {item.publisher || t("unknown_origin.publisher_unknown")}
+                                    {item.note ? ` · ${t("unknown_origin.note", { note: item.note })}` : ""}
                                   </div>
                                 </div>
                               </button>
@@ -1730,7 +1775,7 @@ export function App() {
                                     color: "var(--a-accent)",
                                   }}
                                 >
-                                  저장소 연결
+                                  {t("unknown_origin.link")}
                                 </button>
                                 <button
                                   type="button"
@@ -1748,7 +1793,7 @@ export function App() {
                                     color: "var(--a-ink)",
                                   }}
                                 >
-                                  메모
+                                  {t("unknown_origin.note_button")}
                                 </button>
                                 <button
                                   type="button"
@@ -1762,7 +1807,7 @@ export function App() {
                                     color: "var(--a-ink-muted)",
                                   }}
                                 >
-                                  출처를 찾지 않음
+                                  {t("unknown_origin.hide")}
                                 </button>
                               </div>
                             </div>
@@ -1775,7 +1820,7 @@ export function App() {
                       className="flex h-32 items-center justify-center p-4"
                       style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
                     >
-                      표시할 출처 모름 항목이 없습니다.
+                      {t("unknown_origin.empty")}
                     </div>
                   )}
 
@@ -1792,10 +1837,12 @@ export function App() {
                           color: "var(--a-ink-muted)",
                         }}
                       >
-                        제외됨 {unknownOriginData.ruleExcludedItems.length}개 (게임{" "}
-                        {unknownOriginData.counts.game} · 드라이버{" "}
-                        {unknownOriginData.counts.driver} · 시스템 구성 요소{" "}
-                        {unknownOriginData.counts.system_component})
+                        {t("unknown_origin.excluded", {
+                          count: unknownOriginData.ruleExcludedItems.length,
+                          game: unknownOriginData.counts.game,
+                          driver: unknownOriginData.counts.driver,
+                          system_component: unknownOriginData.counts.system_component,
+                        })}
                       </summary>
                       <ul className="m-0 list-none p-0">
                         {unknownOriginData.ruleExcludedItems.map(({ app: ex, reason }) => (
@@ -1805,12 +1852,12 @@ export function App() {
                             style={{ borderTop: "1px solid var(--a-border)", fontSize: 13 }}
                           >
                             <div className="min-w-0 flex-1">
-                              <div className="truncate">{ex.name}</div>
+                              <div className="break-words">{ex.name}</div>
                               <div
-                                className="truncate"
+                                className="break-words"
                                 style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
                               >
-                                {ex.publisher || "게시자 확인 안 됨"}
+                                {ex.publisher || t("unknown_origin.publisher_unknown")}
                               </div>
                             </div>
                             <span
@@ -1821,7 +1868,7 @@ export function App() {
                                 color: "var(--a-ink-muted)",
                               }}
                             >
-                              {reason ? formatUnknownOriginExclusion(reason) : ""}
+                              {t(`exclusion.${reason}`)}
                             </span>
                           </li>
                         ))}
@@ -1839,7 +1886,7 @@ export function App() {
                           color: "var(--a-ink-muted)",
                         }}
                       >
-                        출처를 찾지 않음 {unknownOriginData.hiddenItems.length}개
+                        {t("unknown_origin.hidden", { count: unknownOriginData.hiddenItems.length })}
                       </summary>
                       <ul className="m-0 list-none p-0">
                         {unknownOriginData.hiddenItems.map(({ app: hd }) => (
@@ -1848,7 +1895,7 @@ export function App() {
                             className="flex items-center justify-between gap-2 px-4 py-2"
                             style={{ borderTop: "1px solid var(--a-border)", fontSize: 13 }}
                           >
-                            <span className="min-w-0 flex-1 truncate">{hd.name}</span>
+                            <span className="min-w-0 flex-1 break-words">{hd.name}</span>
                             <button
                               type="button"
                               disabled={busy}
@@ -1861,7 +1908,7 @@ export function App() {
                                 color: "var(--a-accent)",
                               }}
                             >
-                              되돌리기
+                              {t("unknown_origin.show_again")}
                             </button>
                           </li>
                         ))}
@@ -1930,7 +1977,7 @@ export function App() {
                           <ChevronRight aria-hidden="true" size={14} />
                         )}
                         <StatusGlyph status={group.status} />
-                        <span>{STATUS_LABEL[group.status]}</span>
+                        <span>{t(`status.${group.status}`)}</span>
                         <span
                           className="tabular-nums font-normal"
                           style={{ color: "var(--a-ink-subtle)" }}
@@ -1942,7 +1989,7 @@ export function App() {
                             className="ml-auto font-normal"
                             style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
                           >
-                            펼치기
+                            {t("group.expand")}
                           </span>
                         )}
                       </button>
@@ -1956,7 +2003,7 @@ export function App() {
                                 className="tabular-nums whitespace-nowrap font-normal"
                                 style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
                               >
-                                필요할 때만 {excludedWhenNeededCount}개 제외
+                                {t("group.high_excluded", { count: excludedWhenNeededCount })}
                               </span>
                             )}
                             {bulkCandidates.length > 0 && (
@@ -1979,7 +2026,7 @@ export function App() {
                                 className="shrink-0 cursor-pointer border-0 bg-transparent px-1.5 py-0.5 font-normal whitespace-nowrap"
                                 style={{ fontSize: 12, color: "var(--a-accent)" }}
                               >
-                                {allBulkSelected ? "묶음 해제" : "모두 선택"}
+                                {allBulkSelected ? t("group.deselect") : t("group.select_all")}
                               </button>
                             )}
                           </div>
@@ -2015,13 +2062,13 @@ export function App() {
                                     disabled={isProtected || !canRunUpdate(item)}
                                     aria-label={
                                       canRunUpdate(item)
-                                        ? `${item.name} 업데이트 선택`
-                                        : `${item.name} 업데이트 선택 불가, 상세의 명령을 복사해 실행`
+                                        ? t("row.select", { name: item.name })
+                                        : t("row.select_unavailable", { name: item.name })
                                     }
                                     title={
                                       canRunUpdate(item)
                                         ? undefined
-                                        : "앱에서 실행하지 않는 도구입니다. 상세의 명령을 복사해 실행하세요."
+                                        : t("row.tool_hint")
                                     }
                                     onChange={() => toggleUpdateSelection(item.id)}
                                     className="h-4 w-4 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
@@ -2063,10 +2110,10 @@ export function App() {
                                 )}
                                 <AppIcon name={item.name} dataUri={icons[item.id]} size={22} />
                                 <span
-                                  className={`flex min-w-0 items-center gap-x-1.5 gap-y-0.5 ${item.security?.fixed_by_update ? "flex-wrap" : ""}`}
+                                  className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5"
                                 >
                                   <span
-                                    className="max-w-full min-w-0 truncate font-medium"
+                                    className="max-w-full min-w-0 break-words font-medium"
                                     style={{ fontSize: 14 }}
                                   >
                                     {item.name}
@@ -2074,7 +2121,7 @@ export function App() {
                                   {item.security?.fixed_by_update && (
                                     <span
                                       data-testid="security-fix-badge"
-                                      className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 font-medium"
+                                      className="inline-flex max-w-full items-center gap-0.5 rounded px-1.5 py-0.5 font-medium"
                                       style={{
                                         fontSize: 11,
                                         backgroundColor: "var(--a-error-bg)",
@@ -2082,7 +2129,7 @@ export function App() {
                                       }}
                                     >
                                       <ShieldAlert aria-hidden="true" size={11} />
-                                      <span>보안 수정</span>
+                                      <span>{t("row.security_fix")}</span>
                                     </span>
                                   )}
                                   {isProtected && (
@@ -2095,7 +2142,7 @@ export function App() {
                                       }}
                                     >
                                       <Shield aria-hidden="true" size={11} />
-                                      <span>보호됨</span>
+                                      <span>{t("common.dont_overwrite")}</span>
                                     </span>
                                   )}
                                   {item.disambiguator && (
@@ -2103,7 +2150,7 @@ export function App() {
                                       className="shrink-0 whitespace-nowrap"
                                       style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
                                     >
-                                      {item.disambiguator}
+                                      {messageText(item.disambiguator_i18n, item.disambiguator)}
                                     </span>
                                   )}
                                   {changeLabel && (
@@ -2125,11 +2172,11 @@ export function App() {
                                         backgroundColor: riskColors.bg,
                                         color: riskColors.fg,
                                       }}
-                                      title={riskInfo.reason}
+                                      title={riskReasonText(riskInfo)}
                                     >
                                       <RiskGlyph tier={riskInfo.tier} size={11} />
-                                      <span className="truncate">{RISK_TIER_LABEL[riskInfo.tier]}</span>
-                                      {riskInfo.source === "user" && <span>· 직접</span>}
+                                      <span className="truncate">{riskTierLabel(riskInfo.tier, riskInfo.unclassified)}</span>
+                                      {riskInfo.source === "user" && <span>{t("row.set_by_user")}</span>}
                                     </span>
                                   )}
                                 </span>
@@ -2138,7 +2185,7 @@ export function App() {
                                   className="ak-col-source"
                                   style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
                                 >
-                                  {managementLabel(item.management)}
+                                  {t(`management.${item.management}`)}
                                 </span>
                                 <span data-col="version" className="ak-col-ver">
                                   <VersionDiff
@@ -2193,7 +2240,7 @@ export function App() {
                           <ChevronRight aria-hidden="true" size={14} />
                         )}
                         <Archive aria-hidden="true" size={14} />
-                        <span>다운로드 보관함</span>
+                        <span>{t("archives.title")}</span>
                         <span
                           className="tabular-nums font-normal"
                           style={{ color: "var(--a-ink-subtle)" }}
@@ -2206,7 +2253,7 @@ export function App() {
                           className="font-normal"
                           style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
                         >
-                          펼치기
+                          {t("group.expand")}
                         </span>
                       )}
                     </button>
@@ -2221,7 +2268,7 @@ export function App() {
                               style={{ borderBottom: "1px solid var(--a-border)", fontSize: 13 }}
                             >
                               <div className="min-w-0 flex-1">
-                                <div className="truncate font-medium">{arch.file_name}</div>
+                                <div className="break-words font-medium">{arch.file_name}</div>
                                 <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
                                   {arch.github_full_name}
                                   {arch.extracted_version ? ` · ${arch.extracted_version}` : ""}
@@ -2241,7 +2288,7 @@ export function App() {
                                   }}
                                 >
                                   <ExternalLink aria-hidden="true" size={12} />
-                                  <span>릴리스 열기</span>
+                                  <span>{t("archives.open_release")}</span>
                                 </button>
                               )}
                             </li>
@@ -2257,7 +2304,7 @@ export function App() {
                   className="flex h-48 flex-col items-center justify-center gap-2 p-4"
                   style={{ color: "var(--a-ink-muted)", fontSize: 14 }}
                 >
-                  <span>조건에 맞는 프로그램이 없습니다.</span>
+                  <span>{t("list.empty")}</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -2267,7 +2314,7 @@ export function App() {
                     className="cursor-pointer border-0 bg-transparent underline underline-offset-2"
                     style={{ fontSize: 13, color: "var(--a-accent)" }}
                   >
-                    필터 초기화
+                    {t("list.reset_filter")}
                   </button>
                 </div>
               )}
@@ -2287,7 +2334,7 @@ export function App() {
               >
                 <div className="flex items-center gap-3">
                   <span className="tabular-nums font-semibold">
-                    선택한 프로그램 {selectedUpdateIds.length}개
+                    {t("selection.count", { count: selectedUpdateIds.length })}
                   </span>
                   <button
                     type="button"
@@ -2295,7 +2342,7 @@ export function App() {
                     className="cursor-pointer border-0 bg-transparent underline underline-offset-2"
                     style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
                   >
-                    선택 해제
+                    {t("selection.clear")}
                   </button>
                 </div>
                 <button
@@ -2310,7 +2357,7 @@ export function App() {
                     border: 0,
                   }}
                 >
-                  {busy ? "확인 중..." : "업데이트 확인"}
+                  {busy ? t("common.checking") : t("selection.review")}
                 </button>
               </div>
             )}
@@ -2324,7 +2371,7 @@ export function App() {
                 color: "var(--a-ink-subtle)",
               }}
             >
-              <span className="truncate">↑↓ 이동 · / 검색 · Enter 열기 · 우클릭 메뉴</span>
+              <span className="truncate">{t("footer.keys")}</span>
               {notice && (
                 <span className="shrink-0" style={{ color: "var(--a-ink)" }}>
                   {notice}
@@ -2363,7 +2410,7 @@ export function App() {
               className="ak-detail-pane flex items-center justify-center p-6"
               style={{ backgroundColor: "var(--a-bg)", color: "var(--a-ink-muted)", fontSize: 14 }}
             >
-              왼쪽 목록에서 프로그램을 선택하세요.
+              {t("list.pick_app")}
             </aside>
           )}
         </main>
@@ -2395,7 +2442,7 @@ export function App() {
               className="flex h-8 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left"
               style={{ color: "var(--a-ink)" }}
             >
-              릴리스 페이지 열기
+              {t("common.open_release_page")}
             </button>
           )}
           {canRunUpdate(contextMenu.app) && (
@@ -2406,7 +2453,7 @@ export function App() {
               className="flex h-8 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left"
               style={{ color: "var(--a-ink)" }}
             >
-              {contextMenu.app.github ? "저장소 변경" : "저장소 직접 연결"}
+              {contextMenu.app.github ? t("action.change_repo") : t("action.link_repo")}
             </button>
           )}
           {(contextMenu.app.latest_version_raw || contextMenu.app.skipped_version) && (
@@ -2417,7 +2464,7 @@ export function App() {
               className="flex h-8 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left"
               style={{ color: "var(--a-ink)" }}
             >
-              {contextMenu.app.skipped_version ? "건너뛰기 해제" : "이 버전 건너뛰기"}
+              {contextMenu.app.skipped_version ? t("action.unskip") : t("action.skip")}
             </button>
           )}
           <button
@@ -2427,7 +2474,7 @@ export function App() {
             className="flex h-8 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left"
             style={{ color: "var(--a-ink)" }}
           >
-            {contextMenu.app.ignored ? "무시 해제" : "프로그램 무시"}
+            {contextMenu.app.ignored ? t("action.unignore") : t("action.ignore_app")}
           </button>
         </div>
       )}
@@ -2497,6 +2544,7 @@ export function App() {
       <SettingsDialog
         open={settingsOpen}
         config={config}
+        systemLanguage={systemLanguage}
         theme={theme}
         busy={busy}
         onThemeChange={(next) => {
@@ -2536,7 +2584,7 @@ export function App() {
               color: "var(--a-ink)",
             }}
           >
-            여기에 실행 파일(.exe)이나 폴더를 놓으면 무설치 프로그램으로 등록합니다
+            {t("drop.hint")}
           </div>
         </div>
       )}

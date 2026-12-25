@@ -1,6 +1,7 @@
 //! @file sys.rs
 //! @brief Windows 실행 중 프로세스 점검 · 전체 화면 감지 · 관리자 권한 추정 · 종료 코드 판별
 
+use crate::message::Message;
 use crate::model::AppEntry;
 use std::collections::HashSet;
 use std::path::Path;
@@ -79,7 +80,7 @@ pub fn is_process_elevated() -> bool {
 pub enum ShellExecOutcome {
     Exited(i32),
     UserCancelled,
-    Failed(String),
+    Failed(Message),
 }
 
 /// 설치 파일을 `ShellExecuteExW`(`open`, `SEE_MASK_NOCLOSEPROCESS`)로 실행해 UAC 상승과 종료 코드를 지원한다.
@@ -95,7 +96,7 @@ pub fn run_installer_via_shell_execute(
     #[cfg(not(windows))]
     {
         let _ = (file_path, parameters);
-        ShellExecOutcome::Failed("Windows에서만 설치 파일 실행을 지원함".into())
+        ShellExecOutcome::Failed(msg!(InstallerWindowsOnly))
     }
 }
 
@@ -142,10 +143,7 @@ pub fn run_installer_via_shell_execute_with_show(
     } else if hr == RPC_E_CHANGED_MODE {
         ComStaGuard(false)
     } else {
-        return ShellExecOutcome::Failed(format!(
-            "COM 초기화 실패 (HRESULT 0x{:08X})",
-            hr as u32
-        ));
+        return ShellExecOutcome::Failed(msg!(ComInitFailed, code = format!("{:08X}", hr as u32)));
     };
 
     let verb: Vec<u16> = OsStr::new("open").encode_wide().chain([0]).collect();
@@ -176,12 +174,12 @@ pub fn run_installer_via_shell_execute_with_show(
         if err == ERROR_CANCELLED {
             return ShellExecOutcome::UserCancelled;
         }
-        return ShellExecOutcome::Failed(format!("설치 파일 실행 실패 (Windows 오류 코드 {err})"));
+        return ShellExecOutcome::Failed(msg!(InstallerLaunchFailedCode, code = err));
     }
 
     if sei.hProcess.is_null() {
         return ShellExecOutcome::Failed(
-            "설치 프로세스 핸들을 받지 못해 종료 코드를 확인할 수 없습니다.".into(),
+            msg!(InstallerHandleMissing),
         );
     }
 
@@ -191,11 +189,11 @@ pub fn run_installer_via_shell_execute_with_show(
     unsafe { CloseHandle(sei.hProcess) };
 
     if wait_res != 0 {
-        return ShellExecOutcome::Failed(format!("설치 프로세스 대기 실패 (코드 {wait_res})"));
+        return ShellExecOutcome::Failed(msg!(InstallerWaitFailed, code = wait_res));
     }
     if got_code == 0 {
         let err = unsafe { GetLastError() };
-        return ShellExecOutcome::Failed(format!("설치 종료 코드 조회 실패 (오류 코드 {err})"));
+        return ShellExecOutcome::Failed(msg!(InstallerExitCodeFailed, code = err));
     }
     ShellExecOutcome::Exited(exit_code as i32)
 }

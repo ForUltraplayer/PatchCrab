@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
+import { browserLanguage, t } from "./i18n.ts";
 import type {
   BatchLinkInput,
   BatchSuggestPayload,
@@ -13,6 +14,7 @@ import type {
   CheckPayload,
   HistoryPayload,
   InitialPayload,
+  LanguageSetting,
   QaPayload,
   RegisterAppPayload,
   RollbackPayload,
@@ -60,7 +62,7 @@ export async function loadInitialState(): Promise<InitialPayload> {
   if (qaUrl) {
     const resp = await fetch(qaUrl);
     if (!resp.ok) {
-      throw new Error(`검증 데이터 로드 실패 (HTTP ${resp.status})`);
+      throw new Error(t("qa.load_failed", { status: String(resp.status) }));
     }
     const data = (await resp.json()) as QaPayload;
     cachedQaIcons = data.icons ?? {};
@@ -71,12 +73,16 @@ export async function loadInitialState(): Promise<InitialPayload> {
       qaHistory: data.qaHistory,
     };
     return {
+      language: browserLanguage(),
+      system_language: browserLanguage(),
       config: data.config,
       snapshot: data.snapshot,
       summary: data.summary,
     };
   }
   return {
+    language: browserLanguage(),
+    system_language: browserLanguage(),
     config: {
       schema_version: "2.0",
       min_release_age_days: 3,
@@ -98,7 +104,7 @@ export async function runCheck(
   onlyId?: string,
 ): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 새로 확인을 실행할 수 있습니다.");
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("run_check", {
     force,
@@ -124,14 +130,14 @@ export async function getAppIcons(appIds: string[]): Promise<Record<string, stri
 
 export async function suggestRepos(appId: string): Promise<SuggestPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 저장소 후보를 검색할 수 있습니다.");
+    throw new Error(t("desktop_only.suggest"));
   }
   return invoke<SuggestPayload>("suggest_repos", { appId });
 }
 
 export async function runBatchSuggest(force: boolean): Promise<BatchSuggestPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 저장소를 한꺼번에 찾을 수 있습니다.");
+    throw new Error(t("desktop_only.batch_suggest"));
   }
   return invoke<BatchSuggestPayload>("run_batch_suggest", { force });
 }
@@ -152,28 +158,28 @@ export async function listenBatchSuggestProgress(
 
 export async function linkReposBatch(links: BatchLinkInput[]): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 선택한 저장소를 연결할 수 있습니다.");
+    throw new Error(t("desktop_only.batch_link"));
   }
   return invoke<CheckPayload>("link_repos_batch", { links });
 }
 
 export async function linkRepo(appId: string, repo: string): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 저장소를 연결할 수 있습니다.");
+    throw new Error(t("desktop_only.link"));
   }
   return invoke<CheckPayload>("link_repo", { appId, repo });
 }
 
 export async function unlinkRepo(appId: string): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 연결을 해제할 수 있습니다.");
+    throw new Error(t("desktop_only.unlink"));
   }
   return invoke<CheckPayload>("unlink_repo", { appId });
 }
 
 export async function setIgnored(appId: string, ignored: boolean): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 무시 설정을 바꿀 수 있습니다.");
+    throw new Error(t("desktop_only.ignore"));
   }
   return invoke<CheckPayload>("set_ignored", { appId, ignored });
 }
@@ -183,7 +189,7 @@ export async function setSkippedVersion(
   skipVersion: string | null,
 ): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 건너뛰기 설정을 바꿀 수 있습니다.");
+    throw new Error(t("desktop_only.skip"));
   }
   return invoke<CheckPayload>("set_skipped_version", { appId, skipVersion });
 }
@@ -195,9 +201,10 @@ export async function updateSettings(
   showDownloadArchives?: boolean,
   backupMaxCount?: number,
   backupMaxMb?: number,
+  language?: LanguageSetting,
 ): Promise<InitialPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 설정을 저장할 수 있습니다.");
+    throw new Error(t("desktop_only.settings"));
   }
   return invoke<InitialPayload>("update_settings", {
     minReleaseAgeDays,
@@ -206,6 +213,7 @@ export async function updateSettings(
     showDownloadArchives: showDownloadArchives ?? null,
     backupMaxCount: backupMaxCount ?? null,
     backupMaxMb: backupMaxMb ?? null,
+    language: language ?? null,
   });
 }
 
@@ -214,7 +222,7 @@ export async function prepareUpdatePlan(
   assetOverrides: Record<string, string>,
 ): Promise<UpdatePlan> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 업데이트 계획을 확인할 수 있습니다.");
+    throw new Error(t("desktop_only.plan"));
   }
   return invoke<UpdatePlan>("prepare_update_plan", { appIds, assetOverrides });
 }
@@ -224,7 +232,7 @@ export async function executeUpdatePlan(
   options: UpdateExecuteOptions,
 ): Promise<UpdateRunPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 업데이트를 실행할 수 있습니다.");
+    throw new Error(t("desktop_only.execute"));
   }
   return invoke<UpdateRunPayload>("execute_update_plan", { planId, options });
 }
@@ -245,7 +253,7 @@ export async function listenUpdateProgress(
 
 export async function rollbackApp(appId: string, backupId?: string): Promise<RollbackPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 이전 버전으로 되돌릴 수 있습니다.");
+    throw new Error(t("desktop_only.rollback"));
   }
   return invoke<RollbackPayload>("rollback_app", {
     appId,
@@ -255,7 +263,7 @@ export async function rollbackApp(appId: string, backupId?: string): Promise<Rol
 
 export async function setProtected(appId: string, isProtected: boolean): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 보호 설정을 바꿀 수 있습니다.");
+    throw new Error(t("desktop_only.protect"));
   }
   return invoke<CheckPayload>("set_protected", { appId, protected: isProtected });
 }
@@ -265,7 +273,7 @@ export async function setRiskOverride(
   tier: UpdateRiskTier | null,
 ): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 업데이트 구분을 바꿀 수 있습니다.");
+    throw new Error(t("desktop_only.risk"));
   }
   return invoke<CheckPayload>("set_risk_override", { appId, tier });
 }
@@ -303,21 +311,21 @@ export async function pickExecutableFile(): Promise<string | null> {
   const result = await open({
     directory: false,
     multiple: false,
-    filters: [{ name: "실행 파일", extensions: ["exe"] }],
+    filters: [{ name: t("picker.executables"), extensions: ["exe"] }],
   });
   return typeof result === "string" ? result : null;
 }
 
 export async function setAppNote(appId: string, note: string | null): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 메모를 저장할 수 있습니다.");
+    throw new Error(t("desktop_only.note"));
   }
   return invoke<CheckPayload>("set_app_note", { appId, note });
 }
 
 export async function setOriginHidden(appId: string, hidden: boolean): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 출처 모름 표시 상태를 바꿀 수 있습니다.");
+    throw new Error(t("desktop_only.origin"));
   }
   return invoke<CheckPayload>("set_origin_hidden", { appId, hidden });
 }
@@ -328,14 +336,14 @@ export async function registerManualApp(
   repo: string | null,
 ): Promise<RegisterAppPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 프로그램을 직접 등록할 수 있습니다.");
+    throw new Error(t("desktop_only.register"));
   }
   return invoke<RegisterAppPayload>("register_manual_app", { path, name, repo });
 }
 
 export async function unregisterManualApp(appId: string): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 직접 등록을 해제할 수 있습니다.");
+    throw new Error(t("desktop_only.unregister"));
   }
   return invoke<CheckPayload>("unregister_manual_app", { appId });
 }
@@ -344,7 +352,7 @@ export async function fetchWingetDescription(
   appId: string,
 ): Promise<WingetDescriptionUpdate | null> {
   if (!isTauriRuntime()) {
-    throw new Error("데스크톱 앱에서 패키지 설명을 불러올 수 있습니다.");
+    throw new Error(t("desktop_only.description"));
   }
   return invoke<WingetDescriptionUpdate | null>("fetch_winget_description", { appId });
 }

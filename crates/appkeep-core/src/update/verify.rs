@@ -58,7 +58,7 @@ pub enum SignerComparison {
 
 fn validate_download_url(raw: &str, allow_insecure_localhost: bool) -> Result<Url> {
     let parsed = Url::parse(raw)
-        .map_err(|e| AppKeepError::InvalidInput(format!("잘못된 다운로드 주소: {e}")))?;
+        .map_err(|e| AppKeepError::InvalidInput(msg!(DownloadUrlInvalid, detail = e)))?;
     if parsed.scheme() == "https" {
         return Ok(parsed);
     }
@@ -69,7 +69,7 @@ fn validate_download_url(raw: &str, allow_insecure_localhost: bool) -> Result<Ur
         return Ok(parsed);
     }
     Err(AppKeepError::InvalidInput(
-        "보안상 https:// 다운로드 주소만 허용함".to_string(),
+        msg!(DownloadHttpsOnly),
     ))
 }
 
@@ -86,44 +86,41 @@ pub async fn download_file_with_sha256(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(300))
         .build()
-        .map_err(|e| AppKeepError::GitHub(format!("다운로드 클라이언트 생성 실패: {e}")))?;
+        .map_err(|e| AppKeepError::GitHub(msg!(DownloadClientFailed, detail = e)))?;
 
     let mut current = validate_download_url(url, allow_insecure_localhost)?;
     let mut final_resp = None;
 
     for _ in 0..=MAX_REDIRECTS {
         if cancel.load(Ordering::Relaxed) {
-            return Err(AppKeepError::InvalidInput("다운로드가 취소되었습니다.".into()));
+            return Err(AppKeepError::InvalidInput(msg!(DownloadCancelled)));
         }
         let resp = client
             .get(current.as_str())
             .header(USER_AGENT, APP_USER_AGENT)
             .send()
             .await
-            .map_err(|e| AppKeepError::GitHub(format!("다운로드 연결 실패: {e}")))?;
+            .map_err(|e| AppKeepError::GitHub(msg!(DownloadConnectFailed, detail = e)))?;
         let status = resp.status();
         if status.is_redirection() {
             let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
-                return Err(AppKeepError::GitHub("리다이렉트 위치 헤더 없음".into()));
+                return Err(AppKeepError::GitHub(msg!(RedirectLocationMissing)));
             };
             let next = current
                 .join(loc)
-                .map_err(|e| AppKeepError::GitHub(format!("리다이렉트 주소 오류: {e}")))?;
+                .map_err(|e| AppKeepError::GitHub(msg!(DownloadRedirectInvalid, detail = e)))?;
             current = validate_download_url(next.as_str(), allow_insecure_localhost)?;
             continue;
         }
         if !status.is_success() {
-            return Err(AppKeepError::GitHub(format!(
-                "다운로드 응답 오류 (HTTP {})",
-                status.as_u16()
-            )));
+            return Err(AppKeepError::GitHub(msg!(DownloadHttpError, status = status.as_u16())));
         }
         final_resp = Some(resp);
         break;
     }
 
     let Some(mut resp) = final_resp else {
-        return Err(AppKeepError::GitHub("다운로드 리다이렉트 횟수 초과".into()));
+        return Err(AppKeepError::GitHub(msg!(DownloadRedirectLimit)));
     };
 
     if let Some(parent) = dest_path.parent() {
@@ -145,7 +142,7 @@ pub async fn download_file_with_sha256(
         if cancel.load(Ordering::Relaxed) {
             drop(file);
             let _ = fs::remove_file(&part_path);
-            return Err(AppKeepError::InvalidInput("다운로드가 취소되었습니다.".into()));
+            return Err(AppKeepError::InvalidInput(msg!(DownloadCancelled)));
         }
         let chunk = match resp.chunk().await {
             Ok(Some(c)) => c,
@@ -153,7 +150,7 @@ pub async fn download_file_with_sha256(
             Err(e) => {
                 drop(file);
                 let _ = fs::remove_file(&part_path);
-                return Err(AppKeepError::GitHub(format!("다운로드 중단됨: {e}")));
+                return Err(AppKeepError::GitHub(msg!(DownloadInterrupted, detail = e)));
             }
         };
         if let Err(e) = file.write_all(&chunk) {
@@ -205,11 +202,7 @@ pub fn verify_sha256_or_delete(
 ) -> Result<()> {
     if !actual_sha256.eq_ignore_ascii_case(expected_sha256.trim()) {
         let _ = fs::remove_file(file_path);
-        return Err(AppKeepError::InvalidInput(format!(
-            "SHA-256 검증 불일치로 파일을 삭제함 (기대 {}, 실제 {})",
-            expected_sha256.trim().to_ascii_lowercase(),
-            actual_sha256.to_ascii_lowercase()
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(HashMismatchDeleted, expected = expected_sha256.trim().to_ascii_lowercase(), actual = actual_sha256.to_ascii_lowercase())));
     }
     Ok(())
 }
@@ -884,14 +877,11 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) 
 
     let file = File::open(zip_path)?;
     let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| AppKeepError::InvalidInput(format!("ZIP 파일 열기 실패: {e}")))?;
+        .map_err(|e| AppKeepError::InvalidInput(msg!(ZipOpenFailed, detail = e)))?;
 
     if archive.len() > limits.max_files {
         let _ = fs::remove_dir_all(dest_dir);
-        return Err(AppKeepError::InvalidInput(format!(
-            "압축 파일 항목 수가 한도({})를 초과함",
-            limits.max_files
-        )));
+        return Err(AppKeepError::InvalidInput(msg!(ZipTooManyFiles, max = limits.max_files)));
     }
 
     let mut total_written = 0u64;
@@ -900,7 +890,7 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) 
             Ok(e) => e,
             Err(e) => {
                 let _ = fs::remove_dir_all(dest_dir);
-                return Err(AppKeepError::InvalidInput(format!("압축 항목 읽기 실패: {e}")));
+                return Err(AppKeepError::InvalidInput(msg!(ZipEntryUnreadable, detail = e)));
             }
         };
 
@@ -908,14 +898,12 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) 
             Ok(name) => name.to_string(),
             Err(e) => {
                 let _ = fs::remove_dir_all(dest_dir);
-                return Err(AppKeepError::InvalidInput(format!("압축 항목 이름 읽기 실패: {e}")));
+                return Err(AppKeepError::InvalidInput(msg!(ZipNameUnreadable, detail = e)));
             }
         };
         if has_unsafe_zip_path(&raw_name) {
             let _ = fs::remove_dir_all(dest_dir);
-            return Err(AppKeepError::InvalidInput(format!(
-                "보안 위반: 압축 내 경로 탈출 시도 차단 ({raw_name})"
-            )));
+            return Err(AppKeepError::InvalidInput(msg!(ZipPathEscape, path = raw_name)));
         }
 
         // UNIX 심볼릭 링크 항목 차단
@@ -924,16 +912,12 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) 
             .is_some_and(|m| (m & 0o170000) == 0o120000)
         {
             let _ = fs::remove_dir_all(dest_dir);
-            return Err(AppKeepError::InvalidInput(format!(
-                "보안 위반: 압축 내 심볼릭 링크 차단 ({raw_name})"
-            )));
+            return Err(AppKeepError::InvalidInput(msg!(ZipSymlink, path = raw_name)));
         }
 
         let Some(rel_path) = entry.enclosed_name() else {
             let _ = fs::remove_dir_all(dest_dir);
-            return Err(AppKeepError::InvalidInput(format!(
-                "보안 위반: 잘못된 압축 경로 ({raw_name})"
-            )));
+            return Err(AppKeepError::InvalidInput(msg!(ZipPathInvalid, path = raw_name)));
         };
 
         let declared_size = entry.size();
@@ -945,7 +929,7 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) 
         {
             let _ = fs::remove_dir_all(dest_dir);
             return Err(AppKeepError::InvalidInput(
-                "보안 위반: 비정상적으로 큰 압축 해제 크기 차단".to_string(),
+                msg!(ZipEntryTooLarge),
             ));
         }
 
@@ -965,7 +949,7 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) 
             if has_symlink_component(dest_dir, parent) {
                 let _ = fs::remove_dir_all(dest_dir);
                 return Err(AppKeepError::InvalidInput(
-                    "보안 위반: 심볼릭 링크 경로 차단".to_string(),
+                    msg!(ZipSymlinkPath),
                 ));
             }
         }
@@ -995,7 +979,7 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) 
                 drop(out_file);
                 let _ = fs::remove_dir_all(dest_dir);
                 return Err(AppKeepError::InvalidInput(
-                    "보안 위반: 압축 해제 총 크기가 한도를 초과함".to_string(),
+                    msg!(ZipTotalTooLarge),
                 ));
             }
             if let Err(e) = out_file.write_all(&buf[..n]) {

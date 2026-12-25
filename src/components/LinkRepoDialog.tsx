@@ -3,6 +3,7 @@
  * @brief GitHub 저장소 직접 연결·변경 네이티브 대화상자
  */
 import { useEffect, useRef, useState } from "react";
+import { t } from "../i18n.ts";
 
 interface LinkRepoDialogProps {
   open: boolean;
@@ -44,7 +45,7 @@ export function LinkRepoDialog({
       /^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(trimmed) ||
       /^https:\/\/github\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+/.test(trimmed);
     if (!ok) {
-      setError("owner/repo 또는 https://github.com/owner/repo 형식으로 입력하세요.");
+      setError(t("common.repo_format"));
       return;
     }
     setError(null);
@@ -64,7 +65,7 @@ export function LinkRepoDialog({
       }}
     >
       <h1 id="link-repo-title" className="m-0 font-semibold" style={{ fontSize: 16 }}>
-        GitHub 저장소 연결
+        {t("link.title")}
       </h1>
       <p className="m-0 mt-1 mb-4" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
         {appName}
@@ -77,7 +78,7 @@ export function LinkRepoDialog({
             className="mb-1 block font-medium"
             style={{ fontSize: 13 }}
           >
-            저장소 주소
+            {t("link.address")}
           </label>
           <input
             id="repo-input"
@@ -92,7 +93,7 @@ export function LinkRepoDialog({
                 e.preventDefault();
               }
             }}
-            placeholder="예: owner/repo"
+            placeholder={t("common.repo_placeholder")}
             className="h-9 w-full rounded-md px-3 outline-none"
             style={{
               fontSize: 14,
@@ -106,7 +107,7 @@ export function LinkRepoDialog({
             className="m-0 mt-1"
             style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
           >
-            owner/repo 또는 https://github.com/owner/repo
+            {t("link.address_hint")}
           </p>
           {error && (
             <p
@@ -132,7 +133,7 @@ export function LinkRepoDialog({
               color: "var(--a-ink)",
             }}
           >
-            취소
+            {t("common.cancel")}
           </button>
           <button
             type="submit"
@@ -145,7 +146,7 @@ export function LinkRepoDialog({
               border: 0,
             }}
           >
-            {busy ? "확인 중..." : "연결하고 확인"}
+            {busy ? t("common.checking") : t("link.submit")}
           </button>
         </div>
       </form>

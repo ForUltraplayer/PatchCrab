@@ -1,15 +1,18 @@
 //! @file risk.rs
-//! @brief 화면·CLI 공용 업데이트 위험 구분(편하게·하나씩·필요할 때만) 자동 판정 및 사용자 재지정 적용
+//! @brief 화면·CLI 공용 업데이트 영향 구분(작음·보통·큼·모름) 자동 판정 및 사용자 재지정 적용
 
+use crate::message::{Message, MessageCode};
 use crate::model::{AppConfig, AppEntry, RiskSource, UpdateRiskInfo, UpdateRiskTier};
 use crate::status;
 use crate::version::{self, VersionJump};
 
-pub fn tier_label(tier: UpdateRiskTier) -> &'static str {
+/// 화면에 표시할 구분 이름. 분류 정보가 없으면 선택·업데이트 동작은 `OneByOne`과 같고 이름만 다르다.
+pub fn tier_label(tier: UpdateRiskTier, unclassified: bool) -> Message {
     match tier {
-        UpdateRiskTier::Easy => "편하게",
-        UpdateRiskTier::OneByOne => "하나씩",
-        UpdateRiskTier::WhenNeeded => "필요할 때만",
+        UpdateRiskTier::Easy => msg!(RiskEasy),
+        UpdateRiskTier::OneByOne if unclassified => msg!(RiskUnknown),
+        UpdateRiskTier::OneByOne => msg!(RiskOneByOne),
+        UpdateRiskTier::WhenNeeded => msg!(RiskWhenNeeded),
     }
 }
 
@@ -29,29 +32,39 @@ pub fn evaluate_app_risk(app: &mut AppEntry, user_override: Option<UpdateRiskTie
 /// 릴리스 노트를 읽지 않고 이미 수집된 메타데이터와 버전 차이만으로 위험 단계를 반환한다.
 pub fn compute_app_risk(app: &AppEntry, user_override: Option<UpdateRiskTier>) -> UpdateRiskInfo {
     let (auto_tier, auto_reason) = classify_auto_risk(app);
+    let unclassified = auto_reason.code == MessageCode::RiskUnclassified;
     match user_override {
-        Some(tier) => UpdateRiskInfo {
-            tier,
-            reason: format!("사용자 직접 지정 (자동 판정: {})", tier_label(auto_tier)),
-            source: RiskSource::User,
-            auto_tier: Some(auto_tier),
-            auto_reason: Some(auto_reason),
-        },
+        Some(tier) => {
+            let reason = msg!(RiskUserSet, tier = tier_label(auto_tier, unclassified));
+            UpdateRiskInfo {
+                tier,
+                unclassified: false,
+                reason: reason.to_string(),
+                reason_i18n: Some(reason),
+                source: RiskSource::User,
+                auto_tier: Some(auto_tier),
+                auto_reason: Some(auto_reason.to_string()),
+                auto_reason_i18n: Some(auto_reason),
+            }
+        }
         None => UpdateRiskInfo {
             tier: auto_tier,
-            reason: auto_reason,
+            unclassified,
+            reason: auto_reason.to_string(),
+            reason_i18n: Some(auto_reason),
             source: RiskSource::Auto,
             auto_tier: None,
             auto_reason: None,
+            auto_reason_i18n: None,
         },
     }
 }
 
 /// 자동 위험 판정(규칙 미일치 시 반드시 `OneByOne`과 "분류 정보 없음"을 반환함).
-pub fn classify_auto_risk(app: &AppEntry) -> (UpdateRiskTier, String) {
+pub fn classify_auto_risk(app: &AppEntry) -> (UpdateRiskTier, Message) {
     // npm · uv 전역 도구는 작업 환경에서 함께 쓰이므로 이름과 관계없이 하나씩 확인한다.
     if app.package.is_some() {
-        return (UpdateRiskTier::OneByOne, "개발 도구".to_string());
+        return (UpdateRiskTier::OneByOne, msg!(RiskDevTool));
     }
     let wg_id = app
         .winget
@@ -90,16 +103,16 @@ pub fn classify_auto_risk(app: &AppEntry) -> (UpdateRiskTier, String) {
         return match jump {
             VersionJump::Major(a, b) => (
                 UpdateRiskTier::OneByOne,
-                format!("주 버전 변경: {a} → {b}"),
+                msg!(RiskMajorVersion, from = a, to = b),
             ),
             VersionJump::ZeroMinor(a, b) => (
                 UpdateRiskTier::OneByOne,
-                format!("0.x 마이너 변경: 0.{a} → 0.{b}"),
+                msg!(RiskZeroMinorVersion, from = a, to = b),
             ),
         };
     }
 
-    (base_tier, base_reason.to_string())
+    (base_tier, base_reason)
 }
 
 fn has_phrase(text: &str, phrase: &str) -> bool {
@@ -314,10 +327,10 @@ fn classify_by_metadata(
     arp: &str,
     gh_repo: &str,
     gh_orig: &str,
-) -> (UpdateRiskTier, &'static str) {
+) -> (UpdateRiskTier, Message) {
     let norm_name = normalize_easy_title(name);
 
-    // 1. 명시적 필요할 때만(when_needed) — 포괄적 시스템 구성 요소 판정은 4단계에서 수행
+    // 1. 명시적 영향 큼(when_needed) — 포괄적 시스템 구성 요소 판정은 4단계에서 수행
     let is_nvidia = has_phrase(publisher, "nvidia")
         || wg_id.starts_with("nvidia.")
         || has_phrase(name, "nvidia");
@@ -333,9 +346,9 @@ fn classify_by_metadata(
         || (is_intel && has_phrase(name, "graphics driver"))
     {
         let label = if has_phrase(name, "physx") || wg_id == "nvidia.physx" {
-            "그래픽 시스템 소프트웨어"
+            msg!(RiskGraphicsSoftware)
         } else {
-            "그래픽 드라이버"
+            msg!(RiskGraphicsDriver)
         };
         return (UpdateRiskTier::WhenNeeded, label);
     }
@@ -343,7 +356,7 @@ fn classify_by_metadata(
     if matches_id_prefix(wg_id, &["wagnardsoft.displaydriveruninstaller"])
         || has_phrase(name, "display driver uninstaller")
     {
-        return (UpdateRiskTier::WhenNeeded, "드라이버 관리 도구");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskDriverTool));
     }
 
     if status::is_driver_entry(app)
@@ -377,7 +390,7 @@ fn classify_by_metadata(
             .iter()
             .any(|m| arp.contains(m))
     {
-        return (UpdateRiskTier::WhenNeeded, "장치 드라이버");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskDeviceDriver));
     }
 
     if matches_id_prefix(
@@ -418,7 +431,7 @@ fn classify_by_metadata(
             "uefi",
         ],
     ) {
-        return (UpdateRiskTier::WhenNeeded, "하드웨어·장치 제어");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskHardwareControl));
     }
 
     let is_docker = wg_id.starts_with("docker.")
@@ -458,7 +471,7 @@ fn classify_by_metadata(
             ],
         )
     {
-        return (UpdateRiskTier::WhenNeeded, "가상화·하위 시스템");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskVirtualization));
     }
 
     if matches_id_prefix(
@@ -487,7 +500,7 @@ fn classify_by_metadata(
             "mullvad",
         ],
     ) {
-        return (UpdateRiskTier::WhenNeeded, "네트워크·VPN 서비스");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskVpn));
     }
 
     let is_clash = matches_id_prefix(
@@ -552,7 +565,7 @@ fn classify_by_metadata(
         || name.contains("anticheat")
         || name.contains("anti-cheat")
     {
-        return (UpdateRiskTier::WhenNeeded, "보안·네트워크 필터");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskSecurityFilter));
     }
 
     let is_moonlight_or_sunshine = exact_name_matches(
@@ -597,11 +610,11 @@ fn classify_by_metadata(
             ],
         )
     {
-        return (UpdateRiskTier::WhenNeeded, "원격 접속 서비스");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskRemoteAccess));
     }
 
     if matches_id_prefix(wg_id, &["apple.bonjour"]) || has_phrase(name, "bonjour") {
-        return (UpdateRiskTier::WhenNeeded, "네트워크 시스템 서비스");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskNetworkService));
     }
 
     if matches_id_prefix(
@@ -622,10 +635,10 @@ fn classify_by_metadata(
         ],
     ) || (has_phrase(name, "directx") && !has_phrase(name, "sdk"))
     {
-        return (UpdateRiskTier::WhenNeeded, "시스템 구성 요소");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskSystemComponent));
     }
 
-    // 2. 명시적 하나씩(one_by_one) — 시스템 구성 요소 포괄 판정보다 먼저 실행
+    // 2. 명시적 영향 보통(one_by_one) — 시스템 구성 요소 포괄 판정보다 먼저 실행
     if matches_id_prefix(
         wg_id,
         &[
@@ -651,7 +664,7 @@ fn classify_by_metadata(
             ".net desktop runtime",
         ],
     ) {
-        return (UpdateRiskTier::OneByOne, "시스템 런타임 패키지");
+        return (UpdateRiskTier::OneByOne, msg!(RiskSystemRuntime));
     }
 
     let is_cursor = matches_id_prefix(wg_id, &["anysphere.cursor"])
@@ -724,7 +737,7 @@ fn classify_by_metadata(
             ],
         )
     {
-        return (UpdateRiskTier::OneByOne, "개발 도구");
+        return (UpdateRiskTier::OneByOne, msg!(RiskDevTool));
     }
 
     if status::is_runtime_entry(app)
@@ -763,15 +776,15 @@ fn classify_by_metadata(
             ],
         )
     {
-        return (UpdateRiskTier::OneByOne, "런타임·언어 환경");
+        return (UpdateRiskTier::OneByOne, msg!(RiskLanguageRuntime));
     }
 
     if matches_id_prefix(wg_id, &["gyan.ffmpeg", "yt-dlp.ffmpeg"]) || has_phrase(name, "ffmpeg") {
-        return (UpdateRiskTier::OneByOne, "미디어 변환·공용 CLI 도구");
+        return (UpdateRiskTier::OneByOne, msg!(RiskMediaCli));
     }
 
     if matches_id_prefix(wg_id, &["univrsal.input-overlay"]) || has_phrase(name, "input-overlay") {
-        return (UpdateRiskTier::OneByOne, "방송·녹화 플러그인");
+        return (UpdateRiskTier::OneByOne, msg!(RiskBroadcastPlugin));
     }
 
     if matches_id_prefix(
@@ -817,7 +830,7 @@ fn classify_by_metadata(
         ],
     ) || has_phrase(publisher, "izotope")
     {
-        return (UpdateRiskTier::OneByOne, "방송·녹화·제작 도구");
+        return (UpdateRiskTier::OneByOne, msg!(RiskBroadcastTool));
     }
 
     if matches_id_prefix(
@@ -833,7 +846,7 @@ fn classify_by_metadata(
         name,
         &["proton pass", "1password", "bitwarden", "keepass", "keepassxc"],
     ) {
-        return (UpdateRiskTier::OneByOne, "비밀번호·인증 관리 앱");
+        return (UpdateRiskTier::OneByOne, msg!(RiskPasswordManager));
     }
 
     if matches_id_prefix(
@@ -849,7 +862,7 @@ fn classify_by_metadata(
         name,
         &["google drive", "onedrive", "dropbox", "syncthing", "nextcloud"],
     ) {
-        return (UpdateRiskTier::OneByOne, "클라우드 동기화 앱");
+        return (UpdateRiskTier::OneByOne, msg!(RiskCloudSync));
     }
 
     if matches_id_prefix(
@@ -879,10 +892,10 @@ fn classify_by_metadata(
             "anki",
         ],
     ) {
-        return (UpdateRiskTier::OneByOne, "데이터·설정 관리 앱");
+        return (UpdateRiskTier::OneByOne, msg!(RiskDataManager));
     }
 
-    // 3. 편하게(easy) — winget 패키지 ID 일치 또는 꼬리표를 제거한 전체 이름 일치만 허용
+    // 3. 영향 작음(easy) — winget 패키지 ID 일치 또는 꼬리표를 제거한 전체 이름 일치만 허용
     if matches_id_prefix(
         wg_id,
         &[
@@ -912,7 +925,7 @@ fn classify_by_metadata(
         ],
     ) || (norm_name == "brave" && has_phrase(publisher, "brave"))
     {
-        return (UpdateRiskTier::Easy, "독립 웹 브라우저");
+        return (UpdateRiskTier::Easy, msg!(RiskBrowser));
     }
 
     if matches_id_prefix(
@@ -946,7 +959,7 @@ fn classify_by_metadata(
             "claude",
         ],
     ) {
-        return (UpdateRiskTier::Easy, "메신저·클라이언트 앱");
+        return (UpdateRiskTier::Easy, msg!(RiskMessenger));
     }
 
     if matches_id_prefix(
@@ -997,7 +1010,7 @@ fn classify_by_metadata(
             "okular",
         ],
     ) {
-        return (UpdateRiskTier::Easy, "미디어·뷰어·편집 앱");
+        return (UpdateRiskTier::Easy, msg!(RiskMedia));
     }
 
     if matches_id_prefix(
@@ -1066,7 +1079,7 @@ fn classify_by_metadata(
             "mem reduct",
         ],
     ) {
-        return (UpdateRiskTier::Easy, "단독 유틸리티 앱");
+        return (UpdateRiskTier::Easy, msg!(RiskUtility));
     }
 
     if is_structural_game_entry(app)
@@ -1104,16 +1117,16 @@ fn classify_by_metadata(
             ],
         )
     {
-        return (UpdateRiskTier::Easy, "게임·런처 앱");
+        return (UpdateRiskTier::Easy, msg!(RiskGameLauncher));
     }
 
     // 4. 잔여 Windows 구성 요소 (런타임·개발 도구·Office·Edge 분류 뒤)
     if status::is_windows_component_entry(app) {
-        return (UpdateRiskTier::WhenNeeded, "시스템 구성 요소");
+        return (UpdateRiskTier::WhenNeeded, msg!(RiskSystemComponent));
     }
 
-    // 5. 분류 정보 없음: 안전 보장이 불가능하므로 하나씩(one_by_one) 기본값 유지
-    (UpdateRiskTier::OneByOne, "분류 정보 없음")
+    // 5. 분류 정보 없음: 안전 보장이 불가능하므로 영향 보통(one_by_one) 기본값 유지
+    (UpdateRiskTier::OneByOne, msg!(RiskUnclassified))
 }
 
 #[cfg(test)]
@@ -1122,6 +1135,11 @@ mod tests {
     use crate::model::{
         AppStatus, CheckMeta, InstallerKind, ManagementChannel, SourceKind, WingetInfo,
     };
+
+    fn auto_risk_text(app: &AppEntry) -> (UpdateRiskTier, String) {
+        let (tier, reason) = classify_auto_risk(app);
+        (tier, reason.to_string())
+    }
 
     fn sample_app(
         name: &str,
@@ -1141,6 +1159,7 @@ mod tests {
             latest_version_display: latest.map(str::to_string),
             status: AppStatus::Outdated,
             status_reason: String::new(),
+            status_reason_i18n: None,
             management: if wg_id.is_some() {
                 ManagementChannel::Winget
             } else {
@@ -1170,8 +1189,10 @@ mod tests {
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            disambiguator_i18n: None,
             protected: false,
             modified_warning: None,
+            modified_warning_i18n: None,
             update_risk: UpdateRiskInfo::default(),
             installed_at: None,
             first_seen_at: None,
@@ -1194,7 +1215,7 @@ mod tests {
     #[test]
     fn classifies_tailremote_and_dpigate_as_when_needed_without_partial_matches() {
         let mut tailremote = sample_app("TailRemote", Some("Example"), None, Some("1.0.0"), Some("1.1.0"));
-        assert_eq!(classify_auto_risk(&tailremote), (UpdateRiskTier::WhenNeeded, "원격 접속 서비스".to_string()));
+        assert_eq!(auto_risk_text(&tailremote), (UpdateRiskTier::WhenNeeded, "원격 접속 서비스".to_string()));
 
         tailremote.name = "Custom Remote Utility".into();
         tailremote.github = Some(crate::model::RepoLink {
@@ -1208,15 +1229,15 @@ mod tests {
             archived: None,
             evidence: crate::model::LinkEvidence::UserManual,
         });
-        assert_eq!(classify_auto_risk(&tailremote), (UpdateRiskTier::WhenNeeded, "원격 접속 서비스".to_string()));
+        assert_eq!(auto_risk_text(&tailremote), (UpdateRiskTier::WhenNeeded, "원격 접속 서비스".to_string()));
 
         let dpigate = sample_app("DPIGate", Some("Example"), None, Some("1.0.0"), Some("1.1.0"));
-        assert_eq!(classify_auto_risk(&dpigate), (UpdateRiskTier::WhenNeeded, "보안·네트워크 필터".to_string()));
+        assert_eq!(auto_risk_text(&dpigate), (UpdateRiskTier::WhenNeeded, "보안·네트워크 필터".to_string()));
 
         for unrelated in ["High DPI Tool", "Gateway Manager", "Tail Viewer", "Remote Helper"] {
             let app = sample_app(unrelated, Some("Example"), None, Some("1.0.0"), Some("1.1.0"));
             assert_eq!(
-                classify_auto_risk(&app),
+                auto_risk_text(&app),
                 (UpdateRiskTier::OneByOne, "분류 정보 없음".to_string()),
                 "unexpected match for {unrelated}"
             );
@@ -1234,7 +1255,7 @@ mod tests {
         );
         let (t, r) = classify_auto_risk(&driver);
         assert_eq!(t, UpdateRiskTier::WhenNeeded);
-        assert_eq!(r, "그래픽 드라이버");
+        assert_eq!(r.to_string(), "그래픽 드라이버");
 
         let vpn = sample_app(
             "Sample VPN",
@@ -1245,7 +1266,7 @@ mod tests {
         );
         let (t, r) = classify_auto_risk(&vpn);
         assert_eq!(t, UpdateRiskTier::WhenNeeded);
-        assert_eq!(r, "네트워크·VPN 서비스");
+        assert_eq!(r.to_string(), "네트워크·VPN 서비스");
 
         let dev = sample_app(
             "Sample Code",
@@ -1256,7 +1277,7 @@ mod tests {
         );
         let (t, r) = classify_auto_risk(&dev);
         assert_eq!(t, UpdateRiskTier::OneByOne);
-        assert_eq!(r, "개발 도구");
+        assert_eq!(r.to_string(), "개발 도구");
 
         let player = sample_app(
             "Sample Player",
@@ -1267,7 +1288,7 @@ mod tests {
         );
         let (t, r) = classify_auto_risk(&player);
         assert_eq!(t, UpdateRiskTier::Easy);
-        assert_eq!(r, "미디어·뷰어·편집 앱");
+        assert_eq!(r.to_string(), "미디어·뷰어·편집 앱");
 
         let unknown = sample_app(
             "Mystery Internal App",
@@ -1278,7 +1299,7 @@ mod tests {
         );
         let (t, r) = classify_auto_risk(&unknown);
         assert_eq!(t, UpdateRiskTier::OneByOne);
-        assert_eq!(r, "분류 정보 없음");
+        assert_eq!(r.to_string(), "분류 정보 없음");
 
         for app in [driver, vpn, dev, player, unknown] {
             let info = compute_app_risk(&app, None);
@@ -1297,7 +1318,7 @@ mod tests {
         );
         let (t, r) = classify_auto_risk(&major_app);
         assert_eq!(t, UpdateRiskTier::OneByOne);
-        assert_eq!(r, "주 버전 변경: 2 → 3");
+        assert_eq!(r.to_string(), "주 버전 변경: 2 → 3");
 
         let zero_minor = sample_app(
             "Sample Utility",
@@ -1308,7 +1329,7 @@ mod tests {
         );
         let (t, r) = classify_auto_risk(&zero_minor);
         assert_eq!(t, UpdateRiskTier::OneByOne);
-        assert_eq!(r, "0.x 마이너 변경: 0.15 → 0.18");
+        assert_eq!(r.to_string(), "0.x 마이너 변경: 0.15 → 0.18");
 
         let zero_patch = sample_app(
             "Sample Utility",
@@ -1406,7 +1427,7 @@ mod tests {
             let app = sample_app(name, Some("Example"), None, Some("1.0.0"), Some("1.1.0"));
             let (tier, reason) = classify_auto_risk(&app);
             assert_eq!(
-                (tier, reason.as_str()),
+                (tier, reason.to_string().as_str()),
                 (UpdateRiskTier::OneByOne, "분류 정보 없음"),
                 "unexpected classification for {name}: {tier:?} ({reason})"
             );
@@ -1453,7 +1474,7 @@ mod tests {
             let app = sample_app(name, Some("Example"), None, Some("1.0.0"), Some("1.1.0"));
             let (tier, reason) = classify_auto_risk(&app);
             assert_eq!(
-                (tier, reason.as_str()),
+                (tier, reason.to_string().as_str()),
                 (UpdateRiskTier::OneByOne, "분류 정보 없음"),
                 "unexpected classification for {name}: {tier:?} ({reason})"
             );
@@ -1524,7 +1545,7 @@ mod tests {
         for (app, exp_tier, exp_reason) in expected {
             let (tier, reason) = classify_auto_risk(&app);
             assert_eq!(
-                (tier, reason.as_str()),
+                (tier, reason.to_string().as_str()),
                 (exp_tier, exp_reason),
                 "unexpected classification for {}",
                 app.name
@@ -1649,7 +1670,7 @@ mod tests {
         for (app, exp_tier, exp_reason) in cases {
             let (tier, reason) = classify_auto_risk(&app);
             assert_eq!(
-                (tier, reason.as_str()),
+                (tier, reason.to_string().as_str()),
                 (exp_tier, exp_reason),
                 "unexpected classification for {}",
                 app.name

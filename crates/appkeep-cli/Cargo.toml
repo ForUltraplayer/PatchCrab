@@ -11,8 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 appkeep-core = { path = "../appkeep-core" }
+appkeep-i18n = { path = "../appkeep-i18n" }
 chrono = { version = "0.4", features = ["serde"] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "string"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }

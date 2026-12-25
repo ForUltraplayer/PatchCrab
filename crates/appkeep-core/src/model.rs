@@ -1,6 +1,7 @@
 //! @file model.rs
 //! @brief AppKeep 공용 데이터 모델 · 스키마 버전 · 안정적 프로그램 ID 생성
 
+use crate::message::Message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,22 +36,33 @@ pub enum RiskSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateRiskInfo {
     pub tier: UpdateRiskTier,
+    /// 분류 정보가 없어 `tier`를 기본값(`one_by_one`)으로 둔 상태. 화면에서는 "영향 모름"으로 표시한다.
+    /// 사용자가 직접 지정한 항목은 `false`이다.
+    #[serde(default)]
+    pub unclassified: bool,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_i18n: Option<Message>,
     pub source: RiskSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_tier: Option<UpdateRiskTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_reason_i18n: Option<Message>,
 }
 
 impl Default for UpdateRiskInfo {
     fn default() -> Self {
         Self {
             tier: UpdateRiskTier::OneByOne,
+            unclassified: true,
             reason: String::new(),
+            reason_i18n: None,
             source: RiskSource::Auto,
             auto_tier: None,
             auto_reason: None,
+            auto_reason_i18n: None,
         }
     }
 }
@@ -304,9 +316,7 @@ pub fn normalize_note(raw: &str) -> crate::Result<Option<String>> {
     }
     let count = trimmed.chars().count();
     if count > MAX_NOTE_CHARS {
-        return Err(crate::AppKeepError::InvalidInput(format!(
-            "메모는 {MAX_NOTE_CHARS}자 이하만 저장 가능함 (입력 {count}자)"
-        )));
+        return Err(crate::AppKeepError::InvalidInput(msg!(NoteTooLong, max = MAX_NOTE_CHARS, count = count)));
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -734,6 +744,8 @@ pub struct RepoCandidate {
     #[serde(default)]
     pub strong_match: bool,
     pub match_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_reason_i18n: Option<Message>,
     pub confidence: f32,
 }
 
@@ -744,6 +756,26 @@ pub struct CheckMeta {
     pub stale_due_to_rate_limit: bool,
     pub rate_limit_reset_at: Option<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_i18n: Option<Message>,
+}
+
+/// 기존 문장 필드(한국어)와 코드 필드에 함께 넣을 값을 만든다.
+pub fn sentence(message: Option<Message>) -> (Option<String>, Option<Message>) {
+    (message.as_ref().map(Message::to_string), message)
+}
+
+impl CheckMeta {
+    pub fn set_error(&mut self, error: Option<Message>) {
+        (self.error, self.error_i18n) = sentence(error);
+    }
+
+    /// 코드가 없는 이전 형식의 오류는 저장된 문장을 원문으로 쓴다.
+    pub fn error_message(&self) -> Option<Message> {
+        self.error_i18n
+            .clone()
+            .or_else(|| self.error.as_ref().map(Message::external))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -758,6 +790,8 @@ pub struct AppEntry {
     pub latest_version_display: Option<String>,
     pub status: AppStatus,
     pub status_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_reason_i18n: Option<Message>,
     pub management: ManagementChannel,
     pub sources: Vec<SourceKind>,
     pub install_location: Option<String>,
@@ -781,10 +815,14 @@ pub struct AppEntry {
     pub suggest_eligible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disambiguator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disambiguator_i18n: Option<Message>,
     #[serde(default)]
     pub protected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_warning_i18n: Option<Message>,
     #[serde(default)]
     pub update_risk: UpdateRiskInfo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -828,6 +866,11 @@ pub struct OwnerUrlHint {
 }
 
 impl AppEntry {
+    pub fn set_status_reason(&mut self, reason: Message) {
+        self.status_reason = reason.to_string();
+        self.status_reason_i18n = Some(reason);
+    }
+
     /// 연결된 출처로 관리 채널을 정한다. GitHub · winget 연결이 있으면 기존 의미를 유지한다.
     pub fn management_channel(&self) -> ManagementChannel {
         match (self.github.is_some(), self.winget.is_some(), &self.package) {
@@ -881,9 +924,14 @@ pub struct InventorySnapshot {
     pub min_release_age_days: u32,
     #[serde(default)]
     pub winget_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winget_error_i18n: Option<Message>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_scan_errors: Vec<ToolScanError>,
     pub warnings: Vec<String>,
+    /// `warnings`와 순서가 같은 코드 목록
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings_i18n: Vec<Message>,
     pub apps: Vec<AppEntry>,
     #[serde(default)]
     pub download_archives: Vec<DownloadArchiveEntry>,
@@ -927,6 +975,21 @@ pub struct AppConfig {
     /// 사용자가 직접 등록한 무설치 프로그램 목록
     #[serde(default)]
     pub manual_apps: Vec<ManualAppRegistration>,
+    /// 화면과 CLI의 표시 언어
+    #[serde(default)]
+    pub language: LanguageSetting,
+}
+
+/// 표시 언어 설정. 모르는 값은 시스템 언어를 따른다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LanguageSetting {
+    Ko,
+    En,
+    Ja,
+    #[default]
+    #[serde(other)]
+    System,
 }
 
 impl Default for AppConfig {
@@ -948,6 +1011,7 @@ impl Default for AppConfig {
             notes: BTreeMap::new(),
             origin_hidden: BTreeSet::new(),
             manual_apps: Vec::new(),
+            language: LanguageSetting::System,
         }
     }
 }
