@@ -189,7 +189,10 @@ fn is_non_windows_asset(lower: &str) -> bool {
         "linux", "darwin", "macos", "osx", "android", "freebsd", "openbsd", "netbsd", "solaris",
         "musl", "ubuntu", "debian", "fedora", "archlinux", "ios",
     ];
-    !has_win_marker && non_win_os.iter().any(|os| lower.contains(os))
+    let is_mac = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "mac" | "mac64" | "macarm64" | "macx64"));
+    !has_win_marker && (is_mac || non_win_os.iter().any(|os| lower.contains(os)))
 }
 
 /// 배포 파일 이름에 적힌 CPU 구조.
@@ -675,6 +678,12 @@ mod tests {
         let mac = ["demo-darwin-arm64.zip", "demo-win-armv7.zip", "demo-win-x64.zip"];
         assert_eq!(pick(SourceKind::Portable, &mac, "aarch64").1, mac[2..]);
         assert_eq!(pick(SourceKind::Portable, &["demo-darwin-x64.zip", "demo-win-x64.zip"], "x86_64").1, mac[2..]);
+
+        // Electron 앱은 macOS 파일 이름에 `mac`만 쓴다. 제품 이름 속의 mac은 운영체제로 보지 않는다.
+        let electron = ["App-1.0.0-arm64-mac.zip", "App-1.0.0-mac.zip", "App-1.0.0-x64-win.zip"];
+        assert_eq!(pick(SourceKind::Portable, &electron, "aarch64").1, electron[2..]);
+        assert_eq!(pick(SourceKind::Portable, &electron, "x86_64").1, electron[2..]);
+        assert_eq!(pick(SourceKind::Portable, &["Emacs-arm64.zip"], "aarch64").1, ["Emacs-arm64.zip"]);
 
         // x64 PC에서는 ARM64 파일을 고르지 않는다.
         assert_eq!(pick(SourceKind::Registry, &both[2..], "x86_64").0, None);
