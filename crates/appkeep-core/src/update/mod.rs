@@ -16,7 +16,7 @@ pub use backup::{
     BackupRecord, HistoryLoadResult, HistoryOutcome, HistoryRecord, HistoryStore, OverlayError,
     OverlayOutcome, PreservedConfigFile,
 };
-pub use close::{CLOSE_LIMIT, CloseOutcome, ClosePhase, CloseProgress, close_app, close_app_or_force, force_close_app};
+pub use close::{CLOSE_LIMIT, CloseOutcome, ClosePhase, CloseProgress, close_app, close_app_or_force, force_close_app, reopen_program};
 pub use install_state::{InstallState, StateBasis};
 pub use runner::{
     BlockCode, NotRunItem, NotRunReason, OutcomeCounts, PlanStore, ProgressWait, RollbackOutcome, RunControl, UpdateExecuteOptions, UpdateItemResult, UpdateMethod,
@@ -25,5 +25,5 @@ pub use runner::{
     execute_update_plan, execute_update_plan_with_runtime, prepare_update_plan,
     prepare_update_plan_with_client, rollback_any, rollback_app, rollback_app_with_runtime,
 };
-pub use running::{CloseBlock, RunningProcess};
+pub use running::{CloseBlock, RunningProcess, started_by};
 pub use verify::SignerComparison;

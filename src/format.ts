@@ -80,6 +80,13 @@ export function outcomeLabel(outcome: HistoryOutcome): { label: string; color: s
   return { label: t(`outcome.${outcome}`), color };
 }
 
+/** 실행 파일의 버전으로 최신임을 판정한 항목이면 그 버전, 아니면 `null` */
+export function fileBasedVersion(app: AppEntry): string | null {
+  return app.status === "up_to_date" && app.status_reason_i18n?.code === "executable_up_to_date"
+    ? formatDisplayVersionForUi(app.executable_version?.version)
+    : null;
+}
+
 function isUnknownVersion(candidate: string): boolean {
   return !candidate || ["unknown", "n/a"].includes(candidate.toLowerCase());
 }

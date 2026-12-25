@@ -9,8 +9,9 @@ use appkeep_core::model::{
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
-    BackupRecord, HistoryRecord, HistoryStore, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary,
-    backup as update_backup, execute_update_plan as core_execute_update_plan,
+    BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunningProcess,
+    UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, backup as update_backup, close_app as core_close_app,
+    force_close_app as core_force_close_app, reopen_program, execute_update_plan as core_execute_update_plan,
     prepare_update_plan as core_prepare_update_plan, rollback_any,
 };
 use appkeep_core::uninstall::{
@@ -45,12 +46,20 @@ struct BatchSuggestState {
 
 #[derive(Default)]
 struct UpdateRunState {
-    cancel_flag: Mutex<Option<Arc<AtomicBool>>>,
+    control: Mutex<Option<RunControl>>,
 }
 
 #[derive(Default)]
 struct UninstallState {
     stop_waiting: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+#[derive(Default)]
+struct CloseState {
+    /// 닫히기를 기다리는 프로그램 ID와 기다리기를 멈추는 신호
+    waiting: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// 닫기 전에 창이 있던 실행 파일. 화면이 보낸 경로가 아니라 여기에 있는 것만 다시 연다.
+    reopen: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Serialize)]
@@ -542,14 +551,14 @@ async fn execute_update_plan(
     plan_id: String,
     options: UpdateExecuteOptions,
 ) -> Result<UpdateRunPayload, Message> {
-    let cancel = Arc::new(AtomicBool::new(false));
+    let control = RunControl::default();
     {
         let mut slot = state
-            .cancel_flag
+            .control
             .lock()
             .map_err(|_| msg!(DesktopRunStateLocked))?;
-        if let Some(prev) = slot.replace(Arc::clone(&cancel)) {
-            prev.store(true, Ordering::Relaxed);
+        if let Some(prev) = slot.replace(control.clone()) {
+            prev.cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -558,16 +567,13 @@ async fn execute_update_plan(
     let progress = move |ev: appkeep_core::update::UpdateProgressEvent| {
         let _ = handle.emit("update-progress", &ev);
     };
-    let result = core_execute_update_plan(&paths, &plan_id, &options, cancel, Some(&progress)).await;
-    if let Ok(mut slot) = state.cancel_flag.lock() {
+    let result = core_execute_update_plan(&paths, &plan_id, &options, control, Some(&progress)).await;
+    if let Ok(mut slot) = state.control.lock() {
         *slot = None;
     }
 
     let run = result?;
-    let snapshot = InventoryStore::new(paths.inventory_path())
-        .load()?
-        .ok_or_else(|| msg!(DesktopInventoryMissing))?;
-    let summary = summarize_snapshot(&snapshot);
+    let CheckPayload { snapshot, summary } = reload_view(&paths)?;
     Ok(UpdateRunPayload {
         snapshot,
         summary,
@@ -577,13 +583,95 @@ async fn execute_update_plan(
 
 #[tauri::command]
 fn cancel_update_run(state: tauri::State<'_, UpdateRunState>) -> bool {
-    if let Ok(slot) = state.cancel_flag.lock()
-        && let Some(flag) = slot.as_ref()
+    if let Ok(slot) = state.control.lock()
+        && let Some(control) = slot.as_ref()
     {
-        flag.store(true, Ordering::Relaxed);
+        control.cancel.store(true, Ordering::Relaxed);
         return true;
     }
     false
+}
+
+/// 지금 항목을 끝낸 뒤 멈춘다. 멈추기 전에는 `stop`을 거짓으로 불러 되돌릴 수 있다.
+#[tauri::command]
+fn stop_after_current(state: tauri::State<'_, UpdateRunState>, stop: bool) -> bool {
+    if let Ok(slot) = state.control.lock()
+        && let Some(control) = slot.as_ref()
+    {
+        control.stop_after_current.store(stop, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+fn remember_reopen(state: &CloseState, outcome: &CloseOutcome) {
+    if outcome.closed
+        && let Some(path) = &outcome.reopen_path
+        && let Ok(mut slot) = state.reopen.lock()
+    {
+        slot.insert(outcome.app_id.clone(), path.clone());
+    }
+}
+
+/// 사용자가 단추를 눌렀을 때만 부른다. 창에 닫기를 한 번 요청하고 닫힐 때까지 기다린다.
+#[tauri::command]
+async fn close_running_app(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, CloseState>,
+    app_id: String,
+) -> Result<CloseOutcome, Message> {
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = state.waiting.lock() {
+        slot.insert(app_id.clone(), Arc::clone(&stop));
+    }
+    let id = app_id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        core_close_app(&AppPaths::resolve(), &id, CLOSE_LIMIT, &|| stop.load(Ordering::Relaxed), &|progress| {
+            let _ = app_handle.emit("close-progress", &progress);
+        })
+    })
+    .await;
+    if let Ok(mut slot) = state.waiting.lock() {
+        slot.remove(&app_id);
+    }
+    let outcome = result.map_err(|e| msg!(AsyncTaskFailed, detail = e.to_string()))??;
+    remember_reopen(&state, &outcome);
+    Ok(outcome)
+}
+
+/// 기다리기만 멈춘다. 이미 보낸 닫기 요청은 되돌릴 수 없다.
+#[tauri::command]
+fn stop_close_wait(state: tauri::State<'_, CloseState>, app_id: String) {
+    if let Ok(slot) = state.waiting.lock()
+        && let Some(flag) = slot.get(&app_id)
+    {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 화면에서 한 번 더 확인한 프로세스만 강제로 끝낸다.
+#[tauri::command]
+async fn force_close_app(
+    state: tauri::State<'_, CloseState>,
+    app_id: String,
+    confirmed: Vec<RunningProcess>,
+) -> Result<CloseOutcome, Message> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        core_force_close_app(&AppPaths::resolve(), &app_id, &confirmed)
+    })
+    .await;
+    let outcome = result.map_err(|e| msg!(AsyncTaskFailed, detail = e.to_string()))??;
+    remember_reopen(&state, &outcome);
+    Ok(outcome)
+}
+
+/// 업데이트하려고 닫은 프로그램을 사용자가 단추를 눌러 다시 연다.
+#[tauri::command]
+fn reopen_app(state: tauri::State<'_, CloseState>, app_id: String) -> Result<(), Message> {
+    let missing = || msg!(ReopenFailed);
+    let saved = state.reopen.lock().ok().and_then(|slot| slot.get(&app_id).cloned()).ok_or_else(missing)?;
+    reopen_program(&AppPaths::resolve(), &app_id, Path::new(&saved))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -810,6 +898,7 @@ pub fn run() {
         .manage(BatchSuggestState::default())
         .manage(UpdateRunState::default())
         .manage(UninstallState::default())
+        .manage(CloseState::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let no_activate = std::env::var("APPKEEP_NO_ACTIVATE").ok().as_deref() == Some("1");
@@ -864,6 +953,11 @@ pub fn run() {
             prepare_uninstall,
             execute_uninstall,
             stop_uninstall_wait,
+            stop_after_current,
+            close_running_app,
+            stop_close_wait,
+            force_close_app,
+            reopen_app,
             set_ignored,
             set_skipped_version,
             update_settings,

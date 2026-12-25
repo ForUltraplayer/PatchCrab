@@ -80,7 +80,11 @@ test("select all skips high impact, protected, moved and unrunnable rows but kee
 
 test("high-only filter allows selecting high impact but never protected rows", () => {
   const shown = APPS.filter((a) => matchesImpact(a, ["high"]));
-  assert.deepEqual(selectAllTargets(shown, ["high"]), { ids: ["high-1", "high-2"], highExcluded: 0 });
+  assert.deepEqual(selectAllTargets(shown, ["high"]), {
+    ids: ["high-1", "high-2"],
+    highExcluded: 0,
+    removesFirstExcluded: 0,
+  });
 });
 
 test("hidden rows are neither selected nor cleared", () => {
@@ -112,6 +116,33 @@ test("reports why a row cannot be selected", () => {
   );
   const updated = APPS.map((a) => (a.id === "low-1" ? { ...a, status: "up_to_date" as const } : a));
   assert.deepEqual(keepSelectable(["low-1", "low-2", "protected", "gone"], updated), ["low-2"]);
+});
+
+test("updates that remove the current version first are picked by hand, blocked ones never", () => {
+  const winget = (id: string, impact: string, fields: Partial<NonNullable<AppEntry["winget"]>>) =>
+    app(id, impact, {
+      management: "winget",
+      winget: { package_id: id, available_version: "2.0", ...fields } as AppEntry["winget"],
+    });
+  const rows = [
+    winget("plain", "low", { upgrade_behavior: "install", found_by_id: true }),
+    winget("unread", "low", { upgrade_behavior: "unknown" }),
+    winget("removes", "low", { upgrade_behavior: "uninstall_previous" }),
+    winget("may-remove", "high", { upgrade_behavior: "may_uninstall_previous" }),
+    winget("denied", "low", { upgrade_behavior: "deny" }),
+    winget("not-found", "low", { upgrade_behavior: "install", found_by_id: false }),
+    // winget에 새 버전이 없으면 GitHub로 업데이트하므로 winget의 사정은 상관없다.
+    winget("github", "low", { available_version: null, upgrade_behavior: "deny" }),
+  ];
+  assert.deepEqual(selectAllTargets(rows, []), {
+    ids: ["plain", "unread", "github"],
+    highExcluded: 0,
+    removesFirstExcluded: 2,
+  });
+  // 영향 큼만 걸러 보아도 한꺼번에 고르지 않는다.
+  assert.deepEqual(selectAllTargets([rows[3]], ["high"]).ids, []);
+  assert.deepEqual(rows.map(selectBlock), [null, null, null, null, "upgrade_denied", "not_found", null]);
+  assert.deepEqual(keepSelectable(["removes", "denied"], rows), ["removes"]);
 });
 
 test("detail follows the list when the selected row disappears", () => {

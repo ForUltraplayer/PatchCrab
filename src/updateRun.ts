@@ -2,6 +2,7 @@
  * @file updateRun.ts
  * @brief 업데이트 실행 조건과 진행 집계 규칙(화면과 시험이 함께 쓰는 순수 함수)
  */
+import { removesPrevious } from "./selection.ts";
 import type { OutcomeCounts, UpdateExecuteOptions, UpdatePlanItem } from "./types.ts";
 
 /** 실행 옵션 이름이 곧 확인란의 이름이다. */
@@ -24,6 +25,7 @@ const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
     (i) => !i.blocked_reason && i.selected_asset !== null && i.verification.kind === "none",
   ],
   ["allow_protected", (i) => i.protected],
+  ["allow_uninstall_previous", (i) => !i.blocked_reason && removesPrevious(i.upgrade_behavior)],
 ];
 
 /** 사용자가 직접 선택해야 하는 확인란과 그 대상 */
@@ -53,13 +55,20 @@ export function startBlock(
   return unchecked > 0 ? { kind: "unchecked", count: unchecked } : null;
 }
 
+/** 순서대로 먼저 실행하는, 클릭이나 권한 확인이 필요할 수 있는 항목의 수 */
+export function countAttention(items: readonly UpdatePlanItem[]): number {
+  return items.filter((i) => i.needs_attention).length;
+}
+
 export function countAdmin(items: readonly UpdatePlanItem[]): number {
   return items.filter((i) => i.requires_admin).length;
 }
 
+type CountedOutcome = Exclude<keyof OutcomeCounts, "removed">;
+
 /** 진행 중에 표시할 결과별 개수. 완료와 실패는 0이어도 표시하고 나머지는 있을 때만 표시한다. */
-export function finishedCounts(completed: OutcomeCounts): [keyof OutcomeCounts, number][] {
-  const rows: [keyof OutcomeCounts, number][] = [
+export function finishedCounts(completed: OutcomeCounts): [CountedOutcome, number][] {
+  const rows: [CountedOutcome, number][] = [
     ["succeeded", completed.succeeded],
     ["failed", completed.failed],
     ["reboot_required", completed.reboot_required],

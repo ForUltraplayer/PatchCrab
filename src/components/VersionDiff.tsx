@@ -13,6 +13,8 @@ interface VersionDiffProps {
   latestRaw: string | null;
   latestDisplay: string | null;
   status: AppStatus;
+  /** 설치 정보는 이전 버전이지만 실행 파일로 최신임을 확인했을 때의 파일 버전 */
+  fileVersion?: string | null;
 }
 
 function splitChangePoint(from: string, to: string): { same: string; changed: string } {
@@ -40,6 +42,7 @@ export function VersionDiff({
   latestRaw,
   latestDisplay,
   status,
+  fileVersion,
 }: VersionDiffProps) {
   const installed = formatVersionForUi(installedRaw, installedDisplay);
   const hasLatest = Boolean((latestDisplay ?? latestRaw ?? "").trim());
@@ -56,6 +59,20 @@ export function VersionDiff({
       : isCheck
         ? "var(--a-check)"
         : "var(--a-ink-muted)";
+
+  // 이미 최신이므로 화살표로 이으면 업데이트가 있는 것처럼 보인다.
+  if (fileVersion) {
+    return (
+      <span className="tabular-nums flex w-full flex-col items-end leading-tight" style={{ fontSize: 13 }}>
+        <span className="break-all text-right" style={{ color: "var(--a-ink-muted)" }}>
+          {fileVersion}
+        </span>
+        <span className="text-right" style={{ fontSize: 11, color: "var(--a-ink-subtle)" }}>
+          {t("version.from_file")}
+        </span>
+      </span>
+    );
+  }
 
   if (isUntracked) {
     return (

@@ -9,6 +9,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "node --test src/*.test.ts",
+    "check:screens": "node scripts/check-screens/run.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

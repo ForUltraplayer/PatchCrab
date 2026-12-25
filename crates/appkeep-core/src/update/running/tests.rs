@@ -109,7 +109,7 @@ fn finds_processes_when_only_the_uninstaller_is_registered() {
     // 다른 작업이 쓰는 중일 수 있으므로 닫지 않고, 실행한 프로그램을 알려 준다.
     assert_eq!(check.close_block(), Some(CloseBlock::SharedRuntime));
     let own = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
-    assert_eq!(check.names(), [format!("python.exe ← {own}")]);
+    assert_eq!((check.names(), started_by(&check.processes)), (vec!["python.exe".to_string()], vec![own]));
 
     // 폴더도 실행 파일도 모르면 "실행 중이 아님"과 구분한다.
     let blind = Sample::new("Blind").app();

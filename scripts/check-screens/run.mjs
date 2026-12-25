@@ -1,0 +1,246 @@
+/**
+ * @file run.mjs
+ * @brief 빌드한 화면을 창 없는 Edge로 열어 배치와 업데이트 창의 동작을 점검하고 캡처를 저장
+ *
+ * 외부 패키지와 인터넷을 쓰지 않는다. 먼저 `npm run build`를 실행한다.
+ * 사용: node scripts/check-screens/run.mjs [캡처 폴더] [언어,...] [파일 이름 앞부분]
+ * Edge가 기본 위치에 없으면 환경 변수 `BROWSER_PATH`에 Chromium 계열 브라우저의 경로를 넣는다.
+ */
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { SAMPLES } from "./sample.mjs";
+
+const [outDir, langArg = "ko,en,ja", prefix = "screen"] = process.argv.slice(2);
+const DIST = path.resolve(import.meta.dirname, "../../dist");
+const LAYOUT = fs.readFileSync(path.join(import.meta.dirname, "layout.js"), "utf8");
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
+const SIZES = [
+  [1280, 860],
+  [900, 860],
+  [560, 860],
+];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+if (!fs.existsSync(path.join(DIST, "index.html"))) {
+  console.error("dist/index.html이 없습니다. 먼저 npm run build를 실행하세요.");
+  process.exit(2);
+}
+if (outDir) fs.mkdirSync(outDir, { recursive: true });
+
+const server = http.createServer((request, response) => {
+  const name = new URL(request.url, "http://localhost").pathname;
+  const sample = SAMPLES[/^\/sample-(\w+)\.json$/.exec(name)?.[1]];
+  if (sample) {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(sample));
+    return;
+  }
+  const file = path.join(DIST, name === "/" ? "index.html" : path.normalize(name));
+  fs.readFile(file, (error, body) => {
+    response.writeHead(error ? 404 : 200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" });
+    response.end(error ? "" : body);
+  });
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "appkeep-screens-"));
+const browserPath =
+  process.env.BROWSER_PATH ??
+  path.join(process.env["ProgramFiles(x86)"] ?? "", "Microsoft/Edge/Application/msedge.exe");
+const browser = spawn(
+  browserPath,
+  ["--headless=new", "--disable-gpu", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
+  { stdio: "ignore", windowsHide: true },
+);
+
+const portFile = path.join(profile, "DevToolsActivePort");
+for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
+const [debugPort] = fs.readFileSync(portFile, "utf8").split("\n");
+const tabs = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json();
+const socket = new WebSocket(tabs.find((tab) => tab.type === "page").webSocketDebuggerUrl);
+await new Promise((resolve) => (socket.onopen = resolve));
+
+let lastId = 0;
+const waiting = new Map();
+socket.onmessage = (event) => {
+  const reply = JSON.parse(event.data);
+  waiting.get(reply.id)?.(reply);
+  waiting.delete(reply.id);
+};
+const call = (method, params = {}) =>
+  new Promise((resolve, reject) => {
+    const id = ++lastId;
+    waiting.set(id, (reply) => (reply.error ? reject(new Error(JSON.stringify(reply.error))) : resolve(reply.result)));
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+const evaluate = async (expression) => {
+  const reply = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? expression);
+  return reply.result.value;
+};
+
+const failures = [];
+let passed = 0;
+const expect = (name, condition, detail = "") => {
+  if (condition) passed += 1;
+  else failures.push(`${name} ${detail}`);
+};
+
+/** 다른 요소에 가려지지 않고 화면 안에 보이는지 확인하는 식 */
+const seen = (selector) => `(() => {
+  const el = document.querySelector(${JSON.stringify(selector)});
+  const r = el?.getBoundingClientRect();
+  if (!r || r.width < 1 || r.height < 1) return false;
+  const top = document.elementFromPoint(r.left + Math.min(r.width / 2, 8), r.top + r.height / 2);
+  return Boolean(top) && (el.contains(top) || top.contains(el));
+})()`;
+const text = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ""`);
+const click = async (selector) => {
+  await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  await sleep(120);
+};
+const RUN = ".ak-run-btn";
+/** 브라우저가 그리는 막대의 움직임은 스크립트로 읽을 수 없어, 그 자리의 그림이 달라지는지 본다. */
+const barMoves = async () => {
+  const { x, y, width, height } = await evaluate(
+    "(() => { const { x, y, width, height } = [...document.querySelectorAll('progress:indeterminate')].at(-1).getBoundingClientRect(); return { x, y, width, height }; })()",
+  );
+  const pictures = new Set();
+  for (let i = 0; i < 4; i++) {
+    pictures.add((await call("Page.captureScreenshot", { format: "png", clip: { x, y, width, height, scale: 1 } })).data);
+    await sleep(120);
+  }
+  return pictures.size > 1;
+};
+
+async function open(sample, lang, theme, [width, height], query = "") {
+  await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  await call("Page.navigate", { url: `${origin}/?qaData=/sample-${sample}.json&lang=${lang}&theme=${theme}${query}` });
+  const ready = query.includes("qaState=loading") ? "main progress" : ".ak-workspace";
+  for (let i = 0; i < 80; i++) {
+    await sleep(50);
+    if (await evaluate(`document.readyState === "complete" && Boolean(document.querySelector("${ready}"))`)) break;
+  }
+  await sleep(250);
+}
+
+async function capture(name) {
+  (await evaluate(LAYOUT)).forEach((problem) => failures.push(`${name} ${problem}`));
+  if (!outDir) return;
+  const { data } = await call("Page.captureScreenshot", { format: "png" });
+  fs.writeFileSync(path.join(outDir, `${name}.png`), Buffer.from(data, "base64"));
+}
+
+async function checkSize(lang, theme, size) {
+  const name = (scene) => `${prefix}-${lang}-${scene}-${size[0]}${theme === "dark" ? "-dark" : ""}`;
+  const go = (sample, query) => open(sample, lang, theme, size, query);
+
+  await go("list");
+  await capture(name("list"));
+  expect(name("list"), (await text("[data-testid=removes-first-excluded-note]")).includes("1"), "먼저 지우는 업데이트 제외 안내 없음");
+  await click("[data-testid=select-all]");
+  expect(name("list"), (await evaluate("document.querySelectorAll('.ak-row input:checked').length")) === 2, "모두 선택이 막힌 항목이나 먼저 지우는 업데이트를 고름");
+
+  await go("list", "&select=game");
+  await evaluate("[...document.querySelectorAll('button[aria-expanded=false]')].at(-1)?.click()");
+  await sleep(150);
+  await capture(name("exe-current"));
+  const row = await text('[data-app-id="game"] [data-col=version]');
+  expect(name("exe-current"), row.includes("0.0.6.903") && !row.includes("0.0.6.212"), `최신인 항목이 업데이트처럼 표시됨: ${row}`);
+
+  await go("list", "&qaState=loading");
+  await capture(name("loading"));
+  expect(name("loading"), await barMoves(), "불러오기 막대가 움직이지 않음");
+
+  await go("fifty", "&qaUpdate=confirm");
+  await capture(name("confirm50"));
+  expect(name("confirm50"), await evaluate(seen("#update-start-reason button")), "실행할 수 없는 이유가 보이지 않음");
+  expect(name("confirm50"), await evaluate(seen("[data-testid=start-checks] input")), "확인란이 보이지 않음");
+  expect(name("confirm50"), /(?=.*31)(?=.*50)/.test(await text("[data-testid=admin-count]")), "먼저 실행할 항목 수가 없음");
+  await click(RUN);
+  expect(name("confirm50"), await evaluate("document.activeElement?.type === 'checkbox'"), "꺼진 단추를 눌러도 확인란으로 이동하지 않음");
+  await click("[data-testid=start-checks] input");
+  expect(name("confirm50"), await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "false"`), "확인란을 골라도 실행할 수 없음");
+  await click(RUN);
+  await capture(name("error"));
+  expect(name("error"), await evaluate(seen("[data-testid=update-error] span span")), "실행 오류가 창 안에 보이지 않음");
+
+  await go("checks", "&qaUpdate=confirm");
+  await capture(name("checks6"));
+  expect(name("checks6"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 6, "확인란이 6개가 아님");
+  expect(name("checks6"), (await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.clientHeight")) >= 90, "목록이 가려짐");
+
+  await go("risky", "&qaUpdate=confirm");
+  await capture(name("risky"));
+  expect(name("risky"), await evaluate("document.querySelectorAll('[data-testid=removes-previous]').length === 1"), "먼저 지우는 업데이트 경고 없음");
+  expect(name("risky"), (await text("dialog[open] li")).includes("sample-agent.exe"), "실행 환경을 쓰는 프로그램의 이름 없음");
+  expect(name("risky"), await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length === 1"), "먼저 지우는 업데이트의 확인란 없음");
+  expect(name("risky"), await evaluate("document.querySelector('[data-testid=close-all]') === null"), "닫지 않는 프로그램에 닫기 안내가 있음");
+  await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.scrollTop = 9000");
+  await capture(name("risky-end"));
+
+  await go("closing", "&qaUpdate=confirm");
+  await capture(name("closing"));
+  const all = await text("[data-testid=close-all]");
+  expect(name("closing"), all.includes("Sample Editor") && all.includes("Sample Paint") && !all.includes("Sample Board"), "한꺼번에 닫을 이름이 맞지 않음");
+  expect(name("closing"), await evaluate("document.activeElement?.closest('li')?.innerText.includes('Sample Reader') && document.activeElement.previousElementSibling !== null"), "강제 종료 확인에서 취소에 초점이 없음");
+  await evaluate("document.activeElement.scrollIntoView({ block: 'center' })");
+  await capture(name("closing-force"));
+
+  await go("checks", "&qaUpdate=running");
+  await capture(name("running-download"));
+  const stop = "dialog[open] .ak-cancel-btn:last-of-type";
+  expect(name("running"), (await evaluate("document.querySelectorAll('dialog[open] .ak-cancel-btn').length")) === 2, "내려받는 중에 멈추는 방법 두 가지가 없음");
+  const before = await text(stop);
+  await click(stop);
+  await capture(name("running-stopping"));
+  expect(name("running"), await evaluate(seen("[data-testid=update-stopping]")), "멈출 예정이라는 표시가 없음");
+  await click(stop);
+  expect(name("running"), (await text(stop)) === before && !(await text("[data-testid=update-stopping]")), "멈추기를 되돌릴 수 없음");
+  await go("fifty", "&qaUpdate=running");
+  await capture(name("running-admin"));
+  expect(name("running-admin"), await barMoves(), "대기 막대가 움직이지 않음");
+  expect(name("running-admin"), (await evaluate("document.querySelectorAll('dialog[open] .ak-cancel-btn').length")) === 1, "취소할 수 없는 단계에 다운로드 취소가 있음");
+  await go("risky", "&qaUpdate=running");
+  await capture(name("running-leftover"));
+  expect(name("running-leftover"), await evaluate(`document.querySelector("${stop}").disabled`), "마지막 항목인데 멈추기를 누를 수 있음");
+
+  await go("risky", "&qaUpdate=result");
+  await capture(name("result-removed"));
+  expect(name("result-removed"), await evaluate(seen("[data-testid=removed-banner] strong")), "삭제된 프로그램 안내가 보이지 않음");
+  expect(name("result-removed"), (await text("dialog[open]")).includes("winget install --id Example.Snake3"), "다시 설치하는 명령 없음");
+  await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.scrollTop = 9000");
+  await capture(name("result-end"));
+  await go("checks", "&qaUpdate=result");
+  await capture(name("result-stopped"));
+  expect(name("result-stopped"), /(?=[^]*3)(?=[^]*Sample Music)/.test(await text("[data-testid=not-run]")), "실행하지 않은 항목이 없음");
+
+  await go("list", "&qaHistory=1");
+  await evaluate("[...document.querySelectorAll('dialog[open] li button')].at(-1).click()");
+  await sleep(150);
+  await capture(name("history-error"));
+  expect(name("history-error"), await evaluate(seen("[data-testid=history-error] span")), "되돌리기 오류가 기록 창 안에 보이지 않음");
+
+  await go("list", "&select=player&qaUninstall=1");
+  await capture(name("uninstall-running"));
+}
+
+try {
+  for (const lang of langArg.split(",")) {
+    for (const size of SIZES) await checkSize(lang, "light", size);
+    if (lang === "ko") await checkSize(lang, "dark", SIZES[0]);
+  }
+} finally {
+  socket.close();
+  browser.kill();
+  server.close();
+  await sleep(400);
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+failures.forEach((failure) => console.log("실패", failure));
+console.log(`통과 ${passed}건, 문제 ${failures.length}건`);
+process.exit(failures.length > 0 ? 1 : 0);

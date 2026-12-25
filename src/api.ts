@@ -12,12 +12,15 @@ import type {
   BatchSuggestPayload,
   BatchSuggestProgress,
   CheckPayload,
+  CloseOutcome,
+  CloseProgress,
   HistoryPayload,
   InitialPayload,
   LanguageSetting,
   QaPayload,
   RegisterAppPayload,
   RollbackPayload,
+  RunningProcess,
   SuggestPayload,
   UpdateExecuteOptions,
   UpdatePlan,
@@ -53,6 +56,7 @@ let cachedQaExtras: {
   qaHistory?: HistoryPayload;
   qaWinget?: WingetCandidateReport;
   qaUninstall?: Record<string, UninstallPlan>;
+  qaClose?: QaPayload["qaClose"];
 } = {};
 
 export function getQaExtras() {
@@ -78,6 +82,7 @@ export async function loadInitialState(): Promise<InitialPayload> {
       qaHistory: data.qaHistory,
       qaWinget: data.qaWinget,
       qaUninstall: data.qaUninstall,
+      qaClose: data.qaClose,
     };
     return {
       language: browserLanguage(),
@@ -247,6 +252,39 @@ export async function executeUpdatePlan(
 export async function cancelUpdateRun(): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   return invoke<boolean>("cancel_update_run");
+}
+
+/** 지금 항목을 끝낸 뒤 멈춘다. 멈추기 전에는 `stop`을 거짓으로 불러 되돌린다. */
+export async function stopAfterCurrent(stop: boolean): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("stop_after_current", { stop });
+}
+
+export async function closeRunningApp(appId: string): Promise<CloseOutcome> {
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.close"));
+  return invoke<CloseOutcome>("close_running_app", { appId });
+}
+
+export async function stopCloseWait(appId: string): Promise<void> {
+  if (isTauriRuntime()) await invoke("stop_close_wait", { appId });
+}
+
+/** `confirmed`에 있는 프로세스만 끝낸다. 그사이 새로 실행된 것은 건드리지 않는다. */
+export async function forceCloseApp(appId: string, confirmed: RunningProcess[]): Promise<CloseOutcome> {
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.close"));
+  return invoke<CloseOutcome>("force_close_app", { appId, confirmed });
+}
+
+export async function reopenApp(appId: string): Promise<void> {
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.close"));
+  await invoke("reopen_app", { appId });
+}
+
+export async function listenCloseProgress(handler: (progress: CloseProgress) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<CloseProgress>("close-progress", (event) => {
+    handler(event.payload);
+  });
 }
 
 export async function listenUpdateProgress(

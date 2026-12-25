@@ -4,11 +4,13 @@
 //! 창에 `WM_CLOSE`를 한 번만 보내고 기다린다. 닫히지 않아도 강제 종료로 넘어가지 않는다.
 //! 창이 없는 트레이 프로그램에는 요청할 표준 방법이 없어 보내지 않고, 트레이에서 끝내도록 안내한다.
 
+use crate::detect::pe_version::is_helper_exe;
 use crate::message::Message;
 use crate::state::{AppPaths, InventoryStore};
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::{AppKeepError, Result, load_config};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(200);
@@ -92,6 +94,30 @@ pub(crate) fn request_or_force(
 /// 사용자가 확인한 프로세스만 강제로 끝낸다. 그사이 바뀐 프로세스는 건드리지 않는다.
 pub fn force_close_app(paths: &AppPaths, app_id: &str, confirmed: &[RunningProcess]) -> Result<CloseOutcome> {
     with_scope(paths, app_id, |scope| force_close(scope, confirmed))
+}
+
+/// 닫았던 프로그램을 연다. 업데이트로 실행 파일의 위치가 바뀌었으면 다시 읽은 목록의 위치를 쓴다.
+/// `explorer.exe`로 열어 AppKeep이 관리자 권한이어도 프로그램은 일반 권한으로 실행되게 한다.
+pub fn reopen_program(paths: &AppPaths, app_id: &str, saved: &Path) -> Result<()> {
+    let runnable = |path: &Path| path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    let moved = || {
+        let apps = InventoryStore::new(paths.inventory_path()).load().ok()??.apps;
+        let path = PathBuf::from(apps.into_iter().find(|a| a.id == app_id)?.executable_path?);
+        (!is_helper_exe(&path)).then_some(path)
+    };
+    let program = Some(saved.to_path_buf())
+        .filter(|p| runnable(p))
+        .or_else(|| moved().filter(|p| runnable(p)))
+        .ok_or_else(|| AppKeepError::InvalidInput(msg!(ReopenFailed)))?;
+    let explorer = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default().join("explorer.exe");
+    let mut command = std::process::Command::new(explorer);
+    // 경로에 쉼표가 있으면 나누어 읽으므로 항상 따옴표로 묶는다.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::raw_arg(&mut command, format!("\"{}\"", program.display()));
+    #[cfg(not(windows))]
+    command.arg(program);
+    command.spawn()?;
+    Ok(())
 }
 
 fn with_scope<T>(paths: &AppPaths, app_id: &str, run: impl FnOnce(&RunningScope<'_>) -> T) -> Result<T> {

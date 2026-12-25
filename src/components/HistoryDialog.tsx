@@ -13,6 +13,9 @@ interface HistoryDialogProps {
   entries: HistoryRecord[];
   backupsByApp: Record<string, BackupRecord[]>;
   busy: boolean;
+  /** 창 뒤의 본문 오류 띠는 가려지므로 창 안에도 표시한다. */
+  error: string | null;
+  onDismissError: () => void;
   onClose: () => void;
   onRollback: (appId: string, backupId: string) => Promise<void>;
 }
@@ -22,6 +25,8 @@ export function HistoryDialog({
   entries,
   backupsByApp,
   busy,
+  error,
+  onDismissError,
   onClose,
   onRollback,
 }: HistoryDialogProps) {
@@ -71,6 +76,29 @@ export function HistoryDialog({
           {t("history.hint")}
         </p>
       </div>
+
+      {error && (
+        <div
+          role="alert"
+          data-testid="history-error"
+          className="flex shrink-0 items-start justify-between gap-3 px-5 py-2.5"
+          style={{
+            backgroundColor: "var(--a-error-bg)",
+            borderBottom: "1px solid var(--a-error-border)",
+            fontSize: 13,
+          }}
+        >
+          <span className="min-w-0 break-words">{error}</span>
+          <button
+            type="button"
+            onClick={onDismissError}
+            className="shrink-0 cursor-pointer border-0 bg-transparent underline"
+            style={{ fontSize: 13, color: "var(--a-check)" }}
+          >
+            {t("update.dismiss_error")}
+          </button>
+        </div>
+      )}
 
       <div className="app-scroll min-h-0 flex-1 overflow-y-auto px-5 py-3">
         {entries.length === 0 ? (
@@ -122,12 +150,31 @@ export function HistoryDialog({
                     <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
                       {messageText(entry.message_i18n, entry.message)}
                     </div>
+                    {entry.install_state && (
+                      <div
+                        style={{
+                          fontSize: 13,
+                          color: entry.install_state === "removed" ? "var(--a-check)" : "var(--a-ink)",
+                          fontWeight: entry.install_state === "removed" ? 600 : 400,
+                        }}
+                      >
+                        {t("update.install_state", { state: t(`install_state.${entry.install_state}`) })}
+                      </div>
+                    )}
                     {entry.next_action && (
                       <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
                         {t("common.next_action", {
                           action: messageText(entry.next_action_i18n, entry.next_action),
                         })}
                       </div>
+                    )}
+                    {entry.reinstall_command && (
+                      <code
+                        className="block break-all select-all"
+                        style={{ fontFamily: "Consolas, monospace", fontSize: 12 }}
+                      >
+                        {entry.reinstall_command}
+                      </code>
                     )}
                   </div>
 

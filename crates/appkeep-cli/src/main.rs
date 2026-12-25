@@ -9,7 +9,7 @@ use appkeep_core::model::{
     RegisterOutcome, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, ToolScanError,
     UnknownOriginSummary, UpdateRiskInfo, UpdateRiskTier, VersionEvidence, WingetMatch,
 };
-use appkeep_core::message::Message;
+use appkeep_core::message::{Message, MessageCode};
 use appkeep_core::origin;
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
@@ -1588,6 +1588,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                                     None => tr!(lang, "update.running", processes = processes),
                                 }
                             );
+                            text::print_used_by(lang, &it.running);
                         } else if it.running_unknown {
                             println!("    {}", tr!(lang, "update.running_unknown"));
                         }
@@ -2038,6 +2039,17 @@ fn risk_texts(lang: Lang, app: &AppEntry) -> (String, String) {
     )
 }
 
+/// `이전 -> 최신`. 실행 파일의 버전으로 최신임을 판정했으면 그 버전만 쓴다.
+fn version_change(lang: Lang, app: &AppEntry, installed: Option<&str>, latest: Option<&str>) -> String {
+    let by_file = app.status_reason_i18n.as_ref().is_some_and(|m| m.code == MessageCode::ExecutableUpToDate);
+    match &app.executable_version {
+        Some(file) if app.status == AppStatus::UpToDate && by_file => {
+            tr!(lang, "line.version_from_file", version = file.version.as_str())
+        }
+        _ => format!("{} -> {}", installed.unwrap_or("-"), latest.unwrap_or("-")),
+    }
+}
+
 fn print_app_line(lang: Lang, app: &AppEntry, show_security_level: bool) {
     let repo_note = match &app.github {
         Some(g) if g.owner_changed => format!(" [{}]", tr!(lang, "line.owner_changed")),
@@ -2060,12 +2072,16 @@ fn print_app_line(lang: Lang, app: &AppEntry, show_security_level: bool) {
         String::new()
     };
     println!(
-        "[{}] {} ({}) | {} -> {} | {} | {risk}{security_note}{repo_note}",
+        "[{}] {} ({}) | {} | {} | {risk}{security_note}{repo_note}",
         label(lang, "status", &app.status),
         name_with_disambiguator(lang, app),
         app.id,
-        app.installed_version_display.as_deref().unwrap_or("-"),
-        app.latest_version_display.as_deref().unwrap_or("-"),
+        version_change(
+            lang,
+            app,
+            app.installed_version_display.as_deref(),
+            app.latest_version_display.as_deref()
+        ),
         label(lang, "management", &app.management),
     );
 }
@@ -2117,8 +2133,8 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
         tr!(
             lang,
             "detail.version",
-            from = app.installed_version_raw.as_deref().unwrap_or("-"),
-            to = app.latest_version_raw.as_deref().unwrap_or("-")
+            version =
+                version_change(lang, app, app.installed_version_raw.as_deref(), app.latest_version_raw.as_deref())
         )
     );
     if let Some(VersionEvidence::ReleaseDigest { repo, tag, file_name }) = &app.version_evidence {

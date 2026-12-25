@@ -13,7 +13,7 @@ import {
   ShieldAlert,
   XCircle,
 } from "lucide-react";
-import { openExternalUrl } from "../api.ts";
+import { openExternalUrl, reopenApp, stopAfterCurrent } from "../api.ts";
 import {
   formatDisplayVersionForUi,
   getAppRisk,
@@ -23,11 +23,14 @@ import {
   riskTierLabel,
   safeHttpsUrl,
 } from "../format.ts";
-import { messageText, t } from "../i18n.ts";
+import { errorText, messageText, t } from "../i18n.ts";
+import { CloseControl, useCloser } from "./CloseRunning.tsx";
+import { CopyCommand } from "./CopyCommand.tsx";
 import { RiskGlyph } from "./DetailPane.tsx";
-import { impactOf } from "../selection.ts";
+import { impactOf, removesPrevious } from "../selection.ts";
 import {
   countAdmin,
+  countAttention,
   finishedCounts,
   finishedTotal,
   isItemBlocked,
@@ -63,6 +66,8 @@ interface UpdateModalProps {
   onExecute: (options: UpdateExecuteOptions) => Promise<void>;
   onCancelRun: () => Promise<void>;
   onRollback: (appId: string, backupId?: string) => Promise<void>;
+  /** 멈춘 뒤 남은 항목을 다시 골라 확인 단계를 연다. */
+  onResume: (appIds: string[]) => Promise<void>;
 }
 
 /** npm · uv 도구는 파일이 아니라 설치 명령을 실행한다. */
@@ -124,6 +129,9 @@ function stageLabel(stage: string): string {
     case "backup":
     case "apply":
     case "post_verify":
+    case "close":
+    case "wait_finish":
+    case "refresh":
       return t(`stage.${stage}`);
     default:
       return t("update.stage_other");
@@ -148,6 +156,7 @@ export function UpdateModal({
   onExecute,
   onCancelRun,
   onRollback,
+  onResume,
 }: UpdateModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -157,12 +166,22 @@ export function UpdateModal({
 
   const [checked, setChecked] = useState<StartCheck[]>([]);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
+  const [stopping, setStopping] = useState(false);
+  /** 업데이트하려고 닫은 프로그램 가운데 다시 열 수 있는 것 */
+  const [reopenable, setReopenable] = useState<string[]>([]);
+  const [reopenError, setReopenError] = useState<string | null>(null);
+  const closer = useCloser((closed) => {
+    setReopenable((prev) => [...prev, ...closed.filter((c) => c.reopen_path).map((c) => c.app_id)]);
+    void onRefreshPlan(overrides);
+  });
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     if (open) {
       setChecked([]);
+      setReopenable([]);
+      closer.reset();
       if (!dialog.open) {
         dialog.showModal();
         titleRef.current?.focus();
@@ -183,12 +202,32 @@ export function UpdateModal({
   // 단계가 바뀌면 누르던 단추가 없어지므로 초점을 제목으로 옮긴다.
   useEffect(() => {
     titleRef.current?.focus();
+    setStopping(false);
+    setReopenError(null);
   }, [stage]);
 
   const blockedActiveItems = items.filter(isItemBlocked);
   const checks = requiredChecks(items);
   const block = startBlock(items, busy, checked);
   const adminCount = countAdmin(items);
+  const attentionCount = countAttention(items);
+  const closable = items.filter((i) => i.running_processes.length > 0 && !i.close_block && !closer.views[i.app_id]);
+  const removed = (runResult?.results ?? []).filter((r) => r.install_state === "removed");
+  const notRun = runResult?.not_run ?? [];
+  const isLastItem = progress !== null && progress.item_index >= progress.item_total;
+
+  const changeStop = async (stop: boolean) => {
+    setStopping(stop);
+    await stopAfterCurrent(stop);
+  };
+
+  const close = () => {
+    // 창을 닫으면 상태를 볼 수 없으므로 기다리기를 멈춘다. 이미 보낸 요청은 그대로 둔다.
+    Object.entries(closer.views)
+      .filter(([, view]) => view.step === "closing")
+      .forEach(([id]) => closer.stop(id, false));
+    onClose();
+  };
 
   const showBlock = () => {
     const target =
@@ -215,7 +254,7 @@ export function UpdateModal({
         if (stage === "running") e.preventDefault();
       }}
       onClose={() => {
-        if (stage !== "running") onClose();
+        if (stage !== "running") close();
       }}
       className="m-auto w-[min(860px,95vw)] max-h-[88vh] flex-col rounded-lg p-0"
       style={{
@@ -296,14 +335,18 @@ export function UpdateModal({
                 <span>{t("update.high_impact", { count: highImpactCount })}</span>
               </div>
             )}
-            {adminCount > 0 && (
+            {(attentionCount > 0 || adminCount > 0) && (
               <p
                 data-testid="admin-count"
                 className="m-0 flex items-start gap-2.5 px-3.5"
                 style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
               >
                 <Shield aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
-                <span>{t("update.admin_count", { count: adminCount, total: items.length })}</span>
+                <span>
+                  {attentionCount > 0
+                    ? t("update.attention_first", { count: attentionCount, total: items.length })
+                    : t("update.admin_count", { count: adminCount, total: items.length })}
+                </span>
               </p>
             )}
             {plan.running_as_admin && (
@@ -392,6 +435,41 @@ export function UpdateModal({
                 >
                   {t("update.exclude_blocked", { count: blockedActiveItems.length })}
                 </button>
+              </div>
+            )}
+
+            {closable.length > 0 && (
+              <div
+                data-testid="close-all"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-md px-3.5 py-2.5"
+                style={{
+                  backgroundColor: "var(--a-banner-bg)",
+                  border: "1px solid var(--a-banner-border)",
+                  fontSize: 13,
+                }}
+              >
+                <span className="min-w-0 flex-1 basis-64 break-words">
+                  {t("close.running_list", {
+                    count: closable.length,
+                    names: closable.map((i) => i.app_name).join(", "),
+                  })}
+                </span>
+                {closable.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => closer.request(closable.map((i) => i.app_id))}
+                    className="h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
+                    style={{
+                      fontSize: 12,
+                      backgroundColor: "var(--a-surface)",
+                      border: "1px solid var(--a-border-strong)",
+                      color: "var(--a-ink)",
+                    }}
+                  >
+                    {t("close.all", { count: closable.length })}
+                  </button>
+                )}
               </div>
             )}
 
@@ -545,17 +623,40 @@ export function UpdateModal({
                         {item.requires_admin ? t("update.admin_maybe") : t("update.admin_no")}
                       </dd>
 
+                      {item.upgrade_behavior && (
+                        <>
+                          <dt style={{ color: "var(--a-ink-subtle)" }}>{t("update.behavior")}</dt>
+                          <dd
+                            className="m-0"
+                            data-upgrade-behavior={item.upgrade_behavior}
+                            style={{
+                              color: item.upgrade_behavior === "install" ? "var(--a-ink-muted)" : "var(--a-check)",
+                              fontWeight: item.upgrade_behavior === "install" ? 400 : 500,
+                            }}
+                          >
+                            {t(`upgrade_behavior.${item.upgrade_behavior}`)}
+                          </dd>
+                        </>
+                      )}
+
                       <dt style={{ color: "var(--a-ink-subtle)" }}>{t("update.running")}</dt>
                       <dd className="m-0">
                         {isRunning ? (
-                          <span
-                            className="font-medium"
-                            style={{ color: "var(--a-check)" }}
-                          >
-                            {t("update.running_yes", {
-                              processes: item.running_processes.join(", "),
-                            })}
-                          </span>
+                          <div className="flex flex-col items-stretch gap-1.5">
+                            <span className="font-medium break-words" style={{ color: "var(--a-check)" }}>
+                              {t("update.running_yes", {
+                                processes: item.running_processes.join(", "),
+                              })}
+                            </span>
+                            <CloseControl
+                              target={item}
+                              closer={closer}
+                              label={t("close.with_update")}
+                              disabled={busy}
+                            />
+                          </div>
+                        ) : item.running_unknown ? (
+                          <span style={{ color: "var(--a-check)" }}>{t("update.running_unknown")}</span>
                         ) : (
                           <span style={{ color: "var(--a-ink-muted)" }}>{t("update.running_no")}</span>
                         )}
@@ -643,7 +744,12 @@ export function UpdateModal({
                             className="mt-0.5 shrink-0"
                             style={{ color: "var(--a-check)" }}
                           />
-                          <span>{messageText(item.blocked_reason_i18n, item.blocked_reason)}</span>
+                          <span>
+                            {messageText(item.blocked_reason_i18n, item.blocked_reason)}
+                            {(item.block_code === "winget_upgrade_denied" ||
+                              item.block_code === "winget_package_not_found") &&
+                              ` ${messageText({ code: "next_use_own_updater" })}`}
+                          </span>
                         </span>
                         {releaseHref && (
                           <button
@@ -661,6 +767,30 @@ export function UpdateModal({
                             <span>{t("common.open_release_page")}</span>
                           </button>
                         )}
+                      </div>
+                    )}
+
+                    {!item.blocked_reason && removesPrevious(item.upgrade_behavior) && (
+                      <div
+                        data-testid="removes-previous"
+                        className="flex items-start gap-2 rounded px-2.5 py-2"
+                        style={{
+                          fontSize: 13,
+                          backgroundColor: "var(--a-error-bg)",
+                          border: "1px solid var(--a-error-border)",
+                        }}
+                      >
+                        <AlertTriangle
+                          aria-hidden="true"
+                          size={14}
+                          className="mt-0.5 shrink-0"
+                          style={{ color: "var(--a-check)" }}
+                        />
+                        <span>
+                          {item.upgrade_behavior === "uninstall_previous"
+                            ? t("update.removes_previous")
+                            : t("update.may_remove_previous")}
+                        </span>
                       </div>
                     )}
 
@@ -873,6 +1003,21 @@ export function UpdateModal({
                 />
               </div>
             )}
+            <div role="status">
+              {stopping && (
+                <div
+                  data-testid="update-stopping"
+                  className="rounded-md px-3 py-2 font-medium"
+                  style={{
+                    backgroundColor: "var(--a-banner-bg)",
+                    border: "1px solid var(--a-banner-border)",
+                    fontSize: 13,
+                  }}
+                >
+                  {t("update.stop_pending")}
+                </div>
+              )}
+            </div>
             <div
               className="flex flex-col gap-3 rounded-md p-3.5"
               style={{ backgroundColor: "var(--a-bg)", border: "1px solid var(--a-border)" }}
@@ -964,6 +1109,82 @@ export function UpdateModal({
               })}
             </div>
 
+            {removed.length > 0 && (
+              <div
+                role="alert"
+                data-testid="removed-banner"
+                className="flex items-start gap-2.5 rounded-md px-3.5 py-3"
+                style={{
+                  backgroundColor: "var(--a-error-bg)",
+                  border: "2px solid var(--a-check)",
+                  fontSize: 14,
+                }}
+              >
+                <XCircle aria-hidden="true" size={18} className="mt-0.5 shrink-0" style={{ color: "var(--a-check)" }} />
+                <div className="min-w-0 break-words">
+                  <strong>
+                    {t("update.removed_title", {
+                      count: removed.length,
+                      names: removed.map((r) => r.app_name).join(", "),
+                    })}
+                  </strong>
+                  <div className="mt-0.5" style={{ fontSize: 13 }}>
+                    {t("update.removed_hint")}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(runResult.refresh_error || reopenError) && (
+              <div
+                role="alert"
+                className="rounded-md px-3.5 py-2.5 break-words"
+                style={{
+                  backgroundColor: "var(--a-banner-bg)",
+                  border: "1px solid var(--a-banner-border)",
+                  fontSize: 13,
+                }}
+              >
+                {runResult.refresh_error && (
+                  <div>{messageText(runResult.refresh_error_i18n, runResult.refresh_error)}</div>
+                )}
+                {reopenError && <div>{reopenError}</div>}
+              </div>
+            )}
+
+            {notRun.length > 0 && (
+              <div
+                data-testid="not-run"
+                className="flex flex-wrap items-start justify-between gap-2.5 rounded-md px-3.5 py-2.5"
+                style={{
+                  backgroundColor: "var(--a-surface-subtle)",
+                  border: "1px solid var(--a-border)",
+                  fontSize: 13,
+                }}
+              >
+                <div className="min-w-0 flex-1 basis-64">
+                  <div className="font-semibold">{t("update.not_run_title", { count: notRun.length })}</div>
+                  <div className="mt-0.5 break-words" style={{ color: "var(--a-ink-muted)" }}>
+                    {notRun.map((n) => n.app_name).join(", ")}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onResume(notRun.map((n) => n.app_id))}
+                  className="h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
+                  style={{
+                    fontSize: 13,
+                    backgroundColor: "var(--a-surface)",
+                    border: "1px solid var(--a-border-strong)",
+                    color: "var(--a-ink)",
+                  }}
+                >
+                  {t("update.resume", { count: notRun.length })}
+                </button>
+              </div>
+            )}
+
             {(runResult.history_warnings?.length ?? 0) > 0 && (
               <div
                 role="alert"
@@ -997,7 +1218,7 @@ export function UpdateModal({
                     className="flex flex-col gap-1.5 rounded-md p-3.5"
                     style={{
                       backgroundColor: "var(--a-bg)",
-                      border: "1px solid var(--a-border)",
+                      border: `1px solid ${r.install_state === "removed" ? "var(--a-check)" : "var(--a-border)"}`,
                     }}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1010,8 +1231,28 @@ export function UpdateModal({
                           <AlertTriangle aria-hidden="true" size={16} style={{ color: meta.color }} />
                         )}
                         <span>{r.app_name}</span>
-                        <span style={{ fontSize: 12, color: meta.color }}>{meta.label}</span>
+                        <span style={{ fontSize: 12, color: meta.color }}>
+                          {r.install_state === "removed" ? t("install_state.removed") : meta.label}
+                        </span>
                       </div>
+                      {reopenable.includes(r.app_id) && r.install_state !== "removed" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReopenable((prev) => prev.filter((id) => id !== r.app_id));
+                            reopenApp(r.app_id).catch((err) => setReopenError(errorText(err)));
+                          }}
+                          className="h-7 cursor-pointer rounded-md px-2.5"
+                          style={{
+                            fontSize: 12,
+                            backgroundColor: "var(--a-surface)",
+                            border: "1px solid var(--a-border-strong)",
+                            color: "var(--a-ink)",
+                          }}
+                        >
+                          {t("close.reopen")}
+                        </button>
+                      )}
                       {r.can_rollback && r.backup_id && (
                         <button
                           type="button"
@@ -1030,9 +1271,19 @@ export function UpdateModal({
                       )}
                     </div>
                     <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>{messageText(r.reason_i18n, r.reason)}</div>
+                    {r.install_state && r.install_state !== "removed" && (
+                      <div data-install-state={r.install_state} style={{ fontSize: 13 }}>
+                        {t("update.install_state", { state: t(`install_state.${r.install_state}`) })}
+                      </div>
+                    )}
                     {r.next_action && (
                       <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
                         {t("common.next_action", { action: messageText(r.next_action_i18n, r.next_action) })}
+                      </div>
+                    )}
+                    {r.reinstall_command && (
+                      <div style={{ fontSize: 13 }}>
+                        <CopyCommand command={r.reinstall_command} />
                       </div>
                     )}
                     {r.verified_version && (
@@ -1153,7 +1404,7 @@ export function UpdateModal({
             <>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={close}
                 className="h-8 cursor-pointer rounded-md px-3"
                 style={{
                   fontSize: 13,
@@ -1180,6 +1431,7 @@ export function UpdateModal({
                     allow_protected: checked.includes("allow_protected"),
                     allow_recent: checked.includes("allow_recent"),
                     allow_version_mismatch: checked.includes("allow_version_mismatch"),
+                    allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
                   });
                 }}
                 className="ak-run-btn h-8 cursor-pointer rounded-md px-3.5 font-medium"
@@ -1190,15 +1442,28 @@ export function UpdateModal({
             </>
           )}
           {stage === "running" && (
-            <button
-              type="button"
-              disabled={!progress?.cancellable}
-              onClick={() => void onCancelRun()}
-              className="ak-cancel-btn h-8 cursor-pointer rounded-md px-3 font-medium"
-              style={{ fontSize: 13 }}
-            >
-              {progress?.cancellable ? t("common.cancel") : t("update.cannot_cancel")}
-            </button>
+            <div className="flex flex-wrap justify-end gap-2">
+              {progress?.cancellable && (
+                <button
+                  type="button"
+                  onClick={() => void onCancelRun()}
+                  className="ak-cancel-btn min-h-8 cursor-pointer rounded-md px-3 font-medium"
+                  style={{ fontSize: 13 }}
+                >
+                  {t("update.cancel_download")}
+                </button>
+              )}
+              {/* 마지막 항목이면 끝내고 멈추는 것과 그냥 두는 것이 같으므로 누를 수 없게 한다. */}
+              <button
+                type="button"
+                disabled={isLastItem || progress === null}
+                onClick={() => void changeStop(!stopping)}
+                className="ak-cancel-btn min-h-8 cursor-pointer rounded-md px-3 font-medium"
+                style={{ fontSize: 13 }}
+              >
+                {stopping ? t("update.stop_undo") : t("update.stop_after")}
+              </button>
+            </div>
           )}
           {stage === "result" && (
             <button

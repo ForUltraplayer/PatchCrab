@@ -6,6 +6,7 @@ use appkeep_core::model::{
     SecurityInfo, SecurityLevel, SecurityLookup, SignatureInfo, SignatureStatus, StatusCode,
     ToolScanError,
 };
+use appkeep_core::update::{RunningProcess, started_by};
 use appkeep_core::uninstall::{AutostartEntry, UninstallPlan, UninstallResult};
 use appkeep_i18n::{Lang, label, message_or, tr};
 
@@ -260,11 +261,20 @@ pub fn print_uninstall_plan(lang: Lang, plan: &UninstallPlan) {
             Some(block) => println!("  {}", label(lang, "close_block", block)),
             None => println!("  {}", tr!(lang, "uninstall.close_option")),
         }
+        print_used_by(lang, &plan.running);
     } else if plan.running_unknown {
         println!("  {}", tr!(lang, "update.running_unknown"));
     }
     let command = format!("appkeep uninstall {} --plan {} --yes", plan.app_id, plan.plan_id);
     println!("{}", tr!(lang, "update.run_hint", command = command));
+}
+
+/// 여러 작업이 함께 쓰는 실행 환경이면 무엇이 쓰고 있는지 알려 준다.
+pub fn print_used_by(lang: Lang, processes: &[RunningProcess]) {
+    let names = started_by(processes);
+    if !names.is_empty() {
+        println!("    {}", tr!(lang, "close_used_by", names = names.join(", ")));
+    }
 }
 
 fn print_autostart(lang: Lang, heading: &str, entries: &[AutostartEntry]) {

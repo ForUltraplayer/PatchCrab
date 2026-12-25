@@ -1,0 +1,368 @@
+/**
+ * @file sample.mjs
+ * @brief 화면 점검용 예시 자료(실제 PC의 프로그램 정보는 쓰지 않음)
+ */
+const message = (code, params = {}) => ({ code, params });
+
+function app(id, name, from, to, extra = {}) {
+  return {
+    id,
+    canonical_key: `sample:${id}`,
+    name,
+    publisher: "Example",
+    installed_version_raw: from,
+    installed_version_display: from,
+    latest_version_raw: to,
+    latest_version_display: to,
+    status: "outdated",
+    status_reason: "",
+    status_reason_i18n: message("winget_upgrade_available"),
+    management: "winget",
+    sources: ["registry", "winget"],
+    install_location: `C:\\Sample\\${id}`,
+    executable_path: `C:\\Sample\\${id}\\${id}.exe`,
+    display_icon: null,
+    registry_arp_id: `ARP\\User\\X64\\${id}`,
+    winget: { package_id: `Example.${id}`, installed_version: from, available_version: to, source: "winget", local_identifier: null },
+    github: null,
+    release: null,
+    candidates: [],
+    ignored: false,
+    skipped_version: null,
+    update_risk: { tier: "easy", reason: "", reason_i18n: message("risk_utility"), source: "auto" },
+    check_meta: { checked_at: "2026-12-26T03:00:00Z", from_cache: false, stale_due_to_rate_limit: false, rate_limit_reset_at: null, error: null },
+    ...extra,
+  };
+}
+
+const withWinget = (entry, fields) => ({ ...entry, winget: { ...entry.winget, ...fields } });
+
+const APPS = [
+  app("notes", "Sample Notes", "1.4.0", "1.5.0"),
+  withWinget(app("snake3", "Snake3 2025.12-1", "2025.12-1", "2026.07-1"), { upgrade_behavior: "uninstall_previous" }),
+  withWinget(app("studio", "Sample Studio", "2026.1.1", "2026.2.0"), { upgrade_behavior: "deny" }),
+  withWinget(app("shell", "Sample Shell 7-x64", "7.6.10.0", "7.6.11.0"), { found_by_id: false }),
+  app("player", "Sample Player", "3.0.1", "3.1.0"),
+  app("game", "Sample Game", "0.0.0.74", "0.0.6.212", {
+    status: "up_to_date",
+    executable_version: { version: "0.0.6.903", same_product: true },
+    status_reason_i18n: message("executable_up_to_date", {
+      name: "sample_launcher.exe",
+      file: "0.0.6.903",
+      latest: "0.0.6.212",
+      installed: "0.0.0.74",
+    }),
+  }),
+];
+
+function item(id, name, extra = {}) {
+  return {
+    app_id: id,
+    app_name: name,
+    from_version: "1.4.0",
+    to_version: "1.5.0",
+    management: "winget",
+    method: "winget",
+    winget_id: `Example.${id}`,
+    winget_source: "winget",
+    selected_asset: null,
+    asset_candidates: [],
+    needs_asset_selection: false,
+    verification: { kind: "checksum_file", expected_sha256: null, checksum_asset_name: "winget", checksum_asset_name_i18n: message("checksum_winget_manifest"), warning: null },
+    requires_admin: false,
+    needs_attention: false,
+    upgrade_behavior: "install",
+    running_processes: [],
+    can_rollback: false,
+    owner_changed: false,
+    owner_change_detail: null,
+    is_recent: false,
+    release_age_days: 20,
+    protected: false,
+    modified_warning: null,
+    update_risk: { tier: "easy", reason: "", reason_i18n: message("risk_utility"), source: "auto" },
+    fingerprint: `f-${id}`,
+    ...extra,
+  };
+}
+
+const plan = (items) => ({
+  schema_version: "2.0",
+  plan_id: "plan-sample",
+  created_at: "2026-12-26T03:00:00Z",
+  fullscreen_active: false,
+  running_as_admin: false,
+  items,
+});
+
+const fifty = Array.from({ length: 50 }, (_, i) =>
+  item(`app-${i + 1}`, `Sample App ${String(i + 1).padStart(2, "0")}`, {
+    requires_admin: i < 31,
+    needs_attention: i < 31,
+    is_recent: [12, 30, 44].includes(i),
+    release_age_days: [12, 30, 44].includes(i) ? 1 : 20,
+  }),
+);
+
+const allChecks = fifty.map((it, i) => ({
+  ...it,
+  protected: i === 3,
+  owner_changed: i === 4,
+  owner_change_detail: i === 4 ? "old-org → new-org" : null,
+  upgrade_behavior: i === 6 ? "may_uninstall_previous" : it.upgrade_behavior,
+  ...(i === 5 && {
+    method: "github_portable",
+    asset_version_mismatch: true,
+    selected_asset: { name: "sample-app-1.5.0-win-x64.zip", size: 45120000, download_url: "", digest: null, kind: "portable_zip", score: 1, reason: "" },
+    verification: { kind: "none", expected_sha256: null, checksum_asset_name: null, warning: null },
+  }),
+}));
+
+const risky = [
+  item("snake3", "Snake3 2025.12-1", {
+    from_version: "2025.12-1",
+    to_version: "2026.07-1",
+    requires_admin: true,
+    needs_attention: true,
+    upgrade_behavior: "uninstall_previous",
+    running_processes: ["python.exe"],
+    running: [{ pid: 1000, started_at: "1", name: "python.exe", path: "C:\\Sample\\python.exe", started_by: "sample-agent.exe" }],
+    close_block: "shared_runtime",
+  }),
+  item("studio", "Sample Studio", {
+    upgrade_behavior: "deny",
+    block_code: "winget_upgrade_denied",
+    blocked_reason: "x",
+    blocked_reason_i18n: message("winget_upgrade_denied_plan"),
+  }),
+  item("shell", "Sample Shell 7-x64", {
+    block_code: "winget_package_not_found",
+    blocked_reason: "x",
+    blocked_reason_i18n: message("winget_package_not_found_plan"),
+  }),
+  item("unread", "Sample Unread", { upgrade_behavior: "unknown", running_unknown: true }),
+];
+
+const closing = ["Editor", "Paint", "Music", "Chat", "Reader", "Board"].map((name) =>
+  item(name.toLowerCase(), `Sample ${name}`, { running_processes: [`sample-${name.toLowerCase()}.exe`] }),
+);
+const process = (name) => [{ pid: 1000, started_at: "1", name: `sample-${name}.exe`, path: `C:\\Sample\\sample-${name}.exe` }];
+
+const counts = { succeeded: 0, reboot_required: 0, user_cancelled: 0, needs_verification: 0, failed: 0 };
+const progress = (extra) => ({
+  app_id: "app-3",
+  app_name: "Sample App 03",
+  item_index: 3,
+  item_total: 50,
+  completed: { ...counts, succeeded: 1, failed: 1 },
+  waiting_for: null,
+  stage: "apply",
+  cancellable: false,
+  downloaded_bytes: 0,
+  total_bytes: null,
+  message: "",
+  message_i18n: message("progress_winget_run", { package_id: "Example.App03" }),
+  ...extra,
+});
+
+const explained = (code, hex, installer) =>
+  installer
+    ? message("result_winget_explained_installer", { reason: message(code), code: hex, installer_code: installer })
+    : message("result_winget_explained", { reason: message(code), code: hex });
+
+function result(id, name, outcome, reason, extra = {}) {
+  return {
+    app_id: id,
+    app_name: name,
+    method: "winget",
+    from_version: "1.4.0",
+    to_version: "1.5.0",
+    verified_version: null,
+    outcome,
+    reason: "x",
+    reason_i18n: reason,
+    next_action: null,
+    artifact_name: null,
+    sha256: null,
+    signer_comparison: { status: "skipped" },
+    backup_id: null,
+    can_rollback: false,
+    ...extra,
+  };
+}
+const next = (code, params) => ({ next_action: "x", next_action_i18n: message(code, params) });
+
+const removed = result(
+  "snake3",
+  "Snake3 2025.12-1",
+  "failed",
+  message("result_app_removed", { reason: explained("winget_installer_failed", "8A150006", "2") }),
+  {
+    install_state: "removed",
+    reinstall_command: "winget install --id Example.Snake3 --exact --scope machine",
+    ...next("next_reinstall_command_leftover", { path: "C:\\ProgramData\\snake3" }),
+  },
+);
+const results = [
+  removed,
+  result("tool", "Sample Tool", "failed", explained("winget_packaged_service_needs_admin", "80073D28"), {
+    install_state: "kept",
+    verified_version: "1.4.0",
+    ...next("next_run_as_admin_or_own_updater"),
+  }),
+  result("odd", "Sample Odd", "failed", message("result_winget_failed", { exit_code: -1978335000, code: "8A1500E8" }), {
+    install_state: "kept",
+    verified_version: "1.4.0",
+    ...next("next_unknown_code"),
+  }),
+  result("late", "Sample Late", "needs_verification", message("result_leftover_running", { reason: explained("winget_installer_failed", "8A150006") }), {
+    install_state: "unknown",
+    ...next("next_finish_then_refresh"),
+  }),
+  result("mirror", "Sample Mirror", "needs_verification", message("result_installer_says_old_version", { file_version: "1.2", target: "1.3" }), {
+    install_state: "kept",
+    verified_version: "1.2",
+    ...next("next_skip_this_version"),
+  }),
+  result("notes", "Sample Notes", "succeeded", message("result_version_confirmed"), { verified_version: "1.5.0" }),
+];
+const run = (list, extra = {}) => ({
+  schema_version: "2.0",
+  plan_id: "plan-sample",
+  total: list.length,
+  succeeded: list.filter((r) => r.outcome === "succeeded").length,
+  reboot_required: 0,
+  user_cancelled: 0,
+  needs_verification: list.filter((r) => r.outcome === "needs_verification").length,
+  failed: list.filter((r) => r.outcome === "failed").length,
+  removed: list.filter((r) => r.install_state === "removed").length,
+  results: list,
+  ...extra,
+});
+
+const history = {
+  entries: [
+    {
+      history_id: "h1",
+      app_id: "snake3",
+      app_name: removed.app_name,
+      timestamp: "2026-12-26T04:55:06Z",
+      method: "winget",
+      from_version: "2025.12-1",
+      to_version: "2026.07-1",
+      artifact_name: "Example.Snake3",
+      sha256: null,
+      outcome: "failed",
+      message: "x",
+      message_i18n: removed.reason_i18n,
+      next_action: "x",
+      next_action_i18n: removed.next_action_i18n,
+      backup_id: null,
+      can_rollback: false,
+      install_state: "removed",
+      reinstall_command: removed.reinstall_command,
+    },
+    {
+      history_id: "h2",
+      app_id: "notes",
+      app_name: "Sample Notes",
+      timestamp: "2026-12-26T04:50:00Z",
+      method: "github_portable",
+      from_version: "1.4.0",
+      to_version: "1.5.0",
+      artifact_name: "sample-notes-1.5.0-win-x64.zip",
+      sha256: null,
+      outcome: "succeeded",
+      message: "x",
+      message_i18n: message("result_version_confirmed"),
+      next_action: null,
+      backup_id: "bk-1",
+      can_rollback: true,
+    },
+  ],
+  backups_by_app: { notes: [{ backup_id: "bk-1", app_id: "notes", app_name: "Sample Notes" }] },
+};
+
+const uninstall = {
+  player: {
+    plan_id: "u1",
+    app_id: "player",
+    app_name: "Sample Player",
+    version: "3.0.1",
+    location: "C:\\Sample\\player",
+    method: "registered",
+    command: '"C:\\Sample\\player\\uninstall.exe"',
+    target_path: null,
+    files: [],
+    file_count: 0,
+    total_bytes: 0,
+    other_programs: [],
+    can_restore: false,
+    requires_admin: false,
+    running_processes: ["player.exe"],
+    autostart: [],
+    block_code: null,
+    blocked_reason: null,
+  },
+};
+
+const statuses = ["outdated", "recent", "needs_check", "up_to_date", "untracked", "ignored"];
+const base = {
+  config: {
+    schema_version: "2.0",
+    min_release_age_days: 3,
+    include_prerelease: false,
+    portable_dirs: [],
+    links: {},
+    unlinked: [],
+    ignored: [],
+    skipped_versions: {},
+  },
+  snapshot: {
+    schema_version: "2.0",
+    scanned_at: "2026-12-26T03:00:00Z",
+    checked_at: "2026-12-26T03:00:00Z",
+    min_release_age_days: 3,
+    winget_error: null,
+    warnings: [],
+    apps: APPS,
+  },
+  summary: {
+    total: APPS.length,
+    ...Object.fromEntries(statuses.map((s) => [s, APPS.filter((a) => a.status === s).length])),
+    winget_upgrades: 5,
+    github_linked: 0,
+    partial_failures: 0,
+  },
+};
+
+/** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
+export const SAMPLES = {
+  list: { ...base, qaUninstall: uninstall, qaHistory: history },
+  fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
+  checks: {
+    ...base,
+    qaPlan: plan(allChecks),
+    qaProgress: progress({ stage: "download", cancellable: true, downloaded_bytes: 12000000, total_bytes: 45120000, message_i18n: message("progress_download", { file: "sample-app-1.5.0-win-x64.zip" }) }),
+    qaRun: run(results.slice(5), {
+      total: 4,
+      not_run: ["Editor", "Paint", "Music"].map((n) => ({ app_id: n.toLowerCase(), app_name: `Sample ${n}`, reason: "stopped" })),
+    }),
+  },
+  risky: {
+    ...base,
+    qaPlan: plan(risky),
+    qaProgress: progress({ item_index: 50, stage: "wait_finish", waiting_for: "leftover_process", message_i18n: message("progress_wait_leftover") }),
+    qaRun: run(results),
+  },
+  closing: {
+    ...base,
+    qaPlan: plan(closing),
+    qaClose: {
+      music: { step: "closing", phase: "waiting_answer", force: false },
+      chat: { step: "open", phase: "no_window", remaining: process("chat") },
+      reader: { step: "confirm", phase: "not_responding", remaining: process("reader") },
+      board: { step: "refused", block: "game" },
+    },
+  },
+};

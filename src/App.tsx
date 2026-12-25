@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  Ban,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -15,6 +16,7 @@ import {
   History,
   RefreshCw,
   Search,
+  SearchX,
   Settings,
   Shield,
   ShieldAlert,
@@ -70,6 +72,7 @@ import { UpdateModal, type UpdateModalStage } from "./components/UpdateModal.tsx
 import { VersionDiff } from "./components/VersionDiff.tsx";
 import {
   GROUP_ORDER,
+  fileBasedVersion,
   formatAgeDays,
   formatSignatureStatus,
   formatTimeShort,
@@ -137,7 +140,13 @@ function matchesSourceFilter(management: ManagementChannel, filter: SourceFilter
   return management === "unmanaged";
 }
 
-const BLOCK_ICONS = { protected: Shield, tool: Terminal, no_file: FileX2 };
+const BLOCK_ICONS = {
+  protected: Shield,
+  tool: Terminal,
+  no_file: FileX2,
+  upgrade_denied: Ban,
+  not_found: SearchX,
+};
 
 /** 체크할 수 없는 행의 체크 칸 자리에 이유를 나타내는 아이콘을 둔다. */
 function SelectCell({
@@ -1194,12 +1203,15 @@ export function App() {
     }
   };
 
-  const handleOpenUpdateConfirm = async (assetOverrides: Record<string, string> = {}) => {
-    if (selectedUpdateIds.length === 0) return;
+  const handleOpenUpdateConfirm = async (
+    assetOverrides: Record<string, string> = {},
+    appIds: string[] = selectedUpdateIds,
+  ) => {
+    if (appIds.length === 0) return;
     setBusy(true);
     setErrorMsg(null);
     try {
-      const plan = await prepareUpdatePlan(selectedUpdateIds, assetOverrides);
+      const plan = await prepareUpdatePlan(appIds, assetOverrides);
       setUpdatePlan(plan);
       setConfirmBaseIds(plan.items.map((i) => i.app_id));
       setConfirmExcludedIds([]);
@@ -1298,7 +1310,13 @@ export function App() {
       applyCheckResult(res);
       setUpdateRunResult(res.run);
       setUpdateStage("result");
-      setSelectedUpdateIds([]);
+      // 멈춰서 실행하지 않은 항목은 이어서 할 수 있도록 선택해 둔다.
+      setSelectedUpdateIds(
+        keepSelectable(
+          (res.run.not_run ?? []).map((n) => n.app_id),
+          res.snapshot.apps,
+        ),
+      );
       await refreshHistory();
     } catch (err) {
       setErrorMsg(errorText(err));
@@ -1602,7 +1620,7 @@ export function App() {
       {/* 불러오는 중 */}
       {loading ? (
         <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
-          <progress aria-label={t("list.loading_label")} className="w-56" />
+          <progress aria-label={t("list.loading_label")} className="ak-progress h-2 w-56" />
           <p className="m-0" style={{ fontSize: 14, color: "var(--a-ink-muted)" }}>
             {t("list.loading")}
           </p>
@@ -1740,7 +1758,7 @@ export function App() {
                         batchProgress?.total ||
                         Math.max(1, suggestEligibleCount)
                       }
-                      className="h-1.5 w-full"
+                      className="ak-progress h-1.5 w-full"
                     />
                   </div>
                 ) : suggestPendingCount > 0 ? (
@@ -2164,6 +2182,16 @@ export function App() {
                           </span>
                         )}
                       </button>
+                      {selectAll && selectAll.removesFirstExcluded > 0 && (
+                        <span
+                          data-testid="removes-first-excluded-note"
+                          title={t("group.removes_first_reason")}
+                          className="mr-2 min-w-0 truncate tabular-nums font-normal"
+                          style={{ fontSize: 12, color: "var(--a-check)" }}
+                        >
+                          {t("group.removes_first_excluded", { count: selectAll.removesFirstExcluded })}
+                        </span>
+                      )}
                       {selectAll && selectAll.highExcluded > 0 && (
                         <span
                           data-testid="when-needed-excluded-note"
@@ -2282,7 +2310,7 @@ export function App() {
                                       <span>{t("common.dont_overwrite")}</span>
                                     </span>
                                   )}
-                                  {(block === "tool" || block === "no_file") && (
+                                  {block && block !== "protected" && (
                                     <span
                                       title={t(`row.block.${block}`)}
                                       className="max-w-full rounded px-1.5 py-0.5"
@@ -2344,6 +2372,7 @@ export function App() {
                                     latestRaw={item.latest_version_raw}
                                     latestDisplay={item.latest_version_display}
                                     status={item.status}
+                                    fileVersion={fileBasedVersion(item)}
                                   />
                                 </span>
                                 <span
@@ -2820,6 +2849,7 @@ export function App() {
           await cancelUpdateRun();
         }}
         onRollback={handleRollback}
+        onResume={(appIds) => handleOpenUpdateConfirm({}, appIds)}
       />
 
       <UninstallDialog
@@ -2833,7 +2863,12 @@ export function App() {
         entries={historyEntries}
         backupsByApp={backupsByApp}
         busy={busy}
-        onClose={() => setHistoryOpen(false)}
+        error={errorMsg}
+        onDismissError={() => setErrorMsg(null)}
+        onClose={() => {
+          setHistoryOpen(false);
+          setErrorMsg(null);
+        }}
         onRollback={handleRollback}
       />
 

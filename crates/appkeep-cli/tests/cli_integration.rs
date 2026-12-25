@@ -1599,6 +1599,31 @@ fn cli_received_files_and_unknown_impact_filters() {
 }
 
 #[test]
+fn cli_shows_the_file_version_when_it_proves_the_app_is_current() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut snapshot = sample_snapshot();
+    let app = &mut snapshot.apps[0];
+    app.status = AppStatus::UpToDate;
+    app.executable_version = Some(appkeep_core::model::ExecutableVersion {
+        version: "1.3.0".into(),
+        same_product: true,
+    });
+    app.status_reason_i18n = Some(appkeep_core::msg!(
+        ExecutableUpToDate,
+        name = "alpha.exe",
+        file = "1.3.0",
+        latest = "1.2.0",
+        installed = "1.0.0"
+    ));
+    let id = app.id.clone();
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&snapshot).unwrap();
+    for args in [vec!["--lang", "ko", "list", "--up-to-date"], vec!["--lang", "ko", "show", &id]] {
+        let (_, text) = run_in(tmp.path(), &args);
+        assert!(text.contains("1.3.0 (실행 파일 기준)") && !text.contains("1.0.0 ->"), "{text}");
+    }
+}
+
+#[test]
 fn cli_link_accepts_a_repo_a_package_or_a_winget_id() {
     let tmp = tempfile::tempdir().unwrap();
     InventoryStore::new(tmp.path().join("inventory.json")).save(&sample_snapshot()).unwrap();

@@ -102,24 +102,26 @@ impl RunningCheck {
         Self { processes: names.iter().map(process).collect(), unknown: false }
     }
 
-    /// 같은 이름은 한 번만 적는다. 실행한 프로그램을 알면 함께 적는다.
+    /// 같은 이름은 한 번만 적는다.
     pub fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .processes
-            .iter()
-            .map(|p| match &p.started_by {
-                Some(parent) => format!("{} ← {parent}", p.name),
-                None => p.name.clone(),
-            })
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+        distinct(self.processes.iter().map(|p| p.name.clone()))
     }
 
     pub fn close_block(&self) -> Option<CloseBlock> {
         self.processes.iter().find_map(|p| p.close_block)
     }
+}
+
+fn distinct(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// 이 프로세스들을 실행한 프로그램의 이름. 여러 작업이 함께 쓰는 실행 환경일 때만 있다.
+pub fn started_by(processes: &[RunningProcess]) -> Vec<String> {
+    distinct(processes.iter().filter_map(|p| p.started_by.clone()))
 }
 
 /// 실행 중인지 확인할 프로그램과, 다른 프로그램의 폴더를 넘지 않기 위해 대조할 목록.

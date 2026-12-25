@@ -2,7 +2,7 @@
  * @file selection.ts
  * @brief 영향별 필터와 업데이트 선택 규칙(화면과 시험이 함께 쓰는 순수 함수)
  */
-import type { AppEntry, UpdateRiskInfo } from "./types.ts";
+import type { AppEntry, UpdateRiskInfo, UpgradeBehavior } from "./types.ts";
 
 /** 필터와 단추에 쓰는 네 가지 영향. `unknown`은 JSON의 `one_by_one`과 `unclassified`를 합친 값이다. */
 export const IMPACTS = ["low", "medium", "high", "unknown"] as const;
@@ -31,14 +31,23 @@ export function countImpacts(apps: readonly AppEntry[]): Record<Impact, number> 
 }
 
 /** 체크 칸 대신 행에 표시할 이유 */
-export type SelectBlock = "protected" | "tool" | "no_file";
+export type SelectBlock = "protected" | "tool" | "no_file" | "upgrade_denied" | "not_found";
 
 /** 앱에서 업데이트할 수 없는 항목의 이유. 고를 수 있으면 `null`이다. */
 export function selectBlock(app: AppEntry): SelectBlock | null {
   if (app.protected) return "protected";
   // 공개 저장소가 아닌 출처이거나 설치 옵션을 옮길 수 없는 도구에는 명령이 없다.
   if ((app.management === "npm" || app.management === "uv") && !app.package?.update_command) return "tool";
-  return app.no_update_file ? "no_file" : null;
+  if (app.no_update_file) return "no_file";
+  // winget 업데이트가 있으면 GitHub에도 연결되어 있어도 winget으로 업데이트한다.
+  if (!app.winget?.available_version) return null;
+  if (app.winget.upgrade_behavior === "deny") return "upgrade_denied";
+  return app.winget.found_by_id === false ? "not_found" : null;
+}
+
+/** 새 버전을 설치하기 전에 기존 버전을 지우는 업데이트. 실패하면 프로그램이 없어질 수 있다. */
+export function removesPrevious(behavior: UpgradeBehavior | null | undefined): boolean {
+  return behavior === "uninstall_previous" || behavior === "may_uninstall_previous";
 }
 
 export function isUpdateRow(app: AppEntry): boolean {
@@ -50,6 +59,8 @@ export interface SelectAll {
   ids: string[];
   /** 영향 큼이라 뺀 수. 직접 골라야 한다. */
   highExcluded: number;
+  /** 기존 버전을 먼저 지우는 업데이트라 뺀 수 */
+  removesFirstExcluded: number;
 }
 
 /**
@@ -59,8 +70,15 @@ export interface SelectAll {
 export function selectAllTargets(shown: readonly AppEntry[], active: readonly Impact[]): SelectAll {
   const eligible = shown.filter((a) => selectBlock(a) === null && !a.github?.owner_changed);
   const onlyHigh = active.length === 1 && active[0] === "high";
-  const picked = onlyHigh ? eligible : eligible.filter((a) => impactOf(a) !== "high");
-  return { ids: picked.map((a) => a.id), highExcluded: eligible.length - picked.length };
+  const keepsPrevious = eligible.filter(
+    (a) => !(a.winget?.available_version && removesPrevious(a.winget.upgrade_behavior)),
+  );
+  const picked = onlyHigh ? keepsPrevious : keepsPrevious.filter((a) => impactOf(a) !== "high");
+  return {
+    ids: picked.map((a) => a.id),
+    highExcluded: keepsPrevious.length - picked.length,
+    removesFirstExcluded: eligible.length - keepsPrevious.length,
+  };
 }
 
 export type CheckState = "none" | "some" | "all";

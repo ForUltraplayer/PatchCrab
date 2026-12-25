@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { UpdatePlanItem } from "./types.ts";
-import { countAdmin, finishedCounts, finishedTotal, requiredChecks, startBlock } from "./updateRun.ts";
+import { countAdmin, countAttention, finishedCounts, finishedTotal, requiredChecks, startBlock } from "./updateRun.ts";
 
 function item(id: string, extra: Partial<UpdatePlanItem> = {}): UpdatePlanItem {
   return {
@@ -54,6 +54,22 @@ test("every state that blocks the run has a reason", () => {
   });
   assert.deepEqual(startBlock([all], false, []), { kind: "unchecked", count: 5 });
   assert.deepEqual(startBlock([all], false, ["allow_recent", "allow_unverified"]), { kind: "unchecked", count: 3 });
+});
+
+test("removing the current version first needs its own check", () => {
+  const items = [
+    item("removes", { upgrade_behavior: "uninstall_previous", needs_attention: true }),
+    item("may-remove", { upgrade_behavior: "may_uninstall_previous" }),
+    item("unknown", { upgrade_behavior: "unknown" }),
+    item("denied", { upgrade_behavior: "deny", blocked_reason: "x" }),
+  ];
+  assert.deepEqual(
+    requiredChecks(items).map((c) => [c.check, c.items.map((i) => i.app_id)]),
+    [["allow_uninstall_previous", ["removes", "may-remove"]]],
+  );
+  assert.deepEqual(startBlock(items.slice(0, 3), false, []), { kind: "unchecked", count: 1 });
+  assert.equal(startBlock(items.slice(0, 3), false, ["allow_uninstall_previous"]), null);
+  assert.equal(countAttention(items), 1);
 });
 
 test("counts apps that may need administrator rights", () => {

@@ -2,6 +2,7 @@
  * @file types.ts
  * @brief appkeep-core JSON 출력과 1:1 대응하는 프런트엔드 타입 정의
  */
+import type { CloseView } from "./components/CloseRunning.tsx";
 
 export type Language = "ko" | "en" | "ja";
 export type LanguageSetting = Language | "system";
@@ -289,9 +290,16 @@ export interface WingetInfo {
   local_identifier: string | null;
   installed_scope?: string | null;
   installer_category?: string | null;
+  /** 업데이트할 버전의 패키지 정보에서 읽은 값. 아직 읽지 않았으면 없다. */
+  upgrade_behavior?: UpgradeBehavior | null;
+  /** 업데이트 명령과 같은 조회로 설치본을 찾았는지 */
+  found_by_id?: boolean | null;
   /** 사용자가 확정한 ID이면 설치본과 대조한 결과 */
   confirmed_match?: WingetMatch | null;
 }
+
+/** winget이 업데이트할 때 기존 버전을 다루는 방식 */
+export type UpgradeBehavior = "install" | "uninstall_previous" | "may_uninstall_previous" | "deny" | "unknown";
 
 export type WingetMatch = "matched" | "not_matched" | "check_failed";
 
@@ -353,6 +361,9 @@ export interface UninstallPlan {
   can_restore: boolean;
   requires_admin: boolean;
   running_processes: string[];
+  running_unknown?: boolean;
+  close_block?: CloseBlock | null;
+  running?: RunningProcess[];
   autostart: AutostartEntry[];
   block_code: string | null;
   blocked_reason: string | null;
@@ -598,7 +609,52 @@ export type BlockCode =
   | "winget_install_in_progress"
   | "admin_context_prohibited"
   | "winget_installer_type_mismatch"
-  | "admin_required";
+  | "admin_required"
+  | "uninstalls_previous"
+  | "winget_upgrade_denied"
+  | "winget_package_not_found";
+export type CloseBlock =
+  | "app_keep_itself"
+  | "parent_program"
+  | "windows_component"
+  | "driver"
+  | "service"
+  | "game"
+  | "shared_runtime"
+  | "other_program"
+  | "elevated"
+  | "unchecked";
+export type ClosePhase = "waiting" | "waiting_answer" | "not_responding" | "no_window";
+
+export interface RunningProcess {
+  pid: number;
+  started_at: string | null;
+  name: string;
+  path: string;
+  started_by?: string | null;
+  close_block?: CloseBlock | null;
+}
+
+export interface CloseProgress {
+  app_id: string;
+  app_name: string;
+  phase: ClosePhase;
+  processes: string[];
+}
+
+export interface CloseOutcome {
+  app_id: string;
+  app_name: string;
+  closed: boolean;
+  close_block: CloseBlock | null;
+  phase: ClosePhase | null;
+  remaining: RunningProcess[];
+  reopen_path: string | null;
+}
+
+/** 성공하지 못한 항목을 실행한 뒤 다시 읽은 설치 상태 */
+export type InstallState = "kept" | "changed" | "removed" | "unknown";
+
 export type HistoryOutcome =
   | "succeeded"
   | "reboot_required"
@@ -660,7 +716,13 @@ export interface UpdatePlanItem {
   blocked_reason_i18n?: Message | null;
   verification: VerificationInfo;
   requires_admin: boolean;
+  /** 설치 창의 클릭이나 관리자 권한 확인이 필요할 수 있어 먼저 실행한다. */
+  needs_attention?: boolean;
+  upgrade_behavior?: UpgradeBehavior | null;
   running_processes: string[];
+  running_unknown?: boolean;
+  close_block?: CloseBlock | null;
+  running?: RunningProcess[];
   can_rollback: boolean;
   owner_changed: boolean;
   owner_change_detail: string | null;
@@ -689,10 +751,14 @@ export interface UpdateExecuteOptions {
   allow_protected: boolean;
   allow_recent: boolean;
   allow_version_mismatch: boolean;
+  allow_uninstall_previous: boolean;
 }
 
 /** 끝난 항목의 결과별 개수 */
-export type OutcomeCounts = Record<Exclude<HistoryOutcome, "rolled_back" | "uninstalled">, number>;
+export type OutcomeCounts = Record<Exclude<HistoryOutcome, "rolled_back" | "uninstalled">, number> & {
+  /** `failed` 가운데 프로그램이 삭제된 수 */
+  removed?: number;
+};
 
 export interface UpdateProgressEvent {
   app_id: string;
@@ -701,7 +767,7 @@ export interface UpdateProgressEvent {
   item_index: number;
   item_total: number;
   completed: OutcomeCounts;
-  waiting_for: "installer_window" | "admin_approval" | null;
+  waiting_for: "installer_window" | "admin_approval" | "leftover_process" | null;
   stage: string;
   cancellable: boolean;
   downloaded_bytes: number;
@@ -725,6 +791,10 @@ export interface UpdateItemResult {
   to_version: string | null;
   verified_version: string | null;
   outcome: HistoryOutcome;
+  install_state?: InstallState | null;
+  exit_code?: number | null;
+  installer_exit_code?: string | null;
+  reinstall_command?: string | null;
   block_code?: BlockCode | null;
   reason: string;
   reason_i18n?: Message | null;
@@ -747,6 +817,11 @@ export interface UpdateRunSummary {
   user_cancelled: number;
   needs_verification: number;
   failed: number;
+  removed?: number;
+  /** 멈춘 뒤 실행하지 않은 항목. 실패가 아니다. */
+  not_run?: { app_id: string; app_name: string; reason: "stopped" | "cancelled" }[];
+  refresh_error?: string | null;
+  refresh_error_i18n?: Message | null;
   history_warnings?: string[];
   history_warnings_i18n?: Message[];
   results: UpdateItemResult[];
@@ -789,6 +864,8 @@ export interface HistoryRecord {
   next_action_i18n?: Message | null;
   backup_id: string | null;
   can_rollback: boolean;
+  install_state?: InstallState | null;
+  reinstall_command?: string | null;
 }
 
 export interface HistoryPayload {
@@ -820,4 +897,5 @@ export interface QaPayload extends Omit<InitialPayload, "language" | "system_lan
   qaHistory?: HistoryPayload;
   qaWinget?: WingetCandidateReport;
   qaUninstall?: Record<string, UninstallPlan>;
+  qaClose?: Record<string, CloseView>;
 }

@@ -8,6 +8,7 @@ import { loadUninstallPlan, stopUninstallWait } from "../api.ts";
 import { formatVersionForUi, outcomeLabel } from "../format.ts";
 import { currentLanguage, errorText, messageText, t } from "../i18n.ts";
 import type { AppEntry, AutostartEntry, UninstallPlan, UninstallResult } from "../types.ts";
+import { CloseControl, useCloser } from "./CloseRunning.tsx";
 import { CopyCommand } from "./CopyCommand.tsx";
 
 function formatSize(bytes: number): string {
@@ -185,11 +186,16 @@ export function UninstallDialog({
     }
   }, []);
 
+  const closer = useCloser(() => {
+    if (app) void load(app.id);
+  });
+
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     if (app) {
       setResult(null);
+      closer.reset();
       if (!dialog.open) dialog.showModal();
       void load(app.id);
     } else if (dialog.open) {
@@ -223,7 +229,10 @@ export function UninstallDialog({
         // 제거 프로그램이 실행 중일 때 닫으면 결과를 볼 수 없다.
         if (running) e.preventDefault();
       }}
-      onClose={onClose}
+      onClose={() => {
+        if (app && closer.views[app.id]?.step === "closing") closer.stop(app.id, false);
+        onClose();
+      }}
       className="w-full max-w-lg rounded-lg p-5"
       style={{
         backgroundColor: "var(--a-surface)",
@@ -269,7 +278,7 @@ export function UninstallDialog({
           </div>
         ) : running ? (
           <div role="status" className="flex flex-col gap-2">
-            <progress className="h-1.5 w-full" aria-label={t("uninstall.title")} />
+            <progress className="ak-progress h-1.5 w-full" aria-label={t("uninstall.title")} />
             <p className="m-0">{t("uninstall.in_progress")}</p>
             <p className="m-0" style={{ color: "var(--a-ink-muted)" }}>
               {t("uninstall.stop_hint")}
@@ -290,8 +299,14 @@ export function UninstallDialog({
             ) : (
               <>
                 {isOpenNow && (
-                  <Notice>{t("uninstall.running", { processes: plan.running_processes.join(", ") })}</Notice>
+                  <Notice>
+                    <div className="flex flex-col gap-1.5">
+                      <span>{t("uninstall.running", { processes: plan.running_processes.join(", ") })}</span>
+                      <CloseControl target={plan} closer={closer} label={t("close.before_uninstall")} />
+                    </div>
+                  </Notice>
                 )}
+                {plan.running_unknown && <Notice>{t("update.running_unknown")}</Notice>}
                 {plan.other_programs.length > 0 && (
                   <Notice>{t("uninstall.other_programs", { files: plan.other_programs.join(", ") })}</Notice>
                 )}

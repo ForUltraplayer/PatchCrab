@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
 import {
+  fileBasedVersion,
   describeEvidence,
   formatAgeDays,
   formatArchivedStatus,
@@ -277,6 +278,7 @@ export function DetailPane({
   const descriptions = app.descriptions ?? [];
   const hasLatest = Boolean(app.latest_version_raw);
   const installedRawText = formatVersionForUi(app.installed_version_raw);
+  const fileVersion = fileBasedVersion(app);
   const latestRawText = hasLatest ? formatVersionForUi(app.latest_version_raw) : t("version.latest_unknown");
   const canSkip = Boolean(
     app.latest_version_display || app.latest_version_raw || app.skipped_version,
@@ -369,8 +371,13 @@ export function DetailPane({
         <div className="tabular-nums text-right">
           <div style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{t("detail.raw_version")}</div>
           <div className="font-semibold break-all" style={{ fontSize: 14 }}>
-            <span style={{ color: "var(--a-ink-muted)", fontWeight: 400 }}>{installedRawText}</span>
-            {app.status !== "untracked" && (
+            <span style={{ color: "var(--a-ink-muted)", fontWeight: 400 }}>{fileVersion ?? installedRawText}</span>
+            {fileVersion && (
+              <div style={{ fontSize: 12, fontWeight: 400, color: "var(--a-ink-subtle)" }}>
+                {t("version.from_file")}
+              </div>
+            )}
+            {app.status !== "untracked" && !fileVersion && (
               <>
                 <span style={{ color: "var(--a-ink-subtle)" }}> → </span>
                 <span
