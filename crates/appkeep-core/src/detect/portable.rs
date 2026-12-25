@@ -3,6 +3,7 @@
 
 use crate::detect::pe_version;
 use crate::detect::zone::{self, DownloadsOrigin};
+use crate::state::{AppliedPortableVersion, normalize_exe_path_key};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct PortableRawEntry {
     pub name: String,
+    pub id_seed_name: Option<String>,
     pub version: Option<String>,
     pub publisher: Option<String>,
     pub install_location: Option<String>,
@@ -78,21 +80,40 @@ pub fn scan_portable_dirs(
     dirs: &[(PathBuf, usize)],
     downloads_map: &HashMap<String, DownloadsOrigin>,
 ) -> Vec<PortableRawEntry> {
+    scan_portable_dirs_with_versions(dirs, downloads_map, &HashMap::new())
+}
+
+pub fn scan_portable_dirs_with_versions(
+    dirs: &[(PathBuf, usize)],
+    downloads_map: &HashMap<String, DownloadsOrigin>,
+    applied_versions: &HashMap<String, AppliedPortableVersion>,
+) -> Vec<PortableRawEntry> {
     let mut results = Vec::new();
     let mut seen_exe = HashSet::new();
 
     for (root, max_depth) in dirs {
-        scan_dir_recursive(root, root, 0, *max_depth, downloads_map, &mut seen_exe, &mut results);
+        scan_dir_recursive(
+            root,
+            root,
+            0,
+            *max_depth,
+            downloads_map,
+            applied_versions,
+            &mut seen_exe,
+            &mut results,
+        );
     }
     results
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_dir_recursive(
     root: &Path,
     dir: &Path,
     depth: usize,
     max_depth: usize,
     downloads_map: &HashMap<String, DownloadsOrigin>,
+    applied_versions: &HashMap<String, AppliedPortableVersion>,
     seen_exe: &mut HashSet<String>,
     results: &mut Vec<PortableRawEntry>,
 ) {
@@ -132,7 +153,13 @@ fn scan_dir_recursive(
         for (exe_path, _) in exes {
             let key = exe_path.to_string_lossy().to_ascii_lowercase();
             if seen_exe.insert(key) {
-                results.push(build_entry(&exe_path, dir, None, downloads_map));
+                results.push(build_entry(
+                    &exe_path,
+                    dir,
+                    None,
+                    downloads_map,
+                    applied_versions,
+                ));
             }
         }
     } else if !exes.is_empty() {
@@ -143,14 +170,29 @@ fn scan_dir_recursive(
         let chosen = pick_primary_exe(&exes, folder_name);
         let key = chosen.to_string_lossy().to_ascii_lowercase();
         if seen_exe.insert(key) {
-            results.push(build_entry(&chosen, dir, Some(folder_name), downloads_map));
+            results.push(build_entry(
+                &chosen,
+                dir,
+                Some(folder_name),
+                downloads_map,
+                applied_versions,
+            ));
         }
         // 실행 파일이 있는 폴더는 그 하위 디렉터리를 다시 앱으로 오인하지 않는다.
         return;
     }
 
     for sub in subdirs {
-        scan_dir_recursive(root, &sub, depth + 1, max_depth, downloads_map, seen_exe, results);
+        scan_dir_recursive(
+            root,
+            &sub,
+            depth + 1,
+            max_depth,
+            downloads_map,
+            applied_versions,
+            seen_exe,
+            results,
+        );
     }
 }
 
@@ -198,6 +240,7 @@ fn build_entry(
     install_dir: &Path,
     folder_name: Option<&str>,
     downloads_map: &HashMap<String, DownloadsOrigin>,
+    applied_versions: &HashMap<String, AppliedPortableVersion>,
 ) -> PortableRawEntry {
     let pe = pe_version::read_pe_metadata(exe_path);
     let stem = exe_path
@@ -206,22 +249,37 @@ fn build_entry(
         .unwrap_or("app")
         .to_string();
 
-    let name = pe
+    let (name, id_seed_name) = match pe
         .as_ref()
         .and_then(|m| m.product_name.clone())
         .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("unknown"))
-        .unwrap_or_else(|| {
-            folder_name
-                .map(|f| {
-                    // 폴더명에 버전 꼬리표가 있으면 버전 앞부분을 깔끔하게 사용한다.
-                    f.to_string()
-                })
-                .unwrap_or_else(|| stem.clone())
-        });
+    {
+        Some(prod) => (prod, None),
+        None => {
+            let raw_name = folder_name
+                .map(str::to_string)
+                .unwrap_or_else(|| stem.clone());
+            let cleaned = pe_version::strip_version_from_name(&raw_name);
+            if cleaned != raw_name {
+                (cleaned, Some(raw_name))
+            } else {
+                (raw_name, None)
+            }
+        }
+    };
 
-    let version = pe
-        .as_ref()
-        .and_then(|m| m.best_version())
+    let pe_version = pe.as_ref().and_then(|m| m.best_version());
+    let version = pe_version
+        .or_else(|| {
+            let key = normalize_exe_path_key(&exe_path.to_string_lossy());
+            let rec = applied_versions.get(&key)?;
+            let actual_sha = crate::update::verify::compute_file_sha256(exe_path).ok()?;
+            if actual_sha.eq_ignore_ascii_case(&rec.exe_sha256) {
+                Some(rec.version.clone())
+            } else {
+                None
+            }
+        })
         .or_else(|| folder_name.and_then(pe_version::extract_version_from_name))
         .or_else(|| pe_version::extract_version_from_name(&stem));
 
@@ -242,6 +300,7 @@ fn build_entry(
 
     PortableRawEntry {
         name,
+        id_seed_name,
         version,
         publisher,
         install_location: folder_name.map(|_| install_dir.to_string_lossy().to_string()),
@@ -279,5 +338,53 @@ mod tests {
         let entries = scan_portable_dirs(&[(root.to_path_buf(), 3)], &HashMap::new());
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "RealTool");
+    }
+
+    #[test]
+    fn uses_recorded_version_only_when_no_pe_and_hash_matches_and_strips_folder_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("mirror-win64-v5.1");
+        fs::create_dir_all(&app_dir).unwrap();
+        let exe_path = app_dir.join("mirror.exe");
+        let v52_bytes = b"fake-mirror-v5.2";
+        fs::write(&exe_path, v52_bytes).unwrap();
+        let v52_sha = crate::update::verify::compute_file_sha256(&exe_path).unwrap();
+
+        let base_entries = scan_portable_dirs(&[(tmp.path().to_path_buf(), 2)], &HashMap::new());
+        assert_eq!(base_entries.len(), 1);
+        assert_eq!(base_entries[0].name, "mirror-win64");
+        assert_eq!(
+            base_entries[0].id_seed_name.as_deref(),
+            Some("mirror-win64-v5.1")
+        );
+        assert_eq!(base_entries[0].version.as_deref(), Some("5.1"));
+
+        let key = normalize_exe_path_key(&exe_path.to_string_lossy());
+        let mut applied = HashMap::new();
+        applied.insert(
+            key.clone(),
+            AppliedPortableVersion {
+                canonical_key: format!("portable:{key}"),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                version: "v5.2".into(),
+                exe_sha256: v52_sha,
+                applied_at: "2026-12-25T00:00:00Z".into(),
+            },
+        );
+        let matched = scan_portable_dirs_with_versions(
+            &[(tmp.path().to_path_buf(), 2)],
+            &HashMap::new(),
+            &applied,
+        );
+        assert_eq!(matched[0].version.as_deref(), Some("v5.2"));
+        assert_eq!(matched[0].name, "mirror-win64");
+
+        fs::write(&exe_path, b"external-modified").unwrap();
+        let mismatched = scan_portable_dirs_with_versions(
+            &[(tmp.path().to_path_buf(), 2)],
+            &HashMap::new(),
+            &applied,
+        );
+        assert_eq!(mismatched[0].version.as_deref(), Some("5.1"));
     }
 }

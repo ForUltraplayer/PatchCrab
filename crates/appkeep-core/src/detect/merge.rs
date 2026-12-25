@@ -153,6 +153,8 @@ pub fn merge_sources(
             available_version: w.available_version.clone(),
             source: w.upgrade_source.clone().or_else(|| w.origin_source.clone()),
             local_identifier: w.local_identifier.clone(),
+            installed_scope: w.installed_scope.clone(),
+            installer_category: w.installer_category.clone(),
         };
 
         if let Some(idx) = match_idx {
@@ -292,7 +294,8 @@ pub fn merge_sources(
         }
 
         let canonical_key = format!("portable:{exe_key}");
-        let id = stable_app_id(&p.name, &canonical_key);
+        let id_seed = p.id_seed_name.as_deref().unwrap_or(&p.name);
+        let id = stable_app_id(id_seed, &canonical_key);
         let github = build_portable_repo_link(&p);
         let installed_raw = p.version.clone();
         let installed_disp = installed_raw.as_deref().map(version::display_version);
@@ -646,6 +649,7 @@ mod tests {
         }];
         let port = vec![PortableRawEntry {
             name: "SampleApp".into(),
+            id_seed_name: None,
             version: Some("1.0.0".into()),
             publisher: None,
             install_location: Some(r"C:\Apps\SampleApp".into()),
@@ -708,6 +712,7 @@ mod tests {
         let port = vec![
             PortableRawEntry {
                 name: "RootTool".into(),
+                id_seed_name: None,
                 version: None,
                 publisher: None,
                 install_location: None,
@@ -717,6 +722,7 @@ mod tests {
             },
             PortableRawEntry {
                 name: "ChildFolderApp".into(),
+                id_seed_name: None,
                 version: Some("1.0.1".into()),
                 publisher: None,
                 install_location: Some(r"C:\Portable\ChildFolderApp-v1.0.1".into()),
@@ -761,6 +767,7 @@ mod tests {
         let port = vec![
             PortableRawEntry {
                 name: "SampleViewer".into(),
+                id_seed_name: None,
                 version: Some("1.5.0".into()),
                 publisher: Some("Acme".into()),
                 install_location: Some(r"C:\Apps\SampleViewer".into()),
@@ -770,6 +777,7 @@ mod tests {
             },
             PortableRawEntry {
                 name: "SampleViewer".into(),
+                id_seed_name: None,
                 version: Some("2.0.0".into()),
                 publisher: Some("Acme".into()),
                 install_location: Some(r"C:\Portable\SampleViewer-v2".into()),
@@ -787,6 +795,46 @@ mod tests {
         assert_eq!(
             port_entry.disambiguator.as_deref(),
             Some("무설치 · SampleViewer-v2")
+        );
+    }
+
+    #[test]
+    fn preserves_stable_id_and_manual_link_when_folder_version_is_stripped() {
+        let exe_path = r"C:\Portable\mirror-win64-v5.1\mirror.exe";
+        let canonical_key = format!("portable:{}", normalize_path_key(exe_path));
+        let mut cfg = AppConfig::default();
+        cfg.links.insert(canonical_key.clone(), "example/mirror".into());
+
+        let old_entry = PortableRawEntry {
+            name: "mirror-win64-v5.1".into(),
+            id_seed_name: None,
+            version: Some("5.1".into()),
+            publisher: None,
+            install_location: Some(r"C:\Portable\mirror-win64-v5.1".into()),
+            executable_path: exe_path.into(),
+            github_zone: None,
+            downloads_origin: None,
+        };
+        let new_entry = PortableRawEntry {
+            name: "mirror-win64".into(),
+            id_seed_name: Some("mirror-win64-v5.1".into()),
+            version: Some("v5.2".into()),
+            publisher: None,
+            install_location: Some(r"C:\Portable\mirror-win64-v5.1".into()),
+            executable_path: exe_path.into(),
+            github_zone: None,
+            downloads_origin: None,
+        };
+
+        let merged_old = merge_sources(vec![], vec![], vec![old_entry], &HashMap::new(), &cfg);
+        let merged_new = merge_sources(vec![], vec![], vec![new_entry], &HashMap::new(), &cfg);
+
+        assert_eq!(merged_new[0].name, "mirror-win64");
+        assert_eq!(merged_new[0].id, merged_old[0].id);
+        assert_eq!(merged_new[0].canonical_key, merged_old[0].canonical_key);
+        assert_eq!(
+            merged_new[0].github.as_ref().map(|g| g.full_name.as_str()),
+            Some("example/mirror")
         );
     }
 }

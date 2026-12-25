@@ -48,6 +48,15 @@ pub type Result<T> = std::result::Result<T, AppKeepError>;
 
 /// 설치된 프로그램 전체를 탐지해 병합하고 설정(수동 연결, 무시, 건너뛰기)을 적용한다.
 pub async fn scan_inventory(config: &AppConfig, now: DateTime<Utc>) -> (InventorySnapshot, Vec<String>) {
+    scan_inventory_with_paths(&AppPaths::resolve(), config, now).await
+}
+
+/// 지정한 `AppPaths`의 기록된 무설치 버전 정보를 반영해 설치된 프로그램 전체를 탐지한다.
+pub async fn scan_inventory_with_paths(
+    paths: &AppPaths,
+    config: &AppConfig,
+    now: DateTime<Utc>,
+) -> (InventorySnapshot, Vec<String>) {
     let mut warnings = Vec::new();
     let downloads_map = detect::zone::scan_downloads_zone_map();
 
@@ -58,7 +67,14 @@ pub async fn scan_inventory(config: &AppConfig, now: DateTime<Utc>) -> (Inventor
     }
 
     let portable_dirs = detect::portable::effective_portable_dirs(&config.portable_dirs);
-    let portable_apps = detect::portable::scan_portable_dirs(&portable_dirs, &downloads_map);
+    let applied_versions = state::PortableVersionStore::new(paths.portable_versions_path())
+        .load()
+        .unwrap_or_default();
+    let portable_apps = detect::portable::scan_portable_dirs_with_versions(
+        &portable_dirs,
+        &downloads_map,
+        &applied_versions,
+    );
 
     let mut apps = detect::merge::merge_sources(
         registry_apps,
@@ -128,7 +144,7 @@ async fn check_updates_with_filter(
         if let Some(cb) = on_progress {
             cb("설치된 프로그램 목록을 검색하는 중...".to_string());
         }
-        let (mut snap, warns) = scan_inventory(config, now).await;
+        let (mut snap, warns) = scan_inventory_with_paths(paths, config, now).await;
         // 이전 확인 결과를 보존해 캐시/한도 초과 시에도 확인 시각과 마지막 결과를 잃지 않는다.
         if let Some(prev) = existing {
             let prev_by_id: HashMap<String, AppEntry> =

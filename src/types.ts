@@ -77,6 +77,8 @@ export interface WingetInfo {
   available_version: string | null;
   source: string | null;
   local_identifier: string | null;
+  installed_scope?: string | null;
+  installer_category?: string | null;
 }
 
 export interface RepoCandidate {
@@ -255,7 +257,9 @@ export type BlockCode =
   | "user_cancelled"
   | "reboot_required_before_install"
   | "winget_in_use"
-  | "winget_install_in_progress";
+  | "winget_install_in_progress"
+  | "admin_context_prohibited"
+  | "winget_installer_type_mismatch";
 export type HistoryOutcome =
   | "succeeded"
   | "reboot_required"
@@ -324,6 +328,7 @@ export interface UpdatePlan {
   plan_id: string;
   created_at: string;
   fullscreen_active: boolean;
+  running_as_admin?: boolean;
   items: UpdatePlanItem[];
 }
 

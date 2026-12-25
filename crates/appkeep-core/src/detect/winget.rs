@@ -259,6 +259,12 @@ pub fn combine_winget_lists(
             if existing.publisher.is_none() {
                 existing.publisher = up.publisher;
             }
+            if existing.installed_scope.is_none() {
+                existing.installed_scope = up.installed_scope;
+            }
+            if existing.installer_category.is_none() {
+                existing.installer_category = up.installer_category;
+            }
         } else {
             order.push(key.clone());
             by_id.insert(key, up);

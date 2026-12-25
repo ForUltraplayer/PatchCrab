@@ -3,7 +3,9 @@
 
 use crate::github::GitHubClient;
 use crate::model::{AppEntry, AppStatus, ManagementChannel, SCHEMA_VERSION, SourceKind};
-use crate::state::{AppPaths, CacheStore, InventoryStore};
+use crate::state::{
+    AppPaths, AppliedPortableVersion, CacheStore, InventoryStore, PortableVersionStore,
+};
 use crate::update::asset::{self, AssetChoice, AssetKind};
 use crate::update::backup::{
     self, BackupRecord, HistoryOutcome, HistoryRecord, HistoryStore, OverlayError,
@@ -59,6 +61,8 @@ pub enum BlockCode {
     RebootRequiredBeforeInstall,
     WingetInUse,
     WingetInstallInProgress,
+    AdminContextProhibited,
+    WingetInstallerTypeMismatch,
 }
 
 impl BlockCode {
@@ -78,6 +82,7 @@ impl BlockCode {
                 | BlockCode::UnsupportedAssetFormat
                 | BlockCode::RunningProcess
                 | BlockCode::UserCancelled
+                | BlockCode::AdminContextProhibited
         )
     }
 }
@@ -138,6 +143,8 @@ pub struct UpdatePlan {
     pub plan_id: String,
     pub created_at: String,
     pub fullscreen_active: bool,
+    #[serde(default)]
+    pub running_as_admin: bool,
     pub items: Vec<UpdatePlanItem>,
 }
 
@@ -222,6 +229,7 @@ pub struct UpdateRuntime {
     pub mock_installer_command_override: Option<String>,
     pub mock_free_disk_bytes: Option<u64>,
     pub mock_shell_exec_show_hidden: bool,
+    pub mock_running_as_admin: Option<bool>,
     pub zip_limits: Option<ZipLimits>,
 }
 
@@ -336,6 +344,9 @@ pub async fn prepare_update_plan_with_client(
         .load()?
         .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요.".into()))?;
 
+    let running_as_admin = runtime
+        .and_then(|r| r.mock_running_as_admin)
+        .unwrap_or_else(sys::is_process_elevated);
     let mut items = Vec::new();
     let mut seen_ids = std::collections::HashSet::new();
     for app_id in app_ids {
@@ -373,17 +384,26 @@ pub async fn prepare_update_plan_with_client(
         let mut blocked_reason = None;
 
         let (selected_asset, asset_candidates, needs_asset_selection, verification) = match method {
-            UpdateMethod::Winget => (
-                None,
-                Vec::new(),
-                false,
-                VerificationInfo {
-                    kind: VerificationKind::ChecksumFile,
-                    expected_sha256: None,
-                    checksum_asset_name: Some("winget 매니페스트 해시 검증".into()),
-                    warning: None,
-                },
-            ),
+            UpdateMethod::Winget => {
+                if running_as_admin && is_user_portable_winget(app) {
+                    block_code = Some(BlockCode::AdminContextProhibited);
+                    blocked_reason = Some(
+                        "사용자 범위 포터블(winget) 프로그램은 관리자 권한에서 업데이트할 수 없습니다. AppKeep을 닫고 일반 권한으로 다시 열거나 이번에 제외하세요."
+                            .into(),
+                    );
+                }
+                (
+                    None,
+                    Vec::new(),
+                    false,
+                    VerificationInfo {
+                        kind: VerificationKind::ChecksumFile,
+                        expected_sha256: None,
+                        checksum_asset_name: Some("winget 매니페스트 해시 검증".into()),
+                        warning: None,
+                    },
+                )
+            }
             UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable => {
                 let assets = app
                     .release
@@ -562,6 +582,7 @@ pub async fn prepare_update_plan_with_client(
         plan_id,
         created_at: now.to_rfc3339(),
         fullscreen_active: sys::is_fullscreen_app_active(),
+        running_as_admin,
         items,
     };
     PlanStore::new(paths.plans_dir()).save(&plan)?;
@@ -813,12 +834,28 @@ pub async fn execute_update_plan_with_runtime(
             HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired
         ) && let Some(new_ver) = &res.verified_version
         {
-            snapshot.apps[app_idx].installed_version_raw = Some(new_ver.clone());
-            status::evaluate_app(
-                &mut snapshot.apps[app_idx],
-                config.min_release_age_days,
-                Utc::now(),
-            );
+            let target_app = &mut snapshot.apps[app_idx];
+            target_app.installed_version_raw = Some(new_ver.clone());
+            if target_app.sources.contains(&SourceKind::Portable) {
+                let folder_name = target_app
+                    .install_location
+                    .as_deref()
+                    .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
+                let exe_stem = target_app
+                    .executable_path
+                    .as_deref()
+                    .and_then(|p| Path::new(p).file_stem().and_then(|n| n.to_str()));
+                let matches_source_name = folder_name
+                    .is_some_and(|f| target_app.name.eq_ignore_ascii_case(f))
+                    || exe_stem.is_some_and(|s| target_app.name.eq_ignore_ascii_case(s));
+                if matches_source_name {
+                    let cleaned = crate::detect::pe_version::strip_version_from_name(&target_app.name);
+                    if cleaned != target_app.name {
+                        target_app.name = cleaned;
+                    }
+                }
+            }
+            status::evaluate_app(target_app, config.min_release_age_days, Utc::now());
             inventory_dirty = true;
         }
         record_history_nonfatal(&history, &res, &mut history_warnings);
@@ -853,13 +890,39 @@ pub async fn execute_update_plan_with_runtime(
     Ok(summary)
 }
 
+fn is_user_portable_winget(app: &AppEntry) -> bool {
+    app.winget.as_ref().is_some_and(|w| {
+        w.installed_scope
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("user"))
+            && w.installer_category
+                .as_deref()
+                .is_some_and(|c| c.trim().eq_ignore_ascii_case("portable"))
+    })
+}
+
 fn check_safety_gates(
     item: &UpdatePlanItem,
     app: &AppEntry,
     options: &UpdateExecuteOptions,
     runtime: &UpdateRuntime,
 ) -> Option<(BlockCode, String, String)> {
+    let running_as_admin = runtime
+        .mock_running_as_admin
+        .unwrap_or_else(sys::is_process_elevated);
     // 1. 우회 불가 차단(--allow-unverified 등으로 절대 통과하지 않음)
+    if item.block_code == Some(BlockCode::AdminContextProhibited)
+        || (item.method == UpdateMethod::Winget
+            && running_as_admin
+            && is_user_portable_winget(app))
+    {
+        return Some((
+            BlockCode::AdminContextProhibited,
+            "사용자 범위 포터블(winget) 프로그램은 관리자 권한에서 업데이트할 수 없습니다."
+                .into(),
+            "AppKeep을 닫은 뒤 일반 권한으로 다시 열거나 이 항목을 제외하고 진행하세요.".into(),
+        ));
+    }
     if let Some(code @ (BlockCode::NoExecutableAsset | BlockCode::UnsupportedAssetFormat | BlockCode::AssetVersionNotNewer)) =
         item.block_code
     {
@@ -1090,6 +1153,35 @@ where
             Some(BlockCode::WingetInstallInProgress),
             "다른 설치 작업이 이미 진행 중입니다 (0x8A150102).",
             Some("진행 중인 설치가 끝난 뒤 다시 시도하세요."),
+            Some(pkg_id.to_string()),
+            None,
+            SignerComparison::Skipped,
+            None,
+            Vec::new(),
+        ),
+        WingetExitKind::AdminContextProhibited => make_result(
+            item,
+            HistoryOutcome::Failed,
+            None,
+            Some(BlockCode::AdminContextProhibited),
+            &format!(
+                "관리자 권한으로 실행 중이어서 winget이 이 프로그램의 업데이트를 거부했습니다 (0x{:08X}).",
+                code as u32
+            ),
+            Some("AppKeep을 닫은 뒤 일반 권한으로 다시 열어 업데이트를 실행하세요."),
+            Some(pkg_id.to_string()),
+            None,
+            SignerComparison::Skipped,
+            None,
+            Vec::new(),
+        ),
+        WingetExitKind::InstallerTypeMismatch => make_result(
+            item,
+            HistoryOutcome::Failed,
+            None,
+            Some(BlockCode::WingetInstallerTypeMismatch),
+            "현재 설치된 방식과 새 패키지의 설치 형식이 달라 winget으로 자동 업데이트할 수 없습니다 (0x8A15008E).",
+            Some("기존 설치 방식을 확인한 뒤 릴리스 페이지나 공식 설치 파일로 직접 업데이트하세요."),
             Some(pkg_id.to_string()),
             None,
             SignerComparison::Skipped,
@@ -1328,7 +1420,16 @@ where
                 );
             };
 
+            let installed_exe_path = if target.is_file() {
+                Some(target.clone())
+            } else {
+                app.executable_path.as_deref().map(PathBuf::from)
+            };
+            let artifact_verified = item.verification.kind != VerificationKind::None
+                && item.verification.expected_sha256.is_some();
+
             let extract_dir = staging_root.join("extracted");
+            let mut staged_main_exe_sha256: Option<String> = None;
             let effective_stage = if sel.kind == AssetKind::PortableZip {
                 let limits = runtime.zip_limits.clone().unwrap_or_default();
                 let extracted = match verify::extract_zip_safely(&dl.file_path, &extract_dir, &limits)
@@ -1351,6 +1452,24 @@ where
                         );
                     }
                 };
+
+                let replacement_for_hash = if target.is_file() {
+                    target
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(|n| backup::find_replacement_exe_in_dir(&extracted, n).ok())
+                } else {
+                    installed_exe_path.as_deref().and_then(|old_exe| {
+                        old_exe
+                            .strip_prefix(&target)
+                            .ok()
+                            .map(|r| extracted.join(r))
+                            .filter(|p| p.is_file())
+                    })
+                };
+                if let Some(ref repl) = replacement_for_hash {
+                    staged_main_exe_sha256 = verify::compute_file_sha256(repl).ok();
+                }
 
                 // 압축을 푼 뒤 교체할 주 실행 파일의 서명자를 기존 실행 파일과 비교한다.
                 if let Some(old_exe_str) = app.executable_path.as_deref() {
@@ -1454,6 +1573,7 @@ where
                         Vec::new(),
                     );
                 }
+                staged_main_exe_sha256 = Some(dl.sha256.clone());
                 extract_dir
             };
 
@@ -1490,6 +1610,15 @@ where
                     );
                 }
             };
+
+            let portable_store = PortableVersionStore::new(paths.portable_versions_path());
+            bk.executable_path = installed_exe_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string());
+            bk.previous_applied_version = bk
+                .executable_path
+                .as_deref()
+                .and_then(|p| portable_store.get(p));
 
             if cancel.load(Ordering::Relaxed) {
                 let _ = backup::delete_backup_dir(&paths.backups_dir(), &bk);
@@ -1598,16 +1727,48 @@ where
                 "설치된 버전을 다시 확인하는 중...".into(),
             );
             let new_ver = reprobe_version(app, runtime).await;
-            classify_post_verify(
+            let installed_has_pe_version = installed_exe_path
+                .as_deref()
+                .and_then(crate::detect::pe_version::read_pe_metadata)
+                .and_then(|m| m.best_version())
+                .is_some();
+            let installed_exe_sha256 = installed_exe_path
+                .as_deref()
+                .and_then(|p| verify::compute_file_sha256(p).ok());
+            let mut result = classify_portable_post_verify(
                 item,
-                0,
                 new_ver,
+                installed_has_pe_version,
+                artifact_verified,
+                staged_main_exe_sha256.as_deref(),
+                installed_exe_sha256.as_deref(),
                 Some(sel.name.clone()),
                 Some(dl.sha256),
                 signer_cmp,
                 Some(bk.backup_id),
                 overlay_outcome.preserved_config_files,
-            )
+            );
+            if matches!(
+                result.outcome,
+                HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired
+            ) && let (Some(ver), Some(exe_path), Some(exe_sha)) = (
+                result.verified_version.as_deref(),
+                installed_exe_path.as_deref(),
+                installed_exe_sha256.as_deref(),
+            ) && let Err(e) = portable_store.upsert(AppliedPortableVersion {
+                canonical_key: app.canonical_key.clone(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                version: ver.to_string(),
+                exe_sha256: exe_sha.to_string(),
+                applied_at: Utc::now().to_rfc3339(),
+            }) {
+                let warn = format!("적용된 버전 기록 저장에 실패했습니다: {e}");
+                result.next_action = Some(match result.next_action.take() {
+                    Some(prev) => format!("{prev} ({warn})"),
+                    None => warn,
+                });
+            }
+            result
         }
         UpdateMethod::GithubInstaller => {
             if !matches!(
@@ -1795,6 +1956,96 @@ async fn reprobe_version(app: &AppEntry, runtime: &UpdateRuntime) -> Option<Stri
         }
     }
     None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_portable_post_verify(
+    item: &UpdatePlanItem,
+    new_ver: Option<String>,
+    installed_has_pe_version: bool,
+    artifact_verified: bool,
+    staged_main_exe_sha256: Option<&str>,
+    installed_exe_sha256: Option<&str>,
+    artifact_name: Option<String>,
+    sha256: Option<String>,
+    signer_comparison: SignerComparison,
+    backup_id: Option<String>,
+    preserved_config_files: Vec<PreservedConfigFile>,
+) -> UpdateItemResult {
+    // PE 버전 정보나 재확인 버전이 있으면 기존 버전 비교 기준만 적용한다.
+    if new_ver.is_some() || installed_has_pe_version {
+        return classify_post_verify(
+            item,
+            0,
+            new_ver,
+            artifact_name,
+            sha256,
+            signer_comparison,
+            backup_id,
+            preserved_config_files,
+        );
+    }
+
+    if !artifact_verified {
+        return make_result(
+            item,
+            HistoryOutcome::NeedsVerification,
+            None,
+            None,
+            "실행 파일에 버전 정보가 없고 배포 파일의 체크섬 검증도 없어 새 버전 적용을 자동으로 확정하지 못했습니다.",
+            Some("목록을 새로 확인하거나 프로그램을 열어 버전을 직접 확인하세요."),
+            artifact_name,
+            sha256,
+            signer_comparison,
+            backup_id,
+            preserved_config_files,
+        );
+    }
+
+    let hash_matched = match (staged_main_exe_sha256, installed_exe_sha256) {
+        (Some(staged), Some(installed)) => staged.eq_ignore_ascii_case(installed),
+        _ => false,
+    };
+    let target_ver = item.to_version.as_deref().filter(|v| !v.trim().is_empty());
+
+    if hash_matched && let Some(ver) = target_ver {
+        let mut reason =
+            "실행 파일에 버전 정보가 없어 검증된 배포 파일의 주 실행 파일 SHA-256 일치로 업데이트를 확인했습니다."
+                .to_string();
+        if !preserved_config_files.is_empty() {
+            reason.push_str(&format!(
+                " 기존 설정 파일 {}개를 유지했습니다.",
+                preserved_config_files.len()
+            ));
+        }
+        return make_result(
+            item,
+            HistoryOutcome::Succeeded,
+            Some(ver.to_string()),
+            None,
+            &reason,
+            None,
+            artifact_name,
+            sha256,
+            signer_comparison,
+            backup_id,
+            preserved_config_files,
+        );
+    }
+
+    make_result(
+        item,
+        HistoryOutcome::NeedsVerification,
+        None,
+        None,
+        "실행 파일에 버전 정보가 없고 설치된 주 실행 파일의 SHA-256이 배포 파일과 일치하지 않아 업데이트를 확정하지 못했습니다.",
+        Some("설치 폴더의 실행 파일 상태를 확인하고 필요하면 되돌리기를 실행하세요."),
+        artifact_name,
+        sha256,
+        signer_comparison,
+        backup_id,
+        preserved_config_files,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2037,6 +2288,10 @@ pub fn rollback_app_with_runtime(
 
     let inv_store = InventoryStore::new(paths.inventory_path());
     let mut snap_opt = inv_store.load()?;
+    let app_exe_from_snap = snap_opt
+        .as_ref()
+        .and_then(|s| s.apps.iter().find(|a| a.id == app_id))
+        .and_then(|a| a.executable_path.clone());
     if let Some(snap) = snap_opt.as_ref()
         && let Some(app) = snap.apps.iter().find(|a| a.id == app_id)
     {
@@ -2127,6 +2382,16 @@ pub fn rollback_app_with_runtime(
     backup.rolled_back_at = Some(Utc::now().to_rfc3339());
     backup::save_backup_meta(&backup)?;
 
+    let exe_for_record = backup
+        .executable_path
+        .as_deref()
+        .or(app_exe_from_snap.as_deref())
+        .or_else(|| backup.is_single_file.then_some(backup.target_path.as_str()));
+    if let Some(exe_path) = exe_for_record {
+        PortableVersionStore::new(paths.portable_versions_path())
+            .restore_or_remove(exe_path, backup.previous_applied_version.clone())?;
+    }
+
     let config = load_config(paths).unwrap_or_default();
     if let Some(snap) = snap_opt.as_mut()
         && let Some(app) = snap.apps.iter_mut().find(|a| a.id == app_id)
@@ -2162,4 +2427,123 @@ pub fn rollback_app_with_runtime(
         backup,
         history_warning,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_plan_item() -> UpdatePlanItem {
+        UpdatePlanItem {
+            app_id: "mirror-12345678".into(),
+            app_name: "mirror-win64".into(),
+            from_version: Some("5.1".into()),
+            to_version: Some("v5.2".into()),
+            management: ManagementChannel::Github,
+            method: UpdateMethod::GithubPortable,
+            winget_id: None,
+            winget_source: None,
+            release_url: None,
+            selected_asset: None,
+            asset_candidates: vec![],
+            needs_asset_selection: false,
+            asset_version_detected: None,
+            asset_version_mismatch: false,
+            asset_version_not_newer: false,
+            asset_version_warning: None,
+            installer_format_warning: None,
+            block_code: None,
+            blocked_reason: None,
+            verification: VerificationInfo {
+                kind: VerificationKind::GithubDigest,
+                expected_sha256: Some("aaaa".into()),
+                checksum_asset_name: None,
+                warning: None,
+            },
+            requires_admin: false,
+            running_processes: vec![],
+            can_rollback: true,
+            owner_changed: false,
+            owner_change_detail: None,
+            is_recent: false,
+            release_age_days: Some(20),
+            protected: false,
+            modified_warning: None,
+            fingerprint: "fp".into(),
+        }
+    }
+
+    #[test]
+    fn portable_post_verify_hash_fallback_only_when_no_pe_and_verified() {
+        let item = sample_plan_item();
+
+        // 1. PE 버전 없음 + 검증 완료 + SHA-256 일치 -> 성공
+        let ok = classify_portable_post_verify(
+            &item,
+            None,
+            false,
+            true,
+            Some("ABCD"),
+            Some("abcd"),
+            Some("mirror.zip".into()),
+            Some("zipsha".into()),
+            SignerComparison::Skipped,
+            Some("bk-1".into()),
+            vec![],
+        );
+        assert_eq!(ok.outcome, HistoryOutcome::Succeeded);
+        assert_eq!(ok.verified_version.as_deref(), Some("v5.2"));
+        assert!(ok.reason.contains("SHA-256"));
+
+        // 2. PE 버전 있음 + 검증 완료 + SHA-256 일치 -> 확인 필요 (우회 금지)
+        let has_pe = classify_portable_post_verify(
+            &item,
+            None,
+            true,
+            true,
+            Some("abcd"),
+            Some("abcd"),
+            Some("mirror.zip".into()),
+            Some("zipsha".into()),
+            SignerComparison::Skipped,
+            Some("bk-1".into()),
+            vec![],
+        );
+        assert_eq!(has_pe.outcome, HistoryOutcome::NeedsVerification);
+        assert!(has_pe.verified_version.is_none());
+
+        // 3. PE 버전 없음 + 미검증 배포 파일 + SHA-256 일치 -> 확인 필요
+        let unverified = classify_portable_post_verify(
+            &item,
+            None,
+            false,
+            false,
+            Some("abcd"),
+            Some("abcd"),
+            Some("mirror.zip".into()),
+            Some("zipsha".into()),
+            SignerComparison::Skipped,
+            Some("bk-1".into()),
+            vec![],
+        );
+        assert_eq!(unverified.outcome, HistoryOutcome::NeedsVerification);
+        assert!(unverified.reason.contains("체크섬 검증"));
+
+        // 4. PE 버전 없음 + 검증 완료 + SHA-256 불일치 -> 확인 필요
+        let mismatch = classify_portable_post_verify(
+            &item,
+            None,
+            false,
+            true,
+            Some("abcd"),
+            Some("9999"),
+            Some("mirror.zip".into()),
+            Some("zipsha".into()),
+            SignerComparison::Skipped,
+            Some("bk-1".into()),
+            vec![],
+        );
+        assert_eq!(mismatch.outcome, HistoryOutcome::NeedsVerification);
+        assert!(mismatch.reason.contains("일치하지 않아"));
+    }
 }

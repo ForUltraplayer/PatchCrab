@@ -302,6 +302,10 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     );
     let plan_val: serde_json::Value = serde_json::from_slice(&plan_out.stdout).unwrap();
     assert_eq!(plan_val["schema_version"], "2.0");
+    assert!(
+        plan_val["running_as_admin"].is_boolean(),
+        "running_as_admin 필드는 불리언이어야 함: {plan_val}"
+    );
     let plan_id = plan_val["plan_id"].as_str().unwrap().to_string();
     assert!(plan_id.starts_with("plan-"));
 

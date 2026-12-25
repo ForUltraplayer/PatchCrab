@@ -5,8 +5,17 @@ use regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
 
-static NAME_VERSION_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[-_\s])v?(\d+\.\d+(?:\.\d+){0,2})(?:$|[-_\s])").unwrap());
+static NAME_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[-_\s])(?:release[-_\s]*)?v?\.?(\d+\.\d+(?:\.\d+){0,2})(?:$|[-_\s])")
+        .unwrap()
+});
+
+static STRIP_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?P<before>^|[-_\s]+)(?:release[-_\s]*)?v?\.?\d+\.\d+(?:\.\d+){0,2}(?:[-._](?:alpha|beta|rc|pre|dev|preview)(?:[-._]?\d+)?)?(?P<after>$|[-_\s]+)",
+    )
+    .unwrap()
+});
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeMetadata {
@@ -36,6 +45,35 @@ pub fn extract_version_from_name(name: &str) -> Option<String> {
     NAME_VERSION_RE
         .captures(name.trim())
         .map(|c| c[1].to_string())
+}
+
+/// 폴더명이나 파일 스템에서 버전 꼬리표(및 선택적 사전 릴리스 꼬리표)를 제거한다.
+pub fn strip_version_from_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let replaced = STRIP_VERSION_RE.replace_all(trimmed, |caps: &regex::Captures<'_>| {
+        let before = caps.name("before").map(|m| m.as_str()).unwrap_or("");
+        let after = caps.name("after").map(|m| m.as_str()).unwrap_or("");
+        if !before.is_empty() && !after.is_empty() {
+            before
+                .chars()
+                .next()
+                .map(|c| c.to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        }
+    });
+    let cleaned = replaced
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '_' | '.'))
+        .to_string();
+    if cleaned.is_empty() {
+        trimmed.to_string()
+    } else {
+        cleaned
+    }
 }
 
 #[cfg(windows)]
@@ -154,5 +192,33 @@ mod tests {
             Some("0.9.6".into())
         );
         assert_eq!(extract_version_from_name("PlainFolder"), None);
+    }
+
+    #[test]
+    fn strips_version_suffix_from_folder_and_stem_names() {
+        assert_eq!(strip_version_from_name("mirror-win64-v5.1"), "mirror-win64");
+        assert_eq!(
+            strip_version_from_name("MyTool-v1.0.1-win-x64"),
+            "MyTool-win-x64"
+        );
+        assert_eq!(strip_version_from_name("SensorMon-0.9.6"), "SensorMon");
+        assert_eq!(strip_version_from_name("SampleTool_v.3.5.2"), "SampleTool");
+        assert_eq!(
+            strip_version_from_name("SampleTool-release-5.3.2"),
+            "SampleTool"
+        );
+        assert_eq!(
+            strip_version_from_name("SampleTool-v5.1-beta.1"),
+            "SampleTool"
+        );
+        assert_eq!(
+            strip_version_from_name("SampleTool-v1.2.3-rc1-win64"),
+            "SampleTool-win64"
+        );
+        assert_eq!(strip_version_from_name("7-Zip"), "7-Zip");
+        assert_eq!(strip_version_from_name("PlainFolder"), "PlainFolder");
+        assert_eq!(strip_version_from_name("Notepad++"), "Notepad++");
+        assert_eq!(strip_version_from_name("App2.0"), "App2.0");
+        assert_eq!(strip_version_from_name("v5.1"), "v5.1");
     }
 }

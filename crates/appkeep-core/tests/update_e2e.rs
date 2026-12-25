@@ -401,6 +401,8 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
             available_version: Some("2.0.0".into()),
             source: Some("winget".into()),
             local_identifier: None,
+            installed_scope: None,
+            installer_category: None,
         }),
         github: Some(RepoLink {
             owner: "acme".into(),
@@ -806,6 +808,8 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
             available_version: Some("2.0.0".into()),
             source: Some("winget".into()),
             local_identifier: None,
+            installed_scope: None,
+            installer_category: None,
         }),
         github: None,
         release: None,
@@ -1328,4 +1332,924 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
     )
     .unwrap();
     assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), b"v1");
+}
+
+#[tokio::test]
+async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let portable_root = tmp.path().join("portable");
+    let app_dir = portable_root.join("mirror-win64-v5.1");
+    fs::create_dir_all(&app_dir).unwrap();
+    let exe_v51 = b"fake-mirror-v5.1";
+    let exe_v52 = b"fake-mirror-v5.2";
+    let exe_path = app_dir.join("mirror.exe");
+    fs::write(&exe_path, exe_v51).unwrap();
+
+    let canonical_key = format!("portable:{}", exe_path.to_string_lossy().to_ascii_lowercase());
+    let expected_id = appkeep_core::model::stable_app_id("mirror-win64-v5.1", &canonical_key);
+
+    let mut cfg = appkeep_core::model::AppConfig::default();
+    cfg.links.insert(canonical_key.clone(), "example/mirror".into());
+    let scanned = appkeep_core::detect::portable::scan_portable_dirs(
+        &[(portable_root.clone(), 2)],
+        &HashMap::new(),
+    );
+    let mut apps = appkeep_core::detect::merge::merge_sources(
+        vec![],
+        vec![],
+        scanned,
+        &HashMap::new(),
+        &cfg,
+    );
+    assert_eq!(apps.len(), 1);
+    let mut app = apps.pop().unwrap();
+    assert_eq!(app.id, expected_id);
+    assert_eq!(
+        app.name, "mirror-win64",
+        "폴더 이름의 옛 버전 꼬리표가 표시 이름에서 제거되어야 함"
+    );
+    assert_eq!(app.installed_version_raw.as_deref(), Some("5.1"));
+    assert_eq!(
+        app.github.as_ref().map(|g| g.full_name.as_str()),
+        Some("example/mirror")
+    );
+
+    let zip_v52 = make_zip_bytes(&[("mirror-win64-v5.2/mirror.exe", exe_v52)]);
+    let digest_v52 = format!("sha256:{}", sha256_hex(&zip_v52));
+    let mut files = HashMap::new();
+    files.insert("/mirror-v5.2.zip".into(), zip_v52);
+    let base = spawn_asset_server(files).await;
+
+    app.release = Some(ReleaseInfo {
+        tag_name: "v5.2".into(),
+        display_version: "5.2".into(),
+        name: None,
+        published_at: Some("2026-12-01T00:00:00Z".into()),
+        age_days: Some(20),
+        prerelease: false,
+        html_url: "https://github.com/example/mirror/releases/tag/v5.2".into(),
+        release_notes: None,
+        assets: vec![ReleaseAsset {
+            name: "mirror-win64-v5.2.zip".into(),
+            size: 128,
+            download_url: format!("{base}/mirror-v5.2.zip"),
+            digest: Some(digest_v52),
+            content_type: None,
+        }],
+    });
+    appkeep_core::status::evaluate_app(&mut app, 3, Utc::now());
+    assert_eq!(app.status, AppStatus::Outdated);
+    save_snap(&paths, vec![app]);
+
+    let plan = prepare_update_plan_with_client(
+        &paths,
+        std::slice::from_ref(&expected_id),
+        &HashMap::new(),
+        None,
+        Some(&UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+
+    let run = execute_update_plan_with_runtime(
+        &paths,
+        &plan.plan_id,
+        &UpdateExecuteOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_processes: Some(vec![]),
+            mock_reprobed_version: None,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(run.succeeded, 1, "res={:?}", run.results);
+    assert_eq!(run.needs_verification, 0);
+    assert_eq!(run.results[0].outcome, HistoryOutcome::Succeeded);
+    assert_eq!(run.results[0].verified_version.as_deref(), Some("v5.2"));
+    assert!(run.results[0].reason.contains("SHA-256"));
+    let bk1 = run.results[0].backup_id.clone().unwrap();
+
+    // 재스캔helper: PortableVersionStore + scan_portable_dirs_with_versions + merge_sources + evaluate_app
+    let rescan_one = |release: &ReleaseInfo| -> AppEntry {
+        let applied = appkeep_core::state::PortableVersionStore::new(paths.portable_versions_path())
+            .load()
+            .unwrap();
+        let raw = appkeep_core::detect::portable::scan_portable_dirs_with_versions(
+            &[(portable_root.clone(), 2)],
+            &HashMap::new(),
+            &applied,
+        );
+        let mut merged = appkeep_core::detect::merge::merge_sources(
+            vec![],
+            vec![],
+            raw,
+            &HashMap::new(),
+            &cfg,
+        );
+        assert_eq!(merged.len(), 1);
+        let mut a = merged.pop().unwrap();
+        a.release = Some(release.clone());
+        appkeep_core::status::evaluate_app(&mut a, 3, Utc::now());
+        a
+    };
+
+    let rel_v52 = ReleaseInfo {
+        tag_name: "v5.2".into(),
+        display_version: "5.2".into(),
+        name: None,
+        published_at: Some("2026-12-01T00:00:00Z".into()),
+        age_days: Some(20),
+        prerelease: false,
+        html_url: "https://github.com/example/mirror/releases/tag/v5.2".into(),
+        release_notes: None,
+        assets: vec![],
+    };
+    let rescanned_v52 = rescan_one(&rel_v52);
+    assert_eq!(rescanned_v52.id, expected_id);
+    assert_eq!(rescanned_v52.name, "mirror-win64");
+    assert_eq!(
+        rescanned_v52.github.as_ref().map(|g| g.full_name.as_str()),
+        Some("example/mirror")
+    );
+    assert_eq!(rescanned_v52.installed_version_raw.as_deref(), Some("v5.2"));
+    assert_eq!(
+        rescanned_v52.installed_version_display.as_deref(),
+        Some("5.2")
+    );
+    assert_eq!(rescanned_v52.status, AppStatus::UpToDate);
+
+    // 외부에서 실행 파일이 변경되어 해시가 달라지면 기록을 무시하고 폴더명 버전(5.1)으로 돌아간다.
+    fs::write(&exe_path, b"external-custom-build").unwrap();
+    let tampered = rescan_one(&rel_v52);
+    assert_eq!(tampered.installed_version_raw.as_deref(), Some("5.1"));
+    assert_eq!(tampered.status, AppStatus::Outdated);
+
+    // 원래 v5.2 파일로 복구하면 다시 기록된 v5.2를 사용한다.
+    fs::write(&exe_path, exe_v52).unwrap();
+    let restored_v52 = rescan_one(&rel_v52);
+    assert_eq!(restored_v52.installed_version_raw.as_deref(), Some("v5.2"));
+
+    // 두 번째 업데이트(v5.2 -> v5.3) 수행 후 bk2의 이전 기록(v5.2) 보존 확인
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let exe_v53 = b"fake-mirror-v5.3";
+    let zip_v53 = make_zip_bytes(&[("mirror-win64-v5.3/mirror.exe", exe_v53)]);
+    let digest_v53 = format!("sha256:{}", sha256_hex(&zip_v53));
+    let mut files_v53 = HashMap::new();
+    files_v53.insert("/mirror-v5.3.zip".into(), zip_v53);
+    let base_v53 = spawn_asset_server(files_v53).await;
+    let mut app_for_v53 = restored_v52;
+    app_for_v53.release = Some(ReleaseInfo {
+        tag_name: "v5.3".into(),
+        display_version: "5.3".into(),
+        name: None,
+        published_at: Some("2026-12-01T00:00:00Z".into()),
+        age_days: Some(20),
+        prerelease: false,
+        html_url: "https://github.com/example/mirror/releases/tag/v5.3".into(),
+        release_notes: None,
+        assets: vec![ReleaseAsset {
+            name: "mirror-win64-v5.3.zip".into(),
+            size: 128,
+            download_url: format!("{base_v53}/mirror-v5.3.zip"),
+            digest: Some(digest_v53),
+            content_type: None,
+        }],
+    });
+    appkeep_core::status::evaluate_app(&mut app_for_v53, 3, Utc::now());
+    assert_eq!(app_for_v53.status, AppStatus::Outdated);
+    save_snap(&paths, vec![app_for_v53]);
+
+    let plan_v53 = prepare_update_plan_with_client(
+        &paths,
+        std::slice::from_ref(&expected_id),
+        &HashMap::new(),
+        None,
+        Some(&UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let run_v53 = execute_update_plan_with_runtime(
+        &paths,
+        &plan_v53.plan_id,
+        &UpdateExecuteOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_processes: Some(vec![]),
+            mock_reprobed_version: None,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(run_v53.succeeded, 1, "res={:?}", run_v53.results);
+    let bk2 = run_v53.results[0].backup_id.clone().unwrap();
+    let all_bks =
+        appkeep_core::update::backup::list_backups_for_app(&paths.backups_dir(), &expected_id);
+    let bk2_meta = all_bks.iter().find(|b| b.backup_id == bk2).unwrap();
+    assert_eq!(
+        bk2_meta
+            .previous_applied_version
+            .as_ref()
+            .map(|r| r.version.as_str()),
+        Some("v5.2")
+    );
+    assert_eq!(
+        rescan_one(&rel_v52).installed_version_raw.as_deref(),
+        Some("v5.3")
+    );
+
+    // bk2 되돌리기(v5.3 -> v5.2): 기록도 v5.2로 복원
+    rollback_app_with_runtime(
+        &paths,
+        &expected_id,
+        Some(&bk2),
+        &UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fs::read(&exe_path).unwrap(), exe_v52);
+    assert_eq!(
+        rescan_one(&rel_v52).installed_version_raw.as_deref(),
+        Some("v5.2")
+    );
+
+    // bk1 되돌리기(v5.2 -> v5.1): 기록이 제거되고 폴더명 버전(5.1)으로 돌아감
+    rollback_app_with_runtime(
+        &paths,
+        &expected_id,
+        Some(&bk1),
+        &UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fs::read(&exe_path).unwrap(), exe_v51);
+    let store = appkeep_core::state::PortableVersionStore::new(paths.portable_versions_path());
+    assert!(store.get(&exe_path.to_string_lossy()).is_none());
+    let after_full_rb = rescan_one(&rel_v52);
+    assert_eq!(after_full_rb.installed_version_raw.as_deref(), Some("5.1"));
+    assert_eq!(after_full_rb.status, AppStatus::Outdated);
+}
+
+#[tokio::test]
+async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let app_dir = tmp.path().join("portable").join("mirror-win64-v5.1");
+    fs::create_dir_all(&app_dir).unwrap();
+    let exe_path = app_dir.join("mirror.exe");
+    fs::write(&exe_path, b"old-mirror").unwrap();
+
+    let canonical_key = format!("portable:{}", exe_path.to_string_lossy().to_ascii_lowercase());
+    let legacy_id = appkeep_core::model::stable_app_id("mirror-win64-v5.1", &canonical_key);
+
+    let zip_v52 = make_zip_bytes(&[("mirror-win64-v5.2/mirror.exe", b"new-mirror-v5.2")]);
+    let digest_v52 = format!("sha256:{}", sha256_hex(&zip_v52));
+    let mut files = HashMap::new();
+    files.insert("/mirror.zip".into(), zip_v52);
+    let base = spawn_asset_server(files).await;
+
+    let app = AppEntry {
+        id: legacy_id.clone(),
+        canonical_key,
+        name: "mirror-win64-v5.1".into(),
+        publisher: None,
+        installed_version_raw: Some("5.1".into()),
+        installed_version_display: Some("5.1".into()),
+        latest_version_raw: Some("v5.2".into()),
+        latest_version_display: Some("5.2".into()),
+        status: AppStatus::Outdated,
+        status_reason: "GitHub 새 릴리스 있음".into(),
+        management: ManagementChannel::Github,
+        sources: vec![SourceKind::Portable],
+        install_location: Some(app_dir.to_string_lossy().to_string()),
+        executable_path: Some(exe_path.to_string_lossy().to_string()),
+        display_icon: None,
+        registry_arp_id: None,
+        installer_kind: InstallerKind::Portable,
+        owner_url_hint: None,
+        winget: None,
+        github: Some(RepoLink {
+            owner: "example".into(),
+            repo: "mirror".into(),
+            full_name: "example/mirror".into(),
+            html_url: "https://github.com/example/mirror".into(),
+            original_full_name: None,
+            owner_changed: false,
+            repo_renamed: false,
+            evidence: LinkEvidence::UserManual,
+        }),
+        release: Some(ReleaseInfo {
+            tag_name: "v5.2".into(),
+            display_version: "5.2".into(),
+            name: None,
+            published_at: Some("2026-12-01T00:00:00Z".into()),
+            age_days: Some(20),
+            prerelease: false,
+            html_url: "https://github.com/example/mirror/releases/tag/v5.2".into(),
+            release_notes: None,
+            assets: vec![ReleaseAsset {
+                name: "mirror-win64-v5.2.zip".into(),
+                size: 128,
+                download_url: format!("{base}/mirror.zip"),
+                digest: Some(digest_v52),
+                content_type: None,
+            }],
+        }),
+        candidates: vec![],
+        ignored: false,
+        skipped_version: None,
+        suggest_checked_at: None,
+        suggest_eligible: false,
+        disambiguator: None,
+        protected: false,
+        modified_warning: None,
+        check_meta: CheckMeta::default(),
+    };
+    save_snap(&paths, vec![app]);
+
+    let plan = prepare_update_plan_with_client(
+        &paths,
+        std::slice::from_ref(&legacy_id),
+        &HashMap::new(),
+        None,
+        Some(&UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let run = execute_update_plan_with_runtime(
+        &paths,
+        &plan.plan_id,
+        &UpdateExecuteOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_processes: Some(vec![]),
+            mock_reprobed_version: None,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.succeeded, 1);
+
+    let saved = InventoryStore::new(paths.inventory_path())
+        .load()
+        .unwrap()
+        .unwrap();
+    let updated = &saved.apps[0];
+    assert_eq!(updated.id, legacy_id);
+    assert_eq!(updated.name, "mirror-win64");
+    assert_eq!(
+        updated.github.as_ref().map(|g| g.full_name.as_str()),
+        Some("example/mirror")
+    );
+    assert_eq!(updated.installed_version_raw.as_deref(), Some("v5.2"));
+    assert_eq!(updated.status, AppStatus::UpToDate);
+}
+
+#[tokio::test]
+async fn portable_no_pe_hash_fallback_negative_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let app_dir = tmp.path().join("portable").join("sample-win64-v5.1");
+    fs::create_dir_all(&app_dir).unwrap();
+    let exe_path = app_dir.join("sample.exe");
+    fs::write(&exe_path, b"old-sample").unwrap();
+
+    let zip_v52 = make_zip_bytes(&[("sample-win64-v5.2/sample.exe", b"new-sample-v5.2")]);
+    let digest_v52 = format!("sha256:{}", sha256_hex(&zip_v52));
+    let mut files = HashMap::new();
+    files.insert("/sample.zip".into(), zip_v52);
+    let base = spawn_asset_server(files).await;
+
+    let make_app = |id: &str, digest: Option<String>| AppEntry {
+        id: id.into(),
+        canonical_key: format!("portable:{}", exe_path.to_string_lossy().to_ascii_lowercase()),
+        name: "sample-win64".into(),
+        publisher: None,
+        installed_version_raw: Some("5.1".into()),
+        installed_version_display: Some("5.1".into()),
+        latest_version_raw: Some("v5.2".into()),
+        latest_version_display: Some("5.2".into()),
+        status: AppStatus::Outdated,
+        status_reason: "GitHub 새 릴리스 있음".into(),
+        management: ManagementChannel::Github,
+        sources: vec![SourceKind::Portable],
+        install_location: Some(app_dir.to_string_lossy().to_string()),
+        executable_path: Some(exe_path.to_string_lossy().to_string()),
+        display_icon: None,
+        registry_arp_id: None,
+        installer_kind: InstallerKind::Portable,
+        owner_url_hint: None,
+        winget: None,
+        github: Some(RepoLink {
+            owner: "example".into(),
+            repo: "sample".into(),
+            full_name: "example/sample".into(),
+            html_url: "https://github.com/example/sample".into(),
+            original_full_name: None,
+            owner_changed: false,
+            repo_renamed: false,
+            evidence: LinkEvidence::UserManual,
+        }),
+        release: Some(ReleaseInfo {
+            tag_name: "v5.2".into(),
+            display_version: "5.2".into(),
+            name: None,
+            published_at: Some("2026-12-01T00:00:00Z".into()),
+            age_days: Some(20),
+            prerelease: false,
+            html_url: "https://github.com/example/sample/releases/tag/v5.2".into(),
+            release_notes: None,
+            assets: vec![ReleaseAsset {
+                name: "sample-win64-v5.2.zip".into(),
+                size: 128,
+                download_url: format!("{base}/sample.zip"),
+                digest,
+                content_type: None,
+            }],
+        }),
+        candidates: vec![],
+        ignored: false,
+        skipped_version: None,
+        suggest_checked_at: None,
+        suggest_eligible: false,
+        disambiguator: None,
+        protected: false,
+        modified_warning: None,
+        check_meta: CheckMeta::default(),
+    };
+
+    // 1. 미검증 배포 파일(digest 없음, allow_unverified=true) -> NeedsVerification, 기록 미저장
+    save_snap(&paths, vec![make_app("fake-unver-10000001", None)]);
+    let p1 = prepare_update_plan_with_client(
+        &paths,
+        &["fake-unver-10000001".into()],
+        &HashMap::new(),
+        None,
+        Some(&UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let r1 = execute_update_plan_with_runtime(
+        &paths,
+        &p1.plan_id,
+        &UpdateExecuteOptions {
+            allow_unverified: true,
+            ..Default::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+        &UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_processes: Some(vec![]),
+            mock_reprobed_version: None,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r1.needs_verification, 1);
+    assert_eq!(r1.succeeded, 0);
+    let store = appkeep_core::state::PortableVersionStore::new(paths.portable_versions_path());
+    assert!(store.get(&exe_path.to_string_lossy()).is_none());
+
+    // 2. 재확인 PE 버전이 여전히 5.1인 경우 -> 해시 일치여도 NeedsVerification, 기록 미저장
+    save_snap(&paths, vec![make_app("fake-peold-10000002", Some(digest_v52))]);
+    let p2 = prepare_update_plan_with_client(
+        &paths,
+        &["fake-peold-10000002".into()],
+        &HashMap::new(),
+        None,
+        Some(&UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let r2 = execute_update_plan_with_runtime(
+        &paths,
+        &p2.plan_id,
+        &UpdateExecuteOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_processes: Some(vec![]),
+            mock_reprobed_version: Some("5.1".into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r2.needs_verification, 1);
+    assert_eq!(r2.succeeded, 0);
+    assert!(store.get(&exe_path.to_string_lossy()).is_none());
+}
+
+#[tokio::test]
+async fn portable_single_file_no_pe_update_rescan_and_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let portable_root = tmp.path().join("portable");
+    fs::create_dir_all(&portable_root).unwrap();
+    let exe_v51 = b"single-tool-v5.1";
+    let exe_v52 = b"single-tool-v5.2";
+    let exe_path = portable_root.join("tool-v5.1.exe");
+    fs::write(&exe_path, exe_v51).unwrap();
+
+    let canonical_key = format!("portable:{}", exe_path.to_string_lossy().to_ascii_lowercase());
+    let expected_id = appkeep_core::model::stable_app_id("tool-v5.1", &canonical_key);
+    let mut cfg = appkeep_core::model::AppConfig::default();
+    cfg.links.insert(canonical_key, "example/tool".into());
+
+    let raw = appkeep_core::detect::portable::scan_portable_dirs(
+        &[(portable_root.clone(), 1)],
+        &HashMap::new(),
+    );
+    let mut apps =
+        appkeep_core::detect::merge::merge_sources(vec![], vec![], raw, &HashMap::new(), &cfg);
+    assert_eq!(apps.len(), 1);
+    let mut app = apps.pop().unwrap();
+    assert_eq!(app.id, expected_id);
+    assert_eq!(app.name, "tool");
+    assert_eq!(app.installed_version_raw.as_deref(), Some("5.1"));
+
+    let digest_v52 = format!("sha256:{}", sha256_hex(exe_v52));
+    let mut files = HashMap::new();
+    files.insert("/tool-v5.2.exe".into(), exe_v52.to_vec());
+    let base = spawn_asset_server(files).await;
+
+    let rel_v52 = ReleaseInfo {
+        tag_name: "v5.2".into(),
+        display_version: "5.2".into(),
+        name: None,
+        published_at: Some("2026-12-01T00:00:00Z".into()),
+        age_days: Some(20),
+        prerelease: false,
+        html_url: "https://github.com/example/tool/releases/tag/v5.2".into(),
+        release_notes: None,
+        assets: vec![ReleaseAsset {
+            name: "tool-v5.2.exe".into(),
+            size: exe_v52.len() as u64,
+            download_url: format!("{base}/tool-v5.2.exe"),
+            digest: Some(digest_v52),
+            content_type: None,
+        }],
+    };
+    app.release = Some(rel_v52.clone());
+    appkeep_core::status::evaluate_app(&mut app, 3, Utc::now());
+    save_snap(&paths, vec![app]);
+
+    let plan = prepare_update_plan_with_client(
+        &paths,
+        std::slice::from_ref(&expected_id),
+        &HashMap::new(),
+        None,
+        Some(&UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let run = execute_update_plan_with_runtime(
+        &paths,
+        &plan.plan_id,
+        &UpdateExecuteOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_processes: Some(vec![]),
+            mock_reprobed_version: None,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.succeeded, 1, "res={:?}", run.results);
+    assert!(run.results[0].reason.contains("SHA-256"));
+    let bk_id = run.results[0].backup_id.clone().unwrap();
+
+    // 재스캔 시 기록된 v5.2가 반영되고 이름·ID가 유지된다.
+    let applied = appkeep_core::state::PortableVersionStore::new(paths.portable_versions_path())
+        .load()
+        .unwrap();
+    let raw_after = appkeep_core::detect::portable::scan_portable_dirs_with_versions(
+        &[(portable_root.clone(), 1)],
+        &HashMap::new(),
+        &applied,
+    );
+    let mut after_apps = appkeep_core::detect::merge::merge_sources(
+        vec![],
+        vec![],
+        raw_after,
+        &HashMap::new(),
+        &cfg,
+    );
+    let mut after_app = after_apps.pop().unwrap();
+    after_app.release = Some(rel_v52.clone());
+    appkeep_core::status::evaluate_app(&mut after_app, 3, Utc::now());
+    assert_eq!(after_app.id, expected_id);
+    assert_eq!(after_app.name, "tool");
+    assert_eq!(after_app.installed_version_raw.as_deref(), Some("v5.2"));
+    assert_eq!(after_app.status, AppStatus::UpToDate);
+
+    // 되돌리기 후 재스캔 시 5.1로 복귀한다.
+    rollback_app_with_runtime(
+        &paths,
+        &expected_id,
+        Some(&bk_id),
+        &UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fs::read(&exe_path).unwrap(), exe_v51);
+    let applied_rb = appkeep_core::state::PortableVersionStore::new(paths.portable_versions_path())
+        .load()
+        .unwrap();
+    let raw_rb = appkeep_core::detect::portable::scan_portable_dirs_with_versions(
+        &[(portable_root, 1)],
+        &HashMap::new(),
+        &applied_rb,
+    );
+    let rb_apps = appkeep_core::detect::merge::merge_sources(
+        vec![],
+        vec![],
+        raw_rb,
+        &HashMap::new(),
+        &cfg,
+    );
+    assert_eq!(rb_apps[0].installed_version_raw.as_deref(), Some("5.1"));
+}
+
+#[tokio::test]
+async fn winget_admin_context_blocks_user_portable_and_classifies_admin_and_type_mismatch_codes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let args_log = tmp.path().join("wg_admin_args.log");
+
+    let details = "\
+(1/2) User Portable Tool [Example.UserPortable]
+Version: 1.0.0
+Publisher: Example Org
+Origin Source: winget
+Installed Scope: User
+Installer Category: portable
+Available Upgrades:
+  winget [2.0.0]
+(2/2) Machine Installer Tool [Example.MachineInstaller]
+Version: 2.0.0
+Publisher: Example Org
+Origin Source: winget
+Installed Scope: Machine
+Installer Category: msi
+Available Upgrades:
+  winget [3.0.0]
+";
+    let parsed = appkeep_core::detect::winget::parse_winget_details(details, true).unwrap();
+    assert_eq!(parsed.len(), 2);
+    let mut apps = appkeep_core::detect::merge::merge_sources(
+        vec![],
+        parsed,
+        vec![],
+        &HashMap::new(),
+        &appkeep_core::model::AppConfig::default(),
+    );
+    for a in &mut apps {
+        appkeep_core::status::evaluate_app(a, 3, Utc::now());
+    }
+    let user_app = apps
+        .iter()
+        .find(|a| a.winget.as_ref().is_some_and(|w| w.package_id == "Example.UserPortable"))
+        .unwrap();
+    let machine_app = apps
+        .iter()
+        .find(|a| a.winget.as_ref().is_some_and(|w| w.package_id == "Example.MachineInstaller"))
+        .unwrap();
+    assert_eq!(
+        user_app.winget.as_ref().and_then(|w| w.installed_scope.as_deref()),
+        Some("User")
+    );
+    assert_eq!(
+        user_app.winget.as_ref().and_then(|w| w.installer_category.as_deref()),
+        Some("portable")
+    );
+    assert_eq!(
+        machine_app.winget.as_ref().and_then(|w| w.installed_scope.as_deref()),
+        Some("Machine")
+    );
+    assert_eq!(
+        machine_app.winget.as_ref().and_then(|w| w.installer_category.as_deref()),
+        Some("msi")
+    );
+    let user_id = user_app.id.clone();
+    let machine_id = machine_app.id.clone();
+    save_snap(&paths, apps);
+
+    // 1. 관리자 권한 계획: running_as_admin=true 기록, 사용자 범위 portable만 차단
+    let admin_plan = prepare_update_plan_with_client(
+        &paths,
+        &[user_id.clone(), machine_id.clone()],
+        &HashMap::new(),
+        None,
+        Some(&UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            mock_running_as_admin: Some(true),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(admin_plan.running_as_admin);
+    let plan_json: serde_json::Value = serde_json::to_value(&admin_plan).unwrap();
+    assert_eq!(plan_json["running_as_admin"], true);
+
+    let user_plan_item = admin_plan.items.iter().find(|i| i.app_id == user_id).unwrap();
+    let machine_plan_item = admin_plan.items.iter().find(|i| i.app_id == machine_id).unwrap();
+    assert_eq!(
+        user_plan_item.block_code,
+        Some(BlockCode::AdminContextProhibited)
+    );
+    assert!(user_plan_item.blocked_reason.is_some());
+    assert_eq!(machine_plan_item.block_code, None);
+    assert!(machine_plan_item.blocked_reason.is_none());
+
+    // 2. 관리자 권한 실행 시 우회 옵션(allow_*)을 모두 켜도 winget을 호출하지 않고 차단
+    let write_fake_wg = |name: &str, code: i32| {
+        let p = tmp.path().join(name);
+        let body = format!(
+            "@echo off\r\necho %*>>\"{}\"\r\nexit /b {}\r\n",
+            args_log.display(),
+            code
+        );
+        fs::write(&p, body).unwrap();
+        p
+    };
+    let wg_ok = write_fake_wg("wg_admin_ok.cmd", 0);
+    let blocked_exec = execute_update_plan_with_runtime(
+        &paths,
+        &admin_plan.plan_id,
+        &UpdateExecuteOptions {
+            allow_unverified: true,
+            allow_owner_change: true,
+            allow_protected: true,
+            allow_recent: true,
+            allow_version_mismatch: true,
+        },
+        Arc::new(AtomicBool::new(false)),
+        &UpdateRuntime {
+            winget_exe: Some(wg_ok.to_string_lossy().into()),
+            mock_running_processes: Some(vec![]),
+            mock_running_as_admin: Some(true),
+            mock_reprobed_version: Some("3.0.0".into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let user_res = blocked_exec.results.iter().find(|r| r.app_id == user_id).unwrap();
+    assert_eq!(user_res.block_code, Some(BlockCode::AdminContextProhibited));
+    assert!(
+        user_res
+            .next_action
+            .as_deref()
+            .is_some_and(|s| s.contains("일반 권한") && s.contains("제외"))
+    );
+    let logged = fs::read_to_string(&args_log).unwrap_or_default();
+    assert!(!logged.contains("Example.UserPortable"), "args={logged}");
+
+    // 3. 막힌 항목을 제외하고 Machine 패키지만 다시 계획하면 차단 없음
+    let excluded_plan = prepare_update_plan_with_client(
+        &paths,
+        std::slice::from_ref(&machine_id),
+        &HashMap::new(),
+        None,
+        Some(&UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            mock_running_as_admin: Some(true),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(excluded_plan.running_as_admin);
+    assert!(excluded_plan.items.iter().all(|i| i.block_code.is_none()));
+
+    // 4. 일반 권한 계획에서는 Example.UserPortable 차단 없음
+    let normal_plan = prepare_update_plan_with_client(
+        &paths,
+        std::slice::from_ref(&user_id),
+        &HashMap::new(),
+        None,
+        Some(&UpdateRuntime {
+            mock_running_processes: Some(vec![]),
+            mock_running_as_admin: Some(false),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!normal_plan.running_as_admin);
+    assert_eq!(normal_plan.items[0].block_code, None);
+    assert!(normal_plan.items[0].blocked_reason.is_none());
+
+    // 5. 종료 코드 0x8A15007D, 0x8A150056(관리자 권한 거부) · 0x8A15008E(설치 형식 불일치)
+    for code in [0x8A15_007Du32 as i32, 0x8A15_0056u32 as i32] {
+        let hex_label = format!("0x{:08X}", code as u32);
+        let wg_admin = write_fake_wg(&format!("wg_{:x}.cmd", code as u32), code);
+        let res = execute_update_plan_with_runtime(
+            &paths,
+            &normal_plan.plan_id,
+            &UpdateExecuteOptions::default(),
+            Arc::new(AtomicBool::new(false)),
+            &UpdateRuntime {
+                winget_exe: Some(wg_admin.to_string_lossy().into()),
+                mock_running_processes: Some(vec![]),
+                mock_running_as_admin: Some(false),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.failed, 1);
+        assert_eq!(
+            res.results[0].block_code,
+            Some(BlockCode::AdminContextProhibited)
+        );
+        assert!(
+            res.results[0].reason.contains(&hex_label)
+                && res.results[0].reason.contains("관리자 권한"),
+            "reason={}",
+            res.results[0].reason
+        );
+        assert!(
+            res.results[0]
+                .next_action
+                .as_deref()
+                .is_some_and(|s| s.contains("AppKeep을 닫은 뒤 일반 권한으로 다시 열")),
+            "next_action={:?}",
+            res.results[0].next_action
+        );
+    }
+
+    let wg_mismatch = write_fake_wg("wg_8a15008e.cmd", 0x8A15_008Eu32 as i32);
+    let res_mm = execute_update_plan_with_runtime(
+        &paths,
+        &normal_plan.plan_id,
+        &UpdateExecuteOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &UpdateRuntime {
+            winget_exe: Some(wg_mismatch.to_string_lossy().into()),
+            mock_running_processes: Some(vec![]),
+            mock_running_as_admin: Some(false),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_mm.failed, 1);
+    assert_eq!(
+        res_mm.results[0].block_code,
+        Some(BlockCode::WingetInstallerTypeMismatch)
+    );
+    assert!(
+        res_mm.results[0].reason.contains("0x8A15008E")
+            && res_mm.results[0].reason.contains("설치 형식"),
+        "reason={}",
+        res_mm.results[0].reason
+    );
+    assert!(res_mm.results[0].next_action.is_some());
 }

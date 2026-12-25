@@ -38,6 +38,10 @@ pub struct BackupRecord {
     pub skipped_symlinks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rolled_back_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_applied_version: Option<crate::state::AppliedPortableVersion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,6 +303,8 @@ pub fn create_portable_backup_with_space_check(
             copy_skipped
         },
         rolled_back_at: None,
+        executable_path: None,
+        previous_applied_version: None,
     };
     save_backup_meta(&record)?;
     Ok(record)
@@ -768,6 +774,8 @@ pub fn snapshot_pre_rollback_state(backup: &BackupRecord, guard_dir: &Path) -> R
         preserved_config_files: Vec::new(),
         skipped_symlinks: Vec::new(),
         rolled_back_at: None,
+        executable_path: None,
+        previous_applied_version: None,
     })
 }
 

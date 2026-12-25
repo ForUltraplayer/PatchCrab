@@ -82,6 +82,103 @@ impl AppPaths {
     pub fn history_path(&self) -> PathBuf {
         self.cache_dir.join("history.json")
     }
+
+    pub fn portable_versions_path(&self) -> PathBuf {
+        self.cache_dir.join("portable-versions.json")
+    }
+}
+
+/// 실행 파일 경로 비교·저장용 정규화 키를 만든다.
+pub fn normalize_exe_path_key(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedPortableVersion {
+    pub canonical_key: String,
+    pub executable_path: String,
+    pub version: String,
+    pub exe_sha256: String,
+    pub applied_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PortableVersionsFile {
+    schema_version: String,
+    #[serde(default)]
+    entries: HashMap<String, AppliedPortableVersion>,
+}
+
+impl Default for PortableVersionsFile {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION.to_string(),
+            entries: HashMap::new(),
+        }
+    }
+}
+
+pub struct PortableVersionStore(PathBuf);
+
+impl PortableVersionStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn load(&self) -> Result<HashMap<String, AppliedPortableVersion>> {
+        if !self.0.exists() {
+            return Ok(HashMap::new());
+        }
+        let text = fs::read_to_string(&self.0)?;
+        let parsed: PortableVersionsFile = serde_json::from_str(&text).unwrap_or_default();
+        Ok(parsed.entries)
+    }
+
+    pub fn get(&self, exe_path: &str) -> Option<AppliedPortableVersion> {
+        let key = normalize_exe_path_key(exe_path);
+        self.load().ok()?.remove(&key)
+    }
+
+    pub fn upsert(&self, entry: AppliedPortableVersion) -> Result<Option<AppliedPortableVersion>> {
+        let mut entries = self.load()?;
+        let key = normalize_exe_path_key(&entry.executable_path);
+        let prev = entries.insert(key, entry);
+        let file = PortableVersionsFile {
+            schema_version: SCHEMA_VERSION.to_string(),
+            entries,
+        };
+        write_json_atomic(&self.0, &file)?;
+        Ok(prev)
+    }
+
+    pub fn restore_or_remove(
+        &self,
+        exe_path: &str,
+        previous: Option<AppliedPortableVersion>,
+    ) -> Result<()> {
+        if !self.0.exists() && previous.is_none() {
+            return Ok(());
+        }
+        let mut entries = self.load()?;
+        let key = normalize_exe_path_key(exe_path);
+        match previous {
+            Some(prev) => {
+                entries.insert(key, prev);
+            }
+            None => {
+                entries.remove(&key);
+            }
+        }
+        let file = PortableVersionsFile {
+            schema_version: SCHEMA_VERSION.to_string(),
+            entries,
+        };
+        write_json_atomic(&self.0, &file)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,4 +279,46 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     }
     fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_version_store_normalizes_paths_and_restores_previous() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = PortableVersionStore::new(tmp.path().join("portable-versions.json"));
+        let exe_win = r"C:\Tools\Mirror\mirror.exe";
+        let exe_alt = r"c:/tools/mirror/MIRROR.EXE";
+
+        assert!(store.get(exe_win).is_none());
+        store.restore_or_remove(exe_win, None).unwrap();
+        assert!(!tmp.path().join("portable-versions.json").exists());
+
+        let v52 = AppliedPortableVersion {
+            canonical_key: format!("portable:{}", normalize_exe_path_key(exe_win)),
+            executable_path: exe_win.into(),
+            version: "v5.2".into(),
+            exe_sha256: "aaaa".into(),
+            applied_at: "2026-12-25T00:00:00Z".into(),
+        };
+        assert!(store.upsert(v52.clone()).unwrap().is_none());
+        assert_eq!(store.get(exe_alt), Some(v52.clone()));
+
+        let v53 = AppliedPortableVersion {
+            version: "v5.3".into(),
+            exe_sha256: "bbbb".into(),
+            ..v52.clone()
+        };
+        let prev = store.upsert(v53.clone()).unwrap();
+        assert_eq!(prev, Some(v52.clone()));
+        assert_eq!(store.get(exe_win), Some(v53));
+
+        store.restore_or_remove(exe_alt, prev).unwrap();
+        assert_eq!(store.get(exe_win), Some(v52));
+
+        store.restore_or_remove(exe_alt, None).unwrap();
+        assert!(store.get(exe_win).is_none());
+    }
 }

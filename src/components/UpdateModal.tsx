@@ -295,6 +295,28 @@ export function UpdateModal({
       <div className="app-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {stage === "confirm" && plan && (
           <div className="flex flex-col gap-4">
+            {plan.running_as_admin && (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 rounded-md px-3.5 py-2.5"
+                style={{
+                  backgroundColor: "var(--a-banner-bg)",
+                  border: "1px solid var(--a-banner-border)",
+                  fontSize: 13,
+                }}
+              >
+                <AlertTriangle
+                  aria-hidden="true"
+                  size={15}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: "var(--a-recent)" }}
+                />
+                <span>
+                  AppKeep이 관리자 권한으로 실행 중입니다. 일부 사용자 범위 프로그램은 winget에서 거부될 수 있으므로, AppKeep을 닫고 일반 권한으로 다시 열어 주세요.
+                </span>
+              </div>
+            )}
+
             {plan.fullscreen_active && (
               <div
                 role="status"

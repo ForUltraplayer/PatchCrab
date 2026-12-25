@@ -11,7 +11,7 @@ use appkeep_core::update::{
 };
 use appkeep_core::{
     AppKeepError, BatchSuggestOptions, check_updates, load_config, save_config_and_refresh,
-    scan_inventory, split_full_name, status, suggest_all_repos, suggest_repos, version,
+    scan_inventory_with_paths, split_full_name, status, suggest_all_repos, suggest_repos, version,
 };
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -471,7 +471,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
     match cli.command {
         Commands::Scan => {
             eprintln!("설치된 프로그램을 스캔하는 중...");
-            let (snapshot, warnings) = scan_inventory(&config, Utc::now()).await;
+            let (snapshot, warnings) = scan_inventory_with_paths(&paths, &config, Utc::now()).await;
             for w in &warnings {
                 eprintln!("경고: {w}");
             }
@@ -1005,6 +1005,9 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     print_json(&created)?;
                 } else {
                     println!("업데이트 계획 생성됨: {}", created.plan_id);
+                    if created.running_as_admin {
+                        println!("주의: 관리자 권한으로 실행 중입니다 — AppKeep을 닫고 일반 권한으로 다시 여는 것을 권장합니다");
+                    }
                     if created.fullscreen_active {
                         println!("참고: 전체 화면 앱(게임 등)이 감지됨 — 설치 창이 위로 뜰 수 있음");
                     }
@@ -1110,6 +1113,9 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                         "  {} ({}): {:?} — {}",
                         r.app_name, r.app_id, r.outcome, r.reason
                     );
+                    if let Some(next) = &r.next_action {
+                        println!("    다음 조치: {next}");
+                    }
                     for p in &r.preserved_config_files {
                         println!(
                             "    설정 유지: {} (새 기본 파일: {})",

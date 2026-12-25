@@ -638,6 +638,8 @@ mod tests {
             available_version: None,
             source: Some("winget".into()),
             local_identifier: None,
+            installed_scope: None,
+            installer_category: None,
         });
         app.check_meta.error = Some("winget 출력 형식이 예상과 다름".into());
 

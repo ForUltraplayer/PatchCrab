@@ -144,6 +144,10 @@ pub struct WingetInfo {
     pub available_version: Option<String>,
     pub source: Option<String>,
     pub local_identifier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_category: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

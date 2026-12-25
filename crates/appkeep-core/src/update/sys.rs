@@ -21,6 +21,8 @@ pub enum WingetExitKind {
     RebootRequiredForInstall,
     InUse,
     InstallInProgress,
+    AdminContextProhibited,
+    InstallerTypeMismatch,
     Other(i32),
 }
 
@@ -33,8 +35,44 @@ pub fn classify_winget_exit_code(code: i32) -> WingetExitKind {
         0x8A15_010A => WingetExitKind::RebootRequiredForInstall,
         0x8A15_0101 | 0x8A15_0103 | 0x8A15_0111 => WingetExitKind::InUse,
         0x8A15_0102 => WingetExitKind::InstallInProgress,
+        0x8A15_007D | 0x8A15_0056 => WingetExitKind::AdminContextProhibited,
+        0x8A15_008E => WingetExitKind::InstallerTypeMismatch,
         _ => WingetExitKind::Other(code),
     }
+}
+
+/// 현재 프로세스가 Windows 관리자 권한(상승된 토큰)으로 실행 중인지 확인한다.
+#[cfg(windows)]
+pub fn is_process_elevated() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if opened == 0 || token.is_null() {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut ret_len: u32 = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+    };
+    unsafe { CloseHandle(token) };
+    ok != 0 && elevation.TokenIsElevated != 0
+}
+
+#[cfg(not(windows))]
+pub fn is_process_elevated() -> bool {
+    false
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -360,9 +398,22 @@ mod tests {
             WingetExitKind::InstallInProgress
         );
         assert_eq!(
+            classify_winget_exit_code(0x8A15_007Du32 as i32),
+            WingetExitKind::AdminContextProhibited
+        );
+        assert_eq!(
+            classify_winget_exit_code(0x8A15_0056u32 as i32),
+            WingetExitKind::AdminContextProhibited
+        );
+        assert_eq!(
+            classify_winget_exit_code(0x8A15_008Eu32 as i32),
+            WingetExitKind::InstallerTypeMismatch
+        );
+        assert_eq!(
             classify_winget_exit_code(42),
             WingetExitKind::Other(42)
         );
+        let _ = is_process_elevated();
     }
 
     #[cfg(windows)]
