@@ -3,7 +3,7 @@
 
 use crate::detect::registry::is_pure_guid_subkey;
 use crate::message::Message;
-use crate::model::{AppEntry, InstallerKind, ReleaseAsset, SourceKind};
+use crate::model::{AppEntry, InstallScope, InstallerKind, ReleaseAsset, SourceKind};
 use crate::version::{self, VersionCompare};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -338,6 +338,22 @@ pub fn installer_format_mismatch_warning(app: &AppEntry, selected: &AssetChoice)
     }
 }
 
+static ASSET_SCOPE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[-_.\s])(?:(user|per[-_]?user)|(machine|per[-_]?machine|system|all[-_]?users))(?:[-_]?(?:setup|installer|install))?(?:$|[-_.\s\d])|(usersetup)|(systemsetup)")
+        .expect("valid asset scope regex")
+});
+
+/// 파일 이름에 적힌 설치 범위. 적혀 있지 않으면 `None`이며, 이때는 설치 파일이 정한다.
+/// 프로그램 이름에 들어 있는 낱말(예: "File System Tool")은 설치 범위로 보지 않는다.
+pub fn asset_scope(name: &str, app_name: &str) -> Option<InstallScope> {
+    let found = ASSET_SCOPE_RE.captures(name)?;
+    let word = found.iter().skip(1).flatten().next()?.as_str().to_ascii_lowercase();
+    if app_name.to_ascii_lowercase().contains(&word) {
+        return None;
+    }
+    Some(if found.get(1).or(found.get(3)).is_some() { InstallScope::User } else { InstallScope::Machine })
+}
+
 /// 설치형 프로그램에 실행 가능한 파일은 없고 Windows 압축 파일(.zip/.7z/.rar)만 있는지 확인한다.
 pub fn has_only_non_executable_windows_archives(
     assets: &[ReleaseAsset],
@@ -617,6 +633,7 @@ mod tests {
             received_copies: Vec::new(),
             no_update_file: false,
             executable_version: None,
+            install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         }
     }
@@ -812,5 +829,22 @@ mod tests {
         let (picked_none, _, _) = select_assets_for_app(&exe_app, &linux_only, "x86_64");
         assert!(picked_none.is_none());
         assert!(!has_only_non_executable_windows_archives(&linux_only, false, "x86_64"));
+    }
+
+    #[test]
+    fn reads_the_install_scope_only_when_the_name_says_it() {
+        for (name, scope) in [
+            ("Sample-user-x64.msi", Some(InstallScope::User)),
+            ("sample_1.2.0_per-machine.msi", Some(InstallScope::Machine)),
+            ("SampleUserSetup-x64-1.2.exe", Some(InstallScope::User)),
+            ("Sample-System-Setup.exe", Some(InstallScope::Machine)),
+            ("Sample-allusers.exe", Some(InstallScope::Machine)),
+            ("Sample-setup.exe", None),
+            ("superuser-1.2.exe", None),
+            ("SystemInformer-setup.exe", None),
+        ] {
+            assert_eq!(asset_scope(name, "Sample"), scope, "{name}");
+        }
+        assert_eq!(asset_scope("File-System-Tool-1.2.exe", "File System Tool"), None);
     }
 }

@@ -170,6 +170,12 @@ async function checkSize(lang, theme, size) {
   const row = await text('[data-app-id="game"] [data-col=version]');
   expect(name("exe-current"), row.includes("0.0.6.903") && !row.includes("0.0.6.212"), `최신인 항목이 업데이트처럼 표시됨: ${row}`);
 
+  await go("list", "&select=player");
+  await evaluate("document.querySelector('[data-testid=install-scope]').scrollIntoView({ block: 'center' })");
+  await capture(name("scope"));
+  expect(name("scope"), (await text("[data-testid=install-scope]")).includes("winget"), "설치 범위의 서로 다른 근거가 없음");
+  expect(name("scope"), await evaluate(seen("[data-testid=privilege-banner] span")), "관리자 권한 안내가 보이지 않음");
+
   await go("list", "&qaState=loading");
   await capture(name("loading"));
   expect(name("loading"), await barMoves(), "불러오기 막대가 움직이지 않음");
@@ -193,10 +199,12 @@ async function checkSize(lang, theme, size) {
 
   await go("checks", "&qaUpdate=confirm");
   await capture(name("checks6"));
-  expect(name("checks6"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 6, "확인란이 6개가 아님");
+  expect(name("checks6"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 7, "확인란이 7개가 아님");
   expect(name("checks6"), (await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.clientHeight")) >= 90, "목록이 가려짐");
   expect(name("checks6"), /(?=[^]*43\.0 MB)(?=[^]*49)/.test(await text("[data-testid=download-estimate]")), "받을 크기와 알 수 없는 항목 수가 없음");
   expect(name("checks6"), /(?=[^]*D:)(?=[^]*Sample App 06)/.test(await text("[data-testid=disk-short]")), "여유 공간이 부족한 항목이 없음");
+  expect(name("checks6"), await evaluate("document.querySelectorAll('[data-testid=scope-warning]').length === 1"), "설치 범위가 다른 파일의 경고 없음");
+  expect(name("checks6"), (await evaluate("document.querySelector('[data-testid=item-scope]').children.length")) === 1, "두 범위에 설치된 항목의 안내 없음");
 
   await go("risky", "&qaUpdate=confirm");
   await capture(name("risky"));

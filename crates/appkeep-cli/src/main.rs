@@ -5,7 +5,7 @@ mod help;
 mod text;
 
 use appkeep_core::model::{
-    AppEntry, AppStatus, LookupStatus, ManagementChannel, NoInformationReason, OriginEvidenceCode,
+    AppEntry, AppStatus, InstallScope, LookupStatus, ManagementChannel, NoInformationReason, OriginEvidenceCode,
     RegisterOutcome, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, ToolScanError,
     UnknownOriginSummary, UpdateRiskInfo, UpdateRiskTier, VersionEvidence, WingetMatch,
 };
@@ -182,6 +182,8 @@ enum Commands {
         allow_recent: bool,
         #[arg(long)]
         allow_version_mismatch: bool,
+        #[arg(long)]
+        allow_scope_change: bool,
         #[arg(long)]
         allow_uninstall_previous: bool,
         #[arg(long, requires = "yes")]
@@ -1495,6 +1497,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             allow_protected,
             allow_recent,
             allow_version_mismatch,
+            allow_scope_change,
             allow_uninstall_previous,
             close_running,
             force_close,
@@ -1519,6 +1522,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     println!("{}", tr!(lang, "update.plan_created", plan_id = &created.plan_id));
                     if created.running_as_admin {
                         println!("{}", tr!(lang, "update.admin_notice"));
+                    }
+                    if created.other_account {
+                        println!("{}", tr!(lang, "update.other_account_notice"));
                     }
                     if created.fullscreen_active {
                         println!("{}", tr!(lang, "update.fullscreen_notice"));
@@ -1589,6 +1595,18 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         if let Some(w) = &it.installer_format_warning {
                             let w = message_or(lang, it.installer_format_warning_i18n.as_ref(), w);
                             println!("    {}", tr!(lang, "update.format_warning", warning = w));
+                        }
+                        println!(
+                            "    {}",
+                            tr!(lang, "update.install_scope", scope = label(lang, "install_scope", &it.install_scope))
+                        );
+                        if it.both_scopes && it.blocked_reason.is_none() {
+                            let scope = label(lang, "install_scope", &it.install_scope);
+                            println!("    {}", tr!(lang, "update.both_scopes", scope = scope));
+                        }
+                        if let Some(w) = &it.scope_warning {
+                            let w = message_or(lang, it.scope_warning_i18n.as_ref(), w);
+                            println!("    {}", tr!(lang, "warning_prefix", message = w));
                         }
                         if let Some(behavior) = it.upgrade_behavior {
                             let text = label(lang, "upgrade_behavior", &behavior);
@@ -1688,6 +1706,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     allow_protected,
                     allow_recent,
                     allow_version_mismatch,
+                    allow_scope_change,
                     allow_uninstall_previous,
                     close_running,
                     force_close,
@@ -1728,6 +1747,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     if let Some(state) = &r.install_state {
                         let state = label(lang, "install_state", state);
                         println!("    {}", tr!(lang, "update.install_state", state = state));
+                    }
+                    if let Some(change) = &r.scope_change {
+                        println!("    {}", tr!(lang, "warning_prefix", message = message(lang, &change.message_i18n)));
                     }
                     if let Some(next) = &r.next_action {
                         let next = message_or(lang, r.next_action_i18n.as_ref(), next);
@@ -2179,6 +2201,14 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
                 version_change(lang, app, app.installed_version_raw.as_deref(), app.latest_version_raw.as_deref())
         )
     );
+    let scope_name = |scope| label(lang, "install_scope", scope);
+    println!("{}", tr!(lang, "detail.install_scope", scope = scope_name(&app.install_scope.scope)));
+    if app.install_scope.scope == InstallScope::Unknown && !app.install_scope.evidence.is_empty() {
+        let evidence = app.install_scope.evidence.iter();
+        let evidence: Vec<String> =
+            evidence.map(|e| format!("{} {}", label(lang, "scope_source", &e.source), scope_name(&e.scope))).collect();
+        println!("  {}", tr!(lang, "detail.scope_conflict", evidence = evidence.join(", ")));
+    }
     if let Some(VersionEvidence::ReleaseDigest { repo, tag, file_name }) = &app.version_evidence {
         println!("  {}", tr!(lang, "version_evidence.release_digest", repo = repo, tag = tag, file = file_name));
     }

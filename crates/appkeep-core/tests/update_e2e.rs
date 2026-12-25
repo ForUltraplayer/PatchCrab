@@ -169,6 +169,7 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         received_copies: Vec::new(),
         no_update_file: false,
         executable_version: None,
+        install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     }
 }
@@ -483,6 +484,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         received_copies: Vec::new(),
         no_update_file: false,
         executable_version: None,
+        install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -907,6 +909,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         received_copies: Vec::new(),
         no_update_file: false,
         executable_version: None,
+        install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -1798,6 +1801,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         received_copies: Vec::new(),
         no_update_file: false,
         executable_version: None,
+        install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![app]);
@@ -1944,6 +1948,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         received_copies: Vec::new(),
         no_update_file: false,
         executable_version: None,
+        install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
 

@@ -1,11 +1,11 @@
 //! @file winget_manifest.rs
-//! @brief winget 패키지 정보(YAML)에서 설치본에 맞는 항목의 `UpgradeBehavior` 판정
+//! @brief winget 패키지 정보(YAML)에서 설치본에 맞는 항목의 업데이트 방식 · 권한 · 설치 범위 판정
 //!
-//! `winget show`는 이 값을 출력하지 않는다. winget이 저장해 둔 사본을 먼저 읽고, 없으면 공식 저장소(microsoft/winget-pkgs)의 같은 파일을 읽는다.
+//! `winget show`는 이 값들을 출력하지 않는다. winget이 저장해 둔 사본을 먼저 읽고, 없으면 공식 저장소(microsoft/winget-pkgs)의 같은 파일을 읽는다.
 
 use crate::detect::winget_link::is_valid_package_id;
 use crate::github::GitHubClient;
-use crate::model::{UpgradeBehavior, WingetInfo};
+use crate::model::{ElevationRequirement, InstallerFacts, ScopeSupport, UpgradeBehavior, WingetInfo};
 use crate::detect::winget;
 use std::collections::HashMap;
 use std::fs;
@@ -25,6 +25,7 @@ const WINGET_CHECK_CONCURRENCY: usize = 3;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WingetCheck {
     pub behavior: Option<UpgradeBehavior>,
+    pub installer: Option<InstallerFacts>,
     pub found_by_id: Option<bool>,
 }
 
@@ -47,12 +48,17 @@ pub async fn check_updates(
         let (cache_dir, winget_exe) = (source.cache_dir.map(Path::to_path_buf), source.winget_exe.clone());
         set.spawn(async move {
             let _permit = limit.acquire_owned().await;
-            let behavior = match (info.upgrade_behavior, info.available_version.as_deref()) {
-                (Some(known), _) if known != UpgradeBehavior::Unknown => known,
-                (_, Some(version)) => {
-                    read_upgrade_behavior(&info, version, client.as_ref(), cache_dir.as_deref()).await
+            let known = info.upgrade_behavior.filter(|_| info.installer.is_some());
+            let (behavior, installer) = match (known, info.available_version.as_deref()) {
+                (Some(known), _) => (known, info.installer),
+                (None, Some(version)) => {
+                    match read_manifest(&info, version, client.as_ref(), cache_dir.as_deref()).await {
+                        // 이번에 읽지 못해도 같은 버전에서 이미 확인한 방식은 버리지 않는다.
+                        (_, None) => (info.upgrade_behavior.unwrap_or(UpgradeBehavior::Unknown), None),
+                        read => read,
+                    }
                 }
-                (_, None) => UpgradeBehavior::Unknown,
+                (None, None) => (UpgradeBehavior::Unknown, None),
             };
             let found_by_id = match (info.found_by_id, winget_exe) {
                 (None, Some(exe)) if winget::is_catalog_package_id(&info.package_id) => {
@@ -63,7 +69,7 @@ pub async fn check_updates(
                 }
                 (known, _) => known,
             };
-            (app_id, WingetCheck { behavior: Some(behavior), found_by_id })
+            (app_id, WingetCheck { behavior: Some(behavior), installer, found_by_id })
         });
     }
     set.join_all().await.into_iter().collect()
@@ -86,16 +92,17 @@ fn manifest_dir(package_id: &str, version: &str) -> Option<String> {
     Some(format!("manifests/{first}/{}/{version}", package_id.replace('.', "/")))
 }
 
-/// 업데이트할 버전의 패키지 정보를 읽어 설치본에 적용되는 방식을 정한다. 읽지 못하면 `Unknown`이다.
+/// 업데이트할 버전의 패키지 정보를 읽어 설치본에 적용되는 값을 정한다. 읽지 못하면 `Unknown`과 `None`이다.
 /// `cache_dir`은 시험에서 바꿔 끼운다. `client`가 없으면 저장된 사본만 본다.
-pub async fn read_upgrade_behavior(
+pub async fn read_manifest(
     info: &WingetInfo,
     version: &str,
     client: Option<&GitHubClient>,
     cache_dir: Option<&Path>,
-) -> UpgradeBehavior {
+) -> (UpgradeBehavior, Option<InstallerFacts>) {
+    let unread = (UpgradeBehavior::Unknown, None);
     let Some(dir) = manifest_dir(&info.package_id, version) else {
-        return UpgradeBehavior::Unknown;
+        return unread;
     };
     let cached = cache_dir
         .map_or_else(winget_cache_dir, Path::to_path_buf)
@@ -104,16 +111,16 @@ pub async fn read_upgrade_behavior(
         Some(text) => text,
         None => {
             let Some(client) = client else {
-                return UpgradeBehavior::Unknown;
+                return unread;
             };
             let url = format!("{OFFICIAL_SOURCE}/{dir}/{}.installer.yaml", info.package_id);
             let Ok(text) = client.fetch_text_https(&url, MANIFEST_MAX_BYTES).await else {
-                return UpgradeBehavior::Unknown;
+                return unread;
             };
             text
         }
     };
-    behavior_for(&text, info, std::env::consts::ARCH)
+    judge(&text, info, std::env::consts::ARCH)
 }
 
 /// 파일 이름은 내용 해시의 앞부분이다. 같은 버전의 정보가 고쳐지면 여러 개가 남으므로 마지막에 받은 것을 쓴다.
@@ -134,15 +141,24 @@ struct Installer {
     scope: Option<String>,
     category: Option<&'static str>,
     behavior: UpgradeBehavior,
+    elevation: Option<ElevationRequirement>,
+    packaged_service: bool,
+}
+
+impl Installer {
+    /// winget은 MSIX와 무설치의 패키지 정보에 적힌 범위를 쓰지 않고 두 범위에 모두 설치한다.
+    fn fits_any_scope(&self) -> bool {
+        matches!(self.category, Some("msix" | "portable"))
+    }
 }
 
 /// 항목마다 값이 다를 수 있다. 설치된 범위 · 종류 · 구조로 좁히고도 값이 갈리면 정하지 않는다.
-fn behavior_for(manifest: &str, info: &WingetInfo, os_arch: &str) -> UpgradeBehavior {
+fn judge(manifest: &str, info: &WingetInfo, os_arch: &str) -> (UpgradeBehavior, Option<InstallerFacts>) {
     let Ok(docs) = YamlLoader::load_from_str(manifest) else {
-        return UpgradeBehavior::Unknown;
+        return (UpgradeBehavior::Unknown, None);
     };
     let Some(nodes) = docs.first().and_then(|root| root["Installers"].as_vec()) else {
-        return UpgradeBehavior::Unknown;
+        return (UpgradeBehavior::Unknown, None);
     };
     let root = &docs[0];
     let candidates: Vec<Installer> = nodes
@@ -152,7 +168,7 @@ fn behavior_for(manifest: &str, info: &WingetInfo, os_arch: &str) -> UpgradeBeha
         .collect();
     let mut installers: Vec<&Installer> = candidates.iter().collect();
     if let Some(scope) = lower(info.installed_scope.as_deref()) {
-        installers.retain(|i| i.scope.as_ref().is_none_or(|s| *s == scope));
+        installers.retain(|i| i.fits_any_scope() || i.scope.as_ref().is_none_or(|s| *s == scope));
     }
     if let Some(category) = lower(info.installer_category.as_deref()) {
         installers.retain(|i| i.category.is_none_or(|c| c == category));
@@ -162,11 +178,32 @@ fn behavior_for(manifest: &str, info: &WingetInfo, os_arch: &str) -> UpgradeBeha
     {
         installers.retain(|i| i.architecture == arch);
     }
-    match installers.split_first() {
+    let behavior = match installers.split_first() {
         Some((first, rest)) if rest.iter().all(|i| i.behavior == first.behavior) => first.behavior,
         // 하나로 정하지 못해도 후보에 있는 위험은 알린다. 새 버전의 설치 파일 종류가 바뀌면 맞는 항목이 하나도 없을 수 있다.
         Some(_) => risk_among(installers.iter().copied()),
         None => risk_among(candidates.iter()),
+    };
+    let elevation = installers.first().and_then(|first| first.elevation);
+    let facts = (!candidates.is_empty()).then(|| InstallerFacts {
+        elevation: elevation.filter(|e| installers.iter().all(|i| i.elevation == Some(*e))),
+        scope_support: scope_support(&candidates, info),
+        packaged_service: installers.iter().any(|i| i.packaged_service),
+    });
+    (behavior, facts)
+}
+
+/// winget은 설치된 범위를 알면 다른 범위가 적힌 설치 파일을 스스로 뺀다(winget-cli v1.30 `InstalledScopeFilter`).
+fn scope_support(candidates: &[Installer], info: &WingetInfo) -> ScopeSupport {
+    let Some(installed) = lower(info.installed_scope.as_deref()) else {
+        return ScopeSupport::Unlisted;
+    };
+    if candidates.iter().any(|i| i.fits_any_scope() || i.scope.as_ref() == Some(&installed)) {
+        ScopeSupport::Listed
+    } else if candidates.iter().any(|i| i.scope.is_none()) {
+        ScopeSupport::Unlisted
+    } else {
+        ScopeSupport::OtherOnly
     }
 }
 
@@ -211,6 +248,16 @@ fn read_installer(root: &Yaml, node: &Yaml) -> Installer {
             Some("deny") => UpgradeBehavior::Deny,
             Some(_) => UpgradeBehavior::Unknown,
         },
+        elevation: match lower(field("ElevationRequirement")).as_deref() {
+            Some("elevationrequired") => Some(ElevationRequirement::ElevationRequired),
+            Some("elevationprohibited") => Some(ElevationRequirement::ElevationProhibited),
+            Some("elevatesself") => Some(ElevationRequirement::ElevatesSelf),
+            _ => None,
+        },
+        packaged_service: node["RestrictedCapabilities"]
+            .as_vec()
+            .or_else(|| root["RestrictedCapabilities"].as_vec())
+            .is_some_and(|list| list.iter().any(|c| matches!(c.as_str(), Some("packagedServices" | "localSystemServices")))),
     }
 }
 
@@ -225,6 +272,10 @@ fn runs_on(architecture: &str, os_arch: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn behavior_for(manifest: &str, info: &WingetInfo, os_arch: &str) -> UpgradeBehavior {
+        judge(manifest, info, os_arch).0
+    }
 
     /// 사용자용은 막고 시스템용은 먼저 지우는 패키지. 두 항목의 주소와 해시는 같다.
     const BY_SCOPE: &str = "\
@@ -311,13 +362,36 @@ Installers:
         fs::create_dir_all(&saved).unwrap();
         fs::write(saved.join("16cd"), BY_SCOPE).unwrap();
         let info = installed(Some("Machine"), "exe", None);
-        let read = |version: &'static str| read_upgrade_behavior(&info, version, None, Some(dir.path()));
-        assert_eq!(read("1.2.0").await, UpgradeBehavior::UninstallPrevious);
-        assert_eq!(read("1.3.0").await, UpgradeBehavior::Unknown);
+        let read = |version: &'static str| read_manifest(&info, version, None, Some(dir.path()));
+        assert_eq!(read("1.2.0").await.0, UpgradeBehavior::UninstallPrevious);
+        assert_eq!(read("1.3.0").await, (UpgradeBehavior::Unknown, None));
         for bad in ["", "../1.2.0", "1.2.0/x", "1.2.0?x", "Un known"] {
             assert_eq!(manifest_dir("Acme.Sample", bad), None, "{bad}");
         }
         assert_eq!(manifest_dir("Acme/../x", "1.0"), None);
         assert_eq!(manifest_dir("7zip.7zip", "26.02").as_deref(), Some("manifests/7/7zip/7zip/26.02"));
+    }
+
+    #[test]
+    fn reads_scope_support_elevation_and_packaged_services() {
+        let facts = |yaml: &str, scope, category| judge(yaml, &installed(scope, category, None), "x86_64").1.unwrap();
+        let machine = facts(BY_SCOPE, Some("Machine"), "exe");
+        assert_eq!(machine.scope_support, ScopeSupport::Listed);
+        assert_eq!(machine.elevation, Some(ElevationRequirement::ElevationRequired));
+        assert_eq!(facts(BY_SCOPE, Some("User"), "exe").elevation, None);
+        // 범위를 모르면 두 항목의 값이 갈려 정하지 않는다.
+        assert_eq!(facts(BY_SCOPE, None, "exe").elevation, None);
+
+        let machine_only = "Scope: machine\nInstallerType: wix\nInstallers:\n- Architecture: x64\n";
+        assert_eq!(facts(machine_only, Some("User"), "msi").scope_support, ScopeSupport::OtherOnly);
+        assert_eq!(facts(machine_only, None, "msi").scope_support, ScopeSupport::Unlisted);
+        let plain = "InstallerType: nullsoft\nInstallers:\n- Architecture: x64\n";
+        assert_eq!(facts(plain, Some("User"), "exe").scope_support, ScopeSupport::Unlisted);
+
+        let service = "InstallerType: msix\nScope: machine\nInstallers:\n- Architecture: x64\n  RestrictedCapabilities:\n  - runFullTrust\n  - packagedServices\n";
+        let msix = facts(service, Some("User"), "msix");
+        assert_eq!((msix.scope_support, msix.packaged_service), (ScopeSupport::Listed, true));
+        assert!(!facts(&service.replace("packagedServices", "allowElevation"), Some("User"), "msix").packaged_service);
+        assert_eq!(judge("a: [", &installed(None, "exe", None), "x86_64").1, None);
     }
 }

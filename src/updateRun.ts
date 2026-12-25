@@ -20,6 +20,7 @@ const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
   ["allow_recent", (i) => i.is_recent],
   ["allow_owner_change", (i) => i.owner_changed],
   ["allow_version_mismatch", (i) => !i.blocked_reason && Boolean(i.asset_version_mismatch)],
+  ["allow_scope_change", (i) => !i.blocked_reason && Boolean(i.scope_warning)],
   [
     "allow_unverified",
     (i) => !i.blocked_reason && i.selected_asset !== null && i.verification.kind === "none",

@@ -7,6 +7,7 @@ pub mod pe_version;
 pub mod portable;
 pub mod received;
 pub mod registry;
+pub mod scope;
 pub mod tool_command;
 pub mod uv;
 pub mod winget;

@@ -111,6 +111,7 @@ fn sample_snapshot() -> InventorySnapshot {
             received_copies: Vec::new(),
             no_update_file: false,
             executable_version: None,
+            install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         },
         AppEntry {
@@ -167,6 +168,7 @@ fn sample_snapshot() -> InventorySnapshot {
             received_copies: Vec::new(),
             no_update_file: false,
             executable_version: None,
+            install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         }],
     }
@@ -312,6 +314,7 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         received_copies: Vec::new(),
         no_update_file: false,
         executable_version: None,
+        install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     });
     InventoryStore::new(tmp.path().join("inventory.json"))

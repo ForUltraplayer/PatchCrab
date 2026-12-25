@@ -4,7 +4,7 @@
 use appkeep_core::message::MessageCode;
 use appkeep_core::model::*;
 use appkeep_core::update::backup::HistoryOutcome;
-use appkeep_core::update::runner::{UpdateMethod, VerificationKind};
+use appkeep_core::update::runner::{NotRunReason, UpdateMethod, VerificationKind};
 use appkeep_core::uninstall::{AutostartKind, UninstallMethod};
 use appkeep_i18n::Entry;
 use serde::Serialize;
@@ -307,6 +307,9 @@ fn every_core_code_has_text_in_every_language() {
             }),
         ),
         ("verification", all!(VerificationKind { GithubDigest, ChecksumFile, None })),
+        ("not_run", all!(NotRunReason { Stopped, Cancelled, NetworkLost })),
+        ("install_scope", all!(InstallScope { Machine, User, Unknown })),
+        ("scope_source", all!(ScopeSource { UninstallEntry, Winget, FileLocation })),
         ("winget_match", all!(WingetMatch { Matched, NotMatched, CheckFailed })),
         ("version_evidence", vec!["release_digest".to_string()]),
         ("received_reason", all!(ReceivedReason { Installer, SameRepo, SameProduct, SameReleaseFile })),

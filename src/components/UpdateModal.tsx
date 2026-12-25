@@ -407,7 +407,7 @@ export function UpdateModal({
                 </span>
               </div>
             ))}
-            {plan.running_as_admin && (
+            {(plan.running_as_admin || plan.other_account) && (
               <div
                 role="status"
                 className="flex items-start gap-2.5 rounded-md px-3.5 py-2.5"
@@ -424,7 +424,7 @@ export function UpdateModal({
                   style={{ color: "var(--a-recent)" }}
                 />
                 <span>
-                  {t("update.admin_banner")}
+                  {t(plan.other_account ? "update.other_account_banner" : "update.admin_banner")}
                 </span>
               </div>
             )}
@@ -681,6 +681,16 @@ export function UpdateModal({
                         {item.requires_admin ? t("update.admin_maybe") : t("update.admin_no")}
                       </dd>
 
+                      <dt style={{ color: "var(--a-ink-subtle)" }}>{t("update.install_scope")}</dt>
+                      <dd data-testid="item-scope" className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                        {t(`install_scope.${item.install_scope ?? "unknown"}`)}
+                        {item.both_scopes && !item.blocked_reason && item.install_scope !== "unknown" && (
+                          <div className="font-medium" style={{ color: "var(--a-check)" }}>
+                            {t("update.both_scopes", { scope: t(`install_scope.${item.install_scope!}`) })}
+                          </div>
+                        )}
+                      </dd>
+
                       {item.upgrade_behavior && (
                         <>
                           <dt style={{ color: "var(--a-ink-subtle)" }}>{t("update.behavior")}</dt>
@@ -887,6 +897,26 @@ export function UpdateModal({
                           style={{ color: "var(--a-recent)" }}
                         />
                         <span>{messageText(item.installer_format_warning_i18n, item.installer_format_warning)}</span>
+                      </div>
+                    )}
+
+                    {!item.blocked_reason && item.scope_warning && (
+                      <div
+                        data-testid="scope-warning"
+                        className="flex items-start gap-2 rounded px-2.5 py-1.5"
+                        style={{
+                          fontSize: 12,
+                          backgroundColor: "var(--a-banner-bg)",
+                          border: "1px solid var(--a-banner-border)",
+                        }}
+                      >
+                        <AlertTriangle
+                          aria-hidden="true"
+                          size={14}
+                          className="mt-0.5 shrink-0"
+                          style={{ color: "var(--a-recent)" }}
+                        />
+                        <span>{messageText(item.scope_warning_i18n, item.scope_warning)}</span>
                       </div>
                     )}
 
@@ -1385,6 +1415,11 @@ export function UpdateModal({
                         {t("update.install_state", { state: t(`install_state.${r.install_state}`) })}
                       </div>
                     )}
+                    {r.scope_change && (
+                      <div data-testid="scope-change" className="font-medium" style={{ fontSize: 13, color: "var(--a-check)" }}>
+                        {messageText(r.scope_change.message_i18n, r.scope_change.message)}
+                      </div>
+                    )}
                     {r.next_action && (
                       <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
                         {t("common.next_action", { action: messageText(r.next_action_i18n, r.next_action) })}
@@ -1540,6 +1575,7 @@ export function UpdateModal({
                     allow_protected: checked.includes("allow_protected"),
                     allow_recent: checked.includes("allow_recent"),
                     allow_version_mismatch: checked.includes("allow_version_mismatch"),
+                    allow_scope_change: checked.includes("allow_scope_change"),
                     allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
                   });
                 }}

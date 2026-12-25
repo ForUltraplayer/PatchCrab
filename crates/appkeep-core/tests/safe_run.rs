@@ -5,12 +5,12 @@
 use appkeep_core::detect::merge::merge_sources;
 use appkeep_core::detect::registry::RegistryRawEntry;
 use appkeep_core::model::{
-    AppConfig, AppEntry, AppStatus, InstallerKind, InventorySnapshot, ManagementChannel, SCHEMA_VERSION, SourceKind,
+    AppConfig, AppEntry, AppStatus, ElevationRequirement, InstallScope, InstallerFacts, InstallerKind, ScopeSupport, InventorySnapshot, ManagementChannel, SCHEMA_VERSION, SourceKind,
     UpdateRiskTier, UpgradeBehavior, WingetInfo,
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
-    BlockCode, HistoryOutcome, InstallState, NotRunReason, RunControl, StateBasis, UpdateExecuteOptions,
+    BlockCode, HistoryOutcome, InstallState, NotRunReason, RunControl, ScopeChangeKind, StateBasis, UpdateExecuteOptions,
     UpdateItemResult, UpdatePlan, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
     execute_update_plan_with_runtime, prepare_update_plan_with_client,
 };
@@ -24,14 +24,16 @@ use std::time::Duration;
 const FAILED: i32 = 0x8A15_0006_u32 as i32;
 
 /// 제거 목록을 `arp` 폴더의 파일로 대신한다. 파일 이름이 등록 이름이고 내용이 버전이다.
+/// `user#`로 시작하면 현재 사용자용 등록이다.
 struct Pc {
     dir: tempfile::TempDir,
     paths: AppPaths,
 }
 
-fn entry(name: &str, version: &str) -> RegistryRawEntry {
+fn entry(file: &str, version: &str) -> RegistryRawEntry {
+    let (root, name) = file.split_once('#').map_or(("Machine", file), |(_, name)| ("User", name));
     RegistryRawEntry {
-        arp_id: format!(r"ARP\Machine\X64\{name}"),
+        arp_id: format!(r"ARP\{root}\X64\{name}"),
         subkey: name.into(),
         display_name: name.into(),
         display_version: Some(version.into()),
@@ -88,6 +90,22 @@ impl Pc {
         app
     }
 
+    /// 설치 파일의 위치가 근거에 섞이지 않게 등록과 winget의 범위만 남긴다.
+    fn install_in(&self, scope: &str, name: &str, facts: Option<InstallerFacts>) -> AppEntry {
+        let file = if scope == "User" { format!("user#{name}") } else { name.to_string() };
+        fs::write(self.path("arp").join(&file), "1.0.0").unwrap();
+        let template = self.install(name);
+        if scope == "User" {
+            fs::remove_file(self.path("arp").join(name)).unwrap();
+        }
+        let mut app = merge_sources(vec![entry(&file, "1.0.0")], vec![], vec![], &HashMap::new(), &AppConfig::default()).remove(0);
+        app.sources = template.sources;
+        (app.management, app.status) = (template.management, template.status);
+        app.latest_version_raw = template.latest_version_raw;
+        app.winget = template.winget.map(|w| WingetInfo { installed_scope: Some(scope.into()), installer: facts, ..w });
+        app
+    }
+
     fn save(&self, apps: Vec<AppEntry>) {
         let snapshot: InventorySnapshot = serde_json::from_value(serde_json::json!({
             "schema_version": SCHEMA_VERSION, "scanned_at": "2026-12-26T00:00:00Z", "checked_at": null,
@@ -110,6 +128,7 @@ impl Pc {
             winget_exe: Some(self.winget(upgrade).to_string_lossy().into()),
             mock_running_processes: Some(vec![]),
             mock_running_as_admin: Some(false),
+            mock_other_account: Some(false),
             read_registry: Some(Arc::new(move || {
                 fs::read_dir(&arp)
                     .unwrap()
@@ -332,5 +351,114 @@ async fn stops_only_when_the_failure_was_the_network_and_the_pc_is_offline() {
         assert_eq!(summary.results.len(), expected, "{code} {lost}");
         assert_eq!(summary.not_run.len(), 3 - expected);
         assert!(summary.not_run.iter().all(|i| i.reason == NotRunReason::NetworkLost));
+    }
+}
+
+fn facts(scope_support: ScopeSupport) -> InstallerFacts {
+    InstallerFacts { elevation: None, scope_support, packaged_service: false }
+}
+
+#[tokio::test]
+async fn names_the_scope_only_when_both_are_installed_and_blocks_what_cannot_keep_it() {
+    let pc = Pc::new();
+    let ran = pc.path("ran.txt");
+    let runtime = pc.runtime(&format!("echo %*>>\"{}\"\r\nexit /b {FAILED}", ran.display()));
+    let commands = || fs::read_to_string(&ran).unwrap_or_default();
+
+    let single = pc.install_in("User", "Single", Some(facts(ScopeSupport::Listed)));
+    let only_machine = pc.install_in("User", "Moved", Some(facts(ScopeSupport::OtherOnly)));
+    let plan = pc.plan(vec![single, only_machine], &runtime).await;
+    assert_eq!(plan.items.iter().find(|i| i.app_name == "Moved").unwrap().block_code, Some(BlockCode::ScopeUnsupported));
+    let summary = pc.run(&plan, &UpdateExecuteOptions::default(), &runtime).await;
+    let moved = summary.results.iter().find(|r| r.app_name == "Moved").unwrap();
+    assert_eq!(moved.block_code, Some(BlockCode::ScopeUnsupported));
+    // winget이 스스로 범위를 유지하므로 하나만 있으면 지정하지 않는다.
+    assert!(commands().contains("Acme.Single") && !commands().contains("--scope") && !commands().contains("Acme.Moved"));
+
+    for (support, blocked) in [(ScopeSupport::Listed, None), (ScopeSupport::Unlisted, Some(BlockCode::ScopeAmbiguous))] {
+        let _ = fs::remove_file(&ran);
+        let machine = pc.install_in("Machine", "Twin", Some(facts(support)));
+        let user = pc.install_in("User", "Twin", Some(facts(support)));
+        fs::write(pc.path("arp").join("Twin"), "1.0.0").unwrap();
+        assert_ne!(machine.id, user.id);
+        let id = user.id.clone();
+        pc.save(vec![machine, user]);
+        let plan = prepare_update_plan_with_client(&pc.paths, &[id], &HashMap::new(), None, Some(&runtime)).await.unwrap();
+        assert!(plan.items[0].both_scopes && plan.items[0].install_scope == InstallScope::User);
+        assert_eq!(plan.items[0].block_code, blocked);
+        let result = pc.run(&plan, &UpdateExecuteOptions::default(), &runtime).await.results.remove(0);
+        assert_eq!(result.block_code, blocked, "{}", result.reason);
+        assert_eq!(commands().contains("--scope user"), blocked.is_none(), "{}", commands());
+    }
+}
+
+#[tokio::test]
+async fn refuses_what_the_running_account_cannot_install_even_if_the_plan_was_made_elsewhere() {
+    let pc = Pc::new();
+    let ran = pc.path("ran.txt");
+    let runtime = |admin: bool, other: bool| UpdateRuntime {
+        mock_running_as_admin: Some(admin),
+        mock_other_account: Some(other),
+        ..pc.runtime(&format!("echo ran>>\"{}\"\r\nexit /b {FAILED}", ran.display()))
+    };
+    let prohibited = InstallerFacts { elevation: Some(ElevationRequirement::ElevationProhibited), ..facts(ScopeSupport::Listed) };
+    let service = InstallerFacts { packaged_service: true, ..facts(ScopeSupport::Listed) };
+    let cases = [
+        ("Prohibited", "User", prohibited, (true, false), Some(BlockCode::AdminContextProhibited)),
+        ("Prohibited", "User", prohibited, (false, false), None),
+        ("Service", "User", service, (false, false), Some(BlockCode::AdminRequired)),
+        ("Service", "User", service, (true, false), None),
+        ("Mine", "User", facts(ScopeSupport::Listed), (true, true), Some(BlockCode::OtherAccount)),
+        ("Shared", "Machine", facts(ScopeSupport::Listed), (true, true), None),
+    ];
+    for (name, scope, info, (admin, other), expected) in cases {
+        let _ = fs::remove_file(&ran);
+        let app = pc.install_in(scope, name, Some(info));
+        let plan = pc.plan(vec![app.clone()], &runtime(admin, other)).await;
+        assert_eq!(plan.items[0].block_code, expected, "{name} {admin} {other}");
+        // 막히지 않는 창에서 만든 계획을 막히는 창에서 실행한다.
+        let elsewhere = pc.plan(vec![app], &runtime(name != "Prohibited", false)).await;
+        assert_eq!(elsewhere.items[0].block_code, None);
+        let result = pc.run(&elsewhere, &UpdateExecuteOptions::default(), &runtime(admin, other)).await.results.remove(0);
+        assert_eq!(result.block_code, expected, "{name}: {}", result.reason);
+        assert_eq!(ran.exists(), expected.is_none(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn tells_a_declined_prompt_from_missing_rights() {
+    let pc = Pc::new();
+    let cases = [
+        (0x8007_04C7_u32, "", HistoryOutcome::UserCancelled, BlockCode::ElevationDeclined),
+        (0x8A15_0006, "1223", HistoryOutcome::UserCancelled, BlockCode::ElevationDeclined),
+        (0x8A15_0006, "1925", HistoryOutcome::Failed, BlockCode::ElevationMissing),
+        (0x8A15_0019, "", HistoryOutcome::Failed, BlockCode::ElevationMissing),
+        (0x8A15_010C, "", HistoryOutcome::UserCancelled, BlockCode::UserCancelled),
+    ];
+    for (code, installer, outcome, block) in cases {
+        let line = if installer.is_empty() { String::new() } else { format!("echo Installer failed with exit code: {installer}\r\n") };
+        let runtime = pc.runtime(&format!("{line}exit /b {}", code as i32));
+        let result = pc.run_one(pc.install("Asks"), &runtime).await;
+        assert_eq!((result.outcome, result.block_code), (outcome, Some(block)), "{code:08X} {installer}");
+    }
+}
+
+#[tokio::test]
+async fn reports_a_second_copy_or_a_move_to_the_other_scope() {
+    let pc = Pc::new();
+    let (own, second) = (pc.path("arp").join("한글 도구"), pc.path("arp").join("user#한글 도구"));
+    for (delete, kind) in [(false, ScopeChangeKind::Added), (true, ScopeChangeKind::Moved)] {
+        let _ = fs::remove_file(&second);
+        let app = pc.install_in("Machine", "한글 도구", Some(facts(ScopeSupport::Listed)));
+        // 배치 파일의 문자 집합에 기대지 않도록 이름은 와일드카드로 옮긴다.
+        let source = pc.path("새 등록").join("user#한글 도구");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "2.0.0").unwrap();
+        let del = if delete { "del /q \"%~dp0arp\\한글*\"\r\n" } else { "" };
+        let runtime = pc.runtime(&format!("chcp 65001 >nul\r\n{del}copy /y \"%~dp0새 등록\\*\" \"%~dp0arp\" >nul\r\nexit /b 0"));
+        let result = pc.run_one(app, &runtime).await;
+        assert_eq!(own.exists(), !delete);
+        let change = result.scope_change.expect("설치 범위의 변화");
+        assert_eq!((change.kind, change.from, change.to), (kind, InstallScope::Machine, InstallScope::User));
     }
 }

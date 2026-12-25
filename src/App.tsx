@@ -303,6 +303,8 @@ export function App() {
   const [reviewOpen, setReviewOpen] = useState(openReviewParam);
   const [selectedUpdateIds, setSelectedUpdateIds] = useState<string[]>([]);
   const [updateModalOpen, setUpdateModalOpen] = useState(Boolean(qaUpdateParam));
+  /** 업데이트할 수 있는 프로그램이 달라지는 실행 권한 */
+  const [privilege, setPrivilege] = useState<"admin" | "other_account" | null>(null);
   const [updateStage, setUpdateStage] = useState<UpdateModalStage>(qaUpdateParam ?? "confirm");
   const [updatePlan, setUpdatePlan] = useState<UpdatePlan | null>(null);
   const [confirmBaseIds, setConfirmBaseIds] = useState<string[]>([]);
@@ -400,6 +402,7 @@ export function App() {
         if (!active) return;
         applyLanguage(initial.language);
         setSystemLanguage(initial.system_language);
+        setPrivilege(initial.other_account ? "other_account" : initial.running_as_admin ? "admin" : null);
         setConfig(initial.config);
         if (qaState === "empty") {
           setSnapshot(null);
@@ -1535,7 +1538,7 @@ export function App() {
       </header>
 
       {/* 상태 알림 배너 */}
-      {(offline || rateLimited || wingetErrorText || toolErrorText || errorMsg) && (
+      {(offline || rateLimited || privilege || wingetErrorText || toolErrorText || errorMsg) && (
         <div className="shrink-0 space-y-px">
           {offline && (
             <div
@@ -1568,6 +1571,23 @@ export function App() {
               <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
               <span>
                 {t("banner.rate_limited", { time: lastCheckedText })}
+              </span>
+            </div>
+          )}
+          {privilege && (
+            <div
+              role="status"
+              data-testid="privilege-banner"
+              className="flex items-start gap-2 px-4 py-2"
+              style={{
+                backgroundColor: "var(--a-banner-bg)",
+                borderBottom: "1px solid var(--a-banner-border)",
+                fontSize: 13,
+              }}
+            >
+              <AlertTriangle aria-hidden="true" size={14} className="mt-0.5 shrink-0" style={{ color: "var(--a-recent)" }} />
+              <span className="min-w-0 break-words">
+                {t(privilege === "admin" ? "banner.running_as_admin" : "update.other_account_banner")}
               </span>
             </div>
           )}

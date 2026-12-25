@@ -255,7 +255,7 @@ async fn scan_inventory_with(
     if can_save_origin && let Err(err) = origin_store.save(&origin_data) {
         warnings.push(msg!(OriginSaveFailed, detail = err));
     }
-    risk::apply_risk_to_apps(&mut apps, config);
+    finish_judgements(&mut apps, config);
     sort_apps(&mut apps);
 
     let snapshot = InventorySnapshot {
@@ -482,6 +482,7 @@ async fn check_updates_with_filter(
     for app in &mut snapshot.apps {
         if let (Some(winget), Some(check)) = (&mut app.winget, winget_checks.get(&app.id)) {
             winget.upgrade_behavior = check.behavior;
+            winget.installer = check.installer;
             winget.found_by_id = check.found_by_id;
         }
     }
@@ -540,7 +541,7 @@ async fn check_updates_with_filter(
     for app in &mut snapshot.apps {
         security::refresh_app(app, &security_cache, config.min_release_age_days, now);
     }
-    risk::apply_risk_to_apps(&mut snapshot.apps, config);
+    finish_judgements(&mut snapshot.apps, config);
     sort_apps(&mut snapshot.apps);
 
     snapshot.checked_at = Some(now.to_rfc3339());
@@ -1132,7 +1133,7 @@ async fn suggest_all_with_client(
     for app in &mut snapshot.apps {
         status::evaluate_app(app, config.min_release_age_days, now);
     }
-    risk::apply_risk_to_apps(&mut snapshot.apps, &config);
+    finish_judgements(&mut snapshot.apps, &config);
     sort_apps(&mut snapshot.apps);
     inv_store.save(&snapshot)?;
     cache_store.save(&client.export_cache().await)?;
@@ -1308,7 +1309,7 @@ pub fn save_config_and_refresh(
                 origin::compute_unknown_origin_exclusion(app, &config.origin_hidden);
             security::refresh_app(app, &security_cache, config.min_release_age_days, now);
         }
-        risk::apply_risk_to_apps(&mut snap.apps, config);
+        finish_judgements(&mut snap.apps, config);
         sort_apps(&mut snap.apps);
         inv_store.save(&snap)?;
         return Ok(Some(snap));
@@ -1327,6 +1328,14 @@ fn upsert_description(list: &mut Vec<UntrustedText>, item: UntrustedText) {
 fn is_rfc3339_fresh(ts: &str, now: DateTime<Utc>, ttl_secs: i64) -> bool {
     DateTime::parse_from_rfc3339(ts)
         .is_ok_and(|dt| (now - dt.with_timezone(&Utc)).num_seconds() < ttl_secs)
+}
+
+/// 합치고 이어받은 값이 모두 정해진 뒤 계산하는 판정. 목록을 저장하거나 보여 주기 전에 부른다.
+pub(crate) fn finish_judgements(apps: &mut [AppEntry], config: &AppConfig) {
+    risk::apply_risk_to_apps(apps, config);
+    for app in apps {
+        app.install_scope = detect::scope::judge(app, detect::scope::KnownFolders::system());
+    }
 }
 
 /// 구버전 또는 미채움 `inventory.json`을 읽기 전용으로 보강해 뷰(CLI/GUI)에 제공한다.
@@ -1419,7 +1428,7 @@ pub fn hydrate_snapshot_for_view(
         app.origin = origin::compute_origin_summary(app);
         security::reassess(app, &security_cache, now);
     }
-    risk::apply_risk_to_apps(&mut snapshot.apps, config);
+    finish_judgements(&mut snapshot.apps, config);
 }
 
 /// 프로그램의 한 줄 메모(200자 이하)를 저장하거나 삭제한다.
@@ -1934,6 +1943,7 @@ mod tests {
             received_copies: Vec::new(),
             no_update_file: false,
             executable_version: None,
+            install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         }
     }

@@ -11,7 +11,7 @@ use crate::origin::{self, OriginRecordStore};
 use crate::security::cache::SecurityCacheStore;
 use crate::state::{AppPaths, ConfigStore, InventoryStore};
 use crate::update::install_state::{Registered, find_registered};
-use crate::{AppKeepError, Result, dedup_warnings, load_config, risk, same_repo, security, sort_apps, upsert_description};
+use crate::{AppKeepError, Result, dedup_warnings, load_config, same_repo, security, sort_apps, upsert_description};
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -73,7 +73,7 @@ pub async fn rescan(
     let (mut snapshot, warnings) = crate::scan_inventory_with(paths, config, now, read_files).await;
     carry_over(&mut snapshot, previous, &renames);
     // 이어받은 업데이트 방식과 최신 버전도 영향 판정에 쓴다.
-    risk::apply_risk_to_apps(&mut snapshot.apps, config);
+    crate::finish_judgements(&mut snapshot.apps, config);
     Ok((snapshot, warnings))
 }
 
@@ -214,6 +214,7 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
                 && curr.installed_version == old_winget.installed_version
             {
                 curr.upgrade_behavior = curr.upgrade_behavior.or(old_winget.upgrade_behavior);
+                curr.installer = curr.installer.or(old_winget.installer);
                 curr.found_by_id = curr.found_by_id.or(old_winget.found_by_id);
             }
         }

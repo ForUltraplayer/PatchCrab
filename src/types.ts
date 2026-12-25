@@ -465,6 +465,7 @@ export interface AppEntry {
   received_copies?: ReceivedCopy[];
   no_update_file?: boolean;
   executable_version?: { version: string; same_product: boolean } | null;
+  install_scope?: InstallScopeInfo;
   check_meta: CheckMeta;
 }
 
@@ -527,6 +528,9 @@ export interface InitialPayload {
   /** 설정과 시스템 언어로 정한 실제 표시 언어 */
   language: Language;
   system_language: Language;
+  running_as_admin: boolean;
+  /** 로그인한 사용자와 다른 계정으로 실행 중임 */
+  other_account: boolean;
   snapshot: InventorySnapshot | null;
   summary: ScanSummary | null;
 }
@@ -716,6 +720,11 @@ export interface UpdatePlanItem {
   blocked_reason_i18n?: Message | null;
   verification: VerificationInfo;
   requires_admin: boolean;
+  install_scope?: InstallScope;
+  /** 다른 범위로도 설치되어 있어 이 범위만 업데이트함 */
+  both_scopes?: boolean;
+  scope_warning?: string | null;
+  scope_warning_i18n?: Message | null;
   /** 설치 창의 클릭이나 관리자 권한 확인이 필요할 수 있어 먼저 실행한다. */
   needs_attention?: boolean;
   upgrade_behavior?: UpgradeBehavior | null;
@@ -742,8 +751,17 @@ export interface UpdatePlan {
   created_at: string;
   fullscreen_active: boolean;
   running_as_admin?: boolean;
+  other_account?: boolean;
   download?: DownloadEstimate;
   items: UpdatePlanItem[];
+}
+
+export type InstallScope = "machine" | "user" | "unknown";
+
+/** 판정에 쓴 근거. 서로 다르면 `scope`는 `unknown`이다. */
+export interface InstallScopeInfo {
+  scope: InstallScope;
+  evidence?: { source: "uninstall_entry" | "winget" | "file_location"; scope: InstallScope }[];
 }
 
 /** 실행하기 전에 알 수 있는 다운로드 크기와 모자라는 드라이브 */
@@ -759,6 +777,7 @@ export interface UpdateExecuteOptions {
   allow_protected: boolean;
   allow_recent: boolean;
   allow_version_mismatch: boolean;
+  allow_scope_change: boolean;
   allow_uninstall_previous: boolean;
 }
 
@@ -802,6 +821,13 @@ export interface UpdateItemResult {
   to_version: string | null;
   verified_version: string | null;
   outcome: HistoryOutcome;
+  scope_change?: {
+    kind: "moved" | "added";
+    from: InstallScope;
+    to: InstallScope;
+    message: string;
+    message_i18n: Message;
+  } | null;
   install_state?: InstallState | null;
   exit_code?: number | null;
   installer_exit_code?: string | null;
@@ -900,7 +926,9 @@ export interface WingetDescriptionUpdate {
   description: UntrustedText;
 }
 
-export interface QaPayload extends Omit<InitialPayload, "language" | "system_language"> {
+export interface QaPayload
+  extends Omit<InitialPayload, "language" | "system_language" | "running_as_admin" | "other_account">,
+    Partial<Pick<InitialPayload, "running_as_admin" | "other_account">> {
   icons?: Record<string, string>;
   qaPlan?: UpdatePlan;
   qaProgress?: UpdateProgressEvent;

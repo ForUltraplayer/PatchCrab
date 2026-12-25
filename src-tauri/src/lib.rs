@@ -12,7 +12,7 @@ use appkeep_core::update::{
     BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunSlot, RunningProcess,
     UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, backup as update_backup, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen_program, execute_update_plan as core_execute_update_plan,
-    prepare_update_plan as core_prepare_update_plan, rollback_any,
+    prepare_update_plan as core_prepare_update_plan, rollback_any, sys,
 };
 use appkeep_core::uninstall::{
     UninstallPlan, UninstallResult, execute_uninstall as core_execute_uninstall,
@@ -108,6 +108,8 @@ struct InitialPayload {
     language: Lang,
     /// 설정이 "시스템 언어"일 때 쓰는 언어(설정 화면 안내용)
     system_language: Lang,
+    running_as_admin: bool,
+    other_account: bool,
     snapshot: Option<InventorySnapshot>,
     summary: Option<ScanSummary>,
 }
@@ -154,6 +156,8 @@ fn load_initial_state() -> Result<InitialPayload, Message> {
     Ok(InitialPayload {
         language: Lang::resolve(config.language),
         system_language: Lang::system(),
+        running_as_admin: sys::is_process_elevated(),
+        other_account: sys::is_other_account(),
         config,
         snapshot,
         summary,
@@ -524,6 +528,8 @@ fn update_settings(
     Ok(InitialPayload {
         language: Lang::resolve(config.language),
         system_language: Lang::system(),
+        running_as_admin: sys::is_process_elevated(),
+        other_account: sys::is_other_account(),
         config,
         snapshot,
         summary,

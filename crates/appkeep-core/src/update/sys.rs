@@ -2,8 +2,9 @@
 //! @brief Windows 실행 중 프로세스 점검 · 전체 화면 감지 · 관리자 권한 추정 · 종료 코드 판별
 
 use crate::detect::pe_version::is_helper_exe;
+use crate::detect::scope::KnownFolders;
 use crate::message::Message;
-use crate::model::AppEntry;
+use crate::model::{AppEntry, InstallScope};
 use crate::update::running::RunningProcess;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -19,6 +20,15 @@ pub fn is_reboot_required_code(code: i32) -> bool {
 
 pub fn is_user_cancelled_code(code: i32) -> bool {
     matches!(code, 1602 | 1223)
+}
+
+/// Windows가 권한 요청이나 실행 확인을 거절당했을 때의 오류 번호(`ERROR_CANCELLED`)
+pub const ELEVATION_DECLINED: i32 = 1223;
+
+/// 설치 파일이 관리자 권한이 없어 끝낸 코드. 740은 Windows, 1730과 1925는 Windows Installer가 정한 값이다.
+/// 5는 "접근 거부"지만 Inno Setup에서는 설치를 취소했다는 뜻이라 넣지 않는다.
+pub fn is_elevation_missing_code(code: i32) -> bool {
+    matches!(code, 740 | 1730 | 1925)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +93,55 @@ pub fn is_process_elevated() -> bool {
 #[cfg(not(windows))]
 pub fn is_process_elevated() -> bool {
     false
+}
+
+/// 로그인한 사용자와 다른 계정으로 실행 중인지 확인한다. 이때 제거 목록과 사용자 폴더는 로그인한 사용자의 것이 아니다.
+/// 비교할 바탕 화면이 없으면(원격 명령 등) 다르다고 하지 않는다. 이름이 같은 계정이 있을 수 있어 SID로 비교한다.
+#[cfg(windows)]
+pub fn is_other_account() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), &mut pid);
+        let shell = if pid == 0 { return false } else { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if shell.is_null() {
+            return false;
+        }
+        let signed_in = process_user_sid(shell);
+        CloseHandle(shell);
+        matches!((signed_in, process_user_sid(GetCurrentProcess())), (Some(a), Some(b)) if a != b)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_other_account() -> bool {
+    false
+}
+
+/// 프로세스를 실행한 계정의 SID 원본
+#[cfg(windows)]
+unsafe fn process_user_sid(process: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        // TOKEN_USER는 포인터 정렬이 필요하다.
+        let mut buffer = [0u64; 32];
+        let mut len = 0;
+        let size = std::mem::size_of_val(&buffer) as u32;
+        let ok = GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), size, &mut len);
+        CloseHandle(token);
+        (ok != 0).then(|| {
+            let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec()
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,20 +550,10 @@ pub fn requires_admin_for_app(app: &AppEntry) -> bool {
             return true;
         }
     }
-    for raw in [app.install_location.as_deref(), app.executable_path.as_deref()]
+    [app.install_location.as_deref(), app.executable_path.as_deref()]
         .into_iter()
         .flatten()
-    {
-        let lower = raw.replace('/', "\\").to_ascii_lowercase();
-        if lower.starts_with(r"c:\program files\")
-            || lower.starts_with(r"c:\program files (x86)\")
-            || lower.starts_with(r"c:\programdata\")
-            || lower.starts_with(r"c:\windows\")
-        {
-            return true;
-        }
-    }
-    false
+        .any(|path| KnownFolders::system().of(path) == Some(InstallScope::Machine))
 }
 
 /// 대상 프로그램의 설치 폴더 또는 실행 파일 경로와 일치하는 실행 중 프로세스의 이름을 반환한다(종료하지 않음).

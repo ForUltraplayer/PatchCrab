@@ -237,19 +237,30 @@ pub fn combine_winget_lists(
     all_entries: Vec<WingetRawEntry>,
     upgrade_entries: Vec<WingetRawEntry>,
 ) -> Vec<WingetRawEntry> {
-    let mut by_id: HashMap<String, WingetRawEntry> = HashMap::new();
+    // 모든 사용자용과 현재 사용자용이 함께 설치되어 있으면 ID가 같은 두 항목이 나온다.
+    let key_of = |e: &WingetRawEntry| {
+        (e.id.to_ascii_lowercase(), e.installed_scope.as_deref().unwrap_or_default().to_ascii_lowercase())
+    };
+    let mut by_id: HashMap<(String, String), WingetRawEntry> = HashMap::new();
     let mut order = Vec::new();
     for mut entry in all_entries {
         entry.available_version = None;
         entry.upgrade_source = None;
-        let key = entry.id.to_ascii_lowercase();
+        let key = key_of(&entry);
         if !by_id.contains_key(&key) {
             order.push(key.clone());
         }
         by_id.insert(key, entry);
     }
     for up in upgrade_entries {
-        let key = up.id.to_ascii_lowercase();
+        let mut key = key_of(&up);
+        // 한쪽 조회에만 설치 범위가 없으면 ID가 같은 항목이 하나일 때만 같은 것으로 본다.
+        if !by_id.contains_key(&key)
+            && let [only] = order.iter().filter(|(id, _)| *id == key.0).collect::<Vec<_>>().as_slice()
+            && (key.1.is_empty() || only.1.is_empty())
+        {
+            key = (*only).clone();
+        }
         if let Some(existing) = by_id.get_mut(&key) {
             if up.available_version.is_some() {
                 existing.available_version = up.available_version;
@@ -690,5 +701,27 @@ Installed Location: \"C:\\Program Files\\Plain Tool\"
         assert!(query_installed_id("Acme.Sample", None).await.is_err());
         assert!(run_winget(&["list"]).await.is_err());
         FAKE_WINGET.with(|exe| *exe.borrow_mut() = None);
+    }
+
+    #[test]
+    fn keeps_both_scopes_of_one_package_and_matches_each_new_version() {
+        let entry = |scope: Option<&str>, arp: &str, available: Option<&str>| WingetRawEntry {
+            id: "Acme.Sample".into(),
+            name: "샘플".into(),
+            local_identifier: Some(arp.into()),
+            installed_scope: scope.map(Into::into),
+            available_version: available.map(Into::into),
+            ..Default::default()
+        };
+        let (machine, user) = (r"ARP\Machine\X64\Sample", r"ARP\User\X64\Sample");
+        let both = combine_winget_lists(
+            vec![entry(Some("Machine"), machine, None), entry(Some("User"), user, None)],
+            vec![entry(Some("User"), user, Some("2.0"))],
+        );
+        let found: Vec<_> = both.iter().map(|e| (e.local_identifier.as_deref(), e.available_version.as_deref())).collect();
+        assert_eq!(found, [(Some(machine), None), (Some(user), Some("2.0"))]);
+        // 한쪽 조회에 범위가 없어도 하나뿐이면 같은 항목이다.
+        let one = combine_winget_lists(vec![entry(Some("User"), user, None)], vec![entry(None, user, Some("2.0"))]);
+        assert_eq!((one.len(), one[0].available_version.as_deref()), (1, Some("2.0")));
     }
 }

@@ -87,6 +87,8 @@ export async function loadInitialState(): Promise<InitialPayload> {
     return {
       language: browserLanguage(),
       system_language: browserLanguage(),
+      running_as_admin: data.running_as_admin ?? false,
+      other_account: data.other_account ?? false,
       config: data.config,
       snapshot: data.snapshot,
       summary: data.summary,
@@ -95,6 +97,8 @@ export async function loadInitialState(): Promise<InitialPayload> {
   return {
     language: browserLanguage(),
     system_language: browserLanguage(),
+    running_as_admin: false,
+    other_account: false,
     config: {
       schema_version: "2.0",
       min_release_age_days: 3,

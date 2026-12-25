@@ -4,10 +4,12 @@
 use crate::github::GitHubClient;
 use crate::message::{Message, Param};
 use crate::detect::registry::{self, RegistryRawEntry};
+use crate::detect::scope::{self, KnownFolders};
 use crate::detect::winget_manifest::{self, WingetCheckSource};
+use crate::detect::zone;
 use crate::model::{
-    AppConfig, AppEntry, AppStatus, ManagementChannel, PackageManager, SCHEMA_VERSION, SourceKind, UpgradeBehavior,
-    WingetMatch, sentence,
+    AppConfig, AppEntry, AppStatus, ElevationRequirement, InstallScope, InstallerFacts, ManagementChannel,
+    PackageManager, SCHEMA_VERSION, ScopeSupport, SourceKind, UpgradeBehavior, WingetMatch, sentence,
 };
 use crate::security::{self, cache::SecurityCacheStore};
 use crate::state::{
@@ -105,6 +107,18 @@ pub enum BlockCode {
     WingetPackageNotFound,
     /// 받거나 설치할 공간이 모자람
     DiskSpaceLow,
+    /// 로그인한 사용자와 다른 계정으로 실행 중임
+    OtherAccount,
+    /// 새 버전에 지금 설치된 범위의 설치 파일이 없음
+    ScopeUnsupported,
+    /// 두 범위에 모두 설치되어 있어 어느 쪽이 업데이트될지 정할 수 없음
+    ScopeAmbiguous,
+    /// 선택한 파일의 설치 범위가 지금 프로그램과 다름
+    ScopeDiffers,
+    /// 관리자 권한 요청이나 Windows의 실행 확인을 거절함
+    ElevationDeclined,
+    /// 관리자 권한이 없어 설치 파일이 끝까지 실행되지 못함
+    ElevationMissing,
 }
 
 impl BlockCode {
@@ -129,6 +143,11 @@ impl BlockCode {
                 | BlockCode::UninstallsPrevious
                 | BlockCode::WingetUpgradeDenied
                 | BlockCode::WingetPackageNotFound
+                | BlockCode::OtherAccount
+                | BlockCode::ScopeUnsupported
+                | BlockCode::ScopeAmbiguous
+                | BlockCode::ScopeDiffers
+                | BlockCode::ElevationDeclined
         )
     }
 }
@@ -208,6 +227,18 @@ pub struct UpdatePlanItem {
     pub blocked_reason_i18n: Option<Message>,
     pub verification: VerificationInfo,
     pub requires_admin: bool,
+    #[serde(default)]
+    pub install_scope: InstallScope,
+    /// 다른 범위로도 설치되어 있음. winget에는 업데이트할 범위를 지정한다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub both_scopes: bool,
+    /// winget으로 업데이트하는 항목의 설치 권한과 범위
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer: Option<InstallerFacts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_warning_i18n: Option<Message>,
     /// 설치 창의 클릭이나 관리자 권한 확인이 필요할 수 있음. 이런 항목을 먼저 실행한다.
     #[serde(default)]
     pub needs_attention: bool,
@@ -248,6 +279,9 @@ pub struct UpdatePlan {
     pub fullscreen_active: bool,
     #[serde(default)]
     pub running_as_admin: bool,
+    /// 로그인한 사용자와 다른 계정으로 실행 중임
+    #[serde(default)]
+    pub other_account: bool,
     #[serde(default)]
     pub download: DownloadEstimate,
     pub items: Vec<UpdatePlanItem>,
@@ -265,6 +299,9 @@ pub struct UpdateExecuteOptions {
     pub allow_recent: bool,
     #[serde(default)]
     pub allow_version_mismatch: bool,
+    /// 설치 범위가 지금 프로그램과 다른 파일을 허용함
+    #[serde(default)]
+    pub allow_scope_change: bool,
     /// 기존 버전을 먼저 지우는 업데이트를 허용함
     #[serde(default)]
     pub allow_uninstall_previous: bool,
@@ -340,6 +377,25 @@ impl OutcomeCounts {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeChangeKind {
+    /// 기존 등록이 없어지고 다른 범위에 새로 설치됨
+    Moved,
+    /// 기존 등록은 그대로 있고 다른 범위에 하나 더 설치됨
+    Added,
+}
+
+/// 업데이트한 뒤 제거 목록에서 확인한 설치 범위의 변화
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeChange {
+    pub kind: ScopeChangeKind,
+    pub from: InstallScope,
+    pub to: InstallScope,
+    pub message: String,
+    pub message_i18n: Message,
+}
+
 /// 다른 프로그램이나 사용자의 응답을 기다리는 이유. 권한 확인 창이 실제로 떠 있는지는 알 수 없다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -398,6 +454,8 @@ pub struct UpdateItemResult {
     /// 서버에 연결하지 못하거나 연결이 끊겨 실패함
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network_failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_change: Option<ScopeChange>,
     /// 삭제된 프로그램을 다시 설치하는 명령
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reinstall_command: Option<String>,
@@ -474,6 +532,7 @@ pub struct UpdateRuntime {
     pub mock_free_disk_bytes: Option<u64>,
     pub mock_shell_exec_show_hidden: bool,
     pub mock_running_as_admin: Option<bool>,
+    pub mock_other_account: Option<bool>,
     pub zip_limits: Option<ZipLimits>,
     /// 실제 제거 목록 대신 읽을 값
     pub read_registry: Option<ReadRegistry>,
@@ -497,6 +556,14 @@ impl UpdateRuntime {
 
     fn registry(&self) -> Vec<RegistryRawEntry> {
         self.read_registry.as_ref().map_or_else(registry::scan_registry, |read| read())
+    }
+
+    fn running_as_admin(&self) -> bool {
+        self.mock_running_as_admin.unwrap_or_else(sys::is_process_elevated)
+    }
+
+    fn other_account(&self) -> bool {
+        self.mock_other_account.unwrap_or_else(sys::is_other_account)
     }
 
     fn free_disk(&self, path: &Path) -> Option<u64> {
@@ -636,9 +703,8 @@ pub async fn prepare_update_plan_with_client(
         .ok_or_else(|| AppKeepError::InvalidInput(msg!(UpdateScanRequired)))?;
 
     let config = load_config(paths).unwrap_or_default();
-    let running_as_admin = runtime
-        .and_then(|r| r.mock_running_as_admin)
-        .unwrap_or_else(sys::is_process_elevated);
+    let running_as_admin = runtime.map_or_else(sys::is_process_elevated, UpdateRuntime::running_as_admin);
+    let other_account = runtime.map_or_else(sys::is_other_account, UpdateRuntime::other_account);
     let mut items = Vec::new();
     let mut seen_ids = HashSet::new();
     let mut targets = Vec::new();
@@ -692,19 +758,27 @@ pub async fn prepare_update_plan_with_client(
         let mut block_code = None;
         let mut blocked_reason = None;
 
+        let install_scope = scope::judge(app, KnownFolders::system()).scope;
+        let facts = winget_check.installer.filter(|_| method == UpdateMethod::Winget);
+        let both_scopes = method == UpdateMethod::Winget && has_other_scope(app, &snapshot.apps);
+        let mut scope_warning = None;
+
         let (selected_asset, asset_candidates, needs_asset_selection, verification) = match method {
             UpdateMethod::Winget => {
-                if running_as_admin && is_user_portable_winget(app) {
-                    block_code = Some(BlockCode::AdminContextProhibited);
-                    blocked_reason = Some(
-                        msg!(UserPortableAdminBlocked),
-                    );
-                } else if winget_check.behavior == Some(UpgradeBehavior::Deny) {
+                if winget_check.behavior == Some(UpgradeBehavior::Deny) {
                     block_code = Some(BlockCode::WingetUpgradeDenied);
                     blocked_reason = Some(msg!(WingetUpgradeDeniedPlan));
                 } else if winget_check.found_by_id == Some(false) {
                     block_code = Some(BlockCode::WingetPackageNotFound);
                     blocked_reason = Some(msg!(WingetPackageNotFoundPlan));
+                } else if let Some((name, _)) =
+                    install_scope.name().zip(facts.filter(|f| f.scope_support == ScopeSupport::OtherOnly))
+                {
+                    block_code = Some(BlockCode::ScopeUnsupported);
+                    blocked_reason = Some(msg!(ScopeUnsupportedBlocked, scope = name));
+                } else if both_scopes && winget_scope_argument(install_scope, facts).is_none() {
+                    block_code = Some(BlockCode::ScopeAmbiguous);
+                    blocked_reason = Some(msg!(ScopeAmbiguousBlocked));
                 }
                 (
                     None,
@@ -771,6 +845,10 @@ pub async fn prepare_update_plan_with_client(
                     if method == UpdateMethod::GithubInstaller {
                         installer_format_warning =
                             asset::installer_format_mismatch_warning(app, sel);
+                        let file_scope = asset::asset_scope(&sel.name, &app.name).filter(|s| *s != install_scope);
+                        scope_warning = file_scope.and_then(InstallScope::name).zip(install_scope.name()).map(
+                            |(file_scope, scope)| msg!(AssetScopeDiffers, file_scope = file_scope, scope = scope),
+                        );
                         if !matches!(
                             sel.kind,
                             AssetKind::InstallerExe
@@ -817,9 +895,24 @@ pub async fn prepare_update_plan_with_client(
             }
         };
 
+        // 계정과 권한 때문에 실행할 수 없으면 다른 이유보다 먼저 알린다.
+        if let Some((code, reason, _)) =
+            privilege_block(app, method, facts, both_scopes, running_as_admin, other_account)
+        {
+            block_code = Some(code);
+            blocked_reason = Some(match code {
+                BlockCode::AdminContextProhibited if is_user_portable_winget(app) => msg!(UserPortableAdminBlocked),
+                _ => reason,
+            });
+        }
+
         let scope = RunningScope { app, apps: &snapshot.apps, config: &config };
         let running = check_running(&scope, runtime);
-        let requires_admin = sys::requires_admin_for_app(app);
+        let requires_admin = match facts.and_then(|f| f.elevation) {
+            Some(ElevationRequirement::ElevationRequired | ElevationRequirement::ElevatesSelf) => true,
+            Some(ElevationRequirement::ElevationProhibited) => false,
+            None => sys::requires_admin_for_app(app) || facts.is_some_and(|f| f.packaged_service),
+        };
 
         let modified_warning = if app.modified_warning.is_some() {
             stored(&app.modified_warning, &app.modified_warning_i18n)
@@ -871,6 +964,7 @@ pub async fn prepare_update_plan_with_client(
             sentence(installer_format_warning);
         let (blocked_reason, blocked_reason_i18n) = sentence(blocked_reason);
         let (owner_change_detail, owner_change_detail_i18n) = sentence(owner_change_detail);
+        let (scope_warning, scope_warning_i18n) = sentence(scope_warning);
         let (modified_warning, modified_warning_i18n) = sentence(modified_warning);
         items.push(UpdatePlanItem {
             app_id: app.id.clone(),
@@ -903,6 +997,11 @@ pub async fn prepare_update_plan_with_client(
             blocked_reason_i18n,
             verification,
             requires_admin,
+            install_scope,
+            both_scopes,
+            installer: facts,
+            scope_warning,
+            scope_warning_i18n,
             needs_attention: match method {
                 UpdateMethod::GithubInstaller => true,
                 UpdateMethod::Winget => requires_admin && !running_as_admin,
@@ -956,6 +1055,7 @@ pub async fn prepare_update_plan_with_client(
         created_at: now.to_rfc3339(),
         fullscreen_active: sys::is_fullscreen_app_active(),
         running_as_admin,
+        other_account,
         download: space::estimate(&items, &paths.downloads_staging_dir(), &|path| match runtime {
             Some(runtime) => runtime.free_disk(path),
             None => host::free_disk_bytes(path),
@@ -1370,6 +1470,64 @@ pub async fn execute_update_plan_with_runtime(
     })
 }
 
+/// winget 패키지 ID가 같은 프로그램이 다른 범위로도 설치되어 있는지 확인한다.
+fn has_other_scope(app: &AppEntry, apps: &[AppEntry]) -> bool {
+    let id = |a: &AppEntry| a.winget.as_ref().map(|w| w.package_id.to_ascii_lowercase()).filter(|id| !id.is_empty());
+    let entry_scope = |a: &AppEntry| a.registry_arp_id.as_deref().and_then(scope::of_entry);
+    let (Some(own_id), Some(own_scope)) = (id(app), entry_scope(app)) else {
+        return false;
+    };
+    apps.iter().any(|a| a.id != app.id && id(a).as_ref() == Some(&own_id) && entry_scope(a).is_some_and(|s| s != own_scope))
+}
+
+/// 두 범위에 모두 설치되어 있을 때 winget에 넘길 `--scope` 값.
+/// winget은 이 값을 받으면 범위가 적혀 있지 않은 설치 파일까지 빼므로, 새 버전에 그 범위가 있을 때만 쓸 수 있다.
+fn winget_scope_argument(scope: InstallScope, facts: Option<InstallerFacts>) -> Option<&'static str> {
+    facts.filter(|f| f.scope_support == ScopeSupport::Listed)?;
+    match scope {
+        InstallScope::Machine => Some("machine"),
+        InstallScope::User => Some("user"),
+        InstallScope::Unknown => None,
+    }
+}
+
+/// 실행하는 계정과 권한 때문에 업데이트할 수 없는 이유와 다음 행동
+fn privilege_block(
+    app: &AppEntry,
+    method: UpdateMethod,
+    facts: Option<InstallerFacts>,
+    both_scopes: bool,
+    running_as_admin: bool,
+    other_account: bool,
+) -> Option<(BlockCode, Message, Message)> {
+    let scope = scope::judge(app, KnownFolders::system()).scope;
+    // 무설치 파일은 지금 있는 폴더에서 바꾸므로 어느 계정으로 실행해도 위치가 달라지지 않는다.
+    if other_account && method != UpdateMethod::GithubPortable && scope != InstallScope::Machine {
+        return Some((BlockCode::OtherAccount, msg!(OtherAccountBlocked), msg!(NextReopenNormal)));
+    }
+    if method != UpdateMethod::Winget {
+        return None;
+    }
+    if running_as_admin && is_user_portable_winget(app) {
+        return Some((BlockCode::AdminContextProhibited, msg!(UserPortableAdminRefused), msg!(NextReopenOrExclude)));
+    }
+    let elevation = facts.and_then(|f| f.elevation);
+    if running_as_admin && elevation == Some(ElevationRequirement::ElevationProhibited) {
+        return Some((BlockCode::AdminContextProhibited, msg!(ElevationProhibitedBlocked), msg!(NextReopenOrExclude)));
+    }
+    if !running_as_admin && facts.is_some_and(|f| f.packaged_service) {
+        let next = msg!(NextRunAsAdminOrOwnUpdater);
+        return Some((BlockCode::AdminRequired, msg!(WingetPackagedServiceNeedsAdmin), next));
+    }
+    // winget은 무설치와 MSIX에 `--scope machine`을 지정하면 관리자 권한을 요구한다.
+    let category = app.winget.as_ref().and_then(|w| w.installer_category.as_deref()).unwrap_or_default();
+    let needs_admin = ["portable", "msix"].iter().any(|c| category.trim().eq_ignore_ascii_case(c));
+    if !running_as_admin && both_scopes && scope == InstallScope::Machine && needs_admin {
+        return Some((BlockCode::AdminRequired, msg!(WingetAdminRequired), msg!(NextRunAsAdminOrOwnUpdater)));
+    }
+    None
+}
+
 fn is_user_portable_winget(app: &AppEntry) -> bool {
     app.winget.as_ref().is_some_and(|w| {
         w.installed_scope
@@ -1426,20 +1584,13 @@ fn check_safety_gates(
     runtime: &UpdateRuntime,
 ) -> Option<(BlockCode, Message, Message)> {
     let app = scope.app;
-    let running_as_admin = runtime
-        .mock_running_as_admin
-        .unwrap_or_else(sys::is_process_elevated);
+    let running_as_admin = runtime.running_as_admin();
     // 1. 우회 불가 차단(--allow-unverified 등으로 절대 통과하지 않음)
-    if item.block_code == Some(BlockCode::AdminContextProhibited)
-        || (item.method == UpdateMethod::Winget
-            && running_as_admin
-            && is_user_portable_winget(app))
-    {
-        return Some((
-            BlockCode::AdminContextProhibited,
-            msg!(UserPortableAdminRefused),
-            msg!(NextReopenOrExclude),
-        ));
+    // 계획을 만든 창과 실행하는 창의 계정이나 권한이 다를 수 있어 다시 확인한다.
+    let blocked =
+        privilege_block(app, item.method, item.installer, item.both_scopes, running_as_admin, runtime.other_account());
+    if blocked.is_some() {
+        return blocked;
     }
     if item.block_code == Some(BlockCode::AdminRequired) && !running_as_admin {
         return Some((
@@ -1447,6 +1598,15 @@ fn check_safety_gates(
             msg!(ToolAdminRequired),
             msg!(NextReopenAsAdmin),
         ));
+    }
+    if let Some(code @ (BlockCode::ScopeUnsupported | BlockCode::ScopeAmbiguous)) = item.block_code {
+        let reason = stored(&item.blocked_reason, &item.blocked_reason_i18n)
+            .unwrap_or_else(|| msg!(ScopeAmbiguousBlocked));
+        let next = match code {
+            BlockCode::ScopeUnsupported => msg!(NextKeepOrReinstallScope),
+            _ => msg!(NextRemoveOtherScope),
+        };
+        return Some((code, reason, next));
     }
     if let Some(code @ (BlockCode::WingetUpgradeDenied | BlockCode::WingetPackageNotFound)) = item.block_code {
         let reason = stored(&item.blocked_reason, &item.blocked_reason_i18n)
@@ -1532,6 +1692,9 @@ fn check_safety_gates(
                 .unwrap_or_else(|| msg!(AssetVersionMismatchShort)),
             msg!(NextAllowVersionMismatch),
         ));
+    }
+    if item.scope_warning.is_some() && !options.allow_scope_change {
+        return Some((BlockCode::ScopeDiffers, msg!(ResultScopeDiffers), msg!(NextAllowScopeChange)));
     }
     if item.verification.kind == VerificationKind::None && !options.allow_unverified {
         return Some((
@@ -1707,6 +1870,11 @@ where
         // 계획에 표시된 버전을 고정해 실행 시점의 임의 최신 버전 설치를 방지한다.
         cmd.args(["--version", target_ver]);
     }
+    if item.both_scopes
+        && let Some(scope) = winget_scope_argument(item.install_scope, item.installer)
+    {
+        cmd.args(["--scope", scope]);
+    }
     cmd.args([
         "--accept-package-agreements",
         "--accept-source-agreements",
@@ -1734,6 +1902,17 @@ where
     let failed = |block, reason, next| result(HistoryOutcome::Failed, block, reason, Some(next));
     let kind = sys::classify_winget_exit_code(code);
     let installer_exit_code = winget_code::installer_exit_code(&output);
+    // 성공했을 때의 출력에는 이 줄이 없다.
+    let installer_exit = installer_exit_code.as_deref().and_then(|c| c.parse::<i32>().ok());
+    let installer_failed = |code: i32| installer_exit == Some(code);
+    let declined = || {
+        result(
+            HistoryOutcome::UserCancelled,
+            Some(BlockCode::ElevationDeclined),
+            msg!(ResultElevationDeclined),
+            Some(msg!(NextApproveAdmin)),
+        )
+    };
     let attempt = match kind {
         WingetExitKind::Success => result(
             HistoryOutcome::NeedsVerification,
@@ -1747,6 +1926,17 @@ where
             msg!(ResultRebootToFinishCode, code = hex),
             Some(msg!(NextRestartPc)),
         ),
+        WingetExitKind::UserCancelled if matches!(code as u32, 0x8007_04C7 | 1223) => declined(),
+        _ if installer_failed(sys::ELEVATION_DECLINED) => declined(),
+        _ if let Some(code) = installer_exit.filter(|c| sys::is_elevation_missing_code(*c)) => failed(
+            Some(BlockCode::ElevationMissing),
+            msg!(ResultElevationMissing, exit_code = code),
+            msg!(NextRunAsAdminOrOwnUpdater),
+        ),
+        WingetExitKind::Other(raw) if matches!(raw as u32, 0x8A15_0019 | 0x8007_0005) => {
+            let (reason, next) = winget_code::explain(raw).unwrap_or_else(|| (msg!(WingetAdminRequired), msg!(NextCheckPermission)));
+            failed(Some(BlockCode::ElevationMissing), msg!(ResultWingetExplained, reason = reason, code = hex), next)
+        }
         WingetExitKind::UserCancelled => result(
             HistoryOutcome::UserCancelled,
             Some(BlockCode::UserCancelled),
@@ -1811,7 +2001,8 @@ where
         ..attempt
     };
     let settled = settle(item, scope.app, known_entries, runtime, &mut watch, ended_well, emit).await;
-    conclude(item, scope.app, attempt, settled, watch.program_dir.as_deref())
+    let concluded = conclude(item, scope.app, attempt, settled, watch.program_dir.as_deref());
+    UpdateItemResult { scope_change: watch.scope_change(scope.app, runtime), ..concluded }
 }
 
 /// 명령을 실행하는 동안 하위 프로세스를 추적하고, 명령이 끝나면 종료 코드와 출력을 돌려준다.
@@ -2527,7 +2718,24 @@ where
                 _ => None,
             };
             let (attempt, ended_well) = match exec_outcome {
-                ShellExecOutcome::UserCancelled => (cancelled(), false),
+                ShellExecOutcome::UserCancelled => (
+                    result(
+                        HistoryOutcome::UserCancelled,
+                        Some(BlockCode::ElevationDeclined),
+                        msg!(ResultElevationDeclined),
+                        Some(msg!(NextApproveAdmin)),
+                    ),
+                    false,
+                ),
+                ShellExecOutcome::Exited(code) if sys::is_elevation_missing_code(code) => (
+                    result(
+                        HistoryOutcome::Failed,
+                        Some(BlockCode::ElevationMissing),
+                        msg!(ResultElevationMissing, exit_code = code),
+                        Some(msg!(NextRunAsAdminOrOwnUpdater)),
+                    ),
+                    false,
+                ),
                 ShellExecOutcome::Failed(reason) => {
                     // 실행하지 못했으므로 설치 상태도 바뀌지 않았다.
                     return result(HistoryOutcome::Failed, None, reason, Some(msg!(NextCheckAdminApproval)));
@@ -2572,6 +2780,7 @@ where
             let settled = settle(item, app, known_entries, runtime, &mut watch, ended_well, emit).await;
             let attempt = UpdateItemResult { exit_code, ..attempt };
             let concluded = conclude(item, app, attempt, settled, watch.program_dir.as_deref());
+            let concluded = UpdateItemResult { scope_change: watch.scope_change(app, runtime), ..concluded };
             explain_unchanged_version(concluded, file_version.as_deref())
         }
         UpdateMethod::Winget | UpdateMethod::Npm | UpdateMethod::Uv => unreachable!(),
@@ -2585,15 +2794,46 @@ struct RunWatch {
     program_dir: Option<PathBuf>,
     /// 실행하기 전부터 없던 프로그램을 업데이트가 지운 것으로 보지 않는다.
     missing_before: bool,
+    /// 실행하기 직전의 제거 목록 등록 이름(소문자). 대신 넣은 버전을 쓰는 시험에서는 비교하지 않는다.
+    entries_before: Option<HashSet<String>>,
 }
 
 impl RunWatch {
     fn start(scope: &RunningScope<'_>, known_entries: &HashSet<String>, runtime: &UpdateRuntime) -> Self {
         let program_dir = scope.program_dir();
-        let missing_before = runtime.mock_reprobed_version.is_none()
-            && scope.app.sources.contains(&SourceKind::Registry)
-            && install_state::probe_registered(scope.app, known_entries, &runtime.registry()).0 == Probe::Gone;
-        Self { processes: ProcessWatch::start(program_dir.as_deref()), program_dir, missing_before }
+        let entries = runtime.mock_reprobed_version.is_none().then(|| runtime.registry());
+        let missing_before = scope.app.sources.contains(&SourceKind::Registry)
+            && entries
+                .as_ref()
+                .is_some_and(|e| install_state::probe_registered(scope.app, known_entries, e).0 == Probe::Gone);
+        Self {
+            processes: ProcessWatch::start(program_dir.as_deref()),
+            program_dir,
+            missing_before,
+            entries_before: entries.map(|e| e.iter().map(|e| e.arp_id.to_ascii_lowercase()).collect()),
+        }
+    }
+
+    /// 실행하는 동안 다른 범위에 같은 프로그램의 등록이 새로 생겼는지 확인한다.
+    fn scope_change(&self, app: &AppEntry, runtime: &UpdateRuntime) -> Option<ScopeChange> {
+        let before = self.entries_before.as_ref()?;
+        let own = app.registry_arp_id.as_deref()?;
+        let from = scope::of_entry(own)?;
+        let after = runtime.registry();
+        let to = after
+            .iter()
+            .filter(|e| !before.contains(&e.arp_id.to_ascii_lowercase()))
+            .filter(|e| zone::same_program_name(&e.display_name, &app.name))
+            .filter_map(|e| scope::of_entry(&e.arp_id))
+            .find(|scope| *scope != from)?;
+        let kept = after.iter().any(|e| e.arp_id.eq_ignore_ascii_case(own));
+        let kind = if kept { ScopeChangeKind::Added } else { ScopeChangeKind::Moved };
+        let (from_name, to_name) = (from.name()?, to.name()?);
+        let message_i18n = match kind {
+            ScopeChangeKind::Added => msg!(ScopeAdded, from = from_name, to = to_name),
+            ScopeChangeKind::Moved => msg!(ScopeMoved, from = from_name, to = to_name),
+        };
+        Some(ScopeChange { kind, from, to, message: message_i18n.to_string(), message_i18n })
     }
 }
 
@@ -2992,6 +3232,7 @@ fn make_result(
         exit_code: None,
         installer_exit_code: None,
         network_failed: false,
+        scope_change: None,
         reinstall_command: None,
         block_code,
         reason: reason.to_string(),
@@ -3360,6 +3601,11 @@ mod tests {
                 warning_i18n: None,
             },
             requires_admin: false,
+            install_scope: InstallScope::Unknown,
+            both_scopes: false,
+            installer: None,
+            scope_warning: None,
+            scope_warning_i18n: None,
             needs_attention: false,
             upgrade_behavior: None,
             running_processes: vec![],

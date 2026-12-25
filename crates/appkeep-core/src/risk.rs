@@ -1275,6 +1275,7 @@ mod tests {
             received_copies: Vec::new(),
             no_update_file: false,
             executable_version: None,
+            install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         }
     }

@@ -851,6 +851,81 @@ pub enum UpgradeBehavior {
     Unknown,
 }
 
+/// 설치하는 대상. "설치할 때 관리자 권한으로 실행했는지"와는 다르다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallScope {
+    Machine,
+    User,
+    #[default]
+    Unknown,
+}
+
+impl InstallScope {
+    /// 문장 안에 넣는 이름. 확인하지 못했으면 없다.
+    pub fn name(self) -> Option<Message> {
+        match self {
+            Self::Machine => Some(msg!(ScopeAllUsers)),
+            Self::User => Some(msg!(ScopeCurrentUser)),
+            Self::Unknown => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeSource {
+    UninstallEntry,
+    Winget,
+    FileLocation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeEvidence {
+    pub source: ScopeSource,
+    pub scope: InstallScope,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallScopeInfo {
+    pub scope: InstallScope,
+    /// 판정에 쓴 근거. 서로 다르면 `scope`는 `unknown`이다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<ScopeEvidence>,
+}
+
+/// 패키지 정보의 `ElevationRequirement`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElevationRequirement {
+    ElevationRequired,
+    ElevationProhibited,
+    ElevatesSelf,
+}
+
+/// 새 버전의 설치 파일이 지금 설치된 범위를 지원하는지
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeSupport {
+    /// 지금 범위의 설치 파일이 있음
+    Listed,
+    /// 패키지 정보에 범위가 적혀 있지 않거나 지금 범위를 모름
+    Unlisted,
+    /// 다른 범위의 설치 파일만 있음
+    OtherOnly,
+}
+
+/// 새 버전의 패키지 정보에서 읽은, 설치 권한과 범위에 관한 값
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallerFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<ElevationRequirement>,
+    pub scope_support: ScopeSupport,
+    /// 스토어 형식(MSIX) 패키지에 Windows 서비스가 들어 있음. 관리자 권한이 없으면 0x80073D28로 실패한다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub packaged_service: bool,
+}
+
 impl UpgradeBehavior {
     pub fn removes_first(self) -> bool {
         matches!(self, Self::UninstallPrevious | Self::MayUninstallPrevious)
@@ -873,6 +948,9 @@ pub struct WingetInfo {
     /// `available_version`의 패키지 정보에서 읽은 값. 아직 읽지 않았으면 `None`이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrade_behavior: Option<UpgradeBehavior>,
+    /// `available_version`의 패키지 정보에서 읽은 설치 권한과 범위. 읽지 못했으면 `None`이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer: Option<InstallerFacts>,
     /// 업데이트 명령과 같은 `--id --exact` 조회로 설치본을 찾았는지. 조회하지 않았거나 실패했으면 `None`이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found_by_id: Option<bool>,
@@ -1052,6 +1130,8 @@ pub struct AppEntry {
     /// 설치 정보와 별도로 읽은 실행 파일의 버전. 설치 등록이 있는 프로그램만 채운다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executable_version: Option<ExecutableVersion>,
+    #[serde(default)]
+    pub install_scope: InstallScopeInfo,
     pub check_meta: CheckMeta,
 }
 

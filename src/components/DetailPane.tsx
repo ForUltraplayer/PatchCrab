@@ -1025,6 +1025,21 @@ export function DetailPane({
             </>
           )}
 
+          {app.install_scope && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.install_scope")}</dt>
+              <dd data-testid="install-scope" className="m-0 break-words" style={{ color: "var(--a-ink-muted)" }}>
+                {app.install_scope.scope === "unknown" && app.install_scope.evidence?.length
+                  ? t("detail.scope_conflict", {
+                      evidence: app.install_scope.evidence
+                        .map((e) => `${t(`scope_source.${e.source}`)} ${t(`install_scope.${e.scope}`)}`)
+                        .join(", "),
+                    })
+                  : t(`install_scope.${app.install_scope.scope}`)}
+              </dd>
+            </>
+          )}
+
           {app.install_location ? (
             <>
               <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.install_location")}</dt>

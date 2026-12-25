@@ -135,6 +135,7 @@ pub fn merge_sources(
             received_copies: Vec::new(),
             no_update_file: false,
             executable_version: None,
+            install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         });
     }
@@ -209,6 +210,10 @@ pub fn merge_sources(
             }
         } else if winget::is_catalog_package_id(&w.id) || w.available_version.is_some() {
             let canonical_key = format!("winget:{}", w.id.to_ascii_lowercase());
+            // 제거 목록에 없는 같은 ID가 두 범위로 나와도 설정을 저장하는 키는 하나이므로 한 번만 넣는다.
+            if apps.iter().any(|a| a.canonical_key == canonical_key) {
+                continue;
+            }
             let id = stable_app_id(&w.name, &canonical_key);
             let installed_raw = w.version.clone();
             let installed_disp = installed_raw.as_deref().map(version::display_version);
@@ -272,6 +277,7 @@ pub fn merge_sources(
                 received_copies: Vec::new(),
                 no_update_file: false,
                 executable_version: None,
+                install_scope: Default::default(),
                 check_meta: CheckMeta::default(),
             });
         }
@@ -435,6 +441,7 @@ pub fn merge_sources(
             received_copies: Vec::new(),
             no_update_file: false,
             executable_version: None,
+            install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         });
     }
@@ -526,6 +533,7 @@ pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, con
             received_copies: Vec::new(),
             no_update_file: false,
             executable_version: None,
+            install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         };
         apply_config_overrides(&mut app, config);
@@ -1068,7 +1076,7 @@ mod tests {
         assert_eq!(merged.len(), 2);
         let reg_entry = merged.iter().find(|a| a.registry_arp_id.is_some()).unwrap();
         let port_entry = merged.iter().find(|a| a.registry_arp_id.is_none()).unwrap();
-        assert_eq!(reg_entry.disambiguator.as_deref(), Some("시스템 설치"));
+        assert_eq!(reg_entry.disambiguator.as_deref(), Some("모든 사용자용"));
         assert_eq!(
             port_entry.disambiguator.as_deref(),
             Some("무설치 · SampleViewer-v2")

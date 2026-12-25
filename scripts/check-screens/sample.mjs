@@ -44,7 +44,16 @@ const APPS = [
   withWinget(app("snake3", "Snake3 2025.12-1", "2025.12-1", "2026.07-1", { update_risk: REMOVES_FIRST }), { upgrade_behavior: "uninstall_previous" }),
   withWinget(app("studio", "Sample Studio", "2026.1.1", "2026.2.0"), { upgrade_behavior: "deny" }),
   withWinget(app("shell", "Sample Shell 7-x64", "7.6.10.0", "7.6.11.0"), { found_by_id: false }),
-  app("player", "Sample Player", "3.0.1", "3.1.0"),
+  app("player", "Sample Player", "3.0.1", "3.1.0", {
+    install_scope: {
+      scope: "unknown",
+      evidence: [
+        { source: "uninstall_entry", scope: "machine" },
+        { source: "winget", scope: "machine" },
+        { source: "file_location", scope: "user" },
+      ],
+    },
+  }),
   app("game", "Sample Game", "0.0.0.74", "0.0.6.212", {
     status: "up_to_date",
     executable_version: { version: "0.0.6.903", same_product: true },
@@ -110,6 +119,10 @@ const allChecks = fifty.map((it, i) => ({
   ...it,
   protected: i === 3,
   owner_changed: i === 4,
+  scope_warning: i === 7 ? "x" : null,
+  scope_warning_i18n: i === 7 ? message("asset_scope_differs", { file_scope: message("scope_all_users"), scope: message("scope_current_user") }) : null,
+  install_scope: i === 0 ? "machine" : i === 7 ? "user" : "unknown",
+  both_scopes: i === 0,
   owner_change_detail: i === 4 ? "old-org → new-org" : null,
   upgrade_behavior: i === 6 ? "may_uninstall_previous" : it.upgrade_behavior,
   ...(i === 5 && {
@@ -341,7 +354,7 @@ const base = {
 
 /** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
 export const SAMPLES = {
-  list: { ...base, qaUninstall: uninstall, qaHistory: history },
+  list: { ...base, running_as_admin: true, qaUninstall: uninstall, qaHistory: history },
   removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
   checks: {
