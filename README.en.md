@@ -46,6 +46,9 @@ As an optional indicator, it marks a row with `Security fix` only when an availa
 - **Verified selective updates & portable rollback**: Pins `winget` upgrades to the planned `--version`, launches GitHub installers visibly with `Zone.Identifier` preserved, and protects portable updates with SHA-256 verification, Authenticode signer checks, user-config preservation (`new-defaults`), backups, and subset-only rollback on failure.
 - **Confirm updates that could remove an app**: Some winget updates uninstall the current version before installing the new one. AppKeep points these out and runs them only after you confirm separately. If an update fails, AppKeep checks whether the app is still installed and, if it's gone, shows how to reinstall it. Failure reasons follow the official documentation.
 - **Close running apps and stop midway**: AppKeep asks a running app to close only when you click the button, and waits for your answer if the app asks about unsaved work. Force closing needs one more confirmation. While updating several apps, choose `Stop after this one` and continue with the rest later.
+- **Keeps the install scope**: Shows whether an app is installed for all users or only for you, and stops updates that would switch the scope or install a second copy. If an update needs administrator rights, or can't run with them, AppKeep tells you before it starts.
+- **Downloads that finish on slow connections**: There is no overall time limit while data keeps arriving, and interrupted downloads resume. AppKeep shows the download size and any lack of disk space before you start, and can retry only the failed items.
+- **Local logs and diagnostics file**: Keeps step-by-step logs of updates and uninstalls on your PC only (up to 5 MB) and creates a diagnostics file you can attach to a report. User name, PC name, and secrets are hidden, and nothing is sent automatically. If AppKeep closed in the middle of an update, it checks the result and tells you the next time it opens.
 - **Update impact filter & `Unknown source` view**: Shows each app as `Low impact`, `Medium impact`, `High impact`, or `Unknown impact` (you can change it), and lets you filter by impact and use `Select all`. Updates that uninstall the current version first count as `High impact`. `High impact` is left out of `Select all` unless `High` is the only filter you turned on. Includes an `Unknown source` view sorted with unsigned binaries first, searchable single-line notes (up to 200 chars), and drag-and-drop `Add app`.
 - **Downloaded files kept apart**: Installers and older executables left in the Downloads folder are folded into `Downloaded files`, so they aren't mistaken for installed apps. AppKeep never moves or deletes them.
 - **npm & uv tool updates**: Shows installed version, latest version, and publish date for global tools in the same list and updates them together with other apps. It installs the exact version shown and can roll back by reinstalling the previous one. Only tools installed from the public npm registry or PyPI are updated.
@@ -64,6 +67,7 @@ No prebuilt release binaries are published yet. Follow [Building from Source](#b
 | Runtime | Windows WebView2 Runtime |
 | Config path | `%APPDATA%\AppKeep\config.json` |
 | Data path | `%LOCALAPPDATA%\AppKeep` (overridable via `APPKEEP_DATA_DIR`) |
+| Log path | `%LOCALAPPDATA%\AppKeep\logs` (safe to delete once the app is closed) |
 
 > [!NOTE]
 > **ARM64 support is a preview.** The build, automated tests, CLI, and app window were checked on a Windows 11 ARM64 virtual machine in GitHub Actions. Nobody has used it on a real ARM64 PC yet, and no app update or uninstall has been run to completion there. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
@@ -82,6 +86,7 @@ No prebuilt release binaries are published yet. Follow [Building from Source](#b
 | npm · uv tools | Open the `npm · uv` tab → check a tool with an update → `Review updates` → verify the command and install location before running |
 | Confirm a winget ID | Select an app that isn't linked → `Find winget ID` in the details → read the version and any caution → `Confirm this ID` |
 | Uninstall an app | Select an app → `Uninstall...` at the bottom of the details (also in the right-click menu) → review the method, location, and undo option before running |
+| Create a diagnostics file | `Create diagnostics file` at the bottom of `Settings` or on a failed result → check the files and hidden details → `Choose where to save` |
 | Security-fix evidence | Select an entry marked `Security fix` → read the reason at the top of the detail pane → expand `Evidence` |
 | Manual registration & unknown source | Click `Add app` or drag and drop an exe/folder (never moves, runs, or deletes files); inspect signature states under `Unknown source` |
 | Change display language | Open `Settings` → `Language`, choose Korean, English, or Japanese, then click `Save` (applies to CLI too; use `--lang` for a single run) |
@@ -118,6 +123,10 @@ appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-jso
 
 # Review an uninstall plan (running it needs the plan ID and --yes)
 appkeep uninstall sample-app-1a2b3c4d --json
+
+# See what a diagnostics file would contain, then save it
+appkeep diagnose
+appkeep diagnose --out appkeep-diagnostics.zip
 ```
 
 See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--lang` rules, JSON `_i18n` code fields, exit codes, `schema_version` history, and data storage paths.
@@ -140,6 +149,7 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 - The installed-app list is never sent in one request. Computer name, user name, and install paths are never sent.
 - Names of tools confirmed to come from another registry, git, a local folder, or a file URL are not sent to npm or PyPI.
 - GitHub tokens come from `gh auth token` in memory only and are never saved to disk or logs.
+- Logs and diagnostics files stay on your PC and are never sent automatically. See [docs/security-data.md](docs/security-data.md#로컬-로그와-진단-파일) (Korean) for what goes in, what is hidden, and how to delete them.
 - Release notes and external descriptions render as plain text without executing HTML, scripts, or links; only `https://` links open in the default browser.
 - See [docs/security-data.md](docs/security-data.md) (Korean) for the full source table, caching, and rate-limit details.
 
@@ -152,6 +162,8 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 - **Checksum (SHA-256) verification catches file corruption and transit tampering only; it does not prevent attacks from a compromised publisher account or a malicious release uploaded directly.**
 - **Install scripts of npm and uv tools**: A package's install scripts may run during an update. Tools installed from another registry, git, or a local folder are not updated.
 - **Limits of updates that remove the current version first**: If the package information can't be read, AppKeep says so, and you should back up what you need first. If an app is removed, AppKeep shows how to reinstall it but doesn't restore it for you.
+- **Resume limits**: Downloads start over if you close and reopen AppKeep. The size and progress of files that winget, npm, and uv download themselves aren't shown.
+- **Diagnostics file limits**: Only secrets in known formats are hidden, so open the ZIP and check it before you share it.
 - **Apps AppKeep doesn't close**: Games, apps with anti-cheat, Windows components, drivers, services, and runtimes such as Python. Close them yourself, then update.
 - **Uninstall limits**: Settings and saved files may remain, and AppKeep does not look for leftover folders. Only portable apps moved to the Recycle Bin can be restored. Drivers, runtimes, and Windows components are blocked.
 - **winget ID limits**: winget matches by name, so a preview package (Beta, Nightly) can also match. Confirming the wrong one may switch your app to that edition on the next update, so such matches carry a caution.
@@ -167,7 +179,7 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 | Document | Contents |
 |---|---|
 | [docs/cli.md](docs/cli.md) | CLI conventions, exit codes, commands and examples, `schema_version` history, data paths (Korean) |
-| [docs/security-data.md](docs/security-data.md) | Security data sources, outbound values, label meanings, limits (Korean) |
+| [docs/security-data.md](docs/security-data.md) | Security data sources, outbound values, logs and diagnostics files, label meanings, limits (Korean) |
 | [docs/design.md](docs/design.md) | Stack and alternatives considered, design references, detailed feature behavior (Korean) |
 | [docs/glossary.md](docs/glossary.md) | Korean, English, and Japanese terminology table, writing rules, locale file layout (Korean) |
 

@@ -11,7 +11,7 @@
 | GitHub 연결 프로그램 | 저장소 보안 공지(`api.github.com`) | 저장소 이름(`owner/repo`) | 버전 범위 정확 해석 시에만 비교 |
 | winget 프로그램 | CISA KEV(`www.cisa.gov`) · NVD(`services.nvd.nist.gov`) | CISA: 없음 · NVD: CVE 번호만 | `kev_map.rs` 표 대상 제품만 NVD 버전 범위 비교 |
 | 실제 공격 여부 | CISA KEV 목록 | 없음(전체 목록 다운로드 후 로컬 대조) | 위 확인 취약점과 식별 번호 일치 시에만 표시 |
-| winget 업데이트 방식 | winget 공식 패키지 저장소(`raw.githubusercontent.com/microsoft/winget-pkgs`) | 새 버전이 있는 winget 패키지의 ID · 새 버전 번호(주소에 포함) | 패키지 정보의 `UpgradeBehavior` · winget이 저장해 둔 사본이 있으면 전송 없음 |
+| winget 업데이트 방식 | winget 공식 패키지 저장소(`raw.githubusercontent.com/microsoft/winget-pkgs`) | 새 버전이 있는 winget 패키지의 ID · 새 버전 번호(주소에 포함) | 패키지 정보의 `UpgradeBehavior` · 설치 범위 · 필요한 권한 · winget이 저장해 둔 사본이 있으면 전송 없음 |
 | 저장소 후보 검색 | GitHub 검색 API(`api.github.com`) | 검색 대상 프로그램 이름 | 사용자 클릭 또는 `suggest` 실행 시에만 전송 · 자동 연결 없음 |
 
 - 설치 목록 전체를 한 번에 보내지 않으며, 컴퓨터 이름 · 사용자 이름 · 설치 경로도 보내지 않음
@@ -25,6 +25,50 @@
 - NVD는 API 키 없이 30초에 5회까지 허용하므로 1회 확인에서 최대 5건만 조회하고, 남은 번호는 다음 확인에서 이어서 조회함
 - GitHub 호출은 릴리스 확인을 먼저 수행하며, 남은 호출이 10회 이하이면 보안 공지를 조회하지 않음
 - GitHub 토큰은 `gh auth token`으로 받아 메모리에서만 사용하며 파일과 로그에 저장하지 않음
+- 로컬 로그와 진단 파일은 자동으로 보내지 않음
+
+## 로컬 로그와 진단 파일
+
+| 구분 | 위치 | 만드는 때 |
+|---|---|---|
+| 로그 | `%LOCALAPPDATA%\AppKeep\logs\*.jsonl` | 앱과 CLI를 실행하는 동안 |
+| winget 로그 사본 | `%LOCALAPPDATA%\AppKeep\logs\winget\*.log` | winget 명령이 실패했을 때 |
+| 진단 파일(ZIP) | 사용자가 고른 위치 | 화면의 `진단 파일 만들기` 또는 `appkeep diagnose --out`을 실행했을 때만 |
+
+| 진단 파일의 내용 | 파일 |
+|---|---|
+| AppKeep · Windows · WebView2 · winget · npm · uv의 버전, 표시 언어, 권한, 설정 요약 | `system.json` |
+| 문제가 난 프로그램의 버전, 설치 형식 · 범위 · 위치, 업데이트 출처 | `apps.json` |
+| 그 프로그램의 가장 최근 계획(고른 파일, 다른 후보, 막힌 이유) | `plan.json` |
+| 그 프로그램의 기록 | `history.json` |
+| 그 프로그램과 그 실행의 로그 | `log.jsonl` · `winget/*.log` |
+| 전체 프로그램의 요약(`--all-apps`를 넣은 때만) | `all-apps.json` |
+
+| 가리는 내용 | 표시 |
+|---|---|
+| Windows 사용자 이름 · PC 이름 · 도메인 이름 | `<user>` · `<computer>` · `<domain>` |
+| 사용자 SID · 메일 주소 | `<sid>` · `<email>` |
+| 토큰 · 비밀번호 · 키 · 인증 헤더 · 쿠키, 주소의 사용자 정보와 쿼리 | `<redacted>` |
+| 사내 주소 · 공유 폴더의 서버 이름 | `<internal>` · `<server>` |
+| 공개된 것을 확인하지 못한 GitHub 저장소 | `<repo>` |
+| npm 공개 저장소와 PyPI가 아닌 곳에서 설치한 도구 | `<private>` |
+
+- 메모, 받은 파일의 출처, 다른 프로세스의 명령줄은 로그와 진단 파일에 넣지 않음
+- 문제가 난 프로그램이 없으면 `system.json`과 특정 프로그램의 것이 아닌 로그만 넣음
+- 정해진 형식이 아닌 비밀 값이나, 프로그램이 오류 문장에 적은 사람 이름은 가리지 못할 수 있으므로 보내기 전에 ZIP을 열어 확인함
+- 설치 경로에서 사용자 이름은 가리지만 나머지 폴더 이름은 남음
+
+### 지우는 방법
+
+1. AppKeep과 실행 중인 `appkeep` 명령을 끝냄
+2. `%LOCALAPPDATA%\AppKeep\logs` 폴더를 지움. 다음에 실행하면 새로 만듦
+3. 진단 파일은 저장한 위치에서 직접 지움
+
+```powershell
+Remove-Item -Recurse "$env:LOCALAPPDATA\AppKeep\logs"
+```
+
+- 업데이트 기록(`history.json`)은 이 폴더에 없으므로 그대로 남음
 
 ## 표시의 뜻
 

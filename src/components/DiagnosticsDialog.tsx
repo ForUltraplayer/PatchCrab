@@ -23,6 +23,8 @@ const SECONDARY = {
 
 export function DiagnosticsDialog({ target, onClose }: DiagnosticsDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  /** 화면이 다시 그려지기 전에 또 눌러도 저장 창을 하나만 연다. */
+  const savingRef = useRef(false);
   const [preview, setPreview] = useState<DiagnosticsPreview | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,11 +49,15 @@ export function DiagnosticsDialog({ target, onClose }: DiagnosticsDialogProps) {
   }, [target]);
 
   const save = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setError(null);
     try {
       setSaved((await saveDiagnostics()) ?? saved);
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      savingRef.current = false;
     }
   };
 

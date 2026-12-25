@@ -295,6 +295,8 @@ async function checkSize(lang, theme, size) {
   );
   expect(name("diagnostics-saved"), await evaluate(seen("[data-testid=diagnostics-saved] button")), "저장한 뒤 폴더 열기 단추가 보이지 않음");
   await capture(name("diagnostics-saved"));
+  const saves = await doubleClick("[...document.querySelectorAll('dialog[open]')].at(-1).querySelector('.ak-run-btn')");
+  expect(name("diagnostics-saved"), saves === "save_diagnostics", `저장을 연속으로 누르면 저장 창이 여러 번 열림: ${saves}`);
 
   await go("list", "&qaHistory=1");
   await evaluate("[...document.querySelectorAll('dialog[open] li button')].at(-1).click()");

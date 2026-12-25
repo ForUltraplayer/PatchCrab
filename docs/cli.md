@@ -57,7 +57,7 @@
 | `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 확정한 winget ID만, `--package`는 선택한 패키지만 취소 |
 | `ignore` | `<id>` · `--undo` · `--dry-run` | 프로그램 무시 목록 추가 또는 해제(`--undo`) |
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
-| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
+| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
 | `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램은 백업 복원, npm · uv 도구는 이전 버전 재설치(가장 최근 백업부터 순서대로만 가능) |
 | `protect` | `<id>` · `--undo` · `--dry-run` | 직접 수정한 프로그램의 `덮어쓰기 방지` 설정 또는 해제(`--undo`) |
 | `risk` | `<id> [<tier> \| --reset]` · `--dry-run` | 업데이트 영향 수동 지정 또는 자동 판정 복원(`--reset`) |
@@ -69,6 +69,7 @@
 | `uninstall` | `<id>` · `--plan <plan_id>` · `--yes` · `--close-running` · `--force-close` | 기본은 실행하지 않고 삭제 계획 발급 · `--plan`과 `--yes` 지정 시 계획이 현재 상태와 같을 때만 실행하고 실제로 없어졌는지 확인 |
 | `register` | `<path>` · `--name <이름>` · `--repo <owner/repo>` · `--dry-run` | 실행 파일(`.exe`) 또는 폴더를 무설치 프로그램으로 직접 등록(파일 미이동 · 미실행 · 미삭제, 중복 시 기존 항목 반환) |
 | `unregister` | `<id>` · `--dry-run` | 직접 등록한 무설치 프로그램을 AppKeep 목록에서만 해제(파일 삭제 없음) |
+| `diagnose` | `[id]` · `--out <파일.zip>` · `--all-apps` | 제보할 때 붙이는 진단 파일 생성(`--out` 생략 시 들어갈 내용만 표시 · ID 생략 시 최근에 실패한 프로그램)<br>아래 `진단 파일` 참조 |
 
 ### 필터 인자 값
 
@@ -186,7 +187,7 @@ appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-jso
 
 # 선택 확인 게이트 옵션(필요한 경우에만 지정)
 # --allow-unverified --allow-owner-change --allow-protected --allow-recent --allow-version-mismatch
-# --allow-uninstall-previous
+# --allow-uninstall-previous --allow-scope-change
 
 # 실행 중인 프로그램에 닫기를 요청한 뒤 업데이트 (--force-close를 더하면 닫히지 않을 때 강제 종료)
 appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --close-running --json
@@ -202,7 +203,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 ## 업데이트 절차
 
 1. `appkeep update <id>... --json`을 실행하면 아무것도 바꾸지 않고 계획을 돌려줌
-2. 항목마다 `block_code`, `upgrade_behavior`, `running`, `running_unknown`을 확인함
+2. 항목마다 `block_code`, `upgrade_behavior`, `install_scope`, `scope_warning`, `running`, `running_unknown`을 확인하고, 계획의 `download`에서 받을 크기와 모자란 공간을 확인함
 3. `block_code`가 `winget_upgrade_denied`나 `winget_package_not_found`이면 winget으로 업데이트할 수 없음. 프로그램 안의 업데이트 기능이나 공식 설치 파일을 사용함
 4. `upgrade_behavior`가 `uninstall_previous`나 `may_uninstall_previous`이면 새 설치가 실패했을 때 프로그램이 없어질 수 있음. 따로 만든 환경과 설정을 먼저 백업하고, 5번 명령에 `--allow-uninstall-previous`를 더함
 5. `appkeep update <id>... --plan <plan_id> --yes --json`을 실행함. 1번과 같은 ID와 `--asset`을 넣음
@@ -216,6 +217,30 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `may_uninstall_previous` | 적용할 방식을 하나로 정하지 못했고, 후보 가운데 먼저 지우는 방식이 있음 | `--allow-uninstall-previous` |
 | `deny` | 패키지 정보에 winget으로 업데이트하지 않도록 지정됨 | 실행할 수 없음 |
 | `unknown` | 확인하지 못함. 먼저 지우는 방식일 수도 있음 | 없음. 필요한 파일을 먼저 백업함 |
+
+### 설치 범위와 실행 권한
+
+- `install_scope`는 `machine`(모든 사용자용), `user`(현재 사용자용), `unknown`(확인하지 못함) 중 하나임. 판정 근거는 `show`의 `install_scope.evidence`에 있음
+- `scope_warning`이 있으면 선택한 파일의 범위가 지금 프로그램과 다름. 그대로 실행하면 하나 더 설치될 수 있으므로 `--asset`으로 같은 범위의 파일을 고르고, 그래도 실행하려면 `--allow-scope-change`를 더함
+- 결과의 `scope_change`가 있으면 범위가 바뀌었거나(`moved`) 하나 더 설치된 것임(`added`). `added`이면 쓰지 않는 쪽을 `uninstall`로 삭제함
+
+| `block_code` | 원인 | 할 일 |
+|---|---|---|
+| `scope_unsupported` | 새 버전에 지금 범위의 설치 파일이 없음 | 지금 버전을 계속 쓰거나, 삭제한 뒤 다른 범위로 새로 설치함 |
+| `scope_ambiguous` | 두 범위에 모두 설치되어 있고 어느 쪽이 업데이트될지 정할 수 없음 | 쓰지 않는 쪽을 삭제한 뒤 다시 확인함 |
+| `scope_differs` | 선택한 파일의 범위가 다르고 `--allow-scope-change`가 없음 | 다른 파일을 고르거나 옵션을 더함 |
+| `other_account` | 로그인한 사용자와 다른 계정으로 실행 중임 | 로그인한 계정의 일반 권한 터미널에서 다시 실행함 |
+| `admin_context_prohibited` | 관리자 권한에서 설치할 수 없는 프로그램임 | 일반 권한 터미널에서 다시 실행함 |
+| `admin_required` | 관리자 권한이 필요함 | 관리자 권한 터미널에서 다시 실행하거나 프로그램 안의 업데이트 기능을 사용함 |
+| `elevation_declined` | 관리자 권한 확인을 거절함 | 다시 실행하고 확인 창에서 허용함 |
+| `elevation_missing` | 권한이 없어 설치 파일이 끝까지 실행되지 못함 | 관리자 권한 터미널에서 다시 실행함 |
+| `disk_space_low` | 받거나 설치할 공간이 모자람 | `download.shortages`의 드라이브에 공간을 만든 뒤 다시 실행함 |
+
+### 동시에 실행했을 때
+
+- 앱이나 다른 터미널에서 업데이트, 삭제, 되돌리기를 실행하는 중이면 실행하지 않고 `error_i18n.code`가 `another_run_active`인 오류로 끝남. 앞의 실행이 끝난 뒤 다시 실행함
+- 앱이 꺼진 뒤에도 설치 프로그램이 계속 실행 중이면 `interrupted_still_running` 오류로 끝남. 설치 프로그램이 끝난 뒤 다시 실행함
+- 조회와 계획 만들기는 다른 실행 중에도 할 수 있음
 
 ### 실행 중인 프로그램 닫기
 
@@ -263,7 +288,9 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `exit_code` | 실행한 명령의 종료 코드(부호 있는 10진수) |
 | `installer_exit_code` | winget이 알린 설치 파일의 종료 코드 |
 | `reinstall_command` | 다시 설치하는 명령. AppKeep이 실행하지는 않음 |
-| `removed` · `not_run` | 없어진 프로그램 수 · 실행하지 않은 항목(`app_id` · `app_name` · `reason`: `stopped` · `cancelled`) |
+| `removed` · `not_run` | 없어진 프로그램 수 · 실행하지 않은 항목(`app_id` · `app_name` · `reason`: `stopped` · `cancelled` · `network_lost`) |
+| `run_id` | 이 실행의 ID. 로그와 기록에서 같은 실행을 찾는 값 |
+| `scope_change` · `winget_log` | 업데이트한 뒤 바뀐 설치 범위 · 보관한 winget 로그 사본의 파일 이름(`logs\winget` 아래) |
 
 ## 업데이트 진행 상황 JSON
 
@@ -280,6 +307,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치가 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`null`: 기다리는 창 없음 |
 | `cancellable` | `true`이면 `Ctrl+C`를 두 번 눌러 바로 취소할 수 있음. 한 번은 지금 항목을 마친 뒤 멈춤 |
 | `downloaded_bytes` · `total_bytes` | 받은 크기 · 전체 크기(모르면 `null`) |
+| `run_downloaded_bytes` · `run_total_bytes` | 이번 실행에서 AppKeep이 직접 받는 파일 전체의 받은 크기 · 전체 크기. winget, npm, uv가 받는 크기는 들어 있지 않음 |
 
 - 아래는 형식을 보이기 위한 예시이며 실제 실행 결과가 아님
 
@@ -322,6 +350,35 @@ appkeep uninstall sample-app-1a2b3c4d --json
 appkeep uninstall sample-app-1a2b3c4d --plan uninstall-20260101000000-0123456789ab --yes --json
 ```
 
+## 진단 파일
+
+1. `appkeep diagnose`를 실행하면 들어갈 파일의 이름과 크기, 가린 곳의 수를 표시하고 아무것도 저장하지 않음
+2. 특정 프로그램의 자료만 넣으려면 `appkeep diagnose <id>`를 실행함. ID는 `list`나 `history`의 출력에서 얻음. 생략하면 최근 기록 50개에서 마지막 결과가 `failed`나 `needs_verification`인 프로그램을 모두 넣음
+3. `--out <파일.zip>`을 더하면 저장함. 확장자가 `.zip`이 아니면 저장하지 않고 오류로 끝나며, 같은 이름의 파일이 있으면 덮어씀
+4. ZIP을 열어 내용을 확인한 뒤 제보에 붙임. AppKeep은 이 파일을 보내지 않음
+
+- `--all-apps`를 넣으면 설치된 전체 프로그램의 이름과 버전이 들어가므로, 목록 전체가 필요한 문제일 때만 사용함
+- 들어가는 내용과 가리는 내용, 로그를 지우는 방법은 [보안 자료와 외부 전송 값](security-data.md#로컬-로그와-진단-파일)에 있음
+- 업데이트, 삭제, 되돌리기, `scan`, `check`를 실행할 때 도중에 꺼진 실행이 있으면 결과를 확인해 표준 오류(stderr)에 한 번 알리고 `history`에 남김
+
+```powershell
+appkeep diagnose
+appkeep diagnose sample-app-1a2b3c4d --out "C:\Temp\appkeep-diagnostics.zip" --json
+```
+
+- 아래 응답은 빈 폴더에서 `appkeep diagnose --json`을 실제로 실행한 결과임. 저장하지 않았으므로 `path`가 `null`임
+
+```json
+{
+  "schema_version": "2.0",
+  "path": null,
+  "files": [{ "name": "system.json", "bytes": 1051 }],
+  "total_bytes": 1051,
+  "redactions": 0,
+  "apps": []
+}
+```
+
 ## 언어 선택
 
 - 화면과 CLI는 한국어(`ko`) · 영어(`en`) · 일본어(`ja`)를 지원함
@@ -354,7 +411,7 @@ appkeep --lang en help update
 | 저장소 후보 | `match_reason_i18n` |
 | 확인 정보(`check_meta`) | `error_i18n` |
 | 목록 전체 | `winget_error_i18n` · `warnings_i18n`(배열) |
-| 업데이트 계획 | `blocked_reason_i18n` · `asset_version_warning_i18n` · `installer_format_warning_i18n` · `owner_change_detail_i18n` · `checksum_asset_name_i18n` · `warning_i18n` · 배포 파일의 `reason_i18n`(배열) |
+| 업데이트 계획 | `blocked_reason_i18n` · `scope_warning_i18n` · `asset_version_warning_i18n` · `installer_format_warning_i18n` · `owner_change_detail_i18n` · `checksum_asset_name_i18n` · `warning_i18n` · 배포 파일의 `reason_i18n`(배열) |
 | 진행 · 결과 · 기록 | `message_i18n` · `reason_i18n` · `next_action_i18n` · `history_warnings_i18n`(배열) · `history_warning_i18n` · `refresh_error_i18n` |
 | 오류 · `suggest` | `error_i18n` · `privacy_notice_i18n` |
 | 설정(`config.json`) | `language`: `system`(기본값) · `ko` · `en` · `ja` |
@@ -389,13 +446,14 @@ appkeep show missing-00000000 --json
 | `2.0` 내 7차 추가 필드 | 프로그램: `version_evidence`(버전 확인 근거) · `downloads_file` · `received_file` · `received_copies` · `no_update_file`<br>저장소 · 릴리스: `github.package` · `github.packages` · `release.file_version`<br>winget: `winget.confirmed_match`(`matched` · `not_matched` · `check_failed`)<br>요약: `summary.received_files`(받은 파일은 `summary.total` 등 다른 개수에서 제외)<br>계획: `method`의 `npm` · `uv` 값, `command` · `install_location`, `block_code`의 `admin_required` 값<br>백업 · 기록: `backup.reinstall`, `outcome`의 `uninstalled` 값<br>설정: `winget_ids` · `link_packages` · `received_shown` | 버전 번호 · 기존 필드 의미 유지 |
 | `2.0` 내 10차 추가 필드 | 프로그램: `executable_version.version`(실행 파일 버전) · `executable_version.same_product`(실행 파일의 제품 이름과 프로그램 이름 일치 여부)<br>상태 사유 코드: `executable_up_to_date` · `executable_version_unclear`<br>진행 상황: `item_index` · `item_total` · `completed` · `waiting_for` | 버전 번호 · 기존 필드 의미 유지 · `installed_version_raw`는 설치 정보의 값 유지 |
 | `2.0` 내 11차 추가 필드 | 프로그램: `winget.installed_architecture` · `winget.upgrade_behavior` · `winget.found_by_id`<br>계획: `needs_attention` · `upgrade_behavior` · `running`(`pid` · `started_at` · `name` · `path` · `started_by` · `close_block`) · `running_unknown` · `close_block`, `block_code`의 `uninstalls_previous` · `winget_upgrade_denied` · `winget_package_not_found` 값<br>결과 · 기록: `install_state` · `state_basis` · `exit_code` · `installer_exit_code` · `reinstall_command`<br>실행 요약: `removed` · `not_run` · `refresh_error`<br>진행 상황: `stage`의 `close` · `wait_finish` · `refresh` 값, `waiting_for`의 `leftover_process` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
+| `2.0` 내 12차 추가 필드 | 프로그램: `install_scope`(`scope` · `evidence`) · `winget.installer`(`elevation` · `scope_support` · `packaged_service`)<br>계획: `install_scope` · `both_scopes` · `installer` · `scope_warning` · `other_account` · `download`(`known_bytes` · `unknown_items` · `shortages`), `block_code`의 `disk_space_low` · `other_account` · `scope_unsupported` · `scope_ambiguous` · `scope_differs` · `elevation_declined` · `elevation_missing` 값<br>결과 · 기록: `scope_change` · `winget_log` · `run_id` · `version_after`(기록만)<br>실행 요약: `run_id` · `not_run[].reason`의 `network_lost` 값<br>진행 상황: `run_downloaded_bytes` · `run_total_bytes` | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 
 ## 데이터 저장 위치
 
 | 구분 | 기본 경로 | 테스트/격리 재정의 |
 |---|---|---|
 | 설정 (`config.json`) | `%APPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
-| 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 무설치 버전 기록 (`portable-versions.json`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
+| 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 무설치 버전 기록 (`portable-versions.json`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) · 로그 (`logs/`) · 실행 잠금 (`run.lock`) · 실행 중 표시 (`running.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
 
 - GitHub 토큰은 실행할 때 `gh auth token`으로 받아 메모리에서만 사용하며 위 파일과 로그에 남기지 않음
 - `gh` CLI가 없거나 로그인되지 않은 상태에서도 비인증 모드로 동작함
