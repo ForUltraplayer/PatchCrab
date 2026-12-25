@@ -38,6 +38,9 @@ struct MarkedApp {
     method: String,
     from_version: Option<String>,
     to_version: Option<String>,
+    /// 로그에 이름을 적지 않을 도구인지. 꺼진 뒤에는 목록에서 없어져 다시 판단하지 못할 수 있다.
+    #[serde(default)]
+    private: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,7 +135,7 @@ impl Recorder {
             app_id: if private { PRIVATE } else { &app.id },
             app_name: if private { PRIVATE } else { &app.name },
             method,
-            arp_id: app.registry_arp_id.as_deref(),
+            arp_id: app.registry_arp_id.as_deref().filter(|_| !private),
             from_version: app.installed_version_raw.as_deref(),
             to_version,
         });
@@ -143,6 +146,7 @@ impl Recorder {
             method: method.to_string(),
             from_version: app.installed_version_raw.clone(),
             to_version: to_version.map(Into::into),
+            private,
         });
         (marker.stage, marker.children) = ("preflight".into(), Vec::new());
         self.save(&marker);
@@ -244,11 +248,12 @@ pub async fn recover_with(paths: &AppPaths, runtime: &UpdateRuntime) -> Option<I
         return None;
     };
     let still_running = marker.has_live_child();
+    let logged_id = if marked.private { PRIVATE } else { &marked.id };
     let log = Log::new(paths).for_run(&marker.run_id);
     log.write(&Event::Interrupted {
         kind: marker.kind,
         interrupted_run_id: &marker.run_id,
-        app_id: &marked.id,
+        app_id: logged_id,
         stage: &marker.stage,
         still_running,
     });
@@ -305,7 +310,7 @@ pub async fn recover_with(paths: &AppPaths, runtime: &UpdateRuntime) -> Option<I
         .filter(|b| marker.kind == RunKind::Update && applied && b.created_at >= marker.started_at)
         .map(|b| b.backup_id);
     log.write(&Event::ItemFinished(ItemFinished {
-        app_id: &marked.id,
+        app_id: logged_id,
         method: None,
         outcome,
         block_code: None,

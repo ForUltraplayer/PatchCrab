@@ -182,6 +182,28 @@ async fn tells_what_happened_to_a_run_that_was_cut_off() {
     assert!(recover_with(&pc.paths, &runtime).await.is_some());
 }
 
+/// 공개된 것을 확인하지 못한 도구는 도중에 꺼진 실행을 확인할 때도 이름을 로그에 적지 않는다.
+#[tokio::test]
+async fn a_cut_off_run_does_not_log_the_name_of_a_private_tool() {
+    let pc = Pc::new();
+    let mut app = pc.install("secret-corp-tool");
+    app.package = serde_json::from_value(serde_json::json!({
+        "manager": "npm", "name": "@secret-corp/tool", "origin": "other_index",
+    }))
+    .unwrap();
+    pc.save(vec![app.clone()]);
+    let rec = Recorder::start(&pc.paths, RunKind::Update, 1, None);
+    rec.item(&app, "npm", Some("2.0.0"));
+    std::mem::forget(rec);
+
+    let found = recover_with(&pc.paths, &pc.runtime("exit /b 0")).await.unwrap();
+    // 이 PC의 화면에는 어떤 도구인지 알려야 한다.
+    assert_eq!(found.app_name, app.name);
+    let text = fs::read_to_string(&log_files(&pc.paths)[0]).unwrap();
+    assert!(text.contains("interrupted") && text.contains("<private>"), "{text}");
+    assert!(!text.contains("secret-corp"), "{text}");
+}
+
 #[tokio::test]
 async fn waits_for_an_installer_that_outlived_the_app() {
     let pc = Pc::new();
