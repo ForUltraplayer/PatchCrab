@@ -330,7 +330,7 @@ pub async fn recover_with(paths: &AppPaths, runtime: &UpdateRuntime) -> Option<I
         timestamp: now.to_rfc3339(),
         method: marked.method.clone(),
         from_version: marked.from_version.clone(),
-        to_version: version.clone().or(marked.to_version.clone()),
+        to_version: version.clone().filter(|_| reached).or(marked.to_version.clone()),
         artifact_name: None,
         sha256: None,
         outcome,

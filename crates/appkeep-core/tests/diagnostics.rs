@@ -152,6 +152,9 @@ async fn tells_what_happened_to_a_run_that_was_cut_off() {
     let found = recover_with(&pc.paths, &runtime).await.unwrap();
     assert_eq!((found.install_state, found.still_running), (Some(InstallState::Kept), false));
     assert_eq!((history().len(), history()[0].outcome), (1, HistoryOutcome::Failed));
+    // 업데이트하지 못했으면 지금 버전이 아니라 업데이트하려던 버전을 남긴다.
+    let record = &history()[0];
+    assert_eq!((record.to_version.as_deref(), record.version_after.as_deref()), (Some("2.0.0"), Some("1.0.0")));
     // 한 번 알린 뒤에는 다시 알리지 않는다.
     assert_eq!(recover_with(&pc.paths, &runtime).await, None);
 
