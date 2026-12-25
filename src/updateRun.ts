@@ -3,7 +3,7 @@
  * @brief 업데이트 실행 조건과 진행 집계 규칙(화면과 시험이 함께 쓰는 순수 함수)
  */
 import { removesPrevious } from "./selection.ts";
-import type { OutcomeCounts, UpdateExecuteOptions, UpdatePlanItem } from "./types.ts";
+import type { OutcomeCounts, UpdateExecuteOptions, UpdatePlanItem, UpdateRunSummary } from "./types.ts";
 
 /** 실행 옵션 이름이 곧 확인란의 이름이다. */
 export type StartCheck = keyof UpdateExecuteOptions;
@@ -80,4 +80,11 @@ export function finishedCounts(completed: OutcomeCounts): [CountedOutcome, numbe
 
 export function finishedTotal(completed: OutcomeCounts): number {
   return finishedCounts(completed).reduce((sum, [, count]) => sum + count, 0);
+}
+
+/** 다시 할 수 있는 실패 항목. 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하므로 뺀다. */
+export function retryable(run: Pick<UpdateRunSummary, "results">): string[] {
+  return run.results
+    .filter((r) => r.outcome === "failed" && r.install_state !== "removed")
+    .map((r) => r.app_id);
 }

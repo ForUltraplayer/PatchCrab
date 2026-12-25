@@ -56,6 +56,8 @@ pub enum AppKeepError {
     NotFound(Message),
     Command(Message),
     GitHub(Message),
+    /// 다른 창이나 명령이 업데이트 · 삭제 · 되돌리기를 실행 중임
+    Busy(Message),
 }
 
 impl AppKeepError {
@@ -67,6 +69,7 @@ impl AppKeepError {
             Self::NotFound(m) => msg!(ErrorNotFound, detail = m),
             Self::Command(m) => msg!(ErrorCommand, detail = m),
             Self::GitHub(m) => msg!(ErrorGithub, detail = m),
+            Self::Busy(m) => m.clone(),
         }
     }
 

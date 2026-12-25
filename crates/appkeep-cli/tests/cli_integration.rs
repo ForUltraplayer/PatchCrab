@@ -1650,3 +1650,24 @@ fn cli_link_accepts_a_repo_a_package_or_a_winget_id() {
     assert_eq!(run(&["link", id, "--package", "@acme/beta", "--json"]).0, Some(0));
     assert_eq!(config()["link_packages"][key], "@acme/beta");
 }
+
+/// 데스크톱 앱이 잠금을 쥔 동안 CLI는 아무것도 바꾸지 않고, 앱이 끝나면 바로 실행된다.
+#[cfg(windows)]
+#[test]
+fn cli_refuses_to_run_while_the_app_holds_the_lock() {
+    let npm = FakeNpm::new(&[("npm", "1.0.0"), ("demo-cli", "1.0.0")]);
+    let paths = appkeep_core::state::AppPaths::from_root(npm.dir.path().join("data"));
+    let id = "demo-cli-0000";
+    let plan = npm.run(&["update", id]).1;
+    let plan_id = plan["plan_id"].as_str().unwrap();
+
+    let lock = appkeep_core::update::RunLock::acquire(&paths).unwrap();
+    let before = npm.calls().len();
+    let (code, refused) = npm.execute(&[id], plan_id);
+    assert_ne!(code, Some(0));
+    assert_eq!(refused["error_i18n"]["code"], "another_run_active", "{refused}");
+    assert_eq!(npm.calls().len(), before);
+    drop(lock);
+    let (code, run) = npm.execute(&[id], plan_id);
+    assert_eq!((code, run["succeeded"].as_u64()), (Some(0), Some(1)), "{run}");
+}

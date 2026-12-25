@@ -346,11 +346,18 @@ export const SAMPLES = {
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
   checks: {
     ...base,
-    qaPlan: plan(allChecks),
-    qaProgress: progress({ stage: "download", cancellable: true, downloaded_bytes: 12000000, total_bytes: 45120000, message_i18n: message("progress_download", { file: "sample-app-1.5.0-win-x64.zip" }) }),
+    qaPlan: {
+      ...plan(allChecks),
+      download: {
+        known_bytes: 45120000,
+        unknown_items: 49,
+        shortages: [{ app_id: "app-6", app_name: "Sample App 06", drive: "D:", needed_bytes: 90240000, free_bytes: 20000000 }],
+      },
+    },
+    qaProgress: progress({ stage: "download", run_downloaded_bytes: 62000000, run_total_bytes: 345120000, cancellable: true, downloaded_bytes: 12000000, total_bytes: 45120000, message_i18n: message("progress_download", { file: "sample-app-1.5.0-win-x64.zip" }) }),
     qaRun: run(results.slice(5), {
       total: 4,
-      not_run: ["Editor", "Paint", "Music"].map((n) => ({ app_id: n.toLowerCase(), app_name: `Sample ${n}`, reason: "stopped" })),
+      not_run: ["Editor", "Paint", "Music"].map((n) => ({ app_id: n.toLowerCase(), app_name: `Sample ${n}`, reason: "network_lost" })),
     }),
   },
   risky: {

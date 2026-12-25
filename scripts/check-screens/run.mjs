@@ -195,6 +195,8 @@ async function checkSize(lang, theme, size) {
   await capture(name("checks6"));
   expect(name("checks6"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 6, "확인란이 6개가 아님");
   expect(name("checks6"), (await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.clientHeight")) >= 90, "목록이 가려짐");
+  expect(name("checks6"), /(?=[^]*43\.0 MB)(?=[^]*49)/.test(await text("[data-testid=download-estimate]")), "받을 크기와 알 수 없는 항목 수가 없음");
+  expect(name("checks6"), /(?=[^]*D:)(?=[^]*Sample App 06)/.test(await text("[data-testid=disk-short]")), "여유 공간이 부족한 항목이 없음");
 
   await go("risky", "&qaUpdate=confirm");
   await capture(name("risky"));
@@ -215,6 +217,7 @@ async function checkSize(lang, theme, size) {
 
   await go("checks", "&qaUpdate=running");
   await capture(name("running-download"));
+  expect(name("running-download"), /(?=[^]*59\.1 MB)(?=[^]*329\.1 MB)(?=[^]*270\.0 MB)/.test(await text("[data-testid=run-bytes]")), "전체에서 받은 크기와 남은 크기가 없음");
   const stop = "dialog[open] .ak-cancel-btn:last-of-type";
   expect(name("running"), (await evaluate("document.querySelectorAll('dialog[open] .ak-cancel-btn').length")) === 2, "내려받는 중에 멈추는 방법 두 가지가 없음");
   const before = await text(stop);
@@ -247,6 +250,7 @@ async function checkSize(lang, theme, size) {
   expect(name("result-removed"), (await text("dialog[open]")).includes("winget install --id Example.Snake3"), "다시 설치하는 명령 없음");
   await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.scrollTop = 9000");
   await capture(name("result-end"));
+  expect(name("result-end"), await evaluate("document.querySelector('[data-testid=retry-failed] button') !== null"), "실패한 항목만 다시 하는 단추가 없음");
   await go("checks", "&qaUpdate=result");
   await capture(name("result-stopped"));
   expect(name("result-stopped"), /(?=[^]*3)(?=[^]*Sample Music)/.test(await text("[data-testid=not-run]")), "실행하지 않은 항목이 없음");

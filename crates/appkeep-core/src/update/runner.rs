@@ -19,8 +19,12 @@ use crate::update::backup::{
     PreservedConfigFile,
 };
 use crate::update::close::{self, ClosePhase, CloseProgress};
+use crate::update::download::{self, DownloadEvent, DownloadPolicy, FailureKind};
+use crate::update::host::{self, KeepAwake};
 use crate::update::install_state::{self, InstallState, Probe, StateBasis};
+use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
+use crate::update::space::{self, DownloadEstimate};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
 use crate::update::winget_code;
 use crate::update::tool;
@@ -33,7 +37,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -99,6 +103,8 @@ pub enum BlockCode {
     WingetUpgradeDenied,
     /// 목록에는 있으나 업데이트 명령과 같은 조회로는 설치본을 찾지 못함
     WingetPackageNotFound,
+    /// 받거나 설치할 공간이 모자람
+    DiskSpaceLow,
 }
 
 impl BlockCode {
@@ -242,6 +248,8 @@ pub struct UpdatePlan {
     pub fullscreen_active: bool,
     #[serde(default)]
     pub running_as_admin: bool,
+    #[serde(default)]
+    pub download: DownloadEstimate,
     pub items: Vec<UpdatePlanItem>,
 }
 
@@ -290,6 +298,8 @@ pub enum NotRunReason {
     Stopped,
     /// 다운로드를 취소하고 멈춤
     Cancelled,
+    /// 네트워크가 끊겨 나머지도 받을 수 없음
+    NetworkLost,
 }
 
 /// 멈춘 뒤 실행하지 않은 항목. 시도하지 않았으므로 실패로 세지 않고 기록에도 남기지 않는다.
@@ -355,6 +365,11 @@ pub struct UpdateProgressEvent {
     pub cancellable: bool,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
+    /// 이번 실행에서 AppKeep이 직접 받는 파일의 받은 크기와 전체 크기. winget · npm · uv가 받는 크기는 들어 있지 않다.
+    #[serde(default)]
+    pub run_downloaded_bytes: u64,
+    #[serde(default)]
+    pub run_total_bytes: u64,
     pub message: String,
     pub message_i18n: Message,
 }
@@ -380,6 +395,9 @@ pub struct UpdateItemResult {
     /// winget이 실행한 설치 파일이나 제거 프로그램의 종료 코드
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer_exit_code: Option<String>,
+    /// 서버에 연결하지 못하거나 연결이 끊겨 실패함
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network_failed: bool,
     /// 삭제된 프로그램을 다시 설치하는 명령
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reinstall_command: Option<String>,
@@ -463,8 +481,13 @@ pub struct UpdateRuntime {
     pub manifest_dir: Option<PathBuf>,
     pub leftover_limit: Option<Duration>,
     pub settle_grace: Option<Duration>,
+    pub download: DownloadPolicy,
+    pub mock_internet_lost: Option<bool>,
+    /// 드라이브의 여유 공간 대신 읽을 값
+    pub free_disk: Option<ReadFreeDisk>,
 }
 
+pub type ReadFreeDisk = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 pub type ReadRegistry = Arc<dyn Fn() -> Vec<RegistryRawEntry> + Send + Sync>;
 
 impl UpdateRuntime {
@@ -474,6 +497,14 @@ impl UpdateRuntime {
 
     fn registry(&self) -> Vec<RegistryRawEntry> {
         self.read_registry.as_ref().map_or_else(registry::scan_registry, |read| read())
+    }
+
+    fn free_disk(&self, path: &Path) -> Option<u64> {
+        self.free_disk.as_ref().map_or_else(|| host::free_disk_bytes(path), |read| read(path))
+    }
+
+    fn internet_lost(&self) -> bool {
+        self.mock_internet_lost.unwrap_or_else(host::internet_lost)
     }
 }
 
@@ -925,6 +956,10 @@ pub async fn prepare_update_plan_with_client(
         created_at: now.to_rfc3339(),
         fullscreen_active: sys::is_fullscreen_app_active(),
         running_as_admin,
+        download: space::estimate(&items, &paths.downloads_staging_dir(), &|path| match runtime {
+            Some(runtime) => runtime.free_disk(path),
+            None => host::free_disk_bytes(path),
+        }),
         items,
     };
     PlanStore::new(paths.plans_dir()).save(&plan)?;
@@ -1006,14 +1041,16 @@ pub async fn detect_local_modification(app: &AppEntry, client: &GitHubClient) ->
     }
 }
 
-/// 저장된 업데이트 계획을 검증하고 실행한다.
+/// 저장된 업데이트 계획을 검증하고 실행한다. 다른 창이나 CLI의 실행과 겹치지 않도록 잠금을 쥐고 부른다.
 pub async fn execute_update_plan(
+    lock: &RunLock,
     paths: &AppPaths,
     plan_id: &str,
     options: &UpdateExecuteOptions,
     control: impl Into<RunControl>,
     on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
 ) -> Result<UpdateRunSummary> {
+    download::clean_leftovers(lock, paths);
     let runtime = UpdateRuntime::default();
     let mut summary =
         execute_update_plan_with_runtime(paths, plan_id, options, control, &runtime, on_progress).await?;
@@ -1033,6 +1070,8 @@ pub async fn execute_update_plan(
             cancellable: false,
             downloaded_bytes: 0,
             total_bytes: None,
+            run_downloaded_bytes: 0,
+            run_total_bytes: 0,
             message: message.to_string(),
             message_i18n: message,
         });
@@ -1063,7 +1102,8 @@ pub async fn execute_update_plan_with_runtime(
         .ok_or_else(|| AppKeepError::InvalidInput(msg!(InventoryMissing)))?;
     let history = HistoryStore::new(paths.history_path());
 
-    let mut results = Vec::new();
+    let _awake = KeepAwake::start();
+    let mut results: Vec<UpdateItemResult> = Vec::new();
     let mut not_run = Vec::new();
     let mut history_warnings = Vec::new();
     let mut inventory_dirty = false;
@@ -1078,7 +1118,9 @@ pub async fn execute_update_plan_with_runtime(
 
     for (index, item) in plan.items.iter().enumerate() {
         // 첫 항목의 취소는 아래에서 결과로 남긴다. 그 뒤의 항목은 시도하지 않은 것이다.
-        let stopped = if stop_after_current.load(Ordering::Relaxed) {
+        let stopped = if results.last().is_some_and(|r| r.network_failed) && runtime.internet_lost() {
+            Some(NotRunReason::NetworkLost)
+        } else if stop_after_current.load(Ordering::Relaxed) {
             Some(NotRunReason::Stopped)
         } else if index > 0 && cancel.load(Ordering::Relaxed) {
             Some(NotRunReason::Cancelled)
@@ -1094,6 +1136,8 @@ pub async fn execute_update_plan_with_runtime(
             break;
         }
         let completed = OutcomeCounts::of(&results);
+        let sizes = |items: &[UpdatePlanItem]| -> u64 { items.iter().filter_map(|i| i.selected_asset.as_ref()).map(|a| a.size).sum() };
+        let (received_before, run_total_bytes) = (sizes(&plan.items[..index]), sizes(&plan.items));
         let emit = |stage: &str, cancellable: bool, dl: u64, total: Option<u64>, msg: Message| {
             if let Some(cb) = on_progress {
                 cb(UpdateProgressEvent {
@@ -1115,6 +1159,8 @@ pub async fn execute_update_plan_with_runtime(
                     cancellable,
                     downloaded_bytes: dl,
                     total_bytes: total,
+                    run_downloaded_bytes: (received_before + dl).min(run_total_bytes),
+                    run_total_bytes,
                     message: msg.to_string(),
                     message_i18n: msg,
                 });
@@ -1758,7 +1804,12 @@ where
         msg!(ProgressPostVerify),
     );
     let ended_well = matches!(kind, WingetExitKind::Success);
-    let attempt = UpdateItemResult { exit_code: Some(code), installer_exit_code, ..attempt };
+    let attempt = UpdateItemResult {
+        exit_code: Some(code),
+        installer_exit_code,
+        network_failed: winget_code::is_network_failure(code),
+        ..attempt
+    };
     let settled = settle(item, scope.app, known_entries, runtime, &mut watch, ended_well, emit).await;
     conclude(item, scope.app, attempt, settled, watch.program_dir.as_deref())
 }
@@ -1838,6 +1889,28 @@ where
         .join(format!("{}-{}", item.app_id, Utc::now().format("%Y%m%d%H%M%S%3f")));
     let download_path = staging_root.join(&sel.name);
 
+    if let Some(short) = space::shortage(item, &staging_root, &[], &|path| runtime.free_disk(path)) {
+        let mb = |bytes: u64| (bytes / (1024 * 1024)) as usize;
+        return make_result(
+            item,
+            HistoryOutcome::Failed,
+            None,
+            Some(BlockCode::DiskSpaceLow),
+            msg!(
+                ResultDiskSpaceLow,
+                drive = short.drive,
+                required_mb = mb(short.needed_bytes) + 1,
+                free_mb = mb(short.free_bytes)
+            ),
+            Some(msg!(NextCheckDisk)),
+            Some(sel.name.clone()),
+            None,
+            SignerComparison::Skipped,
+            None,
+            Vec::new(),
+        );
+    }
+
     emit(
         "download",
         true,
@@ -1845,45 +1918,65 @@ where
         Some(sel.size),
         msg!(ProgressDownload, file = &sel.name),
     );
-    let dl_cb = |bytes: u64, total: Option<u64>| {
-        emit(
-            "download",
-            true,
-            bytes,
-            total,
-            msg!(ProgressDownload, file = &sel.name),
-        );
+    let received = AtomicU64::new(0);
+    let on_event = |event: DownloadEvent| match event {
+        DownloadEvent::Progress { bytes, total } => {
+            received.store(bytes, Ordering::Relaxed);
+            emit("download", true, bytes, total, msg!(ProgressDownload, file = &sel.name));
+        }
+        DownloadEvent::Retry { attempt, max, wait, resumable, failure } => {
+            let kept = if resumable { received.load(Ordering::Relaxed) } else { 0 };
+            let message = msg!(
+                ProgressDownloadRetry,
+                file = &sel.name,
+                seconds = wait.as_secs().max(1) as usize,
+                attempt = attempt as usize,
+                max = max as usize,
+                reason = failure.message
+            );
+            emit("download", true, kept, Some(sel.size), message);
+        }
+        DownloadEvent::Resumed { .. } => {}
     };
-    let dl = match verify::download_file_with_sha256(
+    let dl = match download::download_file_with_sha256(
         &sel.download_url,
         &download_path,
         runtime.allow_insecure_localhost,
         cancel.clone(),
-        Some(&dl_cb),
+        &runtime.download,
+        Some(&on_event),
     )
     .await
     {
         Ok(d) => d,
-        Err(e) => {
-            let cancelled = cancel.load(Ordering::Relaxed);
+        Err(failure) => {
+            let cancelled = failure.kind == FailureKind::Cancelled;
             let _ = fs::remove_dir_all(&staging_root);
-            return make_result(
-                item,
-                if cancelled {
-                    HistoryOutcome::UserCancelled
-                } else {
-                    HistoryOutcome::Failed
-                },
-                None,
-                cancelled.then_some(BlockCode::UserCancelled),
-                e.message(),
-                Some(msg!(NextCheckNetwork)),
-                Some(sel.name.clone()),
-                None,
-                SignerComparison::Skipped,
-                None,
-                Vec::new(),
-            );
+            let next = match failure.kind {
+                FailureKind::Http(404 | 410) => msg!(NextRefreshList),
+                FailureKind::Disk => msg!(NextCheckDisk),
+                _ => msg!(NextCheckNetwork),
+            };
+            return UpdateItemResult {
+                network_failed: failure.kind == FailureKind::Network,
+                ..make_result(
+                    item,
+                    if cancelled {
+                        HistoryOutcome::UserCancelled
+                    } else {
+                        HistoryOutcome::Failed
+                    },
+                    None,
+                    cancelled.then_some(BlockCode::UserCancelled),
+                    failure.message,
+                    (!cancelled).then_some(next),
+                    Some(sel.name.clone()),
+                    None,
+                    SignerComparison::Skipped,
+                    None,
+                    Vec::new(),
+                )
+            };
         }
     };
 
@@ -2898,6 +2991,7 @@ fn make_result(
         state_basis: None,
         exit_code: None,
         installer_exit_code: None,
+        network_failed: false,
         reinstall_command: None,
         block_code,
         reason: reason.to_string(),
@@ -2958,7 +3052,7 @@ fn normalize_path_cmp(raw: &str) -> String {
 
 /// 무설치 프로그램의 백업을 복원하고 이력에 기록한다.
 /// 백업 종류에 맞게 되돌린다. npm · uv 도구는 이전 버전을 다시 설치하고, 나머지는 백업한 파일을 되돌린다.
-pub async fn rollback_any(paths: &AppPaths, app_id: &str, backup_id: Option<&str>) -> Result<RollbackOutcome> {
+pub async fn rollback_any(_lock: &RunLock, paths: &AppPaths, app_id: &str, backup_id: Option<&str>) -> Result<RollbackOutcome> {
     let latest = backup::list_active_backups_for_app(&paths.backups_dir(), app_id).into_iter().next();
     match latest {
         Some(record) if record.reinstall.is_some() && backup_id.is_none_or(|id| id == record.backup_id) => {

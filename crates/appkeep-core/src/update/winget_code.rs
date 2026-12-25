@@ -47,6 +47,14 @@ pub fn explain(code: i32) -> Option<(Message, Message)> {
     })
 }
 
+/// 설치 파일이나 패키지 목록을 받지 못한 코드. 네트워크가 실제로 끊겼는지는 따로 확인한다.
+pub fn is_network_failure(code: i32) -> bool {
+    matches!(
+        code as u32,
+        0x8A15_0008 | 0x8A15_0045 | 0x8A15_004B | 0x8A15_0107 | 0x8007_2EE2 | 0x8007_2EE7 | 0x8007_2EFD
+    )
+}
+
 /// `--output-locale en-US` 출력에서 설치 파일이나 제거 프로그램이 돌려준 종료 코드를 읽는다.
 pub fn installer_exit_code(output: &str) -> Option<String> {
     output.lines().rev().find_map(|line| {

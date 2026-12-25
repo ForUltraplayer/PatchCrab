@@ -13,7 +13,7 @@ use appkeep_core::message::{Message, MessageCode};
 use appkeep_core::origin;
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
-    BlockCode, HistoryOutcome, HistoryStore, PlanStore, RunControl, UpdateExecuteOptions, UpdateProgressEvent,
+    BlockCode, HistoryOutcome, HistoryStore, InstallState, PlanStore, RunControl, RunLock, UpdateExecuteOptions, UpdateProgressEvent,
     backup as update_backup, close_app_or_force, execute_update_plan, prepare_update_plan, rollback_any,
 };
 use appkeep_core::uninstall::{execute_uninstall, prepare_uninstall};
@@ -1375,6 +1375,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
         }
 
         Commands::Uninstall { id, plan: Some(plan_id), yes: true, close_running, force_close } => {
+            let lock = RunLock::acquire(&paths)?;
             // Ctrl+C는 제거 프로그램을 끝내지 않고 기다리기만 멈춘다.
             let stop = Arc::new(AtomicBool::new(false));
             let stop_sig = Arc::clone(&stop);
@@ -1397,7 +1398,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 }
             }
             eprintln!("{}", tr!(lang, "uninstall.running"));
-            let result = execute_uninstall(&paths, &id, &plan_id, stop).await?;
+            let result = execute_uninstall(&lock, &paths, &id, &plan_id, stop).await?;
             sig_task.abort();
             if cli.json {
                 print_json(&result)?;
@@ -1526,6 +1527,26 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     if attention > 0 {
                         println!("{}", tr!(lang, "update.attention_first", count = attention));
                     }
+                    let mb = |bytes: u64| bytes.div_ceil(1024 * 1024) as usize;
+                    if created.download.known_bytes > 0 {
+                        println!("{}", tr!(lang, "update.download_known", mb = mb(created.download.known_bytes)));
+                    }
+                    if created.download.unknown_items > 0 {
+                        println!("{}", tr!(lang, "update.download_unknown", count = created.download.unknown_items));
+                    }
+                    for short in &created.download.shortages {
+                        println!(
+                            "{}",
+                            tr!(
+                                lang,
+                                "update.disk_short",
+                                drive = &short.drive,
+                                name = &short.app_name,
+                                needed_mb = mb(short.needed_bytes),
+                                free_mb = short.free_bytes as usize / (1024 * 1024)
+                            )
+                        );
+                    }
                     for it in &created.items {
                         let asset_text = it
                             .selected_asset
@@ -1632,13 +1653,14 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     eprintln!("{}", tr!(lang, "update.cancelling"));
                 }
             });
+            let last_line = std::sync::Mutex::new(String::new());
             let progress = move |ev: UpdateProgressEvent| {
                 if progress_json {
                     if let Ok(line) = serde_json::to_string(&ev) {
                         eprintln!("{line}");
                     }
                 } else {
-                    eprintln!(
+                    let line = format!(
                         "[{}/{} · {} · {}] {}",
                         ev.item_index,
                         ev.item_total,
@@ -1646,9 +1668,18 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         label(lang, "stage", &ev.stage),
                         message(lang, &ev.message_i18n)
                     );
+                    // 받은 크기만 바뀐 알림은 같은 줄이므로 다시 적지 않는다.
+                    if let Ok(mut last) = last_line.lock()
+                        && *last != line
+                    {
+                        eprintln!("{line}");
+                        *last = line;
+                    }
                 }
             };
+            let lock = RunLock::acquire(&paths)?;
             let run = execute_update_plan(
+                &lock,
                 &paths,
                 &plan_id,
                 &UpdateExecuteOptions {
@@ -1722,6 +1753,17 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     for item in &run.not_run {
                         println!("  {} ({}): {}", item.app_name, item.app_id, label(lang, "not_run", &item.reason));
                     }
+                }
+                // 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하므로 뺀다.
+                let failed: Vec<&str> = run
+                    .results
+                    .iter()
+                    .filter(|r| r.outcome == HistoryOutcome::Failed && r.install_state != Some(InstallState::Removed))
+                    .map(|r| r.app_id.as_str())
+                    .collect();
+                if !failed.is_empty() {
+                    let command = format!("appkeep update {}", failed.join(" "));
+                    println!("{}", tr!(lang, "update.retry_failed", command = command));
                 }
                 if let Some(e) = &run.refresh_error {
                     let e = message_or(lang, run.refresh_error_i18n.as_ref(), e);
@@ -1821,7 +1863,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 return Ok(EXIT_OK);
             }
 
-            let outcome = rollback_any(&paths, &id, backup.as_deref()).await?;
+            let outcome = rollback_any(&RunLock::acquire(&paths)?, &paths, &id, backup.as_deref()).await?;
             if cli.json {
                 print_json(&RollbackOutput {
                     schema_version: SCHEMA_VERSION,

@@ -3,6 +3,7 @@
 
 use crate::message::Message;
 use crate::model::SCHEMA_VERSION;
+use crate::update::host;
 use crate::update::install_state::{InstallState, StateBasis};
 use crate::update::tool::ToolReinstall;
 use crate::{AppKeepError, Result};
@@ -261,7 +262,7 @@ pub fn create_portable_backup_with_space_check(
         measure_dir_size_strict(target_path, target_path, &mut skipped_symlinks)?
     };
     let required_bytes = estimated_bytes.saturating_add((estimated_bytes / 10).max(16 * 1024 * 1024));
-    let free_bytes = free_space_override.or_else(|| query_free_disk_bytes(backups_dir));
+    let free_bytes = free_space_override.or_else(|| host::free_disk_bytes(backups_dir));
     if let Some(free) = free_bytes
         && free < required_bytes
     {
@@ -1069,33 +1070,6 @@ fn collect_relative_files_strict(
     }
     out.sort();
     Ok(())
-}
-
-#[cfg(windows)]
-fn query_free_disk_bytes(path: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-
-    let mut probe = path;
-    while !probe.exists() {
-        probe = probe.parent()?;
-    }
-    let wide: Vec<u16> = probe.as_os_str().encode_wide().chain([0]).collect();
-    let mut free_avail: u64 = 0;
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut free_avail,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    if ok != 0 { Some(free_avail) } else { None }
-}
-
-#[cfg(not(windows))]
-fn query_free_disk_bytes(_path: &Path) -> Option<u64> {
-    None
 }
 
 fn sanitize_path_segment(raw: &str) -> String {

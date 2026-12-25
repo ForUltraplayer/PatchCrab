@@ -7,8 +7,8 @@ use appkeep_core::model::{
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
-    BlockCode, HistoryOutcome, SignerComparison, UpdateExecuteOptions, UpdateMethod, UpdateRuntime,
-    execute_update_plan_with_runtime, prepare_update_plan_with_client, rollback_app,
+    BlockCode, HistoryOutcome, SignerComparison, UpdateExecuteOptions, UpdateMethod, UpdateProgressEvent,
+    UpdateRuntime, execute_update_plan_with_runtime, prepare_update_plan_with_client, rollback_app,
     rollback_app_with_runtime,
 };
 use chrono::Utc;
@@ -2517,4 +2517,56 @@ Available Upgrades:
 
     // 이미 관리자 권한으로 실행 중이면 권한 확인 창이 뜨지 않는다.
     assert_eq!(waits(&run(true).await), [None, Some(ProgressWait::InstallerWindow), None]);
+}
+
+#[tokio::test]
+async fn skips_only_the_app_that_does_not_fit_and_reports_run_totals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let zip = make_zip_bytes(&[("demo.exe", b"v2")]);
+    let digest = format!("sha256:{}", sha256_hex(&zip));
+    let base = spawn_asset_server(HashMap::from([("/pkg.zip".to_string(), zip)])).await;
+    let ids = ["large-11111111", "small-22222222"];
+    let apps = ids.map(|id| {
+        let dir = tmp.path().join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("demo.exe"), b"v1").unwrap();
+        let mut app =
+            portable_app(id, &dir.to_string_lossy(), format!("{base}/pkg.zip"), Some(digest.clone()), false);
+        app.name = id.into();
+        app.release.as_mut().unwrap().assets[0].size = if id.starts_with("large") { 1 << 40 } else { 128 };
+        app
+    });
+    save_snap(&paths, apps.to_vec());
+    let runtime = UpdateRuntime {
+        allow_insecure_localhost: true,
+        mock_running_processes: Some(vec![]),
+        mock_reprobed_version: Some("2.0.0".into()),
+        free_disk: Some(Arc::new(|_| Some(1 << 30))),
+        ..Default::default()
+    };
+    let plan = prepare_update_plan_with_client(&paths, &ids.map(String::from), &HashMap::new(), None, Some(&runtime))
+        .await
+        .unwrap();
+    assert_eq!((plan.download.known_bytes, plan.download.unknown_items), ((1 << 40) + 128, 0));
+    assert_eq!(plan.download.shortages[0].app_id, ids[0]);
+
+    let totals = std::sync::Mutex::new(Vec::new());
+    let on_progress = |ev: UpdateProgressEvent| totals.lock().unwrap().push((ev.run_downloaded_bytes, ev.run_total_bytes));
+    let run = execute_update_plan_with_runtime(
+        &paths,
+        &plan.plan_id,
+        &UpdateExecuteOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &runtime,
+        Some(&on_progress),
+    )
+    .await
+    .unwrap();
+    let of = |id: &str| run.results.iter().find(|r| r.app_id == id).unwrap();
+    assert_eq!(of(ids[0]).block_code, Some(BlockCode::DiskSpaceLow));
+    assert_eq!(fs::read(tmp.path().join(ids[0]).join("demo.exe")).unwrap(), b"v1");
+    assert_eq!(of(ids[1]).outcome, HistoryOutcome::Succeeded, "{}", of(ids[1]).reason);
+    assert!(totals.into_inner().unwrap().iter().all(|(done, total)| done <= total && *total == plan.download.known_bytes));
+    assert_eq!(fs::read_dir(paths.downloads_staging_dir()).map_or(0, Iterator::count), 0);
 }

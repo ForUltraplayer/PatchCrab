@@ -4,8 +4,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { UpdatePlanItem } from "./types.ts";
-import { countAdmin, countAttention, finishedCounts, finishedTotal, requiredChecks, startBlock } from "./updateRun.ts";
+import type { UpdatePlanItem, UpdateRunSummary } from "./types.ts";
+import { countAdmin, countAttention, finishedCounts, finishedTotal, requiredChecks, retryable, startBlock } from "./updateRun.ts";
 
 function item(id: string, extra: Partial<UpdatePlanItem> = {}): UpdatePlanItem {
   return {
@@ -82,4 +82,15 @@ test("always shows succeeded and failed, other outcomes only when present", () =
   const some = { ...none, succeeded: 12, failed: 1, user_cancelled: 2 };
   assert.deepEqual(finishedCounts(some), [["succeeded", 12], ["failed", 1], ["user_cancelled", 2]]);
   assert.equal(finishedTotal(some), 15);
+});
+
+test("only failed apps that are still installed can be retried", () => {
+  const results = [
+    { app_id: "a", outcome: "succeeded" },
+    { app_id: "b", outcome: "failed", install_state: "kept" },
+    { app_id: "c", outcome: "failed", install_state: "removed" },
+    { app_id: "d", outcome: "needs_verification" },
+    { app_id: "e", outcome: "failed" },
+  ] as UpdateRunSummary["results"];
+  assert.deepEqual(retryable({ results }), ["b", "e"]);
 });

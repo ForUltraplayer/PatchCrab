@@ -1,19 +1,11 @@
 //! @file verify.rs
-//! @brief 스트리밍 다운로드 · SHA-256 검증(불일치 삭제) · Mark of the Web · 서명자 비교 · 안전 ZIP 해제
+//! @brief SHA-256 검증(불일치 삭제) · Mark of the Web · 서명자 비교 · 안전 ZIP 해제
 
 use crate::{AppKeepError, Result};
-use reqwest::header::{LOCATION, USER_AGENT};
-use reqwest::Client;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use url::Url;
-
-const MAX_REDIRECTS: usize = 5;
-const APP_USER_AGENT: &str = "AppKeep/0.2 (user-initiated updater)";
 
 #[derive(Debug, Clone)]
 pub struct ZipLimits {
@@ -32,14 +24,6 @@ impl Default for ZipLimits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DownloadResult {
-    pub file_path: PathBuf,
-    pub bytes: u64,
-    pub sha256: String,
-    pub final_url: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignerInfo {
     pub subject: Option<String>,
@@ -54,130 +38,6 @@ pub enum SignerComparison {
     UnsignedNew { old_signer: String },
     NotSigned,
     Skipped,
-}
-
-fn validate_download_url(raw: &str, allow_insecure_localhost: bool) -> Result<Url> {
-    let parsed = Url::parse(raw)
-        .map_err(|e| AppKeepError::InvalidInput(msg!(DownloadUrlInvalid, detail = e)))?;
-    if parsed.scheme() == "https" {
-        return Ok(parsed);
-    }
-    if allow_insecure_localhost
-        && parsed.scheme() == "http"
-        && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
-    {
-        return Ok(parsed);
-    }
-    Err(AppKeepError::InvalidInput(
-        msg!(DownloadHttpsOnly),
-    ))
-}
-
-/// 파일을 `.part` 임시 파일로 스트리밍 다운로드하면서 SHA-256을 계산한다.
-/// 취소되거나 실패하면 `.part` 임시 파일을 즉시 삭제한다.
-pub async fn download_file_with_sha256(
-    url: &str,
-    dest_path: &Path,
-    allow_insecure_localhost: bool,
-    cancel: Arc<AtomicBool>,
-    on_bytes: Option<&(dyn Fn(u64, Option<u64>) + Send + Sync)>,
-) -> Result<DownloadResult> {
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|e| AppKeepError::GitHub(msg!(DownloadClientFailed, detail = e)))?;
-
-    let mut current = validate_download_url(url, allow_insecure_localhost)?;
-    let mut final_resp = None;
-
-    for _ in 0..=MAX_REDIRECTS {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(AppKeepError::InvalidInput(msg!(DownloadCancelled)));
-        }
-        let resp = client
-            .get(current.as_str())
-            .header(USER_AGENT, APP_USER_AGENT)
-            .send()
-            .await
-            .map_err(|e| AppKeepError::GitHub(msg!(DownloadConnectFailed, detail = e)))?;
-        let status = resp.status();
-        if status.is_redirection() {
-            let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
-                return Err(AppKeepError::GitHub(msg!(RedirectLocationMissing)));
-            };
-            let next = current
-                .join(loc)
-                .map_err(|e| AppKeepError::GitHub(msg!(DownloadRedirectInvalid, detail = e)))?;
-            current = validate_download_url(next.as_str(), allow_insecure_localhost)?;
-            continue;
-        }
-        if !status.is_success() {
-            return Err(AppKeepError::GitHub(msg!(DownloadHttpError, status = status.as_u16())));
-        }
-        final_resp = Some(resp);
-        break;
-    }
-
-    let Some(mut resp) = final_resp else {
-        return Err(AppKeepError::GitHub(msg!(DownloadRedirectLimit)));
-    };
-
-    if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let part_path = dest_path.with_file_name(format!(
-        "{}.part",
-        dest_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("download")
-    ));
-    let mut file = File::create(&part_path)?;
-    let mut hasher = Sha256::new();
-    let total_size = resp.content_length();
-    let mut downloaded = 0u64;
-
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            drop(file);
-            let _ = fs::remove_file(&part_path);
-            return Err(AppKeepError::InvalidInput(msg!(DownloadCancelled)));
-        }
-        let chunk = match resp.chunk().await {
-            Ok(Some(c)) => c,
-            Ok(None) => break,
-            Err(e) => {
-                drop(file);
-                let _ = fs::remove_file(&part_path);
-                return Err(AppKeepError::GitHub(msg!(DownloadInterrupted, detail = e)));
-            }
-        };
-        if let Err(e) = file.write_all(&chunk) {
-            drop(file);
-            let _ = fs::remove_file(&part_path);
-            return Err(AppKeepError::Io(e));
-        }
-        hasher.update(&chunk);
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        if let Some(cb) = on_bytes {
-            cb(downloaded, total_size);
-        }
-    }
-
-    file.flush()?;
-    drop(file);
-    if dest_path.exists() {
-        let _ = fs::remove_file(dest_path);
-    }
-    fs::rename(&part_path, dest_path)?;
-
-    Ok(DownloadResult {
-        file_path: dest_path.to_path_buf(),
-        bytes: downloaded,
-        sha256: hex::encode(hasher.finalize()),
-        final_url: current.to_string(),
-    })
 }
 
 pub fn compute_file_sha256(path: &Path) -> Result<String> {
@@ -1040,8 +900,6 @@ fn has_symlink_component(root: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
 
@@ -1108,69 +966,6 @@ mod tests {
         let err = verify_sha256_or_delete(&f, &"a".repeat(64), &"b".repeat(64));
         assert!(err.is_err());
         assert!(!f.exists());
-    }
-
-    #[tokio::test]
-    async fn download_streams_computes_sha256_and_cleans_part_on_abort() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    break;
-                };
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 1024];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    if req.contains("/truncated.bin") {
-                        // Content-Length보다 적게 보내고 연결을 끊어 다운로드 중단을 재현한다.
-                        let _ = sock
-                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\npartial")
-                            .await;
-                        return;
-                    }
-                    let body = b"hello-release-binary";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
-                    let _ = sock.write_all(body).await;
-                });
-            }
-        });
-
-        let tmp = tempfile::tempdir().unwrap();
-        let dest = tmp.path().join("out.bin");
-        let url = format!("http://127.0.0.1:{}/out.bin", addr.port());
-        let ok = download_file_with_sha256(&url, &dest, true, Arc::new(AtomicBool::new(false)), None)
-            .await
-            .unwrap();
-        assert_eq!(ok.bytes, 20);
-        assert!(dest.exists());
-
-        let dest2 = tmp.path().join("cancelled.bin");
-        let err =
-            download_file_with_sha256(&url, &dest2, true, Arc::new(AtomicBool::new(true)), None)
-                .await;
-        assert!(err.is_err());
-        assert!(!dest2.exists());
-        assert!(!tmp.path().join("cancelled.bin.part").exists());
-
-        let dest3 = tmp.path().join("truncated.bin");
-        let trunc_url = format!("http://127.0.0.1:{}/truncated.bin", addr.port());
-        let trunc_err = download_file_with_sha256(
-            &trunc_url,
-            &dest3,
-            true,
-            Arc::new(AtomicBool::new(false)),
-            None,
-        )
-        .await;
-        assert!(trunc_err.is_err());
-        assert!(!dest3.exists());
-        assert!(!tmp.path().join("truncated.bin.part").exists());
     }
 
     #[cfg(windows)]

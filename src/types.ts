@@ -742,7 +742,15 @@ export interface UpdatePlan {
   created_at: string;
   fullscreen_active: boolean;
   running_as_admin?: boolean;
+  download?: DownloadEstimate;
   items: UpdatePlanItem[];
+}
+
+/** 실행하기 전에 알 수 있는 다운로드 크기와 모자라는 드라이브 */
+export interface DownloadEstimate {
+  known_bytes: number;
+  unknown_items: number;
+  shortages?: { app_id: string; app_name: string; drive: string; needed_bytes: number; free_bytes: number }[];
 }
 
 export interface UpdateExecuteOptions {
@@ -772,6 +780,9 @@ export interface UpdateProgressEvent {
   cancellable: boolean;
   downloaded_bytes: number;
   total_bytes: number | null;
+  /** 이번 실행에서 AppKeep이 직접 받는 파일의 합계. winget · npm · uv가 받는 크기는 들어 있지 않다. */
+  run_downloaded_bytes?: number;
+  run_total_bytes?: number;
   message: string;
   message_i18n?: Message | null;
 }
@@ -819,7 +830,7 @@ export interface UpdateRunSummary {
   failed: number;
   removed?: number;
   /** 멈춘 뒤 실행하지 않은 항목. 실패가 아니다. */
-  not_run?: { app_id: string; app_name: string; reason: "stopped" | "cancelled" }[];
+  not_run?: { app_id: string; app_name: string; reason: "stopped" | "cancelled" | "network_lost" }[];
   refresh_error?: string | null;
   refresh_error_i18n?: Message | null;
   history_warnings?: string[];

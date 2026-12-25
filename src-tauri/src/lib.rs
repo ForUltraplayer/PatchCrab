@@ -414,13 +414,13 @@ async fn execute_uninstall(
     app_id: String,
     plan_id: String,
 ) -> Result<UninstallPayload, Message> {
-    let _running = slot.begin(RunControl::default()).ok_or_else(|| msg!(DesktopChangeRunning))?;
     let paths = AppPaths::resolve();
+    let running = slot.begin(&paths, RunControl::default())?;
     let stop = Arc::new(AtomicBool::new(false));
     if let Ok(mut slot) = state.stop_waiting.lock() {
         *slot = Some(Arc::clone(&stop));
     }
-    let result = core_execute_uninstall(&paths, &app_id, &plan_id, stop).await?;
+    let result = core_execute_uninstall(running.lock(), &paths, &app_id, &plan_id, stop).await?;
     let CheckPayload { snapshot, summary } = reload_view(&paths)?;
     Ok(UninstallPayload { snapshot, summary, result })
 }
@@ -549,13 +549,13 @@ async fn execute_update_plan(
     options: UpdateExecuteOptions,
 ) -> Result<UpdateRunPayload, Message> {
     let control = RunControl::default();
-    let _running = state.begin(control.clone()).ok_or_else(|| msg!(DesktopChangeRunning))?;
     let paths = AppPaths::resolve();
+    let running = state.begin(&paths, control.clone())?;
     let handle = app_handle.clone();
     let progress = move |ev: appkeep_core::update::UpdateProgressEvent| {
         let _ = handle.emit("update-progress", &ev);
     };
-    let result = core_execute_update_plan(&paths, &plan_id, &options, control, Some(&progress)).await;
+    let result = core_execute_update_plan(running.lock(), &paths, &plan_id, &options, control, Some(&progress)).await;
     let run = result?;
     let CheckPayload { snapshot, summary } = reload_view(&paths)?;
     Ok(UpdateRunPayload {
@@ -652,9 +652,9 @@ async fn rollback_app(
     app_id: String,
     backup_id: Option<String>,
 ) -> Result<RollbackPayload, Message> {
-    let _running = slot.begin(RunControl::default()).ok_or_else(|| msg!(DesktopChangeRunning))?;
     let paths = AppPaths::resolve();
-    let outcome = rollback_any(&paths, &app_id, backup_id.as_deref()).await?;
+    let running = slot.begin(&paths, RunControl::default())?;
+    let outcome = rollback_any(running.lock(), &paths, &app_id, backup_id.as_deref()).await?;
     let snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| msg!(DesktopInventoryMissing))?;

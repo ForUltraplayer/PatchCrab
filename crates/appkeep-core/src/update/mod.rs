@@ -4,10 +4,14 @@
 pub mod asset;
 pub mod backup;
 pub mod close;
+pub mod download;
+pub mod host;
 pub mod install_state;
-pub mod runner;
+pub mod run_lock;
 pub mod run_slot;
+pub mod runner;
 pub mod running;
+pub mod space;
 pub mod sys;
 pub mod tool;
 pub mod verify;
@@ -26,6 +30,8 @@ pub use runner::{
     execute_update_plan, execute_update_plan_with_runtime, prepare_update_plan,
     prepare_update_plan_with_client, rollback_any, rollback_app, rollback_app_with_runtime,
 };
+pub use run_lock::RunLock;
 pub use run_slot::{RunGuard, RunSlot};
+pub use space::{DiskShortage, DownloadEstimate};
 pub use running::{CloseBlock, RunningProcess, started_by};
 pub use verify::SignerComparison;

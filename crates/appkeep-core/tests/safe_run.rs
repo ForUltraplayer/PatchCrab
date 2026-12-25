@@ -319,3 +319,18 @@ async fn stops_after_the_current_item_and_keeps_the_rest_apart_from_failures() {
     assert_eq!(cancelled.results.len(), 1);
     assert_eq!(not_run(&cancelled)[0].1, NotRunReason::Cancelled);
 }
+
+#[tokio::test]
+async fn stops_only_when_the_failure_was_the_network_and_the_pc_is_offline() {
+    let pc = Pc::new();
+    // 0x8A150008: 설치 파일을 받지 못함
+    for (code, lost, expected) in [(-1978335224, true, 1), (-1978335224, false, 3), (FAILED, true, 3)] {
+        let apps = vec![pc.install("First"), pc.install("Second"), pc.install("Third")];
+        let runtime = UpdateRuntime { mock_internet_lost: Some(lost), ..pc.runtime(&format!("exit /b {code}")) };
+        let plan = pc.plan(apps, &runtime).await;
+        let summary = pc.run(&plan, &UpdateExecuteOptions::default(), &runtime).await;
+        assert_eq!(summary.results.len(), expected, "{code} {lost}");
+        assert_eq!(summary.not_run.len(), 3 - expected);
+        assert!(summary.not_run.iter().all(|i| i.reason == NotRunReason::NetworkLost));
+    }
+}

@@ -7,7 +7,7 @@ use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, SCHEM
 use crate::state::{AppPaths, ConfigStore, InventoryStore, normalize_exe_path_key, write_json_atomic};
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::sys::{self, ShellExecOutcome};
-use crate::update::{HistoryOutcome, HistoryRecord, HistoryStore};
+use crate::update::{HistoryOutcome, HistoryRecord, HistoryStore, RunLock};
 use crate::{AppKeepError, Result, detect, load_config, status};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -189,7 +189,9 @@ pub fn preview_uninstall(paths: &AppPaths, app_id: &str) -> Result<UninstallPlan
 
 /// 저장한 계획이 지금 상태와 같을 때만 삭제하고, 실제로 없어졌는지 다시 읽어 확인한다.
 /// `stop_waiting`이 참이 되면 제거 프로그램은 그대로 두고 기다리기만 멈춘다.
+/// 다른 창이나 CLI의 실행과 겹치지 않도록 잠금을 쥐고 부른다.
 pub async fn execute_uninstall(
+    _lock: &RunLock,
     paths: &AppPaths,
     app_id: &str,
     plan_id: &str,

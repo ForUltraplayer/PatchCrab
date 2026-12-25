@@ -79,6 +79,10 @@ impl AppPaths {
         self.cache_dir.join("downloads")
     }
 
+    pub fn run_lock_path(&self) -> PathBuf {
+        self.cache_dir.join("run.lock")
+    }
+
     pub fn history_path(&self) -> PathBuf {
         self.cache_dir.join("history.json")
     }

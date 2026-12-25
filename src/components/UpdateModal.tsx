@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   ExternalLink,
   Hourglass,
   RefreshCw,
@@ -35,6 +36,7 @@ import {
   finishedTotal,
   isItemBlocked,
   requiredChecks,
+  retryable,
   startBlock,
   type StartCheck,
 } from "../updateRun.ts";
@@ -119,6 +121,11 @@ function formatBytes(bytes: number | null | undefined): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** 0이면 "크기 확인 안 됨"이 아니라 아직 받지 않았거나 다 받은 것이다. */
+function receivedText(bytes: number): string {
+  return bytes > 0 ? formatBytes(bytes) : "0 MB";
 }
 
 function stageLabel(stage: string): string {
@@ -216,6 +223,8 @@ export function UpdateModal({
   const closable = items.filter((i) => i.running_processes.length > 0 && !i.close_block && !closer.views[i.app_id]);
   const removed = (runResult?.results ?? []).filter((r) => r.install_state === "removed");
   const notRun = runResult?.not_run ?? [];
+  const retryIds = runResult ? retryable(runResult) : [];
+  const runBytes = { done: progress?.run_downloaded_bytes ?? 0, total: progress?.run_total_bytes ?? 0 };
   const isLastItem = progress !== null && progress.item_index >= progress.item_total;
 
   const changeStop = async (stop: boolean) => {
@@ -351,6 +360,53 @@ export function UpdateModal({
                 </span>
               </p>
             )}
+            {plan.download && items.length > 0 && (plan.download.known_bytes > 0 || plan.download.unknown_items > 0) && (
+              <p
+                data-testid="download-estimate"
+                className="m-0 flex items-start gap-2.5 px-3.5"
+                style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+              >
+                <Download aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
+                <span>
+                  {[
+                    plan.download.known_bytes > 0 &&
+                      t("update.download_known", { size: formatBytes(plan.download.known_bytes) }),
+                    plan.download.unknown_items > 0 &&
+                      t("update.download_unknown", { count: plan.download.unknown_items }),
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                </span>
+              </p>
+            )}
+            {items.length > 0 && plan.download?.shortages?.map((short) => (
+              <div
+                key={`${short.app_id}-${short.drive}`}
+                role="status"
+                data-testid="disk-short"
+                className="flex items-start gap-2.5 rounded-md px-3.5 py-2.5"
+                style={{
+                  backgroundColor: "var(--a-error-bg)",
+                  border: "1px solid var(--a-error-border)",
+                  fontSize: 13,
+                }}
+              >
+                <AlertTriangle
+                  aria-hidden="true"
+                  size={15}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: "var(--a-check)" }}
+                />
+                <span className="min-w-0 break-words">
+                  {t("update.disk_short", {
+                    drive: short.drive,
+                    name: short.app_name,
+                    needed: formatBytes(short.needed_bytes),
+                    free: receivedText(short.free_bytes),
+                  })}
+                </span>
+              </div>
+            ))}
             {plan.running_as_admin && (
               <div
                 role="status"
@@ -1003,6 +1059,19 @@ export function UpdateModal({
                   max={progress.item_total}
                   className="ak-progress h-2 w-full"
                 />
+                {runBytes.total > 0 && (
+                  <div
+                    data-testid="run-bytes"
+                    className="tabular-nums break-words"
+                    style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
+                  >
+                    {t("update.run_bytes", {
+                      done: receivedText(runBytes.done),
+                      total: formatBytes(runBytes.total),
+                      left: receivedText(runBytes.total - runBytes.done),
+                    })}
+                  </div>
+                )}
               </div>
             )}
             <div role="status">
@@ -1086,8 +1155,13 @@ export function UpdateModal({
                   className="tabular-nums text-right"
                   style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
                 >
-                  {formatBytes(progress.downloaded_bytes)}
-                  {progress.total_bytes ? ` / ${formatBytes(progress.total_bytes)}` : ""}
+                  {progress.total_bytes
+                    ? t("update.item_bytes", {
+                        done: formatBytes(progress.downloaded_bytes),
+                        total: formatBytes(progress.total_bytes),
+                        left: receivedText(progress.total_bytes - progress.downloaded_bytes),
+                      })
+                    : formatBytes(progress.downloaded_bytes)}
                 </div>
               )}
             </div>
@@ -1171,6 +1245,9 @@ export function UpdateModal({
                   <div className="mt-0.5 break-words" style={{ color: "var(--a-ink-muted)" }}>
                     {notRun.map((n) => n.app_name).join(", ")}
                   </div>
+                  {notRun[0].reason === "network_lost" && (
+                    <div className="mt-1 break-words">{t("update.not_run_network")}</div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1185,6 +1262,34 @@ export function UpdateModal({
                   }}
                 >
                   {t("update.resume", { count: notRun.length })}
+                </button>
+              </div>
+            )}
+
+            {retryIds.length > 0 && (
+              <div
+                data-testid="retry-failed"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-md px-3.5 py-2.5"
+                style={{
+                  backgroundColor: "var(--a-surface-subtle)",
+                  border: "1px solid var(--a-border)",
+                  fontSize: 13,
+                }}
+              >
+                <span className="min-w-0 flex-1 basis-64">{t("update.failed_title", { count: retryIds.length })}</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onResume(retryIds)}
+                  className="h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
+                  style={{
+                    fontSize: 13,
+                    backgroundColor: "var(--a-surface)",
+                    border: "1px solid var(--a-border-strong)",
+                    color: "var(--a-ink)",
+                  }}
+                >
+                  {t("update.retry_failed", { count: retryIds.length })}
                 </button>
               </div>
             )}
