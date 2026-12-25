@@ -422,13 +422,18 @@ fn keeps_failed_queries_apart_from_removed_winget_apps() {
     assert_eq!(outcome(1, Ok(false)), HistoryOutcome::Failed);
 }
 
+#[cfg(windows)]
 #[test]
 fn does_not_recycle_where_windows_would_delete_for_good() {
     let check = |path: &str, bytes, longest| recycle::check_available(Path::new(path), bytes, longest).is_ok();
     assert!(check(r"C:\sample.exe", 1, 13));
     assert!(!check(r"\\server\share\sample.exe", 1, 26));
-    assert!(!check(r"C:\sample.exe", u64::MAX, 13));
     assert!(!check(r"C:\sample", 1, 260));
+    // 새 사용자 계정에는 용량 기록이 없을 수 있어 이 PC의 설정을 읽지 않고 비교만 시험한다.
+    let mb = 1024 * 1024;
+    assert!(recycle::exceeds_capacity(Some(10), 10 * mb + 1));
+    assert!(!recycle::exceeds_capacity(Some(10), 10 * mb));
+    assert!(!recycle::exceeds_capacity(None, u64::MAX));
 }
 
 #[test]

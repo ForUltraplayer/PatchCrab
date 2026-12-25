@@ -19,6 +19,13 @@ pub fn plain_path(path: &Path) -> PathBuf {
         .map_or_else(|| path.to_path_buf(), PathBuf::from)
 }
 
+/// Windows는 휴지통을 처음 쓸 때 용량을 기록한다. 기록이 없는 새 사용자 계정에서는 막지 않고,
+/// 이동할 때 Windows가 띄우는 영구 삭제 확인(`FOF_WANTNUKEWARNING`)에 맡긴다.
+#[cfg(windows)]
+pub fn exceeds_capacity(max_mb: Option<u32>, bytes: u64) -> bool {
+    max_mb.is_some_and(|mb| bytes > u64::from(mb) * 1024 * 1024)
+}
+
 /// `longest_path`는 폴더 안까지 포함한 가장 긴 경로의 길이이다.
 /// 휴지통이 없거나 꺼져 있거나 용량을 넘으면 Windows가 바로 지운다. 옮기기 전에 막는다.
 #[cfg(windows)]
@@ -69,7 +76,7 @@ pub fn check_available(path: &Path, bytes: u64, longest_path: usize) -> Result<(
     if disabled_by_policy || value("NukeOnDelete").is_some_and(|v| v != 0) {
         return Err(msg!(RecycleTurnedOff));
     }
-    if value("MaxCapacity").is_some_and(|mb| bytes > u64::from(mb) * 1024 * 1024) {
+    if exceeds_capacity(value("MaxCapacity"), bytes) {
         return Err(msg!(RecycleTooLarge));
     }
     // SHFileOperationW는 260자(MAX_PATH) 이상인 경로를 다루지 못한다. 폴더 안의 긴 경로는 이동 중에 실패하거나 영구 삭제 확인으로 바뀔 수 있다.

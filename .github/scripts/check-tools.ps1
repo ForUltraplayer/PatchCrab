@@ -31,4 +31,6 @@ $winget = Get-Command winget -ErrorAction SilentlyContinue
 "winget: $(if ($winget) { winget --version } else { 'not found' })"
 $webview = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
 "WebView2: $(if (Test-Path $webview) { (Get-ItemProperty $webview).pv } else { 'not found' })"
+$volume = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume'
+"Recycle bin capacity records: $(@(Get-ChildItem $volume -ErrorAction SilentlyContinue).Count)"
 exit 0
