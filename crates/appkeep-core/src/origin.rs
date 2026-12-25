@@ -5,8 +5,8 @@ use crate::detect::portable;
 use crate::detect::pe_version;
 use crate::detect::zone;
 use crate::model::{
-    AppEntry, LinkEvidence, OriginCandidate, OriginEvidenceCode, OriginKind, OriginMatchReason,
-    OriginSummary, SCHEMA_VERSION, SignatureInfo, SignatureStatus, SiteOriginEvidence,
+    AppEntry, LinkEvidence, ManagementChannel, OriginCandidate, OriginEvidenceCode, OriginKind, OriginMatchReason,
+    OriginSummary, PackageManager, SCHEMA_VERSION, SignatureInfo, SignatureStatus, SiteOriginEvidence,
     UnknownOriginExcludedItem, UnknownOriginExclusion, UnknownOriginSummary,
 };
 use crate::state::write_json_atomic;
@@ -761,6 +761,25 @@ pub fn compute_origin_summary(app: &AppEntry) -> OriginSummary {
         };
     }
 
+    if let Some(pkg) = &app.package {
+        let (kind, evidence_code, site) = match pkg.manager {
+            PackageManager::Npm => (OriginKind::Npm, OriginEvidenceCode::NpmGlobalFolder, "registry.npmjs.org"),
+            PackageManager::Uv => (OriginKind::Uv, OriginEvidenceCode::UvToolReceipt, "pypi.org"),
+        };
+        let public = pkg.origin.is_public();
+        return OriginSummary {
+            kind,
+            confirmed: public,
+            repo: None,
+            site: public.then(|| site.to_string()),
+            url: public.then(|| match pkg.manager {
+                PackageManager::Npm => format!("https://www.npmjs.com/package/{}", pkg.name),
+                PackageManager::Uv => format!("https://pypi.org/project/{}/", pkg.name),
+            }),
+            evidence_code,
+        };
+    }
+
     if let Some(site) = &app.origin_site {
         let evidence_code = match site.evidence {
             SiteOriginEvidence::ZoneIdentifier { .. } => OriginEvidenceCode::SiteZoneIdentifier,
@@ -798,12 +817,12 @@ pub fn compute_origin_summary(app: &AppEntry) -> OriginSummary {
 }
 
 /// 출처 모름 묶음에서 제외할 사유 코드를 반환한다.
-/// 관리 채널(GitHub · winget)에 연결됐거나 무시된 항목은 대상이 아니므로 `None`을 반환한다.
+/// 관리 채널(GitHub · winget · npm · uv)에 연결됐거나 무시된 항목은 대상이 아니므로 `None`을 반환한다.
 pub fn compute_unknown_origin_exclusion(
     app: &AppEntry,
     hidden_keys: &BTreeSet<String>,
 ) -> Option<UnknownOriginExclusion> {
-    if app.github.is_some() || app.winget.is_some() || app.ignored {
+    if app.management_channel() != ManagementChannel::Unmanaged || app.ignored {
         return None;
     }
     unknown_origin_exclusion_reason(app, hidden_keys)
@@ -840,7 +859,7 @@ pub fn classify_unknown_origin(
     let mut summary = UnknownOriginSummary::default();
 
     for app in apps {
-        if app.github.is_some() || app.winget.is_some() || app.ignored {
+        if app.management_channel() != ManagementChannel::Unmanaged || app.ignored {
             continue;
         }
         summary.total_unmanaged += 1;
@@ -1044,6 +1063,9 @@ mod tests {
             origin_hidden: false,
             unknown_origin_exclusion: None,
             manual_registered: false,
+            package: None,
+            security: Default::default(),
+            status_code: None,
             check_meta: CheckMeta::default(),
         }
     }

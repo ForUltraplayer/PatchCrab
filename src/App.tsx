@@ -15,6 +15,7 @@ import {
   Search,
   Settings,
   Shield,
+  ShieldAlert,
   WifiOff,
 } from "lucide-react";
 import {
@@ -65,6 +66,7 @@ import {
   formatAgeDays,
   formatSignatureStatus,
   formatTimeShort,
+  formatToolScanError,
   formatUnknownOriginExclusion,
   getAppRisk,
   managementLabel,
@@ -92,13 +94,19 @@ import type {
   UpdateRunSummary,
 } from "./types.ts";
 
-type SourceFilter = "all" | "github" | "winget" | "unmanaged" | "unknown_origin";
+type SourceFilter = "all" | "github" | "winget" | "tools" | "unmanaged" | "unknown_origin";
 
 function matchesSourceFilter(management: ManagementChannel, filter: SourceFilter): boolean {
   if (filter === "all") return true;
   if (filter === "github") return management === "github" || management === "both";
   if (filter === "winget") return management === "winget" || management === "both";
+  if (filter === "tools") return management === "npm" || management === "uv";
   return management === "unmanaged";
+}
+
+/** 앱에서 업데이트를 실행할 수 있는 항목. npm · uv 도구는 명령만 안내한다. */
+function canRunUpdate(app: AppEntry): boolean {
+  return app.management !== "npm" && app.management !== "uv";
 }
 
 interface ContextMenuState {
@@ -130,6 +138,7 @@ const SOURCE_TABS: Array<{ key: SourceFilter; label: string }> = [
   { key: "all", label: "전체" },
   { key: "github", label: "GitHub" },
   { key: "winget", label: "winget" },
+  { key: "tools", label: "npm · uv" },
   { key: "unmanaged", label: "미연결" },
   { key: "unknown_origin", label: "출처 모름" },
 ];
@@ -206,7 +215,7 @@ export function App() {
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>(
     initialTabParam &&
-      ["all", "github", "winget", "unmanaged", "unknown_origin"].includes(initialTabParam)
+      ["all", "github", "winget", "tools", "unmanaged", "unknown_origin"].includes(initialTabParam)
       ? initialTabParam
       : "all",
   );
@@ -296,6 +305,7 @@ export function App() {
                 (a) =>
                   a.status === "outdated" &&
                   !a.protected &&
+                  canRunUpdate(a) &&
                   !a.github?.owner_changed,
               )
               .slice(0, qaSelectCount)
@@ -407,7 +417,7 @@ export function App() {
     let signed = 0;
 
     for (const a of apps) {
-      if (a.github || a.winget || a.ignored) continue;
+      if (a.management !== "unmanaged" || a.ignored) continue;
       const reason = a.unknown_origin_exclusion ?? null;
       if (reason) {
         counts[reason] += 1;
@@ -467,6 +477,8 @@ export function App() {
         (a.publisher?.toLowerCase().includes(q) ?? false) ||
         (a.github?.full_name.toLowerCase().includes(q) ?? false) ||
         (a.winget?.package_id.toLowerCase().includes(q) ?? false) ||
+        a.package?.manager === q ||
+        (a.package?.name.toLowerCase().includes(q) ?? false) ||
         (a.note?.toLowerCase().includes(q) ?? false)
       );
     });
@@ -1141,6 +1153,7 @@ export function App() {
     qaState === "ratelimit"
       ? "winget 출력 형식이 예상과 다름: 구조화 항목 헤더를 찾지 못함"
       : snapshot?.winget_error ?? null;
+  const toolErrorText = (snapshot?.tool_scan_errors ?? []).map(formatToolScanError).join(" · ");
 
   const outdatedCount = summary?.outdated ?? 0;
   const recentCount = summary?.recent ?? 0;
@@ -1283,7 +1296,7 @@ export function App() {
       </header>
 
       {/* 상태 알림 배너 */}
-      {(offline || rateLimited || wingetErrorText || errorMsg) && (
+      {(offline || rateLimited || wingetErrorText || toolErrorText || errorMsg) && (
         <div className="shrink-0 space-y-px">
           {offline && (
             <div
@@ -1319,6 +1332,20 @@ export function App() {
                 GitHub 호출 한도에 도달했습니다. 마지막 확인 결과(
                 {formatTimeShort(snapshot?.checked_at ?? snapshot?.scanned_at)})를 유지합니다.
               </span>
+            </div>
+          )}
+          {toolErrorText && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center gap-2 px-4 py-2"
+              style={{
+                backgroundColor: "var(--a-banner-bg)",
+                borderBottom: "1px solid var(--a-banner-border)",
+                fontSize: 13,
+              }}
+            >
+              <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
+              <span>{toolErrorText}</span>
             </div>
           )}
           {wingetErrorText && (
@@ -1853,6 +1880,7 @@ export function App() {
                     ? group.items.filter(
                         (a) =>
                           !a.protected &&
+                          canRunUpdate(a) &&
                           !a.github?.owner_changed &&
                           getAppRisk(a).tier !== "when_needed",
                       )
@@ -1862,6 +1890,7 @@ export function App() {
                     ? group.items.filter(
                         (a) =>
                           !a.protected &&
+                          canRunUpdate(a) &&
                           !a.github?.owner_changed &&
                           getAppRisk(a).tier === "when_needed",
                       ).length
@@ -1983,8 +2012,17 @@ export function App() {
                                   <input
                                     type="checkbox"
                                     checked={isChecked}
-                                    disabled={isProtected}
-                                    aria-label={`${item.name} 업데이트 선택`}
+                                    disabled={isProtected || !canRunUpdate(item)}
+                                    aria-label={
+                                      canRunUpdate(item)
+                                        ? `${item.name} 업데이트 선택`
+                                        : `${item.name} 업데이트 선택 불가, 상세의 명령을 복사해 실행`
+                                    }
+                                    title={
+                                      canRunUpdate(item)
+                                        ? undefined
+                                        : "앱에서 실행하지 않는 도구입니다. 상세의 명령을 복사해 실행하세요."
+                                    }
                                     onChange={() => toggleUpdateSelection(item.id)}
                                     className="h-4 w-4 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                                   />
@@ -2024,13 +2062,29 @@ export function App() {
                                   />
                                 )}
                                 <AppIcon name={item.name} dataUri={icons[item.id]} size={22} />
-                                <span className="flex min-w-0 items-center gap-1.5">
+                                <span
+                                  className={`flex min-w-0 items-center gap-x-1.5 gap-y-0.5 ${item.security?.fixed_by_update ? "flex-wrap" : ""}`}
+                                >
                                   <span
-                                    className="min-w-0 truncate font-medium"
+                                    className="max-w-full min-w-0 truncate font-medium"
                                     style={{ fontSize: 14 }}
                                   >
                                     {item.name}
                                   </span>
+                                  {item.security?.fixed_by_update && (
+                                    <span
+                                      data-testid="security-fix-badge"
+                                      className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 font-medium"
+                                      style={{
+                                        fontSize: 11,
+                                        backgroundColor: "var(--a-error-bg)",
+                                        color: "var(--a-check)",
+                                      }}
+                                    >
+                                      <ShieldAlert aria-hidden="true" size={11} />
+                                      <span>보안 수정</span>
+                                    </span>
+                                  )}
                                   {isProtected && (
                                     <span
                                       className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5"
@@ -2100,7 +2154,7 @@ export function App() {
                                   className="ak-col-age tabular-nums"
                                   style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
                                 >
-                                  {formatAgeDays(item.release?.age_days)}
+                                  {formatAgeDays(item.release?.age_days ?? item.package?.age_days)}
                                 </span>
                               </button>
                             </li>
@@ -2344,15 +2398,17 @@ export function App() {
               릴리스 페이지 열기
             </button>
           )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => setLinkDialogApp(contextMenu.app)}
-            className="flex h-8 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left"
-            style={{ color: "var(--a-ink)" }}
-          >
-            {contextMenu.app.github ? "저장소 변경" : "저장소 직접 연결"}
-          </button>
+          {canRunUpdate(contextMenu.app) && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => setLinkDialogApp(contextMenu.app)}
+              className="flex h-8 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left"
+              style={{ color: "var(--a-ink)" }}
+            >
+              {contextMenu.app.github ? "저장소 변경" : "저장소 직접 연결"}
+            </button>
+          )}
           {(contextMenu.app.latest_version_raw || contextMenu.app.skipped_version) && (
             <button
               type="button"

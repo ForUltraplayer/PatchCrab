@@ -1,9 +1,15 @@
 //! @file status.rs
 //! @brief 화면·CLI 공용 상태 판정 및 요약 집계(단일 진실 원천)
 
-use crate::model::{AppEntry, AppStatus, ManagementChannel, RepoCandidate, ScanSummary};
+use crate::detect::tool_command;
+use crate::model::{
+    AppEntry, AppStatus, CommandUnavailable, ManagementChannel, PackageManager, RepoCandidate,
+    ScanSummary, SecurityLevel, StatusCode,
+};
+use crate::security::range::{self, VersionScheme};
 use crate::version::{self, VersionCompare};
 use chrono::{DateTime, Utc};
+use std::cmp::Ordering;
 
 const GAME_ARP_MARKERS: &[&str] = &[
     "steam app ",
@@ -215,8 +221,7 @@ pub fn suggest_exclusion_reason(app: &AppEntry) -> Option<SuggestExclusion> {
 /// 일괄 GitHub 저장소 검색 대상에 포함할 미연결 프로그램인지 판별한다.
 pub fn is_suggest_eligible(app: &AppEntry) -> bool {
     !app.ignored
-        && app.github.is_none()
-        && app.winget.is_none()
+        && app.management_channel() == ManagementChannel::Unmanaged
         && suggest_exclusion_reason(app).is_none()
 }
 
@@ -227,12 +232,8 @@ pub fn has_strong_candidate(candidates: &[RepoCandidate]) -> bool {
 
 /// 하나의 프로그램 항목에 대해 상태, 사유, 표시용 최신 버전을 판정한다.
 pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
-    app.management = match (app.github.is_some(), app.winget.is_some()) {
-        (true, true) => ManagementChannel::Both,
-        (true, false) => ManagementChannel::Github,
-        (false, true) => ManagementChannel::Winget,
-        (false, false) => ManagementChannel::Unmanaged,
-    };
+    app.management = app.management_channel();
+    app.status_code = None;
 
     let installed_raw = app.installed_version_raw.clone();
     app.installed_version_display = installed_raw.as_deref().map(version::display_version);
@@ -256,6 +257,11 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
 
     app.suggest_eligible = is_suggest_eligible(app);
 
+    if matches!(app.management, ManagementChannel::Npm | ManagementChannel::Uv) {
+        evaluate_package(app, min_release_age_days, now);
+        return;
+    }
+
     // 1. GitHub 릴리스가 확인된 경우 우선 판정
     if let Some(rel) = &app.release {
         let latest_raw = rel.tag_name.clone();
@@ -273,12 +279,16 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
             if is_skipped(app, &latest_disp, &latest_raw) {
                 app.status = AppStatus::Ignored;
                 app.status_reason = format!("버전 {latest_disp} 건너뜀");
-            } else if is_too_recent(rel.age_days, min_release_age_days) {
+            } else if is_too_recent(rel.age_days, min_release_age_days)
+                && !is_no_wait_fix(app, &latest_raw)
+            {
                 let age = rel.age_days.unwrap_or(0);
                 app.status = AppStatus::Recent;
                 app.status_reason = format!("릴리스 후 {age}일 경과 (최소 {min_release_age_days}일 미만)");
             } else {
                 app.status = AppStatus::Outdated;
+                app.status_code =
+                    is_no_wait_fix(app, &latest_raw).then_some(StatusCode::SecurityFixNoWait);
                 app.status_reason = "GitHub 새 릴리스 있음".to_string();
             }
             return;
@@ -289,13 +299,17 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
                 if is_skipped(app, &latest_disp, &latest_raw) {
                     app.status = AppStatus::Ignored;
                     app.status_reason = format!("버전 {latest_disp} 건너뜀");
-                } else if is_too_recent(rel.age_days, min_release_age_days) {
+                } else if is_too_recent(rel.age_days, min_release_age_days)
+                    && !is_no_wait_fix(app, &latest_raw)
+                {
                     let age = rel.age_days.unwrap_or(0);
                     app.status = AppStatus::Recent;
                     app.status_reason =
                         format!("릴리스 후 {age}일 경과 (최소 {min_release_age_days}일 미만)");
                 } else {
                     app.status = AppStatus::Outdated;
+                    app.status_code =
+                        is_no_wait_fix(app, &latest_raw).then_some(StatusCode::SecurityFixNoWait);
                     app.status_reason = if app.check_meta.stale_due_to_rate_limit {
                         "GitHub 새 릴리스 있음 (호출 한도로 캐시 표시)".to_string()
                     } else {
@@ -435,6 +449,75 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
     }
 }
 
+/// 확인된 취약점(실제 공격 또는 심각도 높음 이상)의 수정 버전이면 출시 대기를 적용하지 않는다.
+/// 이 값은 `security::refresh_app`만 정하며, 릴리스 노트의 문구로는 정해지지 않는다.
+fn is_no_wait_fix(app: &AppEntry, latest_raw: &str) -> bool {
+    app.security.no_wait_version.as_deref() == Some(latest_raw)
+}
+
+/// npm · uv 도구의 상태를 정한다. 사유는 문장 없이 `status_code`로만 돌려준다.
+fn evaluate_package(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
+    let installed = app.installed_version_raw.clone();
+    let skipped = app.skipped_version.clone();
+    let no_wait = app.security.no_wait_version.clone();
+    app.status_reason = String::new();
+    app.latest_version_raw = None;
+    app.latest_version_display = None;
+    let Some(pkg) = app.package.as_mut() else {
+        return;
+    };
+    pkg.update_command = None;
+    if pkg.command_unavailable == Some(CommandUnavailable::UnsafeText) {
+        pkg.command_unavailable = None;
+    }
+    pkg.age_days = pkg
+        .published_at
+        .as_deref()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| (now - dt.with_timezone(&Utc)).num_days().max(0));
+
+    let (status, code) = if !pkg.origin.is_public() {
+        (AppStatus::Untracked, StatusCode::PackageNotPublic)
+    } else if let Some(latest) = pkg.latest_version.clone() {
+        let scheme = match pkg.manager {
+            PackageManager::Npm => VersionScheme::Semver,
+            PackageManager::Uv => VersionScheme::Pep440,
+        };
+        app.latest_version_raw = Some(latest.clone());
+        app.latest_version_display = Some(latest.clone());
+        match installed.as_deref().and_then(|i| range::compare(i, &latest, scheme)) {
+            None => (AppStatus::NeedsCheck, StatusCode::PackageVersionUnreadable),
+            Some(Ordering::Equal | Ordering::Greater) => {
+                (AppStatus::UpToDate, StatusCode::PackageUpToDate)
+            }
+            Some(Ordering::Less) => {
+                if pkg.command_unavailable.is_none() {
+                    match tool_command::build_update_command(pkg, &latest) {
+                        Some(cmd) => pkg.update_command = Some(cmd),
+                        None => pkg.command_unavailable = Some(CommandUnavailable::UnsafeText),
+                    }
+                }
+                if skipped.as_deref() == Some(latest.as_str()) {
+                    app.status_reason = format!("버전 {latest} 건너뜀");
+                    (AppStatus::Ignored, StatusCode::PackageUpdateAvailable)
+                } else if no_wait.as_deref() == Some(latest.as_str()) {
+                    (AppStatus::Outdated, StatusCode::SecurityFixNoWait)
+                } else if is_too_recent(pkg.age_days, min_release_age_days) {
+                    (AppStatus::Recent, StatusCode::PackageRecent)
+                } else {
+                    (AppStatus::Outdated, StatusCode::PackageUpdateAvailable)
+                }
+            }
+        }
+    } else if pkg.lookup_error.is_some() {
+        (AppStatus::NeedsCheck, StatusCode::PackageCheckFailed)
+    } else {
+        (AppStatus::NeedsCheck, StatusCode::PackageNotChecked)
+    };
+    app.status = status;
+    app.status_code = Some(code);
+}
+
 fn populate_latest_from_sources(app: &mut AppEntry) {
     if let Some(rel) = &app.release {
         app.latest_version_raw = Some(rel.tag_name.clone());
@@ -442,6 +525,9 @@ fn populate_latest_from_sources(app: &mut AppEntry) {
     } else if let Some(avail) = app.winget.as_ref().and_then(|w| w.available_version.clone()) {
         app.latest_version_display = Some(version::display_version(&avail));
         app.latest_version_raw = Some(avail);
+    } else if let Some(latest) = app.package.as_ref().and_then(|p| p.latest_version.clone()) {
+        app.latest_version_display = Some(latest.clone());
+        app.latest_version_raw = Some(latest);
     }
 }
 
@@ -472,6 +558,8 @@ pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
         suggest_eligible: 0,
         suggest_pending: 0,
         suggest_strong_apps: 0,
+        known_exploited: 0,
+        vulnerable: 0,
     };
     for app in apps {
         match app.status {
@@ -492,7 +580,16 @@ pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
         if app.github.is_some() {
             s.github_linked += 1;
         }
-        if app.check_meta.error.is_some() {
+        if !app.ignored {
+            match app.security.level {
+                SecurityLevel::KnownExploited => s.known_exploited += 1,
+                SecurityLevel::Vulnerable => s.vulnerable += 1,
+                _ => {}
+            }
+        }
+        if app.check_meta.error.is_some()
+            || app.package.as_ref().is_some_and(|p| p.lookup_error.is_some())
+        {
             s.partial_failures += 1;
         }
         if app.suggest_eligible {
@@ -567,6 +664,9 @@ mod tests {
             origin_hidden: false,
             unknown_origin_exclusion: None,
             manual_registered: false,
+            package: None,
+            security: Default::default(),
+            status_code: None,
             check_meta: CheckMeta::default(),
         }
     }

@@ -3,6 +3,7 @@
 
 use crate::github::GitHubClient;
 use crate::model::{AppEntry, AppStatus, ManagementChannel, SCHEMA_VERSION, SourceKind};
+use crate::security::{self, cache::SecurityCacheStore};
 use crate::state::{
     AppPaths, AppliedPortableVersion, CacheStore, InventoryStore, PortableVersionStore,
 };
@@ -13,7 +14,7 @@ use crate::update::backup::{
 };
 use crate::update::sys::{self, ShellExecOutcome, WingetExitKind};
 use crate::update::verify::{self, SignerComparison, ZipLimits};
-use crate::{AppKeepError, DEFAULT_CACHE_TTL_SECS, Result, load_config, status, version};
+use crate::{AppKeepError, DEFAULT_CACHE_TTL_SECS, Result, load_config, version};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -280,6 +281,10 @@ pub fn choose_update_method(app: &AppEntry) -> Result<UpdateMethod> {
                 Ok(UpdateMethod::GithubInstaller)
             }
         }
+        ManagementChannel::Npm | ManagementChannel::Uv => Err(AppKeepError::InvalidInput(format!(
+            "npm · uv 도구는 AppKeep에서 업데이트하지 않음. 상세의 업데이트 명령을 복사해 직접 실행: {}",
+            app.name
+        ))),
         ManagementChannel::Unmanaged => Err(AppKeepError::InvalidInput(format!(
             "연결된 업데이트 출처가 없음: {}",
             app.name
@@ -862,7 +867,13 @@ pub async fn execute_update_plan_with_runtime(
                     }
                 }
             }
-            status::evaluate_app(target_app, config.min_release_age_days, Utc::now());
+            // 새 버전으로 보안 정보도 다시 판정해 이전 취약 표시가 남지 않게 한다.
+            security::refresh_app(
+                target_app,
+                &SecurityCacheStore::new(paths.security_cache_path()).load(),
+                config.min_release_age_days,
+                Utc::now(),
+            );
             inventory_dirty = true;
         }
         record_history_nonfatal(&history, &res, &mut history_warnings);
@@ -2405,7 +2416,12 @@ pub fn rollback_app_with_runtime(
         && let Some(prev) = &backup.from_version
     {
         app.installed_version_raw = Some(prev.clone());
-        status::evaluate_app(app, config.min_release_age_days, Utc::now());
+        security::refresh_app(
+            app,
+            &SecurityCacheStore::new(paths.security_cache_path()).load(),
+            config.min_release_age_days,
+            Utc::now(),
+        );
         inv_store.save(snap)?;
     }
 

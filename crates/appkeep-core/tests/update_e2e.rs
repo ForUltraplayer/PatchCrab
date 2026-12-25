@@ -154,6 +154,9 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         origin_hidden: false,
         unknown_origin_exclusion: None,
         manual_registered: false,
+        package: None,
+        security: Default::default(),
+        status_code: None,
         check_meta: CheckMeta::default(),
     }
 }
@@ -167,6 +170,7 @@ fn save_snap(paths: &AppPaths, apps: Vec<AppEntry>) {
             checked_at: Some(now),
             min_release_age_days: 3,
             winget_error: None,
+            tool_scan_errors: Vec::new(),
             warnings: vec![],
             apps,
             download_archives: vec![],
@@ -449,6 +453,9 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         origin_hidden: false,
         unknown_origin_exclusion: None,
         manual_registered: false,
+        package: None,
+        security: Default::default(),
+        status_code: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -859,6 +866,9 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         origin_hidden: false,
         unknown_origin_exclusion: None,
         manual_registered: false,
+        package: None,
+        security: Default::default(),
+        status_code: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -1732,6 +1742,9 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         origin_hidden: false,
         unknown_origin_exclusion: None,
         manual_registered: false,
+        package: None,
+        security: Default::default(),
+        status_code: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![app]);
@@ -1863,6 +1876,9 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         origin_hidden: false,
         unknown_origin_exclusion: None,
         manual_registered: false,
+        package: None,
+        security: Default::default(),
+        status_code: None,
         check_meta: CheckMeta::default(),
     };
 

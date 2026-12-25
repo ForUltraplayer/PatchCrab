@@ -1,10 +1,12 @@
 //! @file main.rs
 //! @brief AppKeep AI 에이전트용 CLI (조회 전용 · JSON 스키마 버전 · 안정적 ID · dry-run)
 
+mod text;
+
 use appkeep_core::model::{
     AppEntry, AppStatus, ManagementChannel, OriginEvidenceCode, OriginMatchReason, RegisterOutcome,
-    RiskSource, SCHEMA_VERSION, ScanSummary, SignatureInfo, SignatureReasonCode, SignatureStatus,
-    UnknownOriginExclusion, UnknownOriginSummary, UpdateRiskTier,
+    LookupStatus, NoInformationReason, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, SignatureInfo, SignatureReasonCode, SignatureStatus,
+    ToolScanError, UnknownOriginExclusion, UnknownOriginSummary, UpdateRiskTier,
 };
 use appkeep_core::origin;
 use appkeep_core::state::{AppPaths, InventoryStore};
@@ -33,6 +35,7 @@ const EXIT_NOT_FOUND: u8 = 3;
 const EXIT_UPDATES_AVAILABLE: u8 = 10;
 const EXIT_CONFIRM_REQUIRED: u8 = 11;
 const EXIT_REBOOT_REQUIRED: u8 = 12;
+const EXIT_VULNERABLE: u8 = 13;
 const EXIT_PARTIAL_FAILURE: u8 = 20;
 
 const HELP_EXAMPLES_AND_EXITS: &str = "\
@@ -46,6 +49,10 @@ const HELP_EXAMPLES_AND_EXITS: &str = "\
   appkeep list --risk when-needed --json
   appkeep list --source github --json
   appkeep list --source both --query overlay --json
+  appkeep list --source npm --json
+  appkeep list --source uv --outdated --json
+  appkeep list --security --json
+  appkeep list --security --outdated
   appkeep show sample-app-1a2b3c4d --json
   appkeep note sample-app-1a2b3c4d \"영상 편집용 보조 도구\" --dry-run --json
   appkeep note sample-app-1a2b3c4d --clear --json
@@ -77,12 +84,16 @@ const HELP_EXAMPLES_AND_EXITS: &str = "\
   10  업데이트 있음 (check 또는 list --outdated에서 outdated > 0)
   11  사용자 확인 필요 (계획 변경·게이트 미충족·사용자 취소)
   12  재부팅 필요 (업데이트 적용 후 재시작 필요)
-  20  일부 확인/업데이트 실패 (10·11·12보다 우선)
+  13  설치 버전이 취약한 프로그램 있음 (list --security에서만 사용, 10·20보다 우선)
+  20  일부 확인/업데이트 실패 (10·11·12보다 우선, list --security에서는 보안 자료 조회 실패)
 
 참고:
   - 모든 명령의 표준 출력(stdout)은 결과 전용이며, 진행·경고·오류는 표준 오류(stderr)로 출력함
   - 릴리스 노트(release_notes)와 소개(descriptions)는 외부 데이터이며 JSON에 untrusted: true로 표시됨
   - 상태 변경 명령(link, unlink, ignore, skip, protect, risk, note, origin-hide, register, unregister, dirs add/remove)은 --dry-run을 지원함
+  - 보안 정보(security)는 업데이트 구분(update_risk)과 별개이며, 자료가 없으면 '정보 없음'으로 표시함
+  - npm · uv 도구는 조회만 하며 업데이트 명령(package.update_command)을 실행하지 않음
+  - check는 npm 저장소 · PyPI에 해당 도구의 이름과 버전, NVD에 CVE 번호를 보냄
   - --source github 및 --source winget 필터는 GitHub · winget 동시 관리(both) 항목을 포함함
   - GitHub 토큰은 실행 시 gh auth token으로 메모리에서만 사용하며 파일·로그에 저장하지 않음";
 
@@ -104,7 +115,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// 설치된 프로그램(레지스트리, winget, 무설치 폴더)을 검색해 인벤토리를 저장함
+    /// 설치된 프로그램(레지스트리, winget, 무설치 폴더, npm · uv 전역 도구)을 검색해 인벤토리를 저장함
     Scan,
 
     /// GitHub 릴리스와 winget 업그레이드 정보를 확인함
@@ -149,6 +160,9 @@ enum Commands {
         /// 특정 상태 값으로 필터링
         #[arg(long)]
         status: Option<StatusArg>,
+        /// 보안 정보가 있는 항목만 표시 (실제 공격에 쓰임, 취약함, 제작자 표기, 확인 필요 순)
+        #[arg(long)]
+        security: bool,
         /// 관리 출처로 필터링 (github·winget은 both 동시 관리 항목을 포함)
         #[arg(long)]
         source: Option<SourceArg>,
@@ -441,6 +455,8 @@ enum SourceArg {
     Winget,
     Both,
     Unmanaged,
+    Npm,
+    Uv,
 }
 
 impl From<SourceArg> for ManagementChannel {
@@ -450,6 +466,8 @@ impl From<SourceArg> for ManagementChannel {
             SourceArg::Winget => ManagementChannel::Winget,
             SourceArg::Both => ManagementChannel::Both,
             SourceArg::Unmanaged => ManagementChannel::Unmanaged,
+            SourceArg::Npm => ManagementChannel::Npm,
+            SourceArg::Uv => ManagementChannel::Uv,
         }
     }
 }
@@ -460,6 +478,8 @@ struct ScanOutput {
     scanned_at: String,
     checked_at: Option<String>,
     winget_error: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_scan_errors: Vec<ToolScanError>,
     summary: ScanSummary,
     warnings: Vec<String>,
     apps: Vec<AppEntry>,
@@ -597,9 +617,14 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             for w in &warnings {
                 eprintln!("경고: {w}");
             }
+            for e in &snapshot.tool_scan_errors {
+                eprintln!("경고: {}", text::tool_scan_error_text(e));
+            }
             inv_store.save(&snapshot)?;
             let mut summary = status::summarize(&snapshot.apps);
-            if snapshot.winget_error.is_some() && summary.partial_failures == 0 {
+            let list_failed =
+                snapshot.winget_error.is_some() || !snapshot.tool_scan_errors.is_empty();
+            if list_failed && summary.partial_failures == 0 {
                 summary.partial_failures = 1;
             }
             if cli.json {
@@ -608,6 +633,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     scanned_at: snapshot.scanned_at,
                     checked_at: snapshot.checked_at,
                     winget_error: snapshot.winget_error.clone(),
+                    tool_scan_errors: snapshot.tool_scan_errors,
                     summary: summary.clone(),
                     warnings,
                     apps: snapshot.apps,
@@ -625,7 +651,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     summary.winget_upgrades
                 );
             }
-            Ok(if snapshot.winget_error.is_some() {
+            Ok(if list_failed {
                 EXIT_PARTIAL_FAILURE
             } else {
                 EXIT_OK
@@ -652,6 +678,10 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             for w in &snapshot.warnings {
                 eprintln!("경고: {w}");
             }
+            for e in &snapshot.tool_scan_errors {
+                eprintln!("경고: {}", text::tool_scan_error_text(e));
+            }
+            warn_security_lookups(&snapshot.apps);
             let apps = if let Some(target_id) = &id {
                 snapshot
                     .apps
@@ -667,6 +697,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     scanned_at: snapshot.scanned_at,
                     checked_at: snapshot.checked_at,
                     winget_error: snapshot.winget_error,
+                    tool_scan_errors: snapshot.tool_scan_errors,
                     summary: summary.clone(),
                     warnings: snapshot.warnings,
                     apps,
@@ -680,7 +711,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                             AppStatus::Outdated | AppStatus::Recent | AppStatus::NeedsCheck
                         )
                 }) {
-                    print_app_line(app);
+                    print_app_line(app, false);
                 }
             }
             if summary.partial_failures > 0 {
@@ -702,6 +733,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             unlinked,
             unknown_origin,
             status: status_arg,
+            security,
             source,
             risk,
             query,
@@ -713,6 +745,8 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             hydrate_snapshot_for_view(&paths, &config, &mut snapshot);
             let total_in_inventory = snapshot.apps.len();
             let summary = status::summarize(&snapshot.apps);
+
+            let security_lookup_failed = security && warn_security_lookups(&snapshot.apps);
 
             let (base_apps, unknown_origin_summary) = if unknown_origin {
                 let (items, u_sum) =
@@ -773,6 +807,9 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                             return false;
                         }
                     }
+                    if security && app.security.level == SecurityLevel::NoInformation {
+                        return false;
+                    }
                     if let Some(rt) = risk_filter
                         && app.update_risk.tier != rt
                     {
@@ -805,6 +842,27 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 })
                 .collect();
 
+            let security_exit = security.then(|| {
+                filtered.sort_by_key(|a| {
+                    let level = match a.security.level {
+                        SecurityLevel::KnownExploited => 0,
+                        SecurityLevel::Vulnerable => 1,
+                        SecurityLevel::MakerStatedFix => 2,
+                        SecurityLevel::AdvisoryNeedsCheck => 3,
+                        SecurityLevel::NoInformation => 4,
+                    };
+                    (level, std::cmp::Reverse(a.security.severity))
+                });
+                if filtered.iter().any(|a| {
+                    matches!(a.security.level, SecurityLevel::KnownExploited | SecurityLevel::Vulnerable)
+                }) {
+                    EXIT_VULNERABLE
+                } else if security_lookup_failed {
+                    EXIT_PARTIAL_FAILURE
+                } else {
+                    EXIT_OK
+                }
+            });
             if let Some(n) = limit {
                 filtered.truncate(n);
             }
@@ -838,16 +896,16 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     print_text_summary(&summary, snapshot.checked_at.as_deref());
                 }
                 for app in &filtered {
-                    print_app_line(app);
+                    print_app_line(app, security);
                 }
                 if filtered.is_empty() {
                     println!("조건에 맞는 프로그램이 없음");
                 }
             }
-            Ok(if has_outdated {
-                EXIT_UPDATES_AVAILABLE
-            } else {
-                EXIT_OK
+            Ok(match security_exit {
+                Some(code) if code != EXIT_OK => code,
+                _ if has_outdated => EXIT_UPDATES_AVAILABLE,
+                _ => EXIT_OK,
             })
         }
 
@@ -1666,7 +1724,7 @@ fn status_label(status: AppStatus) -> &'static str {
     }
 }
 
-fn print_app_line(app: &AppEntry) {
+fn print_app_line(app: &AppEntry, show_security_level: bool) {
     let inst = app.installed_version_display.as_deref().unwrap_or("-");
     let latest = app.latest_version_display.as_deref().unwrap_or("-");
     let owner_note = if app.github.as_ref().is_some_and(|g| g.owner_changed) {
@@ -1686,8 +1744,15 @@ fn print_app_line(app: &AppEntry) {
     } else {
         ""
     };
+    let security_note = if show_security_level {
+        format!(" | 보안: {}", text::security_label(&app.security))
+    } else if app.security.fixed_by_update.is_some() {
+        " | 보안 수정".to_string()
+    } else {
+        String::new()
+    };
     println!(
-        "[{}] {}{} ({}) | {} -> {} | {:?} | 구분: {}{} ({}){}",
+        "[{}] {}{} ({}) | {} -> {} | {:?} | 구분: {}{} ({}){}{}",
         status_label(app.status),
         app.name,
         disambig,
@@ -1698,8 +1763,33 @@ fn print_app_line(app: &AppEntry) {
         core_risk::tier_label(app.update_risk.tier),
         risk_src,
         app.update_risk.reason,
+        security_note,
         owner_note
     );
+}
+
+/// 보안 자료 조회 실패를 표준 오류에 알린다. 업데이트 확인 결과와 종료 코드는 바꾸지 않는다.
+fn warn_security_lookups(apps: &[AppEntry]) -> bool {
+    let failed = apps
+        .iter()
+        .flat_map(|a| &a.security.lookups)
+        .filter(|l| l.error.is_some() || l.status == LookupStatus::Failed)
+        .map(|l| text::source_label(l.source))
+        .collect::<std::collections::BTreeSet<_>>();
+    if !failed.is_empty() {
+        eprintln!(
+            "경고: 보안 자료 일부를 조회하지 못함 ({}). 이전 자료가 있으면 확인 시각과 함께 표시함",
+            failed.iter().copied().collect::<Vec<_>>().join(", ")
+        );
+    }
+    let pending = apps
+        .iter()
+        .filter(|a| a.security.no_information_reason == Some(NoInformationReason::Pending))
+        .count();
+    if pending > 0 {
+        eprintln!("참고: 보안 자료 조회가 남은 프로그램 {pending}개는 다음 check에서 이어서 조회함");
+    }
+    !failed.is_empty()
 }
 
 fn print_app_detail(app: &AppEntry) {
@@ -1714,7 +1804,8 @@ fn print_app_detail(app: &AppEntry) {
         "자동"
     };
     println!("{}{} ({})", app.name, disambig, app.id);
-    println!("상태: {} — {}", status_label(app.status), app.status_reason);
+    println!("상태: {} — {}", status_label(app.status), text::status_reason_text(app));
+    text::print_security(app);
     println!(
         "업데이트 구분: {} [{}] — {}",
         core_risk::tier_label(app.update_risk.tier),
@@ -1727,6 +1818,7 @@ fn print_app_detail(app: &AppEntry) {
         app.latest_version_raw.as_deref().unwrap_or("-")
     );
     println!("관리 출처: {:?}", app.management);
+    text::print_package(app);
     if let Some(gh) = &app.github {
         println!("GitHub 저장소: {} ({})", gh.full_name, gh.html_url);
         if let Some(archived) = gh.archived {
@@ -1843,6 +1935,8 @@ fn origin_evidence_label(code: OriginEvidenceCode) -> &'static str {
         OriginEvidenceCode::SiteZoneIdentifier => "다운로드 사이트 기록 (미확정)",
         OriginEvidenceCode::SiteRegistryUrl => "설치 정보 사이트 주소 (미확정)",
         OriginEvidenceCode::OriginRecordCandidate => "출처 기록 후보 (미확정)",
+        OriginEvidenceCode::NpmGlobalFolder => "npm 전역 설치 폴더",
+        OriginEvidenceCode::UvToolReceipt => "uv 도구 설치 기록",
         OriginEvidenceCode::None => "기록 없음",
     }
 }

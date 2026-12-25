@@ -49,6 +49,10 @@ pub fn compute_app_risk(app: &AppEntry, user_override: Option<UpdateRiskTier>) -
 
 /// 자동 위험 판정(규칙 미일치 시 반드시 `OneByOne`과 "분류 정보 없음"을 반환함).
 pub fn classify_auto_risk(app: &AppEntry) -> (UpdateRiskTier, String) {
+    // npm · uv 전역 도구는 작업 환경에서 함께 쓰이므로 이름과 관계없이 하나씩 확인한다.
+    if app.package.is_some() {
+        return (UpdateRiskTier::OneByOne, "개발 도구".to_string());
+    }
     let wg_id = app
         .winget
         .as_ref()
@@ -1180,6 +1184,9 @@ mod tests {
             origin_hidden: false,
             unknown_origin_exclusion: None,
             manual_registered: false,
+            package: None,
+            security: Default::default(),
+            status_code: None,
             check_meta: CheckMeta::default(),
         }
     }

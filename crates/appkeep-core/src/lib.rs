@@ -7,6 +7,7 @@ pub mod icons;
 pub mod model;
 pub mod origin;
 pub mod risk;
+pub mod security;
 pub mod state;
 pub mod status;
 pub mod update;
@@ -16,8 +17,11 @@ use chrono::{DateTime, Utc};
 use github::{GitHubClient, RepoCheckOutcome, SearchError};
 use model::{
     AppConfig, AppEntry, AppStatus, InventorySnapshot, LinkEvidence, ManualAppRegistration,
-    RegisterOutcome, RepoCandidate, RepoLink, SCHEMA_VERSION, ScanSummary, UntrustedText,
+    PackageManager, RegisterOutcome, RepoCandidate, RepoLink, SCHEMA_VERSION, ScanSummary,
+    ToolScanError, UntrustedText,
 };
+use security::cache::SecurityCacheStore;
+use security::fetch::{Endpoints, RefreshOptions};
 use serde::{Deserialize, Serialize};
 use state::{AppPaths, CacheStore, ConfigStore, InventoryStore};
 use std::collections::{HashMap, HashSet};
@@ -65,8 +69,13 @@ pub async fn scan_inventory_with_paths(
     let mut warnings = Vec::new();
     let downloads_map = detect::zone::scan_downloads_zone_map();
 
-    let registry_apps = detect::registry::scan_registry();
-    let (winget_apps, winget_error) = detect::winget::scan_winget().await;
+    // npm · uv 명령은 winget 조회(약 1초)와 동시에 실행해 검색 시간을 늘리지 않는다.
+    let (registry_apps, (winget_apps, winget_error), npm_tools, uv_tools) = tokio::join!(
+        async { detect::registry::scan_registry() },
+        detect::winget::scan_winget(),
+        detect::npm::scan_npm(),
+        detect::uv::scan_uv(),
+    );
     if let Some(err) = &winget_error {
         warnings.push(err.clone());
     }
@@ -123,6 +132,18 @@ pub async fn scan_inventory_with_paths(
         &downloads_map,
         config,
     );
+    let tool_scan_errors: Vec<ToolScanError> = [
+        (PackageManager::Npm, npm_tools.error),
+        (PackageManager::Uv, uv_tools.error),
+    ]
+    .into_iter()
+    .filter_map(|(manager, code)| code.map(|code| ToolScanError { manager, code }))
+    .collect();
+    detect::merge::add_tool_packages(
+        &mut apps,
+        npm_tools.entries.into_iter().chain(uv_tools.entries).collect(),
+        config,
+    );
     let download_archives = detect::zone::collect_unmatched_download_archives(&downloads_map, &apps);
 
     if let Some(err) = &winget_error {
@@ -143,11 +164,12 @@ pub async fn scan_inventory_with_paths(
         app.origin_candidates = origin::match_origin_candidates(app, &origin_data.records);
     }
     origin::populate_signatures_with_cache(&mut apps, &mut origin_data.signature_cache, false);
+    let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
     for app in &mut apps {
         app.origin = origin::compute_origin_summary(app);
         app.unknown_origin_exclusion =
             origin::compute_unknown_origin_exclusion(app, &config.origin_hidden);
-        status::evaluate_app(app, config.min_release_age_days, now);
+        security::refresh_app(app, &security_cache, config.min_release_age_days, now);
     }
     if can_save_origin && let Err(err) = origin_store.save(&origin_data) {
         warnings.push(format!("출처 기록 저장 실패: {err}"));
@@ -161,6 +183,7 @@ pub async fn scan_inventory_with_paths(
         checked_at: None,
         min_release_age_days: config.min_release_age_days,
         winget_error,
+        tool_scan_errors,
         warnings: warnings.clone(),
         apps,
         download_archives,
@@ -207,6 +230,8 @@ async fn check_updates_with_filter(
             let prev_by_id: HashMap<String, AppEntry> =
                 prev.apps.into_iter().map(|a| (a.id.clone(), a)).collect();
             let winget_failed = snap.winget_error.is_some();
+            let failed_tools: Vec<PackageManager> =
+                snap.tool_scan_errors.iter().map(|e| e.manager).collect();
             for app in &mut snap.apps {
                 if let Some(old) = prev_by_id.get(&app.id) {
                     if app.release.is_none() && same_repo(&app.github, &old.github) {
@@ -258,11 +283,21 @@ async fn check_updates_with_filter(
                     }
                 }
             }
-            if winget_failed {
+            if winget_failed || !failed_tools.is_empty() {
                 let known_ids: HashSet<String> = snap.apps.iter().map(|a| a.id.clone()).collect();
                 for (old_id, mut old_app) in prev_by_id {
-                    if !known_ids.contains(&old_id) && old_app.winget.is_some() {
+                    if known_ids.contains(&old_id) {
+                        continue;
+                    }
+                    if winget_failed && old_app.winget.is_some() {
                         old_app.check_meta.error = snap.winget_error.clone();
+                        snap.apps.push(old_app);
+                    } else if old_app
+                        .package
+                        .as_ref()
+                        .is_some_and(|p| failed_tools.contains(&p.manager))
+                    {
+                        // 목록 조회만 실패했으므로 마지막으로 확인한 도구를 유지한다.
                         snap.apps.push(old_app);
                     }
                 }
@@ -399,8 +434,29 @@ async fn check_updates_with_filter(
         }
     }
 
+    // 보안 자료는 릴리스 확인이 끝난 뒤 조회해 GitHub 호출 한도를 먼저 쓰지 않는다.
+    if let Some(cb) = on_progress {
+        cb("npm · PyPI 최신 버전과 보안 자료를 확인하는 중...".to_string());
+    }
+    let security_store = SecurityCacheStore::new(paths.security_cache_path());
+    let mut security_cache = security_store.load();
+    security::fetch::refresh(
+        &mut security_cache,
+        &snapshot.apps,
+        &client,
+        Endpoints::default(),
+        RefreshOptions {
+            only_ids,
+            force_latest: force,
+            latest_ttl_secs: DEFAULT_CACHE_TTL_SECS,
+            now,
+        },
+    )
+    .await?;
+    security_store.save(&mut security_cache)?;
+
     for app in &mut snapshot.apps {
-        status::evaluate_app(app, config.min_release_age_days, now);
+        security::refresh_app(app, &security_cache, config.min_release_age_days, now);
     }
     risk::apply_risk_to_apps(&mut snapshot.apps, config);
     sort_apps(&mut snapshot.apps);
@@ -497,7 +553,9 @@ async fn check_updates_with_filter(
     InventoryStore::new(paths.inventory_path()).save(&snapshot)?;
 
     let mut summary = status::summarize(&snapshot.apps);
-    if snapshot.winget_error.is_some() && summary.partial_failures == 0 {
+    if (snapshot.winget_error.is_some() || !snapshot.tool_scan_errors.is_empty())
+        && summary.partial_failures == 0
+    {
         summary.partial_failures = 1;
     }
     Ok((snapshot, summary))
@@ -641,6 +699,13 @@ pub fn sort_apps(apps: &mut [AppEntry]) {
     apps.sort_by(|a, b| {
         status_rank(a.status)
             .cmp(&status_rank(b.status))
+            .then_with(|| {
+                let rank = |app: &AppEntry| match app.status {
+                    AppStatus::Outdated => security::sort_rank(app.security.fixed_by_update),
+                    _ => 0,
+                };
+                rank(a).cmp(&rank(b))
+            })
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.id.cmp(&b.id))
     });
@@ -1084,9 +1149,10 @@ pub fn save_config_and_refresh(
     let inv_store = InventoryStore::new(paths.inventory_path());
     if let Some(mut snap) = inv_store.load()? {
         let now = Utc::now();
+        let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
         for app in &mut snap.apps {
             detect::merge::apply_config_overrides(app, config);
-            status::evaluate_app(app, config.min_release_age_days, now);
+            security::refresh_app(app, &security_cache, config.min_release_age_days, now);
         }
         risk::apply_risk_to_apps(&mut snap.apps, config);
         sort_apps(&mut snap.apps);
@@ -1193,8 +1259,11 @@ pub fn hydrate_snapshot_for_view(
     }
 
     origin::populate_signatures_with_cache(&mut snapshot.apps, &mut origin_data.signature_cache, true);
+    let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
+    let now = Utc::now();
     for app in &mut snapshot.apps {
         app.origin = origin::compute_origin_summary(app);
+        security::reassess(app, &security_cache, now);
     }
     risk::apply_risk_to_apps(&mut snapshot.apps, config);
 }
@@ -1288,6 +1357,7 @@ pub fn register_manual_app(
         checked_at: None,
         min_release_age_days: config.min_release_age_days,
         winget_error: None,
+        tool_scan_errors: Vec::new(),
         warnings: Vec::new(),
         apps: Vec::new(),
         download_archives: Vec::new(),
@@ -1337,7 +1407,8 @@ pub fn register_manual_app(
     entry.origin = origin::compute_origin_summary(&entry);
     entry.unknown_origin_exclusion =
         origin::compute_unknown_origin_exclusion(&entry, &config.origin_hidden);
-    status::evaluate_app(&mut entry, config.min_release_age_days, now);
+    let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
+    security::refresh_app(&mut entry, &security_cache, config.min_release_age_days, now);
     let user_risk = config.risk_overrides.get(&entry.canonical_key).copied();
     risk::evaluate_app_risk(&mut entry, user_risk);
 
@@ -1565,6 +1636,9 @@ mod tests {
             origin_hidden: false,
             unknown_origin_exclusion: None,
             manual_registered: false,
+            package: None,
+            security: Default::default(),
+            status_code: None,
             check_meta: CheckMeta::default(),
         }
     }
@@ -1661,6 +1735,7 @@ mod tests {
             checked_at: Some(now),
             min_release_age_days: 3,
             winget_error: None,
+            tool_scan_errors: Vec::new(),
             warnings: vec![],
             apps: vec![
                 untracked_entry("alpha-11111111", "Alpha", "acme", "1.0.0"),
@@ -1782,6 +1857,7 @@ mod tests {
                 checked_at: None,
                 min_release_age_days: 3,
                 winget_error: None,
+                tool_scan_errors: Vec::new(),
                 warnings: vec![],
                 apps: vec![app_a.clone(), app_b.clone()],
                 download_archives: vec![],

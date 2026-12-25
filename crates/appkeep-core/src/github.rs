@@ -1,7 +1,8 @@
 //! @file github.rs
 //! @brief GitHub HTTPS API 클라이언트 · 메모리 전용 토큰 · ETag 조건부 요청 · 1시간 캐시 · 한도 초과 복원
 
-use crate::model::{ReleaseAsset, ReleaseInfo, RepoCandidate, UntrustedText};
+use crate::model::{LookupError, ReleaseAsset, ReleaseInfo, RepoCandidate, UntrustedText};
+use crate::security::cache::{GithubAdvisory, GithubAdvisoryPackage};
 use crate::state::ApiCache;
 use crate::version;
 use crate::AppKeepError;
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use tokio::sync::Mutex;
 use url::Url;
 
@@ -163,6 +165,51 @@ pub struct GitHubClient {
     token: Option<SecretToken>,
     cache_ttl_secs: i64,
     cache: Arc<Mutex<ApiCache>>,
+    /// 마지막 응답이 알려 준 일반 API 남은 호출 수. 아직 모르면 음수이다.
+    core_remaining: AtomicI64,
+}
+
+pub enum AdvisoryFetch {
+    Data {
+        advisories: Vec<GithubAdvisory>,
+        etag: Option<String>,
+    },
+    NotModified,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiAdvisory {
+    ghsa_id: String,
+    #[serde(default)]
+    cve_id: Option<String>,
+    #[serde(default)]
+    severity: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    html_url: String,
+    state: String,
+    #[serde(default)]
+    withdrawn_at: Option<String>,
+    #[serde(default)]
+    vulnerabilities: Option<Vec<ApiAdvisoryVulnerability>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiAdvisoryVulnerability {
+    #[serde(default)]
+    package: Option<ApiAdvisoryPackage>,
+    #[serde(default)]
+    vulnerable_version_range: Option<String>,
+    #[serde(default)]
+    patched_versions: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiAdvisoryPackage {
+    #[serde(default)]
+    ecosystem: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -272,6 +319,7 @@ impl GitHubClient {
             token,
             cache_ttl_secs,
             cache: Arc::new(Mutex::new(cache)),
+            core_remaining: AtomicI64::new(-1),
         })
     }
 
@@ -337,6 +385,13 @@ impl GitHubClient {
                 .await
                 .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e.to_string())))?;
             let status = resp.status();
+            let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
+            if header("x-ratelimit-resource").is_none_or(|r| r == "core")
+                && let Some(left) =
+                    header("x-ratelimit-remaining").and_then(|v| v.trim().parse::<i64>().ok())
+            {
+                self.core_remaining.store(left, Ordering::Relaxed);
+            }
 
             if status == StatusCode::NOT_MODIFIED {
                 let new_etag = resp
@@ -401,6 +456,68 @@ impl GitHubClient {
         }
 
         Err(HttpFetchError::Other("리다이렉트 횟수 초과".into()))
+    }
+
+    /// 일반 API의 남은 호출 수. 이번 실행에서 응답을 받은 적이 없으면 `None`이다.
+    pub fn core_remaining(&self) -> Option<u32> {
+        u32::try_from(self.core_remaining.load(Ordering::Relaxed)).ok()
+    }
+
+    /// 저장소가 공개한 보안 공지를 최근 100건까지 읽는다.
+    pub async fn fetch_security_advisories(
+        &self,
+        owner: &str,
+        repo: &str,
+        etag: Option<&str>,
+    ) -> Result<AdvisoryFetch, LookupError> {
+        let url = format!(
+            "{}/repos/{owner}/{repo}/security-advisories?state=published&per_page=100",
+            self.api_base
+        );
+        match self.get_json_with_redirects(&url, etag).await {
+            Ok(HttpFetchResult::NotModified { .. }) => Ok(AdvisoryFetch::NotModified),
+            Ok(HttpFetchResult::Ok { body, etag, .. }) => {
+                let items: Vec<ApiAdvisory> =
+                    serde_json::from_str(&body).map_err(|_| LookupError::InvalidResponse)?;
+                let text = |v: Option<String>| v.unwrap_or_default();
+                let advisories = items
+                    .into_iter()
+                    // 토큰을 쓰면 비공개 초안이 섞일 수 있으므로 공개된 공지만 남긴다.
+                    .filter(|a| a.state == "published" && a.withdrawn_at.is_none())
+                    .map(|a| GithubAdvisory {
+                        cve_id: a.cve_id.as_deref().and_then(crate::security::normalize_cve),
+                        ghsa_id: crate::security::extract_ghsa_ids(&a.ghsa_id)
+                            .pop()
+                            .unwrap_or(a.ghsa_id),
+                        severity: crate::security::fetch::parse_severity(&text(a.severity)),
+                        summary: crate::security::clean_text(&text(a.summary)),
+                        url: a.html_url,
+                        packages: a
+                            .vulnerabilities
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|v| {
+                                let (ecosystem, name) = v
+                                    .package
+                                    .map(|p| (text(p.ecosystem), text(p.name)))
+                                    .unwrap_or_default();
+                                GithubAdvisoryPackage {
+                                    ecosystem,
+                                    name,
+                                    range: text(v.vulnerable_version_range),
+                                    patched: text(v.patched_versions),
+                                }
+                            })
+                            .collect(),
+                    })
+                    .collect();
+                Ok(AdvisoryFetch::Data { advisories, etag })
+            }
+            Err(HttpFetchError::NotFound) => Err(LookupError::NotFound),
+            Err(HttpFetchError::RateLimited { .. }) => Err(LookupError::RateLimited),
+            Err(HttpFetchError::Other(msg)) if msg.starts_with("HTTP ") => Err(LookupError::HttpError),
+            Err(HttpFetchError::Other(_)) => Err(LookupError::Network),
+        }
     }
 
     /// 소유자 URL만 있을 때 같은 소유자 아래의 후보 슬러그가 실제 저장소인지 확인한다.

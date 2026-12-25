@@ -10,8 +10,109 @@ export type AppStatus =
   | "up_to_date"
   | "untracked"
   | "ignored";
-export type SourceKind = "registry" | "winget" | "portable";
-export type ManagementChannel = "github" | "winget" | "both" | "unmanaged";
+export type SourceKind = "registry" | "winget" | "portable" | "npm" | "uv";
+export type ManagementChannel = "github" | "winget" | "both" | "unmanaged" | "npm" | "uv";
+export type StatusCode =
+  | "security_fix_no_wait"
+  | "package_update_available"
+  | "package_recent"
+  | "package_up_to_date"
+  | "package_not_public"
+  | "package_not_checked"
+  | "package_check_failed"
+  | "package_version_unreadable";
+export type LookupError =
+  | "network"
+  | "timeout"
+  | "rate_limited"
+  | "http_error"
+  | "not_found"
+  | "invalid_response"
+  | "too_large";
+
+export type PackageManager = "npm" | "uv";
+export type PackageOrigin =
+  | "public_registry"
+  | "unconfirmed"
+  | "git"
+  | "local_path"
+  | "direct_url"
+  | "other_index"
+  | "version_not_found"
+  | "unreadable";
+export type CommandUnavailable = "custom_install_options" | "unsafe_text";
+
+export interface PackageInfo {
+  manager: PackageManager;
+  name: string;
+  origin: PackageOrigin;
+  latest_version?: string | null;
+  published_at?: string | null;
+  age_days?: number | null;
+  checked_at?: string | null;
+  lookup_error?: LookupError | null;
+  update_command?: string | null;
+  command_unavailable?: CommandUnavailable | null;
+}
+
+export interface ToolScanError {
+  manager: PackageManager;
+  code: "command_failed" | "timeout" | "invalid_output";
+}
+
+export type SecurityLevel =
+  | "known_exploited"
+  | "vulnerable"
+  | "maker_stated_fix"
+  | "advisory_needs_check"
+  | "no_information";
+export type Severity = "unknown" | "low" | "medium" | "high" | "critical";
+export type SecuritySource = "npm_advisory" | "pypi" | "github_advisory" | "cisa_kev" | "nvd";
+export type NoInformationReason = "not_covered" | "no_data" | "failed" | "pending";
+export type Applicability = "affected" | "needs_check";
+export type NeedsCheckReason =
+  | "range_unreadable"
+  | "installed_version_unreadable"
+  | "other_package"
+  | "no_version_data";
+export type FixState = "fixed_by_update" | "not_fixed_by_update" | "unknown";
+
+export interface SecurityFinding {
+  id: string;
+  cve_ids: string[];
+  ghsa_ids: string[];
+  source: SecuritySource;
+  severity: Severity;
+  applicability: Applicability;
+  needs_check_reason?: NeedsCheckReason | null;
+  known_exploited: boolean;
+  title?: UntrustedText | null;
+  vulnerable_range?: UntrustedText | null;
+  fixed_versions: string[];
+  fix_state: FixState;
+  url?: string | null;
+  checked_at?: string | null;
+}
+
+export interface SecurityLookup {
+  source: SecuritySource;
+  status: "found" | "no_data" | "failed" | "pending";
+  checked_at?: string | null;
+  stale?: boolean;
+  error?: LookupError | null;
+  remaining?: number;
+}
+
+export interface SecurityInfo {
+  level: SecurityLevel;
+  severity: Severity;
+  no_information_reason?: NoInformationReason | null;
+  findings: SecurityFinding[];
+  maker_statement?: { version: string; mentioned_ids: string[] } | null;
+  lookups: SecurityLookup[];
+  /** 받을 수 있는 업데이트로 해결되는 확인된 취약점의 단계. 목록의 "보안 수정" 표시는 이 값만 쓴다. */
+  fixed_by_update?: "known_exploited" | "vulnerable" | null;
+}
 export type UpdateRiskTier = "easy" | "one_by_one" | "when_needed";
 export type RiskSource = "auto" | "user";
 
@@ -72,7 +173,7 @@ export interface OriginCandidate {
   reasons: OriginMatchReason[];
 }
 
-export type OriginKind = "github" | "winget" | "site" | "candidate" | "none";
+export type OriginKind = "github" | "winget" | "npm" | "uv" | "site" | "candidate" | "none";
 export type OriginEvidenceCode =
   | "user_manual"
   | "registry_url"
@@ -80,6 +181,8 @@ export type OriginEvidenceCode =
   | "zone_identifier"
   | "downloads_zone_identifier"
   | "winget_package"
+  | "npm_global_folder"
+  | "uv_tool_receipt"
   | "site_zone_identifier"
   | "site_registry_url"
   | "origin_record_candidate"
@@ -235,6 +338,9 @@ export interface AppEntry {
   origin_hidden?: boolean;
   unknown_origin_exclusion?: UnknownOriginExclusion | null;
   manual_registered?: boolean;
+  package?: PackageInfo | null;
+  security?: SecurityInfo;
+  status_code?: StatusCode | null;
   check_meta: CheckMeta;
 }
 
@@ -260,6 +366,7 @@ export interface InventorySnapshot {
   checked_at: string | null;
   min_release_age_days: number;
   winget_error: string | null;
+  tool_scan_errors?: ToolScanError[];
   warnings: string[];
   apps: AppEntry[];
   download_archives?: DownloadArchiveEntry[];

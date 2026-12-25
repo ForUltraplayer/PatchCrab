@@ -11,11 +11,13 @@ chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "rustls-tls"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
 url = "2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

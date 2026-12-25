@@ -87,6 +87,10 @@ impl AppPaths {
         self.cache_dir.join("portable-versions.json")
     }
 
+    pub fn security_cache_path(&self) -> PathBuf {
+        self.cache_dir.join("security-cache.json")
+    }
+
     pub fn origin_records_path(&self) -> PathBuf {
         self.cache_dir.join("origin-records.json")
     }

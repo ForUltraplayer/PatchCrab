@@ -1,6 +1,6 @@
 # AppKeep
 
-A Windows desktop app and agent-friendly CLI that tracks updates across GitHub-released installers, portable apps, and winget packages, and executes user-selected, verified updates safely in one unified list.
+A Windows desktop app and agent-friendly CLI that tracks updates across GitHub-released installers, portable apps, winget packages, and global npm/uv tools, and executes user-selected, verified updates safely in one unified list.
 
 > Korean documentation (primary): [README.md](README.md)
 
@@ -25,6 +25,8 @@ These third-party DESIGN.md files analyze public marketing sites and are used on
 ## Phase 1–2 Scope
 
 - Detects HKLM 64/32-bit and HKCU uninstall registry entries, winget installed/upgradeable packages, `%LOCALAPPDATA%\Programs`, and user-configured portable folders.
+- Lists global npm packages and uv tools with installed version, latest version, and publish date in the same list. AppKeep never updates them; it shows an exact-version command to copy. Tools installed from anywhere other than the public npm registry or PyPI are labeled with their origin and not compared.
+- Marks a row with `보안 수정` (security fix) only when an available update resolves a confirmed vulnerability in the installed version, and sorts it first within `outdated`. The detail pane shows the reason and collapsed evidence (IDs, severity, ranges, fixed versions, source, check time, source link). See [Security Data & Outbound Requests](#security-data--outbound-requests).
 - Links GitHub repos only when concrete evidence exists (registry URL, resolved owner URL, NTFS `Zone.Identifier`, matched `Downloads` archive stream). Name-similar repos appear only as user-confirmed candidates.
 - Tracks repository transfers and renames (`owner_changed`, `repo_renamed`) in both GUI and CLI.
 - Normalizes `v1.2.3`, `v.3.5.2`, `release-5.3.2`, four-part versions, and prereleases (excluded by default). Incomparable versions are marked `needs_check`, never `up_to_date`.
@@ -72,13 +74,17 @@ Launch the desktop app:
   - `1.0` -> `1.1`: added `untracked` status, `summary.untracked`, and candidate fields (`owner`, `latest_release_date`, `strong_match`).
   - `1.1` -> `1.2`: added batch-suggest metadata (`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`).
   - `1.2` -> `2.0`: added Phase 2 asset/protection/archive fields (`release.assets`, `protected`, `modified_warning`, `download_archives`, config `protected`/`show_download_archives`/`backup_max_*`).
+  - Fields added within `2.0` (version number and existing field meanings unchanged): `package`, `security`, `status_code`, `tool_scan_errors`, `summary.known_exploited`, `summary.vulnerable`, and the `npm`/`uv` values of `management`, `sources`, and `origin.kind`. For npm/uv tools `status_reason` is empty and `status_code` carries the reason.
 - Untrusted GitHub release notes (`release.release_notes`) and repository/package descriptions (`descriptions`) include `untrusted: true` and a warning string.
 - `show` and `list` JSON expose `origin`, `signature`, `installed_at`, `first_seen_at`, `note`, `descriptions`, `origin_candidates`, `origin_hidden`, `manual_registered`, and `github.archived`.
 - Mutating commands (`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `origin-hide`, `register`, `unregister`, `dirs add/remove`) support `--dry-run`.
 - `--source github` and `--source winget` include dual-managed (`both`) entries (`--source both` stays for compatibility).
+- `update` does not run for npm/uv tools; run the command in `package.update_command` (from `show`) yourself.
+- `list --security` returns only entries with security information, ordered known exploited, vulnerable, maker-stated fix, needs check. `security.fixed_by_update` is present when an available update resolves the vulnerability.
 - Update risk tiers (`update_risk`): `easy`, `one_by_one`, `when_needed`, with one-line reason and source (`auto` / `user`); unknown apps default to `one_by_one` (`분류 정보 없음`).
 - When a drive root (e.g. `C:\`) is added to portable scan directories, real system paths (`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`) are excluded unless a subfolder inside them is added explicitly.
-- Exit codes: `0` ok, `1` general error, `2` usage error, `3` ID not found, `10` updates available, `11` confirmation required / plan drift / user cancelled, `12` reboot required, `20` partial failure / unverified outcome (takes precedence).
+- Exit codes: `0` ok, `1` general error, `2` usage error, `3` ID not found, `10` updates available, `11` confirmation required / plan drift / user cancelled, `12` reboot required, `13` an installed version is vulnerable (`list --security` only, precedes `10` and `20`), `20` partial failure / unverified outcome (precedes `10`, `11`, `12`; for `list --security`, a security lookup failed).
+- A failed security lookup never stops the update check or changes the exit code of `check`; the failed source is printed to stderr.
 
 ```powershell
 appkeep scan --json
@@ -96,6 +102,10 @@ appkeep unregister <id> --dry-run --json
 appkeep list --source github --json
 appkeep list --risk when-needed --json
 appkeep list --source both --query overlay --json
+appkeep list --source npm --json
+appkeep list --source uv --outdated --json
+appkeep list --security --json
+appkeep list --security --outdated --json
 appkeep show <id> --json
 appkeep risk <id> when-needed --dry-run --json
 appkeep risk <id> --reset --json
@@ -115,7 +125,39 @@ appkeep rollback <id> --dry-run --json
 appkeep history --limit 20 --json
 ```
 
-Data is stored under `%APPDATA%\AppKeep` (config) and `%LOCALAPPDATA%\AppKeep` (inventory, `origin-records.json`, cache, icon cache), overridable via `APPKEEP_DATA_DIR`.
+Data is stored under `%APPDATA%\AppKeep` (config) and `%LOCALAPPDATA%\AppKeep` (inventory, `origin-records.json`, cache, `security-cache.json`, icon cache), overridable via `APPKEEP_DATA_DIR`.
+
+## Security Data & Outbound Requests
+
+| Target | Source | Values sent | How it is judged |
+|---|---|---|---|
+| npm tools | npm advisories and latest version (`registry.npmjs.org`) | Tool name and installed version, one request per tool | Installed version compared with the vulnerable range |
+| uv tools | PyPI per-version vulnerability data and latest version (`pypi.org`) | Tool name and installed version, one request per tool | Entries PyPI lists for that exact version |
+| GitHub-linked apps | Repository security advisories (`api.github.com`) | Repository name | Compared only when the version range parses exactly |
+| winget apps | CISA KEV (`www.cisa.gov`) and NVD (`services.nvd.nist.gov`) | Nothing to CISA; CVE IDs only to NVD | Only products in the `kev_map.rs` table, using NVD version ranges |
+| Known exploitation | CISA KEV | Nothing (the full list is downloaded and matched locally) | Shown only when the ID equals a finding above |
+
+- The installed-app list is never sent in one request. Computer name, user name, and install paths are never sent.
+- Data is fetched only by `check` or the refresh button and cached for 24 hours. If a refresh fails, the previous data is shown with its time.
+- Names of tools confirmed to come from another registry, git, a local folder, or a file URL are not sent to npm or PyPI.
+- NVD allows 5 keyless requests per 30 seconds, so one check looks up at most 5 CVEs and the next check continues with the rest.
+- GitHub release checks run first; advisories are skipped when 10 or fewer API calls remain.
+
+What the labels mean:
+
+- Security information and update risk tiers are independent. `when_needed` apps are never included in "select all", even for a security fix.
+- New releases stay in `recent` for 3 days. A verified fix for a known-exploited or high/critical vulnerability moves to `outdated` without waiting.
+- A maker calling a release a security fix never triggers the label or shortens the waiting period, because a malicious release can claim the same.
+- Vulnerabilities an update does not resolve, advisories that need a check, maker statements, and "no information" appear only in the detail pane.
+
+Limits:
+
+- "No information" does not mean there are no vulnerabilities. Not covered, no data, and lookup failure are reported separately.
+- Only the tool itself is checked, not the dependencies installed with it.
+- winget coverage is limited to 7-Zip, WinRAR, Notepad++, Git, WPS Office, TeamViewer, Chrome, Firefox, and Thunderbird, and only to vulnerabilities listed in KEV.
+- Only the latest 100 advisories per repository are read. Free-form ranges that cannot be parsed are shown as "needs check".
+- npm advisories carry no CVE IDs, so exploitation is detected only when KEV notes list the same GHSA ID.
+- npm keeps no record of git or tarball installs. A version missing from the registry is labeled as another origin, but an install with the same name and version cannot be told apart.
 
 ## License
 

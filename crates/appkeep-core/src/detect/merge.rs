@@ -3,11 +3,12 @@
 
 use crate::detect::portable::PortableRawEntry;
 use crate::detect::registry::RegistryRawEntry;
+use crate::detect::tool_command::ToolRawEntry;
 use crate::detect::winget::{self, WingetRawEntry};
 use crate::detect::zone::{self, DownloadsOrigin};
 use crate::model::{
     AppConfig, AppEntry, AppStatus, CheckMeta, InstallerKind, LinkEvidence, ManagementChannel,
-    OriginSummary, OwnerUrlHint, RepoLink, SourceKind, WingetInfo, stable_app_id,
+    OriginSummary, OwnerUrlHint, PackageManager, RepoLink, SourceKind, WingetInfo, stable_app_id,
 };
 use crate::origin;
 use crate::split_full_name;
@@ -120,6 +121,9 @@ pub fn merge_sources(
             origin_hidden: false,
             unknown_origin_exclusion: None,
             manual_registered: false,
+            package: None,
+            security: Default::default(),
+            status_code: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -242,6 +246,9 @@ pub fn merge_sources(
                 origin_hidden: false,
                 unknown_origin_exclusion: None,
                 manual_registered: false,
+                package: None,
+                security: Default::default(),
+                status_code: None,
                 check_meta: CheckMeta::default(),
             });
         }
@@ -393,6 +400,9 @@ pub fn merge_sources(
             origin_hidden: false,
             unknown_origin_exclusion: None,
             manual_registered: p.manual_registered,
+            package: None,
+            security: Default::default(),
+            status_code: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -404,6 +414,83 @@ pub fn merge_sources(
     assign_disambiguators(&mut apps);
 
     apps
+}
+
+/// npm · uv 도구를 목록에 더한다. 이름이 같아도 설치 폴더가 같은 항목만 한 프로그램으로 합친다.
+pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, config: &AppConfig) {
+    for tool in tools {
+        let source = match tool.info.manager {
+            PackageManager::Npm => SourceKind::Npm,
+            PackageManager::Uv => SourceKind::Uv,
+        };
+        let path = tool.install_path.to_string_lossy().into_owned();
+        let path_key = normalize_path_key(&path);
+        let same_folder = apps.iter_mut().find(|a| {
+            a.package.is_none()
+                && a.install_location.as_deref().is_some_and(|l| normalize_path_key(l) == path_key)
+        });
+        if let Some(app) = same_folder {
+            app.sources.push(source);
+            app.package = Some(tool.info);
+            apply_config_overrides(app, config);
+            continue;
+        }
+        let canonical_key = format!(
+            "{}:{}",
+            if source == SourceKind::Npm { "npm" } else { "uv" },
+            tool.info.name.to_ascii_lowercase()
+        );
+        let mut app = AppEntry {
+            id: stable_app_id(&tool.info.name, &canonical_key),
+            canonical_key,
+            name: tool.info.name.clone(),
+            publisher: None,
+            installed_version_display: tool.version.clone(),
+            installed_version_raw: tool.version,
+            latest_version_raw: None,
+            latest_version_display: None,
+            status: AppStatus::NeedsCheck,
+            status_reason: String::new(),
+            management: ManagementChannel::Unmanaged,
+            sources: vec![source],
+            install_location: Some(path),
+            executable_path: None,
+            display_icon: None,
+            registry_arp_id: None,
+            installer_kind: InstallerKind::Unknown,
+            owner_url_hint: None,
+            winget: None,
+            github: None,
+            release: None,
+            candidates: Vec::new(),
+            ignored: false,
+            skipped_version: None,
+            suggest_checked_at: None,
+            suggest_eligible: false,
+            disambiguator: None,
+            protected: false,
+            modified_warning: None,
+            update_risk: crate::model::UpdateRiskInfo::default(),
+            installed_at: None,
+            first_seen_at: None,
+            signature: None,
+            origin: OriginSummary::default(),
+            origin_site: None,
+            origin_candidates: Vec::new(),
+            note: None,
+            descriptions: Vec::new(),
+            origin_hidden: false,
+            unknown_origin_exclusion: None,
+            manual_registered: false,
+            package: Some(tool.info),
+            security: Default::default(),
+            status_code: None,
+            check_meta: CheckMeta::default(),
+        };
+        apply_config_overrides(&mut app, config);
+        apps.push(app);
+    }
+    assign_disambiguators(apps);
 }
 
 fn is_generic_parent_dir(norm_path: &str) -> bool {
@@ -490,6 +577,16 @@ fn build_disambiguator_base(app: &AppEntry) -> String {
             _ => "무설치".to_string(),
         };
     }
+    if let ([SourceKind::Npm | SourceKind::Uv], Some(pkg)) = (app.sources.as_slice(), &app.package) {
+        let label = match pkg.manager {
+            PackageManager::Npm => "npm",
+            PackageManager::Uv => "uv",
+        };
+        return match app.install_location.as_deref() {
+            Some(path) => format!("{label} · {path}"),
+            None => label.to_string(),
+        };
+    }
     if let Some(arp) = app.registry_arp_id.as_deref() {
         let lower = arp.to_ascii_lowercase();
         if lower.contains("steam app ") {
@@ -544,12 +641,7 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
     app.note = config.notes.get(&app.canonical_key).cloned();
     app.origin_hidden = config.origin_hidden.contains(&app.canonical_key);
 
-    app.management = match (app.github.is_some(), app.winget.is_some()) {
-        (true, true) => ManagementChannel::Both,
-        (true, false) => ManagementChannel::Github,
-        (false, true) => ManagementChannel::Winget,
-        (false, false) => ManagementChannel::Unmanaged,
-    };
+    app.management = app.management_channel();
     app.origin = origin::compute_origin_summary(app);
     app.unknown_origin_exclusion =
         origin::compute_unknown_origin_exclusion(app, &config.origin_hidden);

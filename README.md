@@ -1,6 +1,6 @@
 # AppKeep
 
-Windows 환경에서 GitHub 릴리스로 직접 설치한 프로그램, 무설치(포터블) 프로그램, winget 패키지의 새 버전을 한 목록에서 조회하고 사용자가 선택한 항목만 안전하게 업데이트하는 데스크톱 도구와 CLI
+Windows 환경에서 GitHub 릴리스로 직접 설치한 프로그램, 무설치(포터블) 프로그램, winget 패키지, npm · uv 전역 도구의 새 버전을 한 목록에서 조회하고 사용자가 선택한 항목만 안전하게 업데이트하는 데스크톱 도구와 CLI
 
 ## 1. 기술 구성 및 대안 검토
 
@@ -26,7 +26,9 @@ Windows 환경에서 GitHub 릴리스로 직접 설치한 프로그램, 무설�
 
 | 영역 | 제공 기능 |
 |---|---|
-| 프로그램 탐지 | HKLM 64/32비트 · HKCU 제거 목록, winget 전체/업그레이드 목록, `%LOCALAPPDATA%\Programs` 및 사용자 지정 무설치 폴더 |
+| 프로그램 탐지 | HKLM 64/32비트 · HKCU 제거 목록, winget 전체/업그레이드 목록, `%LOCALAPPDATA%\Programs` 및 사용자 지정 무설치 폴더, npm 전역 폴더, uv 도구 폴더 |
+| npm · uv 도구 (5차) | 전역으로 설치한 도구의 이름 · 설치 버전 · 최신 버전 · 배포 날짜를 같은 목록에 표시함. 앱은 이 도구를 업데이트하지 않고, 정확한 버전을 적은 업데이트 명령을 복사할 수 있게 함. npm 공개 저장소나 PyPI가 아닌 곳에서 설치한 도구는 버전을 비교하지 않고 출처를 표시함 |
+| 보안 수정 표시 (5차) | 받을 수 있는 업데이트로 해결되는 확인된 취약점이 있는 프로그램에만 목록에 `보안 수정`을 표시하고 `업데이트 있음` 안에서 위에 둠. 상세에는 이유와 접어 둔 근거(식별 번호, 심각도, 버전 범위, 수정 버전, 자료, 확인 시각, 원문 링크)를 표시함. 자료와 한계는 6장에 적음 |
 | 출처 연결 | 설치 정보 URL · 소유자 URL 해석 · NTFS `Zone.Identifier` · Downloads 아카이브 출처 정확 대조, 이름만 비슷한 저장소는 후보 제시만 수행, 수동 연결/변경/해제 |
 | 저장소 변경 추적 | GitHub 301/302 리다이렉트 추적, 소유자 변경(`owner_changed`) · 이름 변경(`repo_renamed`) 화면·CLI 표시 |
 | 버전 비교 | `v1.2.3`, `v.3.5.2`, `release-5.3.2`, 4자리 버전, 사전 릴리스(기본 제외), 비교 불가 시 `needs_check` 분류, winget+GitHub 단일 행 병합 |
@@ -82,6 +84,8 @@ cargo test --workspace
 
 - 첫 실행 시 화면이 비어 있으면 상단 `새로 확인` 버튼을 눌러 설치 목록과 GitHub 릴리스를 조회함
 - `업데이트 있음` 또는 `새로 나옴` 항목을 체크하면 목록 아래에 실행 막대가 나타나며, 확인 화면에서 방식·파일·검증·되돌리기 여부를 점검한 뒤 실행함
+- npm과 uv로 설치한 도구만 보려면 목록 위의 `npm · uv` 탭을 누름. 새 버전이 있는 도구를 선택하면 상세에 업데이트 명령이 나오며, `명령 복사`를 누른 뒤 터미널에 붙여 넣어 실행함. 실행한 뒤 `새로 확인`을 누르면 바뀐 버전이 표시됨
+- `보안 수정`이 붙은 프로그램을 선택하면 상세 맨 위에 이유가 나오며, `근거`를 펼쳐 취약점 번호와 원문을 확인함
 - 자동 업데이트·예약 실행·상시 실행 기능은 제공하지 않음
 - 화면 단축키는 `↑`/`↓`(목록 이동), `/`(검색창 이동), `Enter`(릴리스 페이지 열기 또는 좁은 창 상세 이동), `Esc`(검색 초기화 또는 상세 닫기)임
 
@@ -93,12 +97,15 @@ cargo test --workspace
   - `1.0` → `1.1`: `untracked` 상태 값, `summary.untracked`, 후보 메타 필드(`owner`, `latest_release_date`, `strong_match`) 추가
   - `1.1` → `1.2`: 일괄 검색 메타(`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`) 추가
   - `1.2` → `2.0`: 2단계 자산·보호·보관함 메타(`release.assets`, `protected`, `modified_warning`, `download_archives`, 설정 `protected`/`show_download_archives`/`backup_max_*`) 추가(기존 1.x JSON 하위 호환 유지)
+  - `2.0`에 추가한 필드(버전 번호와 기존 필드의 뜻은 그대로임): 도구 정보(`package`), 보안 정보(`security`), 상태 사유 코드(`status_code`), 도구 목록 조회 실패(`tool_scan_errors`), `summary.known_exploited`, `summary.vulnerable`, 그리고 `management` · `sources` · `origin.kind`의 `npm` · `uv` 값. npm · uv 도구는 `status_reason`이 빈 문자열이고 `status_code`로 사유를 전달함
 - 같은 프로그램은 실행할 때마다 동일한 안정적 `id`를 유지함
 - 외부 릴리스 노트(`release.release_notes`)와 소개(`descriptions`)는 JSON에 `untrusted: true`와 경고 문구를 함께 담아 반환함
 - 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `origin-hide`, `register`, `unregister`, `dirs add/remove`)은 모두 `--dry-run`을 지원함
 - `show` · `list` JSON에 출처 요약(`origin`), 서명(`signature`), 설치 날짜(`installed_at`), 최초 발견일(`first_seen_at`), 메모(`note`), 외부 소개(`descriptions`), 출처 후보(`origin_candidates`), 숨김(`origin_hidden`), 직접 등록(`manual_registered`), 보관 여부(`github.archived`)를 포함함
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음
 - `--source github` · `--source winget` 필터는 GitHub · winget 동시 관리(`both`) 항목을 포함함(`--source both`는 기존 호환 유지)
+- npm · uv 도구에는 `update`를 실행할 수 없음. `show`의 `package.update_command`에 적힌 명령을 사용자가 직접 실행함
+- `list --security`는 보안 정보가 있는 항목만 실제 공격에 쓰임, 취약함, 제작자가 적음, 확인 필요 순서로 표시함. `security.fixed_by_update`가 있으면 받을 수 있는 업데이트로 해결되는 취약점임
 - 업데이트 위험 구분(`update_risk`): `easy`(편하게) · `one_by_one`(하나씩) · `when_needed`(필요할 때만) 3단계, 판정 이유, 주체(`auto` · `user`)를 `list` · `show` JSON에 포함하며 미분류 프로그램은 `one_by_one`("분류 정보 없음")으로 표시함
 - 드라이브 루트(예: `C:\`)를 탐색 폴더에 추가하면 실제 시스템 경로(`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`)를 제외하며, 해당 경로 안의 하위 폴더를 직접 추가한 경우에는 탐색함
 - 대화형 입력을 기다리지 않으며 아래 종료 코드로 결과를 구분함
@@ -114,7 +121,10 @@ cargo test --workspace
 | `10` | 업데이트 있음 (`check` 또는 `list --outdated`에서 `outdated > 0`) |
 | `11` | 사용자 확인 필요 (계획 불일치 · 안전 게이트 미충족 · 사용자 취소) |
 | `12` | 재부팅 필요 (업데이트 적용 후 PC 재시작 필요) |
-| `20` | 일부 확인/업데이트 실패 (`10` · `11` · `12`보다 우선) |
+| `13` | 설치 버전이 취약한 프로그램 있음 (`list --security`에서만 사용, `10` · `20`보다 우선) |
+| `20` | 일부 확인/업데이트 실패 (`10` · `11` · `12`보다 우선). `list --security`에서는 보안 자료 조회 실패 |
+
+- 보안 자료 조회가 실패해도 `check`의 업데이트 확인은 계속하며 종료 코드를 바꾸지 않음. 실패한 자료 이름은 표준 오류에 출력함
 
 ### 명령 목록 및 실행 예시
 
@@ -156,6 +166,14 @@ appkeep unregister sample-app-1a2b3c4d --dry-run --json
 appkeep list --source github --json
 appkeep list --risk when-needed --json
 appkeep list --source both --query overlay --limit 10 --json
+
+# npm · uv 전역 도구 필터링
+appkeep list --source npm --json
+appkeep list --source uv --outdated --json
+
+# 보안 정보가 있는 항목 필터링 (취약한 항목이 있으면 종료 코드 13)
+appkeep list --security --json
+appkeep list --security --outdated --json
 
 # 상세 정보(버전, 위험 구분, 출처 근거, 소유자 변경, 릴리스 노트 원문) 조회
 appkeep show sample-app-1a2b3c4d --json
@@ -205,12 +223,46 @@ appkeep history --limit 20 --json
 | 구분 | 기본 경로 | 테스트/격리 재정의 |
 |---|---|---|
 | 설정 (`config.json`) | `%APPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
-| 인벤토리 (`inventory.json`) · 출처 기록 (`origin-records.json`) · 캐시 (`cache.json`) · 아이콘 · 계획 (`plans/`) · 백업 (`backups/`) · 기록 (`history.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
+| 인벤토리 (`inventory.json`) · 출처 기록 (`origin-records.json`) · 캐시 (`cache.json`) · 보안 자료와 npm · PyPI 조회 결과 (`security-cache.json`) · 아이콘 · 계획 (`plans/`) · 백업 (`backups/`) · 기록 (`history.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
 
 - GitHub 토큰은 실행할 때 `gh auth token`으로 받아 메모리에서만 사용하며 위 파일과 로그에 남기지 않음
 - `gh` CLI가 없거나 로그인되지 않은 상태에서도 비인증 모드로 동작함
 
-## 6. 라이선스
+## 6. 보안 자료와 외부로 보내는 값
+
+### 자료와 전송 값
+
+| 대상 | 자료 | 보내는 값 | 판정 방법 |
+|---|---|---|---|
+| npm 도구 | npm 저장소의 보안 공지(`registry.npmjs.org`)와 최신 버전 | 도구 이름과 설치 버전(도구마다 따로 요청) | 설치 버전이 취약 범위에 들어가는지 비교 |
+| uv 도구 | PyPI의 버전별 취약점 정보(`pypi.org`)와 최신 버전 | 도구 이름과 설치 버전(도구마다 따로 요청) | PyPI가 그 버전의 취약점으로 적은 항목 |
+| GitHub 연결 프로그램 | 저장소의 보안 공지(`api.github.com`) | 저장소 이름 | 버전 범위를 정확히 해석한 경우에만 비교 |
+| winget 프로그램 | CISA KEV 목록(`www.cisa.gov`)과 NVD(`services.nvd.nist.gov`) | CISA에는 없음, NVD에는 CVE 번호만 | `kev_map.rs` 표에 있는 제품만 NVD의 버전 범위와 비교 |
+| 실제 공격 여부 | CISA KEV 목록 | 없음(전체 목록을 내려받아 PC에서 대조) | 위에서 확인한 취약점과 번호가 같을 때만 표시 |
+
+- 설치 목록 전체를 한 번에 보내지 않음. 컴퓨터 이름, 사용자 이름, 설치 경로도 보내지 않음
+- 자료는 `check`를 실행하거나 화면에서 `새로 확인`을 누를 때만 조회하고 24시간 보관함. 다시 조회하지 못하면 이전 자료와 그 시각을 표시함
+- npm 설정에 다른 저장소가 지정된 도구와 git, 로컬 폴더, 파일 주소로 설치했다고 확인된 도구의 이름은 npm 저장소나 PyPI에 보내지 않음
+- NVD는 키 없이 30초에 5회까지 허용하므로 한 번의 확인에서 5건까지 조회하고, 남은 번호는 다음 확인에서 이어서 조회함
+- GitHub 호출은 릴리스 확인을 먼저 하고, 남은 호출이 10회 이하이면 보안 공지를 조회하지 않음
+
+### 표시의 뜻
+
+- 보안 정보와 업데이트 위험 구분(`편하게` · `하나씩` · `필요할 때만`)은 서로 영향을 주지 않는 별개의 값임. `필요할 때만`인 프로그램은 보안 수정이어도 `모두 선택`에 포함하지 않음
+- 새 버전은 출시 후 3일 동안 `새로 나옴`에 둠. 실제 공격에 쓰였거나 심각도가 높음 이상인 취약점의 수정으로 확인되면 기다리지 않고 `업데이트 있음`에 표시함
+- 제작자가 릴리스 노트에 보안 수정이라고 적은 것만으로는 `보안 수정`을 표시하거나 대기 기간을 줄이지 않음. 악성 릴리스도 그렇게 적을 수 있기 때문임
+- 업데이트로 해결되지 않는 취약점, 해당 여부를 확인하지 못한 공지, 제작자가 적은 내용, 정보 없음은 상세에만 표시함
+
+### 한계
+
+- 보안 정보가 없다는 표시는 취약점이 없다는 뜻이 아님. 조회 대상이 아니거나, 조회했지만 자료가 없거나, 조회에 실패한 경우를 나누어 표시함
+- 도구 자체의 취약점만 확인하고 도구가 함께 설치한 하위 패키지는 확인하지 않음
+- winget 프로그램은 7-Zip, WinRAR, Notepad++, Git, WPS Office, TeamViewer, Chrome, Firefox, Thunderbird만 확인하며, KEV에 올라온 취약점만 대상임
+- GitHub 보안 공지는 저장소마다 최근 100건만 읽음. 제작자가 자유롭게 적는 칸이라 범위를 해석하지 못하면 해당 여부 확인 필요로 표시함
+- npm 보안 공지에는 CVE 번호가 없어, 실제 공격 여부는 KEV에 같은 GHSA 번호가 적힌 경우에만 확인됨
+- npm은 git이나 압축 파일로 설치한 기록을 남기지 않음. 설치 버전이 npm 저장소에 없으면 출처가 다르다고 표시하지만, 이름과 버전이 모두 같으면 구분하지 못함
+
+## 7. 라이선스
 
 - 본 프로젝트는 MIT 라이선스(`LICENSE`)를 따름
 - 포함된 Pretendard 글꼴의 라이선스는 `LICENSES/Pretendard-OFL.txt`에 수록되어 있음

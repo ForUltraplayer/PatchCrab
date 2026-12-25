@@ -36,17 +36,21 @@ import {
   formatOriginEvidence,
   formatOriginMatchReason,
   formatRawVersionForUi,
-  formatReasonForUi,
+  formatPackageOrigin,
   formatSignatureStatus,
+  formatStatusReason,
   formatTimeShort,
   getAppRisk,
+  isConfirmedVulnerable,
   managementLabel,
   riskTierColors,
   safeHttpsUrl,
 } from "../format.ts";
 import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../types.ts";
 import { AppIcon } from "./AppIcon.tsx";
+import { PackageCommand } from "./PackageCommand.tsx";
 import { ReleaseNotesView } from "./ReleaseNotesView.tsx";
+import { SecurityNotice } from "./SecurityNotice.tsx";
 
 const MAX_NOTE_LENGTH = 200;
 
@@ -218,6 +222,9 @@ export function DetailPane({
 
   const releaseHref = safeHttpsUrl(app.release?.html_url ?? app.github?.html_url);
   const repoHref = safeHttpsUrl(app.github?.html_url);
+  const packageHref = app.package ? safeHttpsUrl(app.origin?.url) : null;
+  const isTool = app.management === "npm" || app.management === "uv";
+  const securityFirst = Boolean(app.security && isConfirmedVulnerable(app.security));
   const evidence = app.github
     ? describeEvidence(app.github.evidence)
     : app.winget && app.winget.package_id
@@ -225,6 +232,11 @@ export function DetailPane({
           title: "winget 패키지",
           detail: app.winget.package_id,
         }
+      : app.package
+        ? {
+            title: app.package.name,
+            detail: `${formatPackageOrigin(app.package)} · ${formatOriginEvidence(app.package.manager === "npm" ? "npm_global_folder" : "uv_tool_receipt")}`,
+          }
       : app.origin_site
         ? {
             title: formatOriginEvidence(app.origin?.evidence_code),
@@ -248,7 +260,7 @@ export function DetailPane({
     app.latest_version_display || app.latest_version_raw || app.skipped_version,
   );
   const isWingetNoDate = Boolean(app.winget && !app.release?.published_at);
-  const isUnmanaged = !app.github && !app.winget;
+  const isUnmanaged = app.management === "unmanaged";
   const noteChars = [...noteDraft].length;
 
   const handleNoteSubmit = async (e: React.FormEvent) => {
@@ -309,6 +321,8 @@ export function DetailPane({
         </div>
       </div>
 
+      {securityFirst && <SecurityNotice app={app} />}
+
       {/* 상태 및 원문 버전 비교 */}
       <div
         className="mt-5 flex flex-wrap items-center justify-between gap-3 py-3.5"
@@ -323,7 +337,7 @@ export function DetailPane({
             <span>{STATUS_LABEL[app.status]}</span>
           </div>
           <p className="m-0" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-            {formatReasonForUi(app.status_reason)}
+            {formatStatusReason(app)}
           </p>
         </div>
         <div className="tabular-nums text-right">
@@ -352,6 +366,8 @@ export function DetailPane({
           </div>
         </div>
       </div>
+
+      {app.package && <PackageCommand key={app.id} pkg={app.package} />}
 
       {/* 소유자/이름 변경 경고 */}
       {(app.github?.owner_changed || app.github?.repo_renamed) && (
@@ -477,21 +493,23 @@ export function DetailPane({
             <span>릴리스 페이지 열기</span>
           </button>
         )}
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onOpenLinkDialog}
-          className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 disabled:opacity-50"
-          style={{
-            fontSize: 13,
-            backgroundColor: "var(--a-surface)",
-            border: "1px solid var(--a-border)",
-            color: "var(--a-ink)",
-          }}
-        >
-          <Link2 aria-hidden="true" size={14} />
-          <span>{app.github ? "저장소 변경" : "저장소 직접 연결"}</span>
-        </button>
+        {!isTool && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onOpenLinkDialog}
+            className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 disabled:opacity-50"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-ink)",
+            }}
+          >
+            <Link2 aria-hidden="true" size={14} />
+            <span>{app.github ? "저장소 변경" : "저장소 직접 연결"}</span>
+          </button>
+        )}
         {canSkip && (
           <button
             type="button"
@@ -508,7 +526,7 @@ export function DetailPane({
             {app.skipped_version ? "건너뛰기 해제" : "이 버전 건너뛰기"}
           </button>
         )}
-        {onToggleProtect && (
+        {!isTool && onToggleProtect && (
           <button
             type="button"
             disabled={busy}
@@ -694,6 +712,8 @@ export function DetailPane({
         )}
       </div>
 
+      {!securityFirst && <SecurityNotice app={app} />}
+
       {/* 출처 칸 */}
       <section aria-label="출처 정보" className="mt-5">
         <h3 className="m-0 mb-2.5 font-semibold" style={{ fontSize: 13 }}>
@@ -724,6 +744,21 @@ export function DetailPane({
             <div style={{ color: "var(--a-ink-muted)" }}>
               {app.github ? `${evidence.title} · ${evidence.detail}` : evidence.detail}
             </div>
+            {!app.github && packageHref && (
+              <div className="mt-0.5">
+                <a
+                  href={packageHref}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void openExternalUrl(packageHref);
+                  }}
+                  className="underline underline-offset-2"
+                  style={{ color: "var(--a-ink)" }}
+                >
+                  패키지 페이지 열기
+                </a>
+              </div>
+            )}
             {app.github && repoHref && (
               <div className="mt-0.5">
                 <a
@@ -741,32 +776,36 @@ export function DetailPane({
             )}
           </dd>
 
-          <dt style={{ color: "var(--a-ink-subtle)" }}>서명한 회사</dt>
-          <dd className="m-0 min-w-0 break-words">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className="font-medium"
-                style={{
-                  color:
-                    sigDisplay.status === "unsigned"
-                      ? "var(--a-recent)"
-                      : sigDisplay.status === "valid"
-                        ? "var(--a-ink)"
-                        : "var(--a-ink-muted)",
-                }}
-              >
-                {sigDisplay.label}
-              </span>
-              {sigDisplay.detail && (
-                <span style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-                  ({sigDisplay.detail})
-                </span>
-              )}
-            </div>
-            <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-              {SIGNATURE_EXPLANATION}
-            </div>
-          </dd>
+          {!isTool && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>서명한 회사</dt>
+              <dd className="m-0 min-w-0 break-words">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className="font-medium"
+                    style={{
+                      color:
+                        sigDisplay.status === "unsigned"
+                          ? "var(--a-recent)"
+                          : sigDisplay.status === "valid"
+                            ? "var(--a-ink)"
+                            : "var(--a-ink-muted)",
+                    }}
+                  >
+                    {sigDisplay.label}
+                  </span>
+                  {sigDisplay.detail && (
+                    <span style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+                      ({sigDisplay.detail})
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+                  {SIGNATURE_EXPLANATION}
+                </div>
+              </dd>
+            </>
+          )}
 
           <dt style={{ color: "var(--a-ink-subtle)" }}>설치 날짜</dt>
           <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
@@ -850,7 +889,25 @@ export function DetailPane({
             </>
           )}
 
-          {app.check_meta.checked_at && (
+          {app.package?.published_at && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>최신 버전 배포</dt>
+              <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
+                {formatDateShort(app.package.published_at)} ({formatAgeDays(app.package.age_days)})
+              </dd>
+            </>
+          )}
+
+          {app.package?.checked_at && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>확인 시각</dt>
+              <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
+                {formatDateShort(app.package.checked_at)} {formatTimeShort(app.package.checked_at)}
+              </dd>
+            </>
+          )}
+
+          {!app.package && app.check_meta.checked_at && (
             <>
               <dt style={{ color: "var(--a-ink-subtle)" }}>확인 시각</dt>
               <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
@@ -1066,7 +1123,7 @@ export function DetailPane({
       )}
 
       {/* 미연결 프로그램 후보 찾기 및 유력/약한 후보 구분 */}
-      {!app.github && (
+      {!app.github && !isTool && (
         <div className="mt-5 pt-4" style={{ borderTop: "1px solid var(--a-border)" }}>
           <div className="mb-2.5 flex items-center justify-between gap-2">
             <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>

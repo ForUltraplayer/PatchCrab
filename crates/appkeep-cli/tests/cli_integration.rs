@@ -17,6 +17,7 @@ fn sample_snapshot() -> InventorySnapshot {
         checked_at: Some(now.clone()),
         min_release_age_days: 3,
         winget_error: None,
+        tool_scan_errors: Vec::new(),
         warnings: vec![],
         download_archives: vec![],
         apps: vec![AppEntry {
@@ -86,6 +87,9 @@ fn sample_snapshot() -> InventorySnapshot {
             origin_hidden: false,
             unknown_origin_exclusion: None,
             manual_registered: false,
+            package: None,
+            security: Default::default(),
+            status_code: None,
             check_meta: CheckMeta::default(),
         },
         AppEntry {
@@ -130,6 +134,9 @@ fn sample_snapshot() -> InventorySnapshot {
             origin_hidden: false,
             unknown_origin_exclusion: None,
             manual_registered: false,
+            package: None,
+            security: Default::default(),
+            status_code: None,
             check_meta: CheckMeta::default(),
         }],
     }
@@ -263,6 +270,9 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         origin_hidden: false,
         unknown_origin_exclusion: None,
         manual_registered: false,
+        package: None,
+        security: Default::default(),
+        status_code: None,
         check_meta: CheckMeta::default(),
     });
     InventoryStore::new(tmp.path().join("inventory.json"))
@@ -960,4 +970,144 @@ fn cli_list_does_not_move_or_modify_corrupt_origin_records() {
         broken_backups.is_empty(),
         "read-only CLI must not move corrupt origin-records.json: {broken_backups:?}"
     );
+}
+
+fn security_snapshot() -> InventorySnapshot {
+    let mut snap = sample_snapshot();
+    let base = snap.apps[1].clone();
+    let make = |id: &str, name: &str, patch: serde_json::Value| -> AppEntry {
+        let mut val = serde_json::to_value(&base).unwrap();
+        let obj = val.as_object_mut().unwrap();
+        obj.insert("id".into(), id.into());
+        obj.insert("canonical_key".into(), format!("test:{id}").into());
+        obj.insert("name".into(), name.into());
+        obj.extend(patch.as_object().unwrap().clone());
+        serde_json::from_value(val).unwrap()
+    };
+    let package = |manager: &str, name: &str, origin: &str, cmd: Option<&str>| {
+        serde_json::json!({
+            "manager": manager, "name": name, "origin": origin, "latest_version": "2.0.0",
+            "published_at": null, "age_days": null, "checked_at": null, "lookup_error": null,
+            "update_command": cmd, "command_unavailable": null, "command_parts": []
+        })
+    };
+    let tool = |id: &str, manager: &str, name: &str, origin: &str, status: &str, code: &str| {
+        make(
+            id,
+            name,
+            serde_json::json!({
+                "management": manager, "sources": [manager], "status": status,
+                "status_reason": "", "status_code": code, "installed_version_raw": "1.0.0",
+                "installed_version_display": "1.0.0",
+                "latest_version_raw": "2.0.0", "latest_version_display": "2.0.0",
+                "package": package(manager, name, origin, None),
+            }),
+        )
+    };
+    snap.apps.push(tool("npm-vuln-00000001", "npm", "vuln-tool", "public_registry", "outdated", "package_update_available"));
+    snap.apps.push(tool("npm-kev-00000002", "npm", "exploited-tool", "public_registry", "outdated", "package_update_available"));
+    snap.apps.push(tool("uv-git-00000003", "uv", "git-tool", "git", "untracked", "package_not_public"));
+    snap.apps.push(tool("uv-fail-00000004", "uv", "fail-tool", "public_registry", "needs_check", "package_check_failed"));
+    snap
+}
+
+/// 목록과 상세는 저장된 조회 자료로 다시 판정하므로, 판정 결과가 아니라 원자료를 준비한다.
+fn write_security_cache(dir: &std::path::Path) {
+    let now = Utc::now().to_rfc3339();
+    let advisory = |ghsa: &str, severity: &str, range: &str| {
+        serde_json::json!({ "fetched_at": now, "data": [{
+            "ghsa_id": ghsa, "advisory_id": "1", "title": "Example title", "severity": severity,
+            "vulnerable_versions": range, "url": format!("https://github.com/advisories/{ghsa}")
+        }]})
+    };
+    let cache = serde_json::json!({
+        "schema_version": SCHEMA_VERSION,
+        "kev": { "fetched_at": now, "data": [{
+            "cve_id": "CVE-2020-0001", "vendor": "Example", "product": "Example",
+            "ghsa_ids": ["GHSA-2222-3333-4444"]
+        }]},
+        "npm": {
+            "vuln-tool@1.0.0": advisory("GHSA-5555-6666-7777", "critical", ">=0.5.0"),
+            "exploited-tool@1.0.0": advisory("GHSA-2222-3333-4444", "high", "<1.5.0"),
+        },
+        "pypi": { "fail-tool@1.0.0": { "error": "timeout" } },
+    });
+    std::fs::write(dir.join("security-cache.json"), cache.to_string()).unwrap();
+}
+
+#[test]
+fn cli_security_and_tool_source_filters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = InventoryStore::new(tmp.path().join("inventory.json"));
+    let snapshot = security_snapshot();
+    store.save(&snapshot).unwrap();
+    write_security_cache(tmp.path());
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_appkeep"))
+            .env("APPKEEP_DATA_DIR", tmp.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ids = |out: &std::process::Output| {
+        let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        val["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+
+    // 실제 공격에 쓰인 항목이 심각도가 더 높은 취약 항목보다 먼저 나온다.
+    let list = run(&["list", "--security", "--json"]);
+    assert_eq!(list.status.code(), Some(13));
+    assert_eq!(ids(&list), ["npm-kev-00000002", "npm-vuln-00000001"]);
+    assert!(String::from_utf8_lossy(&list.stderr).contains("PyPI 취약점 정보"));
+
+    // --limit으로 잘려도 종료 코드는 전체 대상 기준이다.
+    assert_eq!(run(&["list", "--security", "--limit", "0", "--json"]).status.code(), Some(13));
+
+    let npm = run(&["list", "--source", "npm", "--outdated", "--json"]);
+    assert_eq!(npm.status.code(), Some(10));
+    assert_eq!(ids(&npm).len(), 2);
+    let uv = run(&["list", "--source", "uv", "--json"]);
+    assert_eq!(uv.status.code(), Some(0));
+    assert_eq!(ids(&uv).len(), 2);
+
+    // 일반 목록에는 업데이트로 해결되는 확인된 취약점에만 표시를 붙인다.
+    let plain = run(&["list", "--source", "npm"]);
+    let text = String::from_utf8_lossy(&plain.stdout);
+    let marked: Vec<&str> = text.lines().filter(|l| l.contains("| 보안")).collect();
+    assert_eq!(marked.len(), 1, "{text}");
+    assert!(marked[0].contains("exploited-tool") && marked[0].contains("| 보안 수정"), "{text}");
+
+    let vuln = run(&["show", "npm-vuln-00000001"]);
+    let text = String::from_utf8_lossy(&vuln.stdout);
+    for part in [
+        "설치 버전이 취약함 (심각도 심각)",
+        "GHSA-5555-6666-7777",
+        "업데이트로 해결되지 않음",
+        "출처: npm 공개 저장소",
+        "https://github.com/advisories/GHSA-5555-6666-7777",
+    ] {
+        assert!(text.contains(part), "missing {part}: {text}");
+    }
+    let git = run(&["show", "uv-git-00000003"]);
+    let text = String::from_utf8_lossy(&git.stdout);
+    assert!(text.contains("출처가 PyPI가 아님 (git)"), "{text}");
+    assert!(text.contains("정보 없음 (조회 대상 아님)"), "{text}");
+    let failed = run(&["show", "uv-fail-00000004"]);
+    let text = String::from_utf8_lossy(&failed.stdout);
+    assert!(text.contains("정보 없음 (조회 실패)"), "{text}");
+    assert!(!text.contains("취약점 없음"), "{text}");
+
+    // 취약 항목이 없고 조회 실패만 있으면 부분 실패로 끝난다.
+    let mut only_failed = snapshot;
+    only_failed.apps.retain(|a| !a.id.starts_with("npm-"));
+    store.save(&only_failed).unwrap();
+    assert_eq!(run(&["list", "--security", "--json"]).status.code(), Some(20));
+
+    // npm·uv 도구는 업데이트를 실행하지 않는다.
+    assert_ne!(run(&["update", "uv-git-00000003", "--dry-run", "--json"]).status.code(), Some(0));
 }
