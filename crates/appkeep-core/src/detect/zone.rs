@@ -354,6 +354,16 @@ pub fn normalize_match_key(raw: &str) -> String {
     kept.join("")
 }
 
+/// 버전과 구조 표기만 다른 같은 이름인지 비교한다. 한글처럼 비교용 글자가 남지 않는 이름은 원래 이름으로 비교한다.
+pub fn same_program_name(a: &str, b: &str) -> bool {
+    let (key_a, key_b) = (normalize_match_key(a), normalize_match_key(b));
+    if key_a.is_empty() || key_b.is_empty() || key_a.len() < 3 {
+        a.trim().to_lowercase() == b.trim().to_lowercase()
+    } else {
+        key_a == key_b
+    }
+}
+
 /// 이미 설치된 프로그램과 연결되지 않은 다운로드 폴더의 GitHub 압축 파일을 수집한다.
 pub fn collect_unmatched_download_archives(
     downloads_map: &HashMap<String, DownloadsOrigin>,

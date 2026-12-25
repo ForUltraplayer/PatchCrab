@@ -185,6 +185,7 @@ pub struct ResolvedOwnerRepo {
     pub html_url: String,
 }
 
+#[derive(Clone)]
 pub struct GitHubClient {
     http: Client,
     api_base: String,
@@ -193,7 +194,7 @@ pub struct GitHubClient {
     cache_ttl_secs: i64,
     cache: Arc<Mutex<ApiCache>>,
     /// 마지막 응답이 알려 준 일반 API 남은 호출 수. 아직 모르면 음수이다.
-    core_remaining: AtomicI64,
+    core_remaining: Arc<AtomicI64>,
 }
 
 pub enum AdvisoryFetch {
@@ -346,7 +347,7 @@ impl GitHubClient {
             token,
             cache_ttl_secs,
             cache: Arc::new(Mutex::new(cache)),
-            core_remaining: AtomicI64::new(-1),
+            core_remaining: Arc::new(AtomicI64::new(-1)),
         })
     }
 

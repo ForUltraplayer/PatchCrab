@@ -183,7 +183,9 @@ pub fn merge_sources(
             local_identifier: w.local_identifier.clone(),
             installed_scope: w.installed_scope.clone(),
             installer_category: w.installer_category.clone(),
+            installed_architecture: w.installed_architecture.clone(),
             confirmed_match: None,
+            ..Default::default()
         };
 
         if let Some(idx) = match_idx {
@@ -1266,6 +1268,7 @@ mod tests {
             installed_scope: None,
             installer_category: None,
             confirmed_match: Some(crate::model::WingetMatch::Matched),
+            ..Default::default()
         });
         apply_config_overrides(&mut app, &config);
         assert!(app.version_evidence.is_some() && app.winget.is_some());

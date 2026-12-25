@@ -835,7 +835,29 @@ pub struct ReceivedCopy {
     pub version: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// winget이 업데이트할 때 기존 버전을 다루는 방식. 패키지 정보의 `UpgradeBehavior`이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeBehavior {
+    /// 기존 버전 위에 설치함
+    Install,
+    /// 기존 버전을 먼저 지운 뒤 설치함. 새 설치가 실패하면 프로그램이 없어진다.
+    UninstallPrevious,
+    /// 설치된 프로그램에 맞는 항목을 하나로 정하지 못했고, 후보 가운데 기존 버전을 먼저 지우는 것이 있음
+    MayUninstallPrevious,
+    /// winget으로 업데이트하지 않도록 지정됨
+    Deny,
+    /// 확인하지 못함
+    Unknown,
+}
+
+impl UpgradeBehavior {
+    pub fn removes_first(self) -> bool {
+        matches!(self, Self::UninstallPrevious | Self::MayUninstallPrevious)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WingetInfo {
     pub package_id: String,
     pub installed_version: Option<String>,
@@ -846,6 +868,14 @@ pub struct WingetInfo {
     pub installed_scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_architecture: Option<String>,
+    /// `available_version`의 패키지 정보에서 읽은 값. 아직 읽지 않았으면 `None`이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_behavior: Option<UpgradeBehavior>,
+    /// 업데이트 명령과 같은 `--id --exact` 조회로 설치본을 찾았는지. 조회하지 않았거나 실패했으면 `None`이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_by_id: Option<bool>,
     /// 사용자가 확정한 ID이면 설치본과 대조한 결과. winget이 스스로 연결한 항목은 `None`이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_match: Option<WingetMatch>,

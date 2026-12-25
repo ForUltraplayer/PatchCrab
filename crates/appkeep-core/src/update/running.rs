@@ -1,0 +1,341 @@
+//! @file running.rs
+//! @brief 프로그램 폴더 판정 · 그 폴더에서 실행 중인 프로세스와 AppKeep이 닫지 않는 이유
+
+use crate::detect::{pe_version, portable, registry, zone};
+use crate::model::{AppConfig, AppEntry, PackageManager};
+use crate::risk;
+use crate::state::normalize_exe_path_key;
+use crate::status;
+use crate::uninstall::{is_protected_app, protected_folders, split_command};
+use crate::update::sys;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashSet, VecDeque};
+use std::path::{Component, Path, PathBuf};
+
+/// 제거 프로그램이나 설치 캐시만 모아 두는 공용 폴더. 여기에 있는 파일로는 프로그램 폴더를 알 수 없다.
+const SHARED_FOLDER_MARKERS: [&str; 4] = [
+    r"\package cache\",
+    r"\installshield installation information\",
+    r"\common files\",
+    r"\windows\",
+];
+/// 안티치트 모듈의 폴더나 파일 이름에 들어 있는 말
+const ANTICHEAT_MARKERS: [&str; 13] = [
+    "anticheat",
+    "anti-cheat",
+    "battleye",
+    "gameguard",
+    "nprotect",
+    "xigncode",
+    "mhyprot",
+    "hoyokprotect",
+    "vanguard",
+    "blackcipher",
+    "punkbuster",
+    "pnkbstr",
+    "ace-base",
+];
+const ANTICHEAT_SEARCH_DEPTH: usize = 3;
+const ANTICHEAT_SEARCH_LIMIT: usize = 20_000;
+
+/// AppKeep이 닫지 않고 사용자가 직접 닫도록 안내하는 이유.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseBlock {
+    AppKeepItself,
+    /// AppKeep을 실행한 프로그램(터미널 등). 닫으면 AppKeep도 함께 끝날 수 있다.
+    ParentProgram,
+    WindowsComponent,
+    Driver,
+    Service,
+    /// 게임이나 안티치트가 있는 프로그램
+    Game,
+    /// 다른 프로그램과 작업이 불러 쓰는 실행 환경(Python, Node.js 등)
+    SharedRuntime,
+    /// 같은 폴더를 쓰거나 그 아래에 따로 설치된 다른 프로그램
+    OtherProgram,
+    /// 관리자 권한으로 실행 중이라 요청을 보낼 수 없음
+    Elevated,
+    /// 서비스나 안티치트인지 확인하지 못함
+    Unchecked,
+}
+
+/// 닫을 때 다시 대조할 프로세스. ID는 다시 쓰일 수 있어 시작 시각까지 같아야 같은 프로세스로 본다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningProcess {
+    pub pid: u32,
+    /// 100나노초 단위 시작 시각. 화면의 숫자 형식으로는 정확히 담을 수 없어 문자열로 둔다.
+    pub started_at: Option<String>,
+    pub name: String,
+    pub path: String,
+    /// 이 프로세스를 실행한 프로그램. 여러 작업이 함께 쓰는 실행 환경일 때만 채운다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_block: Option<CloseBlock>,
+}
+
+impl RunningProcess {
+    pub fn is_same(&self, other: &RunningProcess) -> bool {
+        self.pid == other.pid && self.started_at.is_some() && self.started_at == other.started_at
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunningCheck {
+    pub processes: Vec<RunningProcess>,
+    /// 프로그램 폴더도 실행 파일도 몰라 실행 중인지 확인하지 못함
+    pub unknown: bool,
+}
+
+impl RunningCheck {
+    /// 시험에서 이름만 정한다.
+    pub(crate) fn named(names: &[String]) -> Self {
+        let process = |name: &String| RunningProcess {
+            pid: 0,
+            started_at: None,
+            name: name.clone(),
+            path: String::new(),
+            started_by: None,
+            close_block: None,
+        };
+        Self { processes: names.iter().map(process).collect(), unknown: false }
+    }
+
+    /// 같은 이름은 한 번만 적는다. 실행한 프로그램을 알면 함께 적는다.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .processes
+            .iter()
+            .map(|p| match &p.started_by {
+                Some(parent) => format!("{} ← {parent}", p.name),
+                None => p.name.clone(),
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    pub fn close_block(&self) -> Option<CloseBlock> {
+        self.processes.iter().find_map(|p| p.close_block)
+    }
+}
+
+/// 실행 중인지 확인할 프로그램과, 다른 프로그램의 폴더를 넘지 않기 위해 대조할 목록.
+#[derive(Clone, Copy)]
+pub struct RunningScope<'a> {
+    pub app: &'a AppEntry,
+    pub apps: &'a [AppEntry],
+    pub config: &'a AppConfig,
+}
+
+impl RunningScope<'_> {
+    pub fn check(&self) -> RunningCheck {
+        self.check_with(registered_uninstaller(self.app).as_deref())
+    }
+
+    /// 프로그램이 설치된 폴더. 모르면 `None`이다.
+    pub fn program_dir(&self) -> Option<PathBuf> {
+        program_dir(self, registered_uninstaller(self.app).as_deref())
+    }
+
+    fn check_with(&self, uninstaller: Option<&Path>) -> RunningCheck {
+        let dir = program_dir(self, uninstaller);
+        let exe = self
+            .app
+            .executable_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty() && !pe_version::is_helper_exe(Path::new(p)))
+            .map(normalize_exe_path_key);
+        if dir.is_none() && exe.is_none() {
+            return RunningCheck { processes: Vec::new(), unknown: true };
+        }
+        let prefix = dir.as_deref().map(inside);
+        let mut processes = sys::running_processes_where(|path| {
+            let path = normalize_exe_path_key(path);
+            exe.as_deref() == Some(path.as_str()) || prefix.as_deref().is_some_and(|dir| path.starts_with(dir))
+        });
+        if let Some(dir) = self.app.install_location.as_deref()
+            && self.app.package.as_ref().is_some_and(|p| p.manager == PackageManager::Npm)
+        {
+            // npm 도구는 `node.exe`가 실행하므로 명령줄까지 확인한다.
+            let scripts = sys::script_processes_in(dir);
+            processes.extend(scripts.into_iter().filter(|s| processes.iter().all(|p| p.pid != s.pid)).collect::<Vec<_>>());
+        }
+        self.mark_blocks(&mut processes, dir.as_deref(), sys::service_process_ids());
+        RunningCheck { processes, unknown: false }
+    }
+
+    /// `services`가 `None`이면 서비스인지 알 수 없다는 뜻이다.
+    fn mark_blocks(&self, processes: &mut [RunningProcess], dir: Option<&Path>, services: Option<HashSet<u32>>) {
+        if processes.is_empty() {
+            return;
+        }
+        let shared_runtime = risk::is_shared_runtime(self.app);
+        let whole_app = if status::is_driver_entry(self.app) {
+            Some(CloseBlock::Driver)
+        } else if risk::is_game_or_launcher(self.app) {
+            Some(CloseBlock::Game)
+        } else if is_protected_app(self.app) {
+            Some(CloseBlock::WindowsComponent)
+        } else if shared_runtime || status::is_runtime_entry(self.app) {
+            Some(CloseBlock::SharedRuntime)
+        } else {
+            match dir.map(|d| has_anticheat(d, ANTICHEAT_SEARCH_LIMIT)) {
+                Some(Some(true)) => Some(CloseBlock::Game),
+                Some(None) => Some(CloseBlock::Unchecked),
+                Some(Some(false)) | None => None,
+            }
+        };
+        let family = sys::own_process_family();
+        let windows = std::env::var("SystemRoot").map(|r| format!("{}\\", normalize_exe_path_key(&r)));
+        for process in processes {
+            let path = normalize_exe_path_key(&process.path);
+            if shared_runtime {
+                process.started_by = sys::parent_process_name(process.pid);
+            }
+            process.close_block = if process.pid == std::process::id() {
+                Some(CloseBlock::AppKeepItself)
+            } else if family.contains(&process.pid) {
+                Some(CloseBlock::ParentProgram)
+            } else if windows.as_ref().is_ok_and(|w| path.starts_with(w)) {
+                Some(CloseBlock::WindowsComponent)
+            } else if services.as_ref().is_some_and(|ids| ids.contains(&process.pid)) {
+                Some(CloseBlock::Service)
+            } else if whole_app.is_some() {
+                whole_app
+            } else if self.belongs_to_other(&path, dir) {
+                Some(CloseBlock::OtherProgram)
+            } else if process.started_at.is_none() || !sys::can_terminate(process.pid) {
+                Some(CloseBlock::Elevated)
+            } else if services.is_none() {
+                Some(CloseBlock::Unchecked)
+            } else {
+                None
+            };
+        }
+    }
+
+    /// 목록의 다른 프로그램. 32비트와 64비트처럼 등록이 둘로 나뉜 같은 프로그램은 뺀다.
+    fn others(&self) -> impl Iterator<Item = &AppEntry> {
+        let app = self.app;
+        let exe = |a: &AppEntry| {
+            a.executable_path
+                .as_deref()
+                .filter(|p| !pe_version::is_helper_exe(Path::new(p)))
+                .map(normalize_exe_path_key)
+        };
+        let own_exe = exe(app);
+        self.apps.iter().filter(move |other| {
+            let same_publisher = match (&app.publisher, &other.publisher) {
+                (Some(a), Some(b)) => a.trim().eq_ignore_ascii_case(b.trim()),
+                _ => true,
+            };
+            let same_program = (own_exe.is_some() && exe(other) == own_exe)
+                || (same_publisher && zone::same_program_name(&app.name, &other.name));
+            other.id != app.id && !same_program
+        })
+    }
+
+    /// 같은 폴더를 쓰거나 그 아래에 따로 설치된 다른 프로그램의 프로세스인지 확인한다.
+    fn belongs_to_other(&self, path: &str, dir: Option<&Path>) -> bool {
+        let own_exe = self.app.executable_path.as_deref().map(normalize_exe_path_key);
+        let Some(own) = dir.map(inside).filter(|_| own_exe.as_deref() != Some(path)) else {
+            return false;
+        };
+        self.others().any(|other| {
+            let location = other.install_location.as_deref().map(|l| inside(Path::new(l)));
+            let exe = other.executable_path.as_deref().map(normalize_exe_path_key);
+            let exe_dir = other
+                .executable_path
+                .as_deref()
+                .and_then(|p| Path::new(p).parent())
+                .map(inside)
+                .filter(|d| *d != own);
+            exe.as_deref() == Some(path)
+                || [location, exe_dir].into_iter().flatten().any(|d| d.starts_with(&own) && path.starts_with(&d))
+        })
+    }
+}
+
+/// 이 폴더 안의 경로가 공통으로 갖는 앞부분
+fn inside(dir: &Path) -> String {
+    format!("{}\\", key(dir))
+}
+
+fn key(path: &Path) -> String {
+    normalize_exe_path_key(&path.to_string_lossy())
+}
+
+/// 제거 목록에 등록된 제거 프로그램. `msiexec`처럼 Windows가 실행하는 명령이면 `None`이다.
+fn registered_uninstaller(app: &AppEntry) -> Option<PathBuf> {
+    let info = registry::read_uninstall_info(app.registry_arp_id.as_deref()?)?;
+    let (exe, _) = split_command(info.uninstall_string.as_deref()?)?;
+    Some(exe)
+}
+
+/// 등록된 위치가 없으면 실행 파일과 제거 프로그램의 위치로 추정한다.
+/// 여러 프로그램이 함께 쓰는 폴더는 쓰지 않는다. 등록된 위치에 다른 프로그램이 함께 있으면 폴더는 그대로 확인하고,
+/// 그 프로그램의 프로세스만 [`RunningScope::belongs_to_other`]에서 가려 낸다.
+fn program_dir(scope: &RunningScope<'_>, uninstaller: Option<&Path>) -> Option<PathBuf> {
+    let app = scope.app;
+    let protected: Vec<String> = protected_folders(scope.config).iter().map(|p| key(p)).collect();
+    let usable = |dir: &Path| {
+        let own = key(dir);
+        dir.is_absolute()
+            && !dir.components().any(|c| c == Component::ParentDir)
+            && !portable::is_drive_root(dir)
+            && !protected.iter().any(|p| *p == own || p.starts_with(&inside(dir)))
+            && !SHARED_FOLDER_MARKERS.iter().any(|m| inside(dir).ends_with(m))
+    };
+    if let Some(dir) = app.install_location.as_deref().map(PathBuf::from).filter(|d| usable(d)) {
+        return Some(dir);
+    }
+    let exe = app.executable_path.as_deref().map(Path::new);
+    let program = exe.filter(|p| !pe_version::is_helper_exe(p));
+    let remover_dir = uninstaller
+        .or_else(|| exe.filter(|p| pe_version::is_helper_exe(p)))
+        .and_then(Path::parent);
+    let guess = match (program, remover_dir) {
+        // `App\uninstall.exe`와 `App\bin\app.exe`이면 위쪽 폴더가 프로그램 전체이다.
+        (Some(exe), Some(dir)) if key(exe).starts_with(&inside(dir)) => Some(dir),
+        (Some(exe), _) => exe.parent(),
+        (None, dir) => dir,
+    }?;
+    let own = inside(guess);
+    let holds_other = scope.others().any(|other| {
+        [&other.install_location, &other.executable_path]
+            .into_iter()
+            .flatten()
+            .any(|p| inside(Path::new(p)).starts_with(&own))
+    });
+    let shared = SHARED_FOLDER_MARKERS.iter().any(|m| own.contains(m));
+    (usable(guess) && !holds_other && !shared).then(|| guess.to_path_buf())
+}
+
+/// 안티치트 파일이 있는지 확인한다. 파일이 너무 많아 끝까지 보지 못하면 `None`이다.
+fn has_anticheat(dir: &Path, limit: usize) -> Option<bool> {
+    let mut seen = 0usize;
+    // 안티치트 폴더는 대개 위쪽에 있으므로 얕은 폴더부터 본다.
+    let mut pending = VecDeque::from([(dir.to_path_buf(), 0usize)]);
+    while let Some((dir, depth)) = pending.pop_front() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            seen += 1;
+            if seen > limit {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if ANTICHEAT_MARKERS.iter().any(|m| name.contains(m)) {
+                return Some(true);
+            }
+            if depth + 1 < ANTICHEAT_SEARCH_DEPTH && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                pending.push_back((entry.path(), depth + 1));
+            }
+        }
+    }
+    Some(false)
+}
+
+#[cfg(test)]
+mod tests;

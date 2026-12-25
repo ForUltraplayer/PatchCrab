@@ -62,7 +62,7 @@ pub fn read_executable_versions(apps: &mut [AppEntry]) {
     }
 }
 
-fn is_helper_exe(path: &Path) -> bool {
+pub fn is_helper_exe(path: &Path) -> bool {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
     HELPER_EXE_MARKERS.iter().any(|marker| stem.contains(marker))
 }

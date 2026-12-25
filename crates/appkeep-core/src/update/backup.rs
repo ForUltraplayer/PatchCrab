@@ -2,8 +2,9 @@
 //! @brief 무설치 프로그램 백업 · 사용자 데이터/설정 보존 교체 · 자동 복원 · 되돌리기 · 이력 저장소
 
 use crate::message::Message;
-use crate::update::tool::ToolReinstall;
 use crate::model::SCHEMA_VERSION;
+use crate::update::install_state::{InstallState, StateBasis};
+use crate::update::tool::ToolReinstall;
 use crate::{AppKeepError, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -127,6 +128,17 @@ pub struct HistoryRecord {
     pub next_action_i18n: Option<Message>,
     pub backup_id: Option<String>,
     pub can_rollback: bool,
+    /// 성공하지 못한 업데이트를 실행한 뒤 다시 읽은 설치 상태와 근거
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_state: Option<InstallState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_basis: Option<StateBasis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_exit_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reinstall_command: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1300,6 +1312,11 @@ mod tests {
                 next_action_i18n: None,
                 backup_id: None,
                 can_rollback: false,
+                install_state: None,
+                state_basis: None,
+                exit_code: None,
+                installer_exit_code: None,
+                reinstall_command: None,
             })
             .unwrap();
         assert!(corrupt_path.is_some());

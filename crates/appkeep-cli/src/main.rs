@@ -1594,6 +1594,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     allow_protected,
                     allow_recent,
                     allow_version_mismatch,
+                    ..Default::default()
                 },
                 cancel,
                 Some(&progress),

@@ -86,6 +86,7 @@ fn with_winget(mut app: AppEntry, id: &str, available: Option<&str>) -> AppEntry
         installed_scope: None,
         installer_category: None,
         confirmed_match: None,
+        ..Default::default()
     });
     app
 }

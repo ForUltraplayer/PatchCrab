@@ -20,6 +20,7 @@ pub struct WingetRawEntry {
     pub package_family_name: Option<String>,
     pub installer_category: Option<String>,
     pub installed_scope: Option<String>,
+    pub installed_architecture: Option<String>,
     pub installed_location: Option<String>,
     pub available_version: Option<String>,
     pub upgrade_source: Option<String>,
@@ -147,6 +148,12 @@ pub fn parse_winget_details(
                     entry.installed_scope = Some(val.to_string());
                 }
             }
+            "Installed Architecture" => {
+                recognized_fields += 1;
+                if !val.is_empty() {
+                    entry.installed_architecture = Some(val.to_string());
+                }
+            }
             "Installed Location" => {
                 recognized_fields += 1;
                 if !val.is_empty() {
@@ -262,6 +269,9 @@ pub fn combine_winget_lists(
             }
             if existing.installed_scope.is_none() {
                 existing.installed_scope = up.installed_scope;
+            }
+            if existing.installed_architecture.is_none() {
+                existing.installed_architecture = up.installed_architecture;
             }
             if existing.installer_category.is_none() {
                 existing.installer_category = up.installer_category;
@@ -394,6 +404,15 @@ const EXIT_NO_APPLICATIONS_FOUND: i32 = -1978335212;
 /// ID 하나를 `--id --exact`로 조회한다. 설치본이 없으면 빈 목록, 조회하지 못하면 오류이다.
 /// 스토어 앱처럼 다른 출처일 수 있으면 `source`를 비운다.
 pub async fn query_installed_id(package_id: &str, source: Option<&str>) -> Result<Vec<WingetRawEntry>, Message> {
+    query_installed_id_with(&resolve_winget_exe(), package_id, source).await
+}
+
+/// 시험에서 실제 winget 대신 `exe`를 실행한다.
+pub async fn query_installed_id_with(
+    exe: &str,
+    package_id: &str,
+    source: Option<&str>,
+) -> Result<Vec<WingetRawEntry>, Message> {
     let mut args = vec![
         "list",
         "--id",
@@ -406,7 +425,7 @@ pub async fn query_installed_id(package_id: &str, source: Option<&str>) -> Resul
         "--accept-source-agreements",
     ];
     args.extend(source.iter().flat_map(|s| ["--source", s]));
-    let WingetOutput { code, stdout, .. } = run_winget_with_code(&args).await?;
+    let WingetOutput { code, stdout, .. } = run_exe_with_code(exe, &args).await?;
     parse_installed_id_output(package_id, code, &stdout)
 }
 
@@ -486,8 +505,11 @@ struct WingetOutput {
 
 /// 종료 코드의 뜻은 명령마다 다르므로 판정하지 않고 그대로 돌려준다. 실행하지 못한 것만 오류이다.
 async fn run_winget_with_code(args: &[&str]) -> Result<WingetOutput, Message> {
-    let exe = resolve_winget_exe();
-    let mut cmd = Command::new(&exe);
+    run_exe_with_code(&resolve_winget_exe(), args).await
+}
+
+async fn run_exe_with_code(exe: &str, args: &[&str]) -> Result<WingetOutput, Message> {
+    let mut cmd = Command::new(exe);
     cmd.args(args);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -508,23 +530,7 @@ fn resolve_winget_exe() -> String {
     if let Some(exe) = tests::FAKE_WINGET.with(|exe| exe.borrow().clone()) {
         return exe;
     }
-    #[cfg(windows)]
-    {
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let candidate = std::path::PathBuf::from(local)
-                .join("Microsoft")
-                .join("WindowsApps")
-                .join("winget.exe");
-            if candidate.exists() {
-                return candidate.to_string_lossy().to_string();
-            }
-        }
-        "winget.exe".to_string()
-    }
-    #[cfg(not(windows))]
-    {
-        "winget".to_string()
-    }
+    crate::update::sys::resolve_winget_exe()
 }
 
 #[cfg(test)]

@@ -115,6 +115,23 @@ pub fn classify_auto_risk(app: &AppEntry) -> (UpdateRiskTier, Message) {
     (base_tier, base_reason)
 }
 
+/// 다른 프로그램과 작업이 불러 쓰는 실행 환경인지 확인한다. 실행 중인 프로세스가 이 프로그램의 작업이라고 볼 수 없다.
+pub(crate) fn is_shared_runtime(app: &AppEntry) -> bool {
+    const NAMES: &[&str] = &[
+        "jdk", "jre", "java", ".net sdk", "miniforge", "mambaforge", "ruby", "strawberry perl", "php", "git", "msys2",
+    ];
+    app.package.is_none()
+        && (classify_auto_risk(app).1.code == MessageCode::RiskLanguageRuntime
+            || matches_any_phrase(&app.name.to_lowercase(), NAMES))
+}
+
+/// 게임이나 게임 런처인지 확인한다. 안티치트는 게임 폴더 밖에 설치될 수 있어 폴더만으로는 알 수 없다.
+pub(crate) fn is_game_or_launcher(app: &AppEntry) -> bool {
+    status::is_game_entry(app)
+        || is_structural_game_entry(app)
+        || classify_auto_risk(app).1.code == MessageCode::RiskGameLauncher
+}
+
 fn has_phrase(text: &str, phrase: &str) -> bool {
     if phrase.is_empty() {
         return false;
@@ -1181,6 +1198,7 @@ mod tests {
                 installed_scope: None,
                 installer_category: None,
                 confirmed_match: None,
+                ..Default::default()
             }),
             github: None,
             release: None,

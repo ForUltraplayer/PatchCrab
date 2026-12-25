@@ -436,6 +436,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
             installed_scope: None,
             installer_category: None,
             confirmed_match: None,
+            ..Default::default()
         }),
         github: Some(RepoLink {
             owner: "acme".into(),
@@ -871,6 +872,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
             installed_scope: None,
             installer_category: None,
             confirmed_match: None,
+            ..Default::default()
         }),
         github: None,
         release: None,
@@ -2273,6 +2275,7 @@ Available Upgrades:
             allow_protected: true,
             allow_recent: true,
             allow_version_mismatch: true,
+            ..Default::default()
         },
         Arc::new(AtomicBool::new(false)),
         &UpdateRuntime {
@@ -2457,7 +2460,11 @@ Available Upgrades:
 
     let ids = apps.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
     save_snap(&paths, apps.clone());
-    let planning = UpdateRuntime { mock_running_processes: Some(vec![]), ..Default::default() };
+    let planning = UpdateRuntime {
+        mock_running_processes: Some(vec![]),
+        mock_running_as_admin: Some(false),
+        ..Default::default()
+    };
     let plan = prepare_update_plan_with_client(&paths, &ids, &HashMap::new(), None, Some(&planning)).await.unwrap();
     // 계획을 만든 뒤 목록에서 없어진 프로그램은 진행 알림 없이 실패로 끝난다.
     apps.remove(2);
@@ -2500,13 +2507,14 @@ Available Upgrades:
     let counts = |succeeded, failed| OutcomeCounts { succeeded, failed, ..Default::default() };
     let mut seen = events.iter().map(|e| (e.item_index, e.item_total, e.completed)).collect::<Vec<_>>();
     seen.dedup();
-    assert_eq!(seen, [(1, 4, counts(0, 0)), (2, 4, counts(1, 0)), (4, 4, counts(1, 2))]);
+    // 권한 확인이나 설치 창이 필요할 수 있는 항목(시스템 전체용 winget, 설치 파일)을 먼저 실행한다.
+    assert_eq!(seen, [(1, 4, counts(0, 0)), (2, 4, counts(0, 1)), (3, 4, counts(1, 1))]);
     let waits = |events: &[UpdateProgressEvent]| {
         events.iter().filter(|e| e.stage == "apply").map(|e| e.waiting_for).collect::<Vec<_>>()
     };
-    assert_eq!(waits(&events), [None, Some(ProgressWait::AdminApproval), Some(ProgressWait::InstallerWindow)]);
+    assert_eq!(waits(&events), [Some(ProgressWait::AdminApproval), Some(ProgressWait::InstallerWindow), None]);
     assert!(events.iter().filter(|e| e.stage != "apply").all(|e| e.waiting_for.is_none()));
 
     // 이미 관리자 권한으로 실행 중이면 권한 확인 창이 뜨지 않는다.
-    assert_eq!(waits(&run(true).await), [None, None, Some(ProgressWait::InstallerWindow)]);
+    assert_eq!(waits(&run(true).await), [None, Some(ProgressWait::InstallerWindow), None]);
 }

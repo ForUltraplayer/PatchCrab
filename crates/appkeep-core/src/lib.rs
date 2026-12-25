@@ -2185,6 +2185,7 @@ mod tests {
             installed_scope: None,
             installer_category: None,
             confirmed_match: None,
+            ..Default::default()
         });
         let app_b = untracked_entry("other-22222222", "Other", "Other Org", "2.0.0");
 

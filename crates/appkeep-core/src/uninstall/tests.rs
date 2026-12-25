@@ -249,6 +249,7 @@ fn blocks_kinds_that_other_programs_or_windows_need() {
         installed_scope: None,
         installer_category: None,
         confirmed_match: None,
+        ..Default::default()
     });
     sandbox.save(vec![packaged]);
     let by_winget = with_info(UninstallInfo {

@@ -5,8 +5,9 @@ use crate::detect::{pe_version, portable, registry, tool_command, winget};
 use crate::message::Message;
 use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, SCHEMA_VERSION, SourceKind, sentence};
 use crate::state::{AppPaths, ConfigStore, InventoryStore, normalize_exe_path_key, write_json_atomic};
+use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::sys::{self, ShellExecOutcome};
-use crate::update::{HistoryOutcome, HistoryRecord, HistoryStore, tool};
+use crate::update::{HistoryOutcome, HistoryRecord, HistoryStore};
 use crate::{AppKeepError, Result, detect, load_config, status};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -99,6 +100,15 @@ pub struct UninstallPlan {
     pub requires_admin: bool,
     #[serde(default)]
     pub running_processes: Vec<String>,
+    /// 닫기를 요청할 때 대조할 프로세스
+    #[serde(default)]
+    pub running: Vec<RunningProcess>,
+    /// 프로그램 폴더를 몰라 실행 중인지 확인하지 못함
+    #[serde(default)]
+    pub running_unknown: bool,
+    /// AppKeep이 닫지 않는 이유
+    #[serde(default)]
+    pub close_block: Option<CloseBlock>,
     #[serde(default)]
     pub autostart: Vec<AutostartEntry>,
     pub block_code: Option<UninstallBlock>,
@@ -286,6 +296,10 @@ fn build_plan(
     runtime: &UninstallRuntime,
 ) -> (UninstallPlan, Option<Target>) {
     let now = Utc::now();
+    let running = match &runtime.running_processes {
+        Some(names) => RunningCheck::named(names),
+        None => RunningScope { app, apps: &snapshot.apps, config }.check(),
+    };
     let mut plan = UninstallPlan {
         schema_version: SCHEMA_VERSION.to_string(),
         plan_id: String::new(),
@@ -303,10 +317,10 @@ fn build_plan(
         other_programs: Vec::new(),
         can_restore: false,
         requires_admin: false,
-        running_processes: runtime
-            .running_processes
-            .clone()
-            .unwrap_or_else(|| tool::running_processes(app)),
+        running_processes: running.names(),
+        running_unknown: running.unknown,
+        close_block: running.close_block(),
+        running: running.processes,
         autostart: find_autostart(app),
         block_code: None,
         blocked_reason: None,
@@ -377,6 +391,14 @@ fn protected_kind(app: &AppEntry) -> Option<Blocked> {
     } else {
         None
     }
+}
+
+/// 닫으면 Windows나 AppKeep이 멈출 수 있는 항목.
+pub(crate) fn is_protected_app(app: &AppEntry) -> bool {
+    matches!(
+        protected_kind(app),
+        Some((UninstallBlock::WindowsComponent | UninstallBlock::AppKeepItself, _))
+    )
 }
 
 fn find_target(
@@ -455,7 +477,7 @@ fn system32(file: &str) -> PathBuf {
 }
 
 /// 등록된 명령을 실행 파일과 인자로 나눈다. 따옴표 없이 공백이 든 경로는 실제로 있는 파일까지를 경로로 본다.
-fn split_command(raw: &str) -> Option<(PathBuf, String)> {
+pub(crate) fn split_command(raw: &str) -> Option<(PathBuf, String)> {
     let raw = expand_env(raw.trim());
     if let Some(rest) = raw.strip_prefix('"') {
         let (path, params) = rest.split_once('"')?;
@@ -555,7 +577,7 @@ fn portable_target(
 }
 
 /// 이 폴더 자체와 이 폴더를 포함하는 상위 폴더는 옮기지 않는다.
-fn protected_folders(config: &AppConfig) -> Vec<PathBuf> {
+pub(crate) fn protected_folders(config: &AppConfig) -> Vec<PathBuf> {
     let from_env = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut dirs: Vec<PathBuf> = portable::effective_portable_dirs(&config.portable_dirs)
         .into_iter()
@@ -812,6 +834,11 @@ fn record_history(
         next_action_i18n: next.cloned(),
         backup_id: None,
         can_rollback: false,
+        install_state: None,
+        state_basis: None,
+        exit_code: None,
+        installer_exit_code: None,
+        reinstall_command: None,
     });
     match saved {
         Ok(Some(path)) => Some(msg!(HistoryCorruptPreserved, path = path)),

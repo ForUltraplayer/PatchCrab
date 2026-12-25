@@ -514,6 +514,7 @@ fn cli_risk_command_and_source_filter_include_both() {
         installed_scope: None,
         installer_category: None,
         confirmed_match: None,
+        ..Default::default()
     });
     InventoryStore::new(tmp.path().join("inventory.json"))
         .save(&snap)

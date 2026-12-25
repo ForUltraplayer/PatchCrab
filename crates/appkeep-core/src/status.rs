@@ -882,6 +882,7 @@ mod tests {
             installed_scope: None,
             installer_category: None,
             confirmed_match: None,
+            ..Default::default()
         });
         app.check_meta.error = Some("winget 출력 형식이 예상과 다름".into());
 
@@ -1063,6 +1064,7 @@ mod tests {
             installed_scope: None,
             installer_category: None,
             confirmed_match: Some(result),
+            ..Default::default()
         }
     }
 

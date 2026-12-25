@@ -11,4 +11,5 @@ pub mod tool_command;
 pub mod uv;
 pub mod winget;
 pub mod winget_link;
+pub mod winget_manifest;
 pub mod zone;

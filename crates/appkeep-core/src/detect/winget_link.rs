@@ -83,6 +83,7 @@ pub fn match_installed(app: &AppEntry, package_id: &str, result: &WingetQueryRes
         installed_scope: None,
         installer_category: None,
         confirmed_match: Some(WingetMatch::CheckFailed),
+        ..Default::default()
     };
     let Ok(entries) = result else {
         return base;
@@ -104,8 +105,12 @@ pub fn match_installed(app: &AppEntry, package_id: &str, result: &WingetQueryRes
             local_identifier: w.local_identifier.clone(),
             installed_scope: w.installed_scope.clone(),
             installer_category: w.installer_category.clone(),
+            installed_architecture: w.installed_architecture.clone(),
+            // 이 결과 자체가 `--id --exact` 조회로 찾은 것이다.
+            found_by_id: Some(true),
             confirmed_match: Some(WingetMatch::Matched),
             package_id: base.package_id,
+            ..Default::default()
         },
         None => WingetInfo {
             confirmed_match: Some(WingetMatch::NotMatched),

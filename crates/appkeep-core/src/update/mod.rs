@@ -3,20 +3,27 @@
 
 pub mod asset;
 pub mod backup;
+pub mod close;
+pub mod install_state;
 pub mod runner;
+pub mod running;
 pub mod sys;
 pub mod tool;
 pub mod verify;
+pub mod winget_code;
 
 pub use backup::{
     BackupRecord, HistoryLoadResult, HistoryOutcome, HistoryRecord, HistoryStore, OverlayError,
     OverlayOutcome, PreservedConfigFile,
 };
+pub use close::{CLOSE_LIMIT, CloseOutcome, ClosePhase, CloseProgress, close_app, force_close_app};
+pub use install_state::{InstallState, StateBasis};
 pub use runner::{
-    BlockCode, OutcomeCounts, PlanStore, ProgressWait, RollbackOutcome, UpdateExecuteOptions, UpdateItemResult, UpdateMethod,
+    BlockCode, NotRunItem, NotRunReason, OutcomeCounts, PlanStore, ProgressWait, RollbackOutcome, RunControl, UpdateExecuteOptions, UpdateItemResult, UpdateMethod,
     UpdatePlan, UpdatePlanItem, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
     VerificationInfo, VerificationKind, choose_update_method, compute_item_fingerprint,
     execute_update_plan, execute_update_plan_with_runtime, prepare_update_plan,
     prepare_update_plan_with_client, rollback_any, rollback_app, rollback_app_with_runtime,
 };
+pub use running::{CloseBlock, RunningProcess};
 pub use verify::SignerComparison;

@@ -6,7 +6,6 @@ use crate::detect::{npm, uv};
 use crate::message::Message;
 use crate::model::{AppEntry, PackageInfo, PackageManager};
 use crate::state::normalize_exe_path_key;
-use crate::update::sys;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -39,18 +38,6 @@ pub fn is_npm_itself(app: &AppEntry) -> bool {
     app.package
         .as_ref()
         .is_some_and(|p| p.manager == PackageManager::Npm && p.name == "npm")
-}
-
-/// npm 도구는 `node.exe`가 실행하므로 명령줄까지 확인한다.
-pub fn running_processes(app: &AppEntry) -> Vec<String> {
-    let dir = app.install_location.as_deref();
-    let mut found = sys::find_running_processes_for_app(dir, app.executable_path.as_deref());
-    if let Some(dir) = dir
-        && app.package.as_ref().is_some_and(|p| p.manager == PackageManager::Npm)
-    {
-        found.extend(sys::find_script_processes_in(dir));
-    }
-    found
 }
 
 /// 목록을 만든 뒤 바뀐 것이 있을 수 있으므로 설치 폴더에서 같은 도구를 다시 읽는다.
