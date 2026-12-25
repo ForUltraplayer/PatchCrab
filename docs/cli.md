@@ -5,7 +5,8 @@
 ## 공통 규약
 
 - 모든 명령의 표준 출력(stdout)에는 결과만 출력하고 진행 상황 · 경고 · 오류는 표준 오류(stderr)에 출력함
-- 모든 명령이 전역 `--json` 옵션을 지원하며 JSON 출력 최상위에 `schema_version: "2.0"`을 포함함
+- 모든 명령이 전역 `--json`, `--lang <ko|en|ja>` 옵션을 지원하며 JSON 출력 최상위에 `schema_version: "2.0"`을 포함함
+- 언어 선택 규칙과 `_i18n` 코드 필드는 아래 `언어 선택` · `JSON 문장 필드와 코드 필드` 절 참조
 - 같은 프로그램은 실행할 때마다 동일한 안정적 `id`를 유지함
 - 대화형 입력을 기다리지 않으며 종료 코드로 결과를 구분함
 - 외부 릴리스 노트(`release.release_notes`), 소개(`descriptions`), 보안 공지 원문은 JSON에 `untrusted: true`와 경고 문구를 함께 담아 반환함
@@ -16,7 +17,7 @@
 - npm · uv 도구에는 `update`를 실행할 수 없으며, `show`의 `package.update_command`에 적힌 명령을 사용자가 직접 실행함
 - `list --security`는 보안 정보가 있는 항목만 실제 공격에 쓰임, 취약함, 제작자가 적음, 확인 필요 순서로 표시하며 `security.fixed_by_update`가 있으면 받을 수 있는 업데이트로 해결되는 취약점임
 - 업데이트 구분(`update_risk`)은 `easy`(영향 작음) · `one_by_one`(영향 보통) · `when_needed`(영향 큼) 3단계, 판정 이유, 주체(`auto` · `user`)를 `list` · `show` JSON에 포함함
-- 분류 정보가 없는 프로그램은 화면에서 `영향 모름`으로 표시하며, 현재 CLI JSON은 `one_by_one`과 `"분류 정보 없음"`을 반환함
+- 미분류 프로그램은 JSON에서 `tier`가 `one_by_one`이고 `unclassified`가 `true`이며, 화면과 CLI에 `영향 모름`으로 표시함
 - 드라이브 루트(예: `C:\`)를 탐색 폴더에 추가하면 실제 시스템 경로(`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`)를 제외하며, 해당 경로 안의 하위 폴더를 직접 추가한 경우에는 탐색함
 
 ## 종료 코드
@@ -38,7 +39,7 @@
 
 ## 명령과 옵션
 
-- 전역 옵션: `--json`(모든 명령에서 JSON 출력)
+- 전역 옵션: `--json`(모든 명령에서 JSON 출력) · `--lang <ko|en|ja>`(표시 언어 지정)
 
 | 명령 | 인자 · 옵션 | 설명 |
 |---|---|---|
@@ -68,7 +69,8 @@
 |---|---|---|
 | `--status` | `outdated` · `recent` · `needs-check` · `up-to-date` · `untracked` · `ignored` | `list` 상태 필터 |
 | `--source` | `github` · `winget` · `both` · `unmanaged` · `npm` · `uv` | `github` · `winget`은 `both` 포함 |
-| `--risk` · `risk <tier>` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통) · `when-needed` 또는 `when_needed`(영향 큼) | 밑줄 형식 별칭 허용 |
+| `--risk` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통 · 모름) · `when-needed` 또는 `when_needed`(영향 큼) | 밑줄 형식 별칭 허용 |
+| `risk <tier>` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통) · `when-needed` 또는 `when_needed`(영향 큼) | 밑줄 형식 별칭 허용 |
 
 ## 실행 예시
 
@@ -169,6 +171,61 @@ appkeep rollback sample-app-1a2b3c4d --backup backup-0123456789ab --dry-run --js
 appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 ```
 
+## 언어 선택
+
+- 화면과 CLI는 한국어(`ko`) · 영어(`en`) · 일본어(`ja`)를 지원함
+- 언어 결정 순서: `--lang` → 저장한 앱 설정(`config.json`의 `language`) → Windows 표시 언어(미지원 언어는 영어)
+- 앱 설정의 `언어`에서 바꾸고 `저장`하면 바로 적용되며 CLI도 같은 설정을 따름
+- CLI에서 한 번만 바꾸려면 `--lang`을 사용하며 저장된 설정보다 우선함
+- `--lang`에 `ko`, `en`, `ja` 외의 값을 넣으면 종료 코드 `2`로 종료함
+- 명령별 도움말에 언어를 지정할 때는 `appkeep --lang en help <명령>` 순서를 사용함(`appkeep help <명령> --lang en` 미지원)
+- 저장소 소개, 릴리스 노트, 보안 공지 제목, winget 출력은 번역하지 않고 원문으로 표시함
+- 옵션이나 값을 잘못 입력했을 때의 오류 문구와 사용법의 `[OPTIONS]`는 `--lang`과 관계없이 영어로 출력됨
+
+```powershell
+appkeep --lang en list --outdated
+appkeep --lang ja --help
+appkeep --lang en help update
+```
+
+## JSON 문장 필드와 코드 필드
+
+- JSON의 문장 필드는 화면 언어나 `--lang`과 관계없이 항상 한국어임(기존 문장을 읽는 에이전트 호환 유지)
+- 문장 필드 옆의 `<필드>_i18n`에 코드(`code`)와 값(`params`)이 있으며, 프로그램에서 판단할 때는 문장 대신 코드를 사용함
+- `params`의 값이 다시 `code`와 `params`를 가진 객체일 수 있음
+- 이전 버전이 저장한 자료에는 `_i18n` 필드가 없으며, 이때는 저장된 한국어 문장을 그대로 표시함
+- `schema_version`은 `2.0`을 유지하고 아래 필드만 추가함
+
+| 위치 | 추가 필드 |
+|---|---|
+| 프로그램 | `status_reason_i18n` · `disambiguator_i18n` · `modified_warning_i18n` |
+| 업데이트 구분(`update_risk`) | `unclassified` · `reason_i18n` · `auto_reason_i18n` |
+| 저장소 후보 | `match_reason_i18n` |
+| 확인 정보(`check_meta`) | `error_i18n` |
+| 목록 전체 | `winget_error_i18n` · `warnings_i18n`(배열) |
+| 업데이트 계획 | `blocked_reason_i18n` · `asset_version_warning_i18n` · `installer_format_warning_i18n` · `owner_change_detail_i18n` · `checksum_asset_name_i18n` · `warning_i18n` · 배포 파일의 `reason_i18n`(배열) |
+| 진행 · 결과 · 기록 | `message_i18n` · `reason_i18n` · `next_action_i18n` · `history_warnings_i18n`(배열) · `history_warning_i18n` |
+| 오류 · `suggest` | `error_i18n` · `privacy_notice_i18n` |
+| 설정(`config.json`) | `language`: `system`(기본값) · `ko` · `en` · `ja` |
+
+- 아래 응답은 목록을 만들기 전의 빈 폴더에서 실제로 실행한 결과임
+
+```powershell
+appkeep show missing-00000000 --json
+```
+
+```json
+{
+  "schema_version": "2.0",
+  "error": "잘못된 입력: 인벤토리가 없음. 먼저 scan 또는 check를 실행하세요",
+  "error_i18n": {
+    "code": "error_invalid_input",
+    "params": { "detail": { "code": "cli_inventory_required" } }
+  },
+  "code": 1
+}
+```
+
 ## schema_version 이력
 
 | 변경 | 추가 · 변경 내용 | 비고 |
@@ -177,6 +234,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `1.1 → 1.2` | 일괄 검색 메타(`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`) | 신규 추가 |
 | `1.2 → 2.0` | 자산 · 보호 · 보관함 메타(`release.assets`, `protected`, `modified_warning`, `download_archives`), 설정(`protected`, `show_download_archives`, `backup_max_*`) | 기존 1.x JSON 하위 호환 유지 |
 | `2.0` 내 추가 필드 | 도구 정보(`package`), 보안 정보(`security`), 상태 사유 코드(`status_code`), 도구 목록 조회 실패(`tool_scan_errors`), `summary.known_exploited`, `summary.vulnerable`, `management` · `sources` · `origin.kind`의 `npm` · `uv` 값 | 버전 번호 · 기존 필드 의미 유지 · npm/uv 도구는 `status_reason` 빈 문자열, `status_code`로 사유 전달 |
+| `2.0` 내 다국어 · 구분 추가 필드 | 문장 필드 옆 `<필드>_i18n`(코드 · 값), `update_risk.unclassified`, 설정 `language`(`system` · `ko` · `en` · `ja`) | 버전 번호 · 기존 한국어 문장 필드 유지 |
 
 ## 데이터 저장 위치
 

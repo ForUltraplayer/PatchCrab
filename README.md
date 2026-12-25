@@ -44,6 +44,7 @@ AppKeep은 GitHub 릴리스로 직접 받은 프로그램, 무설치(포터블) 
 - **npm · uv 도구 조회 & 명령 복사**: 전역 도구의 설치 버전, 최신 버전, 배포 날짜를 같은 목록에 표시합니다. 앱은 npm · uv 도구를 직접 업데이트하지 않으며, 정확한 버전을 적은 업데이트 명령을 복사할 수 있게 합니다.
 - **부가 기능: 확인된 `보안 수정` 표시**: 받을 수 있는 업데이트로 해결되는 확인된 취약점이 있을 때만 목록에 `보안 수정`을 표시하고 `업데이트 있음` 안에서 위에 둡니다. 상세 화면에서 이유와 접어 둔 `근거`(식별 번호, 심각도, 버전 범위, 수정 버전, 자료, 확인 시각, 원문 링크)를 확인할 수 있습니다.
 - **오프라인 UI & 에이전트용 CLI**: 로컬 번들(Pretendard 서브셋 woff2, `lucide-react`)만으로 동작하며 외부 웹폰트나 CDN을 요청하지 않습니다. 핵심 판정 로직을 공유하는 `appkeep` CLI가 `--json`(`schema_version: "2.0"`), `--dry-run`, 종료 코드를 지원합니다.
+- **한국어 · 영어 · 일본어 지원**: 화면과 CLI가 한국어, 영어, 일본어로 표시됩니다. 처음에는 Windows 표시 언어를 따르며(지원하지 않는 언어는 영어), `설정`의 `언어`나 CLI `--lang`으로 바꿀 수 있습니다. 저장소 소개, 릴리스 노트, 보안 공지 제목, winget 출력은 원문으로 표시합니다.
 
 ## 설치
 
@@ -67,6 +68,7 @@ AppKeep은 GitHub 릴리스로 직접 받은 프로그램, 무설치(포터블) 
 | npm · uv 도구 | 상단 `npm · uv` 탭 → 새 버전이 있는 도구 선택 → 상세 `명령 복사` → 터미널에서 직접 실행 후 `새로 확인` |
 | `보안 수정` 근거 | `보안 수정` 표시 항목 선택 → 상세 상단 이유 확인 → `근거` 펼치기 |
 | 직접 등록 · 출처 모름 | 상단 `직접 등록` 또는 파일/폴더 드래그 앤 드롭(이동 · 실행 · 삭제 없음) · `출처 모름` 탭에서 서명 상태별 확인 |
+| 표시 언어 변경 | `설정` → `언어`에서 `한국어` · `English` · `日本語` 선택 후 `저장`(CLI에도 반영 · 한 번만 바꿀 때는 `--lang`) |
 
 | 단축키 | 동작 |
 |---|---|
@@ -84,6 +86,9 @@ appkeep scan --json
 # GitHub 릴리스 · winget · 보안 자료 확인
 appkeep check --json
 
+# 표시 언어 한 번만 변경
+appkeep --lang en list --outdated
+
 # 업데이트 있음 / 보안 정보 항목 필터링
 appkeep list --outdated --json
 appkeep list --security --json
@@ -96,7 +101,7 @@ appkeep update sample-app-1a2b3c4d --json
 appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json
 ```
 
-전체 명령, 옵션, 종료 코드, `schema_version` 이력, 데이터 저장 위치는 [docs/cli.md](docs/cli.md)에서 확인할 수 있습니다.
+전체 명령, 옵션, `--lang` 규칙, JSON `_i18n` 코드 필드, 종료 코드, `schema_version` 이력, 데이터 저장 위치는 [docs/cli.md](docs/cli.md)에서 확인할 수 있습니다.
 
 ## 세부 레퍼런스
 
@@ -140,6 +145,7 @@ appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-jso
 | [docs/cli.md](docs/cli.md) | CLI 공통 규약 · 종료 코드 · 전체 명령과 예시 · `schema_version` 이력 · 데이터 저장 위치 |
 | [docs/security-data.md](docs/security-data.md) | 보안 자료 · 외부 전송 값 · 표시의 뜻 · 한계 |
 | [docs/design.md](docs/design.md) | 기술 구성과 대안 검토 · 디자인 참고 출처 · 기능별 상세 동작 |
+| [docs/glossary.md](docs/glossary.md) | 한국어 · 영어 · 일본어 용어표 · 작성 규칙 · 언어 파일 구성 |
 
 </details>
 
@@ -169,6 +175,14 @@ cargo build --release -p appkeep-desktop --features tauri/custom-protocol
 
 ```powershell
 .\target\release\appkeep-desktop.exe
+```
+
+## 번역 참여
+
+영어와 일본어 번역은 원어민 검토를 받지 않았습니다. 문구는 `locales/<언어>`(`ko`, `en`, `ja`)에 있으며 용어 기준은 [docs/glossary.md](docs/glossary.md)를 따릅니다. 문구를 수정한 뒤 아래 명령으로 누락된 키와 자리표시 불일치를 확인합니다.
+
+```powershell
+cargo test -p appkeep-i18n
 ```
 
 ## 라이선스

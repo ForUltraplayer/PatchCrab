@@ -28,9 +28,9 @@
 
 AppKeep is a Windows desktop app and CLI (`appkeep`) that brings installed software and new versions from GitHub releases, portable folders, winget packages, and global npm/uv tools into one unified list.
 
-As an optional indicator, it marks a row with `보안 수정` (security fix) only when an available update resolves a confirmed vulnerability in the installed version. It is not a security suite or antivirus and does not aim to audit every vulnerability.
+As an optional indicator, it marks a row with `Security fix` only when an available update resolves a confirmed vulnerability in the installed version. It is not a security suite or antivirus and does not aim to audit every vulnerability.
 
-![AppKeep Preview](docs/preview.png)
+![AppKeep Preview](docs/preview.en.png)
 
 > [!NOTE]
 > **User-selected updates only**: AppKeep updates only the items you explicitly select and confirm. It has no auto-update, scheduled tasks, or background daemon.
@@ -40,10 +40,11 @@ As an optional indicator, it marks a row with `보안 수정` (security fix) onl
 - **Unified multi-source detection**: Scans HKLM 64/32-bit and HKCU uninstall entries, winget packages, `%LOCALAPPDATA%\Programs` plus user-added portable folders, global npm packages, and uv tools. Entries managed by both winget and GitHub are merged into a single row.
 - **Evidence-based linking & rename tracking**: Links a GitHub repository only on exact evidence (registry URL, resolved owner URL, NTFS `Zone.Identifier`, or `Downloads` archive stream). Name-similar repositories are shown only as user-confirmed candidates. Tracks GitHub 301/302 transfers and renames.
 - **Verified selective updates & portable rollback**: Pins `winget` upgrades to the planned `--version`, launches GitHub installers visibly with `Zone.Identifier` preserved, and protects portable updates with SHA-256 verification, Authenticode signer checks, user-config preservation (`new-defaults`), backups, and subset-only rollback on failure.
-- **Update impact tiers & `출처 모름` view**: Categorizes apps as `Low impact` (`영향 작음`), `Medium impact` (`영향 보통`), `High impact` (`영향 큼`), or `Unknown impact` (`영향 모름`) with manual overrides. Includes an `출처 모름` (unknown origin) view sorted with unsigned binaries first, searchable single-line notes (up to 200 chars), and drag-and-drop `직접 등록` (manual registration).
+- **Update impact tiers & `Unknown source` view**: Categorizes apps as `Low impact`, `Medium impact`, `High impact`, or `Unknown impact` with manual overrides. Includes an `Unknown source` view sorted with unsigned binaries first, searchable single-line notes (up to 200 chars), and drag-and-drop `Add app`.
 - **npm & uv lookup with copyable commands**: Shows installed version, latest version, and publish date for global tools in the same list. AppKeep never updates npm or uv tools directly; it provides an exact-version command to copy.
-- **Confirmed security-fix indicator (secondary feature)**: Labels `보안 수정` only when an available update resolves a confirmed vulnerability and floats those entries to the top of `업데이트 있음` (outdated). The detail pane shows the reason and collapsible `근거` (evidence: IDs, severity, vulnerable range, fixed version, source, check time, link).
+- **Confirmed security-fix indicator (secondary feature)**: Labels `Security fix` only when an available update resolves a confirmed vulnerability and floats those entries to the top of `Update available`. The detail pane shows the reason and collapsible `Evidence` (IDs, severity, vulnerable range, fixed version, source, check time, link).
 - **Offline-first UI & agent-friendly CLI**: Renders with locally bundled assets (Pretendard subset woff2 and `lucide-react`) with no CDN or webfont requests. The shared-core `appkeep` CLI supports `--json` (`schema_version: "2.0"`), `--dry-run`, and structured exit codes.
+- **Korean, English, and Japanese support**: Both the desktop app and CLI support Korean, English, and Japanese. They follow your Windows display language by default (falling back to English for other languages), and you can switch in `Settings` → `Language` or with CLI `--lang`. Repository descriptions, release notes, security advisory titles, and winget output stay in their original text.
 
 ## Installation
 
@@ -60,15 +61,14 @@ No prebuilt release binaries are published yet. Follow [Building from Source](#b
 
 ### Desktop App
 
-The current application UI is in Korean; Korean labels below are paired with English descriptions.
-
 | Task | Action |
 |---|---|
-| Scan and check updates | Click `새로 확인` (Refresh) in the top bar on first launch |
-| Selective update | Check `업데이트 있음` (outdated) or `새로 나옴` (recent) items → bottom bar `업데이트 확인` (review update) → verify method, file, checks, and rollback before running |
-| npm · uv tools | Open the `npm · uv` tab → select a tool with an update → click `명령 복사` (copy command) → run it in your terminal, then click `새로 확인` |
-| Security-fix evidence | Select an entry marked `보안 수정` → read the reason at the top of the detail pane → expand `근거` (evidence) |
-| Manual registration & unknown origin | Click `직접 등록` (register manually) or drag and drop an exe/folder (never moves, runs, or deletes files); inspect signature states under `출처 모름` |
+| Scan and check updates | Click `Check for updates` in the top bar on first launch |
+| Selective update | Check `Update available` or `Just released` items → bottom bar `Review updates` → verify method, file, checks, and rollback before running |
+| npm · uv tools | Open the `npm · uv` tab → select a tool with an update → click `Copy command` → run it in your terminal, then click `Check for updates` |
+| Security-fix evidence | Select an entry marked `Security fix` → read the reason at the top of the detail pane → expand `Evidence` |
+| Manual registration & unknown source | Click `Add app` or drag and drop an exe/folder (never moves, runs, or deletes files); inspect signature states under `Unknown source` |
+| Change display language | Open `Settings` → `Language`, choose Korean, English, or Japanese, then click `Save` (applies to CLI too; use `--lang` for a single run) |
 
 | Shortcut | Action |
 |---|---|
@@ -86,6 +86,9 @@ appkeep scan --json
 # Check GitHub releases, winget upgrades, and security data
 appkeep check --json
 
+# Override display language for one run
+appkeep --lang en list --outdated
+
 # Filter outdated items or entries with security data
 appkeep list --outdated --json
 appkeep list --security --json
@@ -98,7 +101,7 @@ appkeep update sample-app-1a2b3c4d --json
 appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json
 ```
 
-See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, exit codes, `schema_version` history, and data storage paths.
+See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--lang` rules, JSON `_i18n` code fields, exit codes, `schema_version` history, and data storage paths.
 
 ## Reference
 
@@ -107,10 +110,10 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, exi
 
 | Target | Values sent | When |
 |---|---|---|
-| npm registry (`registry.npmjs.org`) · PyPI (`pypi.org`) | Name and installed version of tools installed from that registry (one request per tool) | `check` · `새로 확인` |
-| GitHub advisories (`api.github.com`) | Linked repository name (`owner/repo`) | `check` · `새로 확인` |
-| CISA KEV (`www.cisa.gov`) | None (full list downloaded and matched locally) | `check` · `새로 확인` |
-| NVD (`services.nvd.nist.gov`) | CVE IDs only (max 5 per check) | `check` · `새로 확인` |
+| npm registry (`registry.npmjs.org`) · PyPI (`pypi.org`) | Name and installed version of tools installed from that registry (one request per tool) | `check` · `Check for updates` |
+| GitHub advisories (`api.github.com`) | Linked repository name (`owner/repo`) | `check` · `Check for updates` |
+| CISA KEV (`www.cisa.gov`) | None (full list downloaded and matched locally) | `check` · `Check for updates` |
+| NVD (`services.nvd.nist.gov`) | CVE IDs only (max 5 per check) | `check` · `Check for updates` |
 | GitHub Search API (`api.github.com`) | App name being searched | User click · `suggest` |
 
 - **Never reads browser download history or browsing history.**
@@ -128,8 +131,8 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, exi
 - **No security information does not mean there are no vulnerabilities.** Not covered, no data, lookup failed, and pending are reported separately.
 - **Checksum (SHA-256) verification catches file corruption and transit tampering only; it does not prevent attacks from a compromised publisher account or a malicious release uploaded directly.**
 - **Targets never updated directly**: AppKeep does not update global npm or uv tools. Copy the exact-version command and run it in your terminal.
-- Security information and update impact tiers (`Low impact`, `Medium impact`, `High impact`, `Unknown impact`) are independent. `High impact` apps are excluded from `모두 선택` (select all) even for a security fix.
-- A maker calling a release a security fix never triggers `보안 수정` or shortens the 3-day `새로 나옴` waiting period.
+- Security information and update impact tiers (`Low impact`, `Medium impact`, `High impact`, `Unknown impact`) are independent. `High impact` apps are excluded from `Select all` even for a security fix.
+- A maker calling a release a security fix never triggers `Security fix` or shortens the 3-day `Just released` waiting period.
 - See [docs/security-data.md](docs/security-data.md) (Korean) for remaining limits (dependencies not scanned, 9 supported winget products, latest 100 GitHub advisories, npm GHSA/origin caveats).
 
 </details>
@@ -142,6 +145,7 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, exi
 | [docs/cli.md](docs/cli.md) | CLI conventions, exit codes, commands and examples, `schema_version` history, data paths (Korean) |
 | [docs/security-data.md](docs/security-data.md) | Security data sources, outbound values, label meanings, limits (Korean) |
 | [docs/design.md](docs/design.md) | Stack and alternatives considered, design references, detailed feature behavior (Korean) |
+| [docs/glossary.md](docs/glossary.md) | Korean, English, and Japanese terminology table, writing rules, locale file layout (Korean) |
 
 </details>
 
@@ -171,6 +175,14 @@ Without `CARGO_TARGET_DIR`, release binaries appear in `.\target\release\`. Laun
 
 ```powershell
 .\target\release\appkeep-desktop.exe
+```
+
+## Contributing Translations
+
+The English and Japanese translations have not been reviewed by native speakers. UI and CLI strings live under `locales/<lang>` (`ko`, `en`, `ja`), and terminology rules are in [docs/glossary.md](docs/glossary.md) (Korean). After editing strings, verify missing keys and placeholders with:
+
+```powershell
+cargo test -p appkeep-i18n
 ```
 
 ## License
