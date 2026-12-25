@@ -21,6 +21,7 @@
 - 다운로드 폴더에 남은 설치 파일과 이전 실행 파일은 `received_file`이 있으며, `summary`의 개수와 상태 · 출처 · 영향 필터 결과에서 빠지고 `summary.received_files`로만 셈
 - `list --security`는 보안 정보가 있는 항목만 실제 공격에 악용됨, 취약함, 제작자가 적음, 확인 필요 순서로 표시하며 `security.fixed_by_update`가 있으면 받을 수 있는 업데이트로 해결되는 취약점임
 - 업데이트 영향(`update_risk`)은 `easy`(영향 작음) · `one_by_one`(영향 보통) · `when_needed`(영향 큼) 3단계, 판정 이유, 주체(`auto` · `user`)를 `list` · `show` JSON에 포함함
+- 기존 버전을 먼저 지우는 winget 업데이트가 있으면 프로그램의 종류와 관계없이 `when_needed`로 자동 판정하고 이유에 적음. 직접 지정한 값은 바꾸지 않음
 - 미분류 프로그램은 JSON에서 `tier`가 `one_by_one`이고 `unclassified`가 `true`이며, 화면과 CLI에 `영향 모름`으로 표시함
 - 드라이브 루트(예: `C:\`)를 탐색 폴더에 추가하면 실제 시스템 경로(`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`)를 제외하며, 해당 경로 안의 하위 폴더를 직접 추가한 경우에는 탐색함
 
@@ -220,6 +221,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 
 - `--close-running`이 없으면 실행 중인 프로그램은 닫지 않고 `running_process`로 끝남
 - `--close-running`을 넣으면 창에 닫기를 요청하고 30초까지 기다림. 저장 여부를 묻는 창이 열려 있는 동안은 이 시간을 세지 않음
+- 대답을 기다리는 시간까지 합쳐 5분(300초)이 지나면 그 프로그램을 건너뛰고 다음 항목으로 넘어감. 이때는 `--force-close`가 있어도 강제로 끝내지 않음
 - `--force-close`를 함께 넣으면 닫히지 않을 때 강제로 끝냄. 저장하지 않은 내용은 사라짐. `--force-close`만 넣으면 종료 코드 `2`로 끝남
 - 창이 없는 트레이 프로그램에는 닫기를 요청하지 않음. 트레이에서 직접 끝내거나 `--force-close`를 함께 넣음
 - `close_block`에 값이 있으면 두 옵션을 넣어도 닫지 않으므로 직접 닫음
@@ -232,7 +234,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `windows_component` · `driver` · `service` | Windows 구성 요소 · 드라이버 · Windows 서비스 |
 | `game` | 게임이거나 안티치트가 들어 있음 |
 | `shared_runtime` | 다른 작업이 쓰고 있을 수 있는 실행 환경(Python · Node.js · JDK · .NET 등). 사용 중인 프로그램은 `running[].started_by`에 있음 |
-| `other_program` | 같은 폴더의 다른 프로그램 |
+| `other_program` | 같은 폴더를 쓰는 다른 프로그램의 것이거나 그럴 수 있음 |
 | `elevated` | 관리자 권한으로 실행 중임 |
 | `unchecked` | 서비스나 안티치트인지 확인하지 못함 |
 

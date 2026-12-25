@@ -246,6 +246,18 @@ fn waits_for_the_save_question_beyond_the_limit_and_can_be_stopped() {
     assert!(outcome.closed, "{outcome:?}");
 }
 
+/// 저장 여부를 묻는 창에 아무도 대답하지 않으면 상한에서 그만두고, 강제 종료를 켰어도 끝내지 않는다.
+#[test]
+fn an_unanswered_question_ends_at_the_total_limit_without_force() {
+    let mut sample = Sample::start("ask");
+    let started = Instant::now();
+    let give_up = || started.elapsed() > Duration::from_secs(10);
+    let outcome = request_or_force(&sample.scope(), true, Duration::from_secs(2), &give_up, &|_| {});
+    assert!(started.elapsed() < Duration::from_secs(6), "상한이 지나도 기다림: {:?}", started.elapsed());
+    assert_eq!((outcome.closed, outcome.phase), (false, Some(ClosePhase::WaitingAnswer)), "{outcome:?}");
+    assert!(sample.alive());
+}
+
 #[test]
 fn reports_a_hung_window_and_ends_it_only_when_confirmed() {
     let mut sample = Sample::start("hang");

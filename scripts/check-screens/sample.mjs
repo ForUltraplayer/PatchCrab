@@ -35,11 +35,13 @@ function app(id, name, from, to, extra = {}) {
   };
 }
 
+const REMOVES_FIRST = { tier: "when_needed", reason: "", reason_i18n: message("risk_removes_first"), source: "auto" };
+
 const withWinget = (entry, fields) => ({ ...entry, winget: { ...entry.winget, ...fields } });
 
 const APPS = [
   app("notes", "Sample Notes", "1.4.0", "1.5.0"),
-  withWinget(app("snake3", "Snake3 2025.12-1", "2025.12-1", "2026.07-1"), { upgrade_behavior: "uninstall_previous" }),
+  withWinget(app("snake3", "Snake3 2025.12-1", "2025.12-1", "2026.07-1", { update_risk: REMOVES_FIRST }), { upgrade_behavior: "uninstall_previous" }),
   withWinget(app("studio", "Sample Studio", "2026.1.1", "2026.2.0"), { upgrade_behavior: "deny" }),
   withWinget(app("shell", "Sample Shell 7-x64", "7.6.10.0", "7.6.11.0"), { found_by_id: false }),
   app("player", "Sample Player", "3.0.1", "3.1.0"),
@@ -125,6 +127,7 @@ const risky = [
     requires_admin: true,
     needs_attention: true,
     upgrade_behavior: "uninstall_previous",
+    update_risk: REMOVES_FIRST,
     running_processes: ["python.exe"],
     running: [{ pid: 1000, started_at: "1", name: "python.exe", path: "C:\\Sample\\python.exe", started_by: "sample-agent.exe" }],
     close_block: "shared_runtime",
@@ -339,6 +342,7 @@ const base = {
 /** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
 export const SAMPLES = {
   list: { ...base, qaUninstall: uninstall, qaHistory: history },
+  removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
   checks: {
     ...base,
@@ -354,6 +358,12 @@ export const SAMPLES = {
     qaPlan: plan(risky),
     qaProgress: progress({ item_index: 50, stage: "wait_finish", waiting_for: "leftover_process", message_i18n: message("progress_wait_leftover") }),
     qaRun: run(results),
+  },
+  // 멈춘 뒤 목록을 다시 읽는 단계. 네 개 중 두 개만 실행했다.
+  refreshing: {
+    ...base,
+    qaPlan: plan(risky),
+    qaProgress: progress({ item_index: 2, item_total: 4, stage: "refresh", message_i18n: message("progress_refresh") }),
   },
   closing: {
     ...base,

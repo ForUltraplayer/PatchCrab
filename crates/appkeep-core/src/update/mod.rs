@@ -6,6 +6,7 @@ pub mod backup;
 pub mod close;
 pub mod install_state;
 pub mod runner;
+pub mod run_slot;
 pub mod running;
 pub mod sys;
 pub mod tool;
@@ -25,5 +26,6 @@ pub use runner::{
     execute_update_plan, execute_update_plan_with_runtime, prepare_update_plan,
     prepare_update_plan_with_client, rollback_any, rollback_app, rollback_app_with_runtime,
 };
+pub use run_slot::{RunGuard, RunSlot};
 pub use running::{CloseBlock, RunningProcess, started_by};
 pub use verify::SignerComparison;

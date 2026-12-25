@@ -39,7 +39,6 @@ pub async fn refresh_inventory(paths: &AppPaths, attempted: &[String]) -> Result
         app.origin = origin::compute_origin_summary(app);
         security::refresh_app(app, &security_cache, config.min_release_age_days, now);
     }
-    risk::apply_risk_to_apps(&mut snapshot.apps, &config);
     sort_apps(&mut snapshot.apps);
     snapshot.checked_at = checked_at;
     snapshot.warnings_i18n = dedup_warnings(warnings.into_iter().chain(scan_warnings).collect());
@@ -73,6 +72,8 @@ pub async fn rescan(
     }
     let (mut snapshot, warnings) = crate::scan_inventory_with(paths, config, now, read_files).await;
     carry_over(&mut snapshot, previous, &renames);
+    // 이어받은 업데이트 방식과 최신 버전도 영향 판정에 쓴다.
+    risk::apply_risk_to_apps(&mut snapshot.apps, config);
     Ok((snapshot, warnings))
 }
 
@@ -106,21 +107,26 @@ fn move_entry<V>(map: &mut BTreeMap<String, V>, old: &str, new: &str) -> bool {
 }
 
 fn move_member(set: &mut BTreeSet<String>, old: &str, new: &str) -> bool {
-    set.remove(old) && set.insert(new.to_string())
+    let had = set.remove(old);
+    if had {
+        set.insert(new.to_string());
+    }
+    had
 }
 
 /// 새 키에 이미 설정이 있으면 덮어쓰지 않는다. 바꾼 것이 있으면 참을 돌려준다.
 fn move_settings(config: &mut AppConfig, renames: &[(String, String)]) -> bool {
     renames.iter().fold(false, |changed, (old, new)| {
-        // 직접 정한 연결이 있으면 "연결하지 않음"을 옮기지 않는다.
+        // 새 등록에서 연결하거나 연결을 끊었으면 그 결정을 따르고, 이전 등록의 연결에 관한 설정은 옮기지 않는다.
+        let decided = config.links.contains_key(new) || config.unlinked.contains(new);
         let moved = [
-            move_entry(&mut config.links, old, new),
+            !decided && move_entry(&mut config.links, old, new),
+            !decided && move_entry(&mut config.link_packages, old, new),
+            !decided && move_member(&mut config.unlinked, old, new),
             move_entry(&mut config.skipped_versions, old, new),
             move_entry(&mut config.risk_overrides, old, new),
             move_entry(&mut config.notes, old, new),
             move_entry(&mut config.winget_ids, old, new),
-            move_entry(&mut config.link_packages, old, new),
-            move_member(&mut config.unlinked, old, new),
             move_member(&mut config.ignored, old, new),
             move_member(&mut config.protected, old, new),
             move_member(&mut config.origin_hidden, old, new),
@@ -333,6 +339,59 @@ mod tests {
         }
         // 바뀐 것이 없으면 설정 파일을 다시 쓰지 않는다.
         assert!(!move_settings(&mut config, &renames));
+    }
+
+    /// 한글 · 일본어 이름은 등록 키와 폴더가 함께 바뀌면 이름과 게시자로만 이어진다.
+    #[test]
+    fn keeps_settings_of_programs_with_korean_and_japanese_names() {
+        for name in ["맵 트래커", "マップトラッカー"] {
+            let mut old = entry("{F2EA}", name, "1.5.3");
+            old.install_location = Some(r"C:\Apps\Old".into());
+            let mut new = entry("Tracker", name, "2.3.1");
+            new.install_location = Some(r"C:\Apps\New".into());
+            let key = |raw: &RegistryRawEntry| format!("reg:{}", raw.arp_id.to_ascii_lowercase());
+            let mut config = AppConfig::default();
+            config.links.insert(key(&old), "acme/tracker".into());
+            config.notes.insert(key(&old), "메모".into());
+            config.ignored.insert(key(&old));
+            let previous = snapshot(vec![old.clone()], &config);
+            let renames = find_renames(&previous.apps, std::slice::from_ref(&new));
+            assert_eq!(renames, [(key(&old), key(&new))], "{name}");
+            assert!(move_settings(&mut config, &renames));
+            let app = &snapshot(vec![new.clone()], &config).apps[0];
+            assert_eq!((app.github.as_ref().unwrap().full_name.as_str(), app.note.as_deref(), app.ignored), ("acme/tracker", Some("메모"), true));
+        }
+    }
+
+    #[test]
+    fn a_link_decided_for_the_new_entry_wins_over_the_old_one() {
+        let rename = [("reg:old".to_string(), "reg:new".to_string())];
+        // 새 등록에 직접 연결했으면 이전의 "연결하지 않음"과 비교할 패키지를 옮기지 않는다.
+        let mut config = AppConfig::default();
+        config.links.insert("reg:new".into(), "acme/new".into());
+        config.unlinked.insert("reg:old".into());
+        config.link_packages.insert("reg:old".into(), "old-package".into());
+        move_settings(&mut config, &rename);
+        assert!(!config.unlinked.contains("reg:new") && !config.link_packages.contains_key("reg:new"), "{config:?}");
+        // 새 등록의 연결을 직접 끊었으면 이전 연결을 되살리지 않는다.
+        let mut config = AppConfig::default();
+        config.unlinked.insert("reg:new".into());
+        config.links.insert("reg:old".into(), "acme/old".into());
+        move_settings(&mut config, &rename);
+        assert!(!config.links.contains_key("reg:new"), "{config:?}");
+        // 새 등록에 정한 것이 없으면 옮긴다.
+        let mut config = AppConfig::default();
+        config.unlinked.insert("reg:old".into());
+        assert!(move_settings(&mut config, &rename) && config.unlinked.contains("reg:new"));
+    }
+
+    /// 이전 키를 지운 것도 바뀐 것이므로 저장해야 한다.
+    #[test]
+    fn reports_a_change_when_only_the_old_key_is_dropped() {
+        let mut config = AppConfig::default();
+        config.ignored.extend(["reg:old".to_string(), "reg:new".to_string()]);
+        let changed = move_settings(&mut config, &[("reg:old".into(), "reg:new".into())]);
+        assert_eq!((changed, config.ignored.len()), (true, 1));
     }
 
     #[test]

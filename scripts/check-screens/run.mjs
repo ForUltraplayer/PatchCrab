@@ -74,7 +74,13 @@ socket.onmessage = (event) => {
 const call = (method, params = {}) =>
   new Promise((resolve, reject) => {
     const id = ++lastId;
-    waiting.set(id, (reply) => (reply.error ? reject(new Error(JSON.stringify(reply.error))) : resolve(reply.result)));
+    // 브라우저가 답하지 않을 때가 있어, 끝없이 기다리지 않고 실패로 알린다.
+    const timer = setTimeout(() => reject(new Error(`${method}: 브라우저가 20초 동안 답하지 않음`)), 20000);
+    waiting.set(id, (reply) => {
+      clearTimeout(timer);
+      if (reply.error) reject(new Error(JSON.stringify(reply.error)));
+      else resolve(reply.result);
+    });
     socket.send(JSON.stringify({ id, method, params }));
   });
 const evaluate = async (expression) => {
@@ -104,6 +110,18 @@ const click = async (selector) => {
   await sleep(120);
 };
 const RUN = ".ak-run-btn";
+/** 화면이 다시 그려지기 전에 두 번 누르고, 앱에 보낸 명령을 돌려준다. 명령은 끝나지 않은 채로 둔다. */
+const doubleClick = (button) =>
+  evaluate(`(async () => {
+    const sent = [];
+    window.__TAURI_INTERNALS__ = { invoke: (command) => (sent.push(command), new Promise(() => {})) };
+    const button = ${button};
+    button.click();
+    button.click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    delete window.__TAURI_INTERNALS__;
+    return sent.join();
+  })()`);
 /** 브라우저가 그리는 막대의 움직임은 스크립트로 읽을 수 없어, 그 자리의 그림이 달라지는지 본다. */
 const barMoves = async () => {
   const { x, y, width, height } = await evaluate(
@@ -165,6 +183,10 @@ async function checkSize(lang, theme, size) {
   expect(name("confirm50"), await evaluate("document.activeElement?.type === 'checkbox'"), "꺼진 단추를 눌러도 확인란으로 이동하지 않음");
   await click("[data-testid=start-checks] input");
   expect(name("confirm50"), await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "false"`), "확인란을 골라도 실행할 수 없음");
+  const updates = await doubleClick(`document.querySelector("${RUN}")`);
+  expect(name("confirm50"), updates === "execute_update_plan", `실행을 연속으로 누르면 여러 번 실행됨: ${updates}`);
+  await go("fifty", "&qaUpdate=confirm");
+  await click("[data-testid=start-checks] input");
   await click(RUN);
   await capture(name("error"));
   expect(name("error"), await evaluate(seen("[data-testid=update-error] span span")), "실행 오류가 창 안에 보이지 않음");
@@ -201,6 +223,16 @@ async function checkSize(lang, theme, size) {
   expect(name("running"), await evaluate(seen("[data-testid=update-stopping]")), "멈출 예정이라는 표시가 없음");
   await click(stop);
   expect(name("running"), (await text(stop)) === before && !(await text("[data-testid=update-stopping]")), "멈추기를 되돌릴 수 없음");
+  // 취소를 누른 뒤에는 멈추기와 계속 진행을 고를 수 없다.
+  await click(stop);
+  await click("dialog[open] .ak-cancel-btn");
+  await capture(name("running-cancelling"));
+  expect(name("running-cancelling"), await evaluate("[...document.querySelectorAll('dialog[open] .ak-cancel-btn')].every((b) => b.disabled)"), "취소하는 중에 다른 단추를 누를 수 있음");
+  expect(name("running-cancelling"), await evaluate(seen("[data-testid=update-cancelling]")), "취소하는 중이라는 표시가 없음");
+  expect(name("running-cancelling"), !(await text("[data-testid=update-stopping]")), "취소와 멈추기 표시가 함께 보임");
+  await go("refreshing", "&qaUpdate=running");
+  await capture(name("running-refresh"));
+  expect(name("running-refresh"), await evaluate(`document.querySelector("${stop}").disabled`), "목록을 갱신하는 중에 멈추기를 누를 수 있음");
   await go("fifty", "&qaUpdate=running");
   await capture(name("running-admin"));
   expect(name("running-admin"), await barMoves(), "대기 막대가 움직이지 않음");
@@ -224,6 +256,13 @@ async function checkSize(lang, theme, size) {
   await sleep(150);
   await capture(name("history-error"));
   expect(name("history-error"), await evaluate(seen("[data-testid=history-error] span")), "되돌리기 오류가 기록 창 안에 보이지 않음");
+
+  await go("list", "&qaHistory=1");
+  const rollbacks = await doubleClick("[...document.querySelectorAll('dialog[open] li button')].at(-1)");
+  expect(name("history"), rollbacks === "rollback_app", `되돌리기를 연속으로 누르면 여러 번 실행됨: ${rollbacks}`);
+  await go("removable", "&select=player&qaUninstall=1");
+  const uninstalls = await doubleClick("[...document.querySelectorAll('dialog[open] button')].at(-1)");
+  expect(name("uninstall"), uninstalls === "execute_uninstall", `삭제를 연속으로 누르면 여러 번 실행됨: ${uninstalls}`);
 
   await go("list", "&select=player&qaUninstall=1");
   await capture(name("uninstall-running"));

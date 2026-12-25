@@ -2,7 +2,7 @@
 //! @brief 화면·CLI 공용 업데이트 영향 구분(작음·보통·큼·모름) 자동 판정 및 사용자 재지정 적용
 
 use crate::message::{Message, MessageCode};
-use crate::model::{AppConfig, AppEntry, RiskSource, UpdateRiskInfo, UpdateRiskTier};
+use crate::model::{AppConfig, AppEntry, RiskSource, UpdateRiskInfo, UpdateRiskTier, UpgradeBehavior};
 use crate::status;
 use crate::version::{self, VersionJump};
 
@@ -31,7 +31,10 @@ pub fn evaluate_app_risk(app: &mut AppEntry, user_override: Option<UpdateRiskTie
 
 /// 릴리스 노트를 읽지 않고 이미 수집된 메타데이터와 버전 차이만으로 위험 단계를 반환한다.
 pub fn compute_app_risk(app: &AppEntry, user_override: Option<UpdateRiskTier>) -> UpdateRiskInfo {
-    let (auto_tier, auto_reason) = classify_auto_risk(app);
+    let (auto_tier, auto_reason) = match removes_first_reason(app) {
+        Some(reason) => (UpdateRiskTier::WhenNeeded, reason),
+        None => classify_auto_risk(app),
+    };
     let unclassified = auto_reason.code == MessageCode::RiskUnclassified;
     match user_override {
         Some(tier) => {
@@ -57,6 +60,16 @@ pub fn compute_app_risk(app: &AppEntry, user_override: Option<UpdateRiskTier>) -
             auto_reason: None,
             auto_reason_i18n: None,
         },
+    }
+}
+
+/// 기존 버전을 먼저 지우는 winget 업데이트가 있으면 그 이유. 프로그램의 종류와 상관없이 실패하면 없어질 수 있다.
+fn removes_first_reason(app: &AppEntry) -> Option<Message> {
+    let winget = app.winget.as_ref().filter(|w| w.available_version.is_some())?;
+    match winget.upgrade_behavior? {
+        UpgradeBehavior::UninstallPrevious => Some(msg!(RiskRemovesFirst)),
+        UpgradeBehavior::MayUninstallPrevious => Some(msg!(RiskMayRemoveFirst)),
+        UpgradeBehavior::Install | UpgradeBehavior::Deny | UpgradeBehavior::Unknown => None,
     }
 }
 
@@ -1152,6 +1165,35 @@ mod tests {
     use crate::model::{
         AppStatus, CheckMeta, InstallerKind, ManagementChannel, SourceKind, WingetInfo,
     };
+
+    #[test]
+    fn updates_that_remove_first_are_high_impact_unless_the_user_decided() {
+        let mut app = sample_app("Sample Viewer", None, Some("Acme.Viewer"), Some("1.0"), Some("1.1"));
+        let (tier, reason) = classify_auto_risk(&app);
+        assert_ne!(tier, UpdateRiskTier::WhenNeeded);
+        let mut judge = |behavior, available: Option<&str>, user| {
+            let winget = app.winget.as_mut().unwrap();
+            (winget.upgrade_behavior, winget.available_version) = (behavior, available.map(Into::into));
+            compute_app_risk(&app, user)
+        };
+        use crate::model::UpgradeBehavior::{Deny, Install, MayUninstallPrevious, UninstallPrevious, Unknown};
+        for (behavior, code) in [
+            (UninstallPrevious, MessageCode::RiskRemovesFirst),
+            (MayUninstallPrevious, MessageCode::RiskMayRemoveFirst),
+        ] {
+            let risk = judge(Some(behavior), Some("1.1"), None);
+            assert_eq!((risk.tier, risk.unclassified), (UpdateRiskTier::WhenNeeded, false));
+            assert_eq!(risk.reason_i18n.unwrap().code, code);
+        }
+        for behavior in [Some(Install), Some(Deny), Some(Unknown), None] {
+            assert_eq!(judge(behavior, Some("1.1"), None).reason_i18n.as_ref(), Some(&reason));
+        }
+        // winget에 새 버전이 없으면 winget으로 업데이트하지 않는다.
+        assert_eq!(judge(Some(UninstallPrevious), None, None).tier, tier);
+        // 직접 정한 값은 그대로 두고 자동 판정만 함께 알린다.
+        let user = judge(Some(UninstallPrevious), Some("1.1"), Some(UpdateRiskTier::Easy));
+        assert_eq!((user.tier, user.auto_tier), (UpdateRiskTier::Easy, Some(UpdateRiskTier::WhenNeeded)));
+    }
 
     fn auto_risk_text(app: &AppEntry) -> (UpdateRiskTier, String) {
         let (tier, reason) = classify_auto_risk(app);

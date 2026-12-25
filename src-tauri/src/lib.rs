@@ -9,7 +9,7 @@ use appkeep_core::model::{
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
-    BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunningProcess,
+    BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunSlot, RunningProcess,
     UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, backup as update_backup, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen_program, execute_update_plan as core_execute_update_plan,
     prepare_update_plan as core_prepare_update_plan, rollback_any,
@@ -42,11 +42,6 @@ use url::Url;
 #[derive(Default)]
 struct BatchSuggestState {
     cancel_flag: Mutex<Option<Arc<AtomicBool>>>,
-}
-
-#[derive(Default)]
-struct UpdateRunState {
-    control: Mutex<Option<RunControl>>,
 }
 
 #[derive(Default)]
@@ -414,10 +409,12 @@ async fn preview_uninstall(app_id: String) -> Result<UninstallPlan, Message> {
 
 #[tauri::command]
 async fn execute_uninstall(
+    slot: tauri::State<'_, RunSlot>,
     state: tauri::State<'_, UninstallState>,
     app_id: String,
     plan_id: String,
 ) -> Result<UninstallPayload, Message> {
+    let _running = slot.begin(RunControl::default()).ok_or_else(|| msg!(DesktopChangeRunning))?;
     let paths = AppPaths::resolve();
     let stop = Arc::new(AtomicBool::new(false));
     if let Ok(mut slot) = state.stop_waiting.lock() {
@@ -547,31 +544,18 @@ async fn prepare_update_plan(
 #[tauri::command]
 async fn execute_update_plan(
     app_handle: tauri::AppHandle,
-    state: tauri::State<'_, UpdateRunState>,
+    state: tauri::State<'_, RunSlot>,
     plan_id: String,
     options: UpdateExecuteOptions,
 ) -> Result<UpdateRunPayload, Message> {
     let control = RunControl::default();
-    {
-        let mut slot = state
-            .control
-            .lock()
-            .map_err(|_| msg!(DesktopRunStateLocked))?;
-        if let Some(prev) = slot.replace(control.clone()) {
-            prev.cancel.store(true, Ordering::Relaxed);
-        }
-    }
-
+    let _running = state.begin(control.clone()).ok_or_else(|| msg!(DesktopChangeRunning))?;
     let paths = AppPaths::resolve();
     let handle = app_handle.clone();
     let progress = move |ev: appkeep_core::update::UpdateProgressEvent| {
         let _ = handle.emit("update-progress", &ev);
     };
     let result = core_execute_update_plan(&paths, &plan_id, &options, control, Some(&progress)).await;
-    if let Ok(mut slot) = state.control.lock() {
-        *slot = None;
-    }
-
     let run = result?;
     let CheckPayload { snapshot, summary } = reload_view(&paths)?;
     Ok(UpdateRunPayload {
@@ -582,26 +566,14 @@ async fn execute_update_plan(
 }
 
 #[tauri::command]
-fn cancel_update_run(state: tauri::State<'_, UpdateRunState>) -> bool {
-    if let Ok(slot) = state.control.lock()
-        && let Some(control) = slot.as_ref()
-    {
-        control.cancel.store(true, Ordering::Relaxed);
-        return true;
-    }
-    false
+fn cancel_update_run(state: tauri::State<'_, RunSlot>) -> bool {
+    state.current().map(|control| control.cancel.store(true, Ordering::Relaxed)).is_some()
 }
 
 /// 지금 항목을 끝낸 뒤 멈춘다. 멈추기 전에는 `stop`을 거짓으로 불러 되돌릴 수 있다.
 #[tauri::command]
-fn stop_after_current(state: tauri::State<'_, UpdateRunState>, stop: bool) -> bool {
-    if let Ok(slot) = state.control.lock()
-        && let Some(control) = slot.as_ref()
-    {
-        control.stop_after_current.store(stop, Ordering::Relaxed);
-        return true;
-    }
-    false
+fn stop_after_current(state: tauri::State<'_, RunSlot>, stop: bool) -> bool {
+    state.current().map(|control| control.stop_after_current.store(stop, Ordering::Relaxed)).is_some()
 }
 
 fn remember_reopen(state: &CloseState, outcome: &CloseOutcome) {
@@ -675,7 +647,12 @@ fn reopen_app(state: tauri::State<'_, CloseState>, app_id: String) -> Result<(),
 }
 
 #[tauri::command]
-async fn rollback_app(app_id: String, backup_id: Option<String>) -> Result<RollbackPayload, Message> {
+async fn rollback_app(
+    slot: tauri::State<'_, RunSlot>,
+    app_id: String,
+    backup_id: Option<String>,
+) -> Result<RollbackPayload, Message> {
+    let _running = slot.begin(RunControl::default()).ok_or_else(|| msg!(DesktopChangeRunning))?;
     let paths = AppPaths::resolve();
     let outcome = rollback_any(&paths, &app_id, backup_id.as_deref()).await?;
     let snapshot = InventoryStore::new(paths.inventory_path())
@@ -896,7 +873,7 @@ fn open_external_url(url: String) -> Result<(), Message> {
 pub fn run() {
     tauri::Builder::default()
         .manage(BatchSuggestState::default())
-        .manage(UpdateRunState::default())
+        .manage(RunSlot::default())
         .manage(UninstallState::default())
         .manage(CloseState::default())
         .plugin(tauri_plugin_dialog::init())

@@ -1,6 +1,7 @@
 //! @file github.rs
 //! @brief GitHub HTTPS API 클라이언트 · 메모리 전용 토큰 · ETag 조건부 요청 · 1시간 캐시 · 한도 초과 복원
 
+use crate::detect::tool_command;
 use crate::message::{Message, MessageCode};
 use crate::model::{LookupError, ReleaseAsset, ReleaseInfo, RepoCandidate, UntrustedText};
 use crate::security::cache::{GithubAdvisory, GithubAdvisoryPackage};
@@ -1798,9 +1799,11 @@ fn clean_search_query(raw: &str) -> String {
     parts.join(" ")
 }
 
+const GH: &str = if cfg!(windows) { "gh.exe" } else { "gh" };
+
 /// 실행 시점에 `gh auth token`을 호출해 메모리에서만 토큰을 획득한다.
 fn load_gh_token_sync() -> Option<SecretToken> {
-    let mut cmd = std::process::Command::new("gh");
+    let mut cmd = std::process::Command::new(tool_command::find_on_path(GH)?);
     cmd.args(["auth", "token"]);
     #[cfg(windows)]
     {
@@ -1832,6 +1835,17 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    /// PATH에 짝이 없는 큰따옴표가 있어도 그 뒤의 폴더에서 `gh`를 찾는다.
+    #[cfg(windows)]
+    #[test]
+    fn finds_gh_after_an_unbalanced_quote_in_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("gh.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let path = format!(r#"C:\Windows;C:\Program Files\PowerShell\7";{}"#, dir.path().display());
+        assert_eq!(tool_command::find_in(std::ffi::OsStr::new(&path), GH), Some(exe));
+    }
 
     async fn spawn_mock_server(
         handler: impl Fn(String, String) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static,

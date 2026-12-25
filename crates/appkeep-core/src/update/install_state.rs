@@ -133,7 +133,7 @@ pub fn find_registered<'a>(
         })
         .collect();
     let certain = |e: &RegistryRawEntry| {
-        own_publisher.is_some() && publisher(&e.publisher).is_some() && zone::normalize_match_key(&app.name).len() >= 3
+        own_publisher.is_some() && publisher(&e.publisher).is_some() && zone::is_distinct_name(&app.name)
     };
     match (same_place.as_slice(), same_name.as_slice()) {
         ([one], _) => Registered::Replaced(one),
@@ -349,12 +349,40 @@ mod tests {
         old.publisher = None;
         let new = entry(r"ARP\Machine\X64\SampleTool", "Sample Tool", "2.0");
         assert_eq!(read(&old, new), (Probe::Unknown, StateBasis::RegistryAmbiguous));
-        // 비교용 글자가 3자보다 짧은 이름과 한글 이름
-        for name in ["Qv", "맵 트래커"] {
+        // 게시자가 같아도 우연히 같을 수 있는 짧은 이름
+        for name in ["Qv", "맵"] {
             let old = entry(r"ARP\Machine\X64\{2}", name, "1.0");
             let new = entry(r"ARP\Machine\X64\Renamed", name, "2.0");
             assert_eq!(read(&old, new).0, Probe::Unknown, "{name}");
         }
+    }
+
+    /// 등록 키와 설치 폴더가 함께 바뀌어도 이름과 게시자로 이어지는지 본다.
+    #[test]
+    fn follows_names_that_are_not_english() {
+        let moved = |old_name: &str, new_name: &str, publisher: Option<&str>| {
+            let mut old = entry(r"ARP\Machine\X64\{3}", old_name, "1.5.3");
+            old.install_location = Some(r"C:\Apps\Old".into());
+            old.publisher = publisher.map(Into::into);
+            let mut new = entry(r"ARP\User\X64\Renamed", new_name, "2.3.1");
+            new.install_location = Some(r"C:\Users\me\AppData\Local\Programs\New".into());
+            new.publisher = publisher.map(Into::into);
+            let other = entry(r"ARP\Machine\X64\Other", "Other", "1.0");
+            probe_registered(&app(&old), &known(&[&old, &other]), &[other.clone(), new])
+        };
+        let replaced = (Probe::Installed { version: Some("2.3.1".into()), exe_missing: false }, StateBasis::RegistryReplaced);
+        for (old, new) in [
+            ("맵 트래커", "맵 트래커"),
+            ("꿀뷰", "꿀뷰"),
+            ("맵 트래커 1.5.3", "맵 트래커 2.3.1 (64비트)"),
+            ("マップトラッカー", "マップトラッカー"),
+            ("地図 ビューア 1.5", "地図 ビューア 2.3"),
+        ] {
+            assert_eq!(moved(old, new, Some("예시 회사")), replaced, "{old} > {new}");
+        }
+        // 게시자를 모르면 정하지 않고, 영문 부분만 같은 다른 이름은 이어진 것으로 보지 않는다.
+        assert_eq!(moved("맵 트래커", "맵 트래커", None).1, StateBasis::RegistryAmbiguous);
+        assert_eq!(moved("지도 Viewer", "사진 Viewer", Some("예시 회사")).0, Probe::Gone);
     }
 
     #[cfg(windows)]

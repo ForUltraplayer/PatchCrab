@@ -6,7 +6,7 @@ use appkeep_core::detect::merge::merge_sources;
 use appkeep_core::detect::registry::RegistryRawEntry;
 use appkeep_core::model::{
     AppConfig, AppEntry, AppStatus, InstallerKind, InventorySnapshot, ManagementChannel, SCHEMA_VERSION, SourceKind,
-    UpgradeBehavior, WingetInfo,
+    UpdateRiskTier, UpgradeBehavior, WingetInfo,
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
@@ -238,6 +238,9 @@ async fn blocks_updates_that_remove_first_or_cannot_work() {
     let plan = pc.plan(vec![remover, denied, hidden], &runtime).await;
     let read = |name: &str| plan.items.iter().find(|i| i.app_name == name).unwrap();
     assert_eq!(read("Remover").upgrade_behavior, Some(UpgradeBehavior::UninstallPrevious));
+    // 계획을 만들 때 처음 읽은 방식도 업데이트 영향에 반영한다.
+    assert_eq!(read("Remover").update_risk.tier, UpdateRiskTier::WhenNeeded);
+    assert_ne!(read("Denied").update_risk.tier, UpdateRiskTier::WhenNeeded);
     assert_eq!(read("Denied").block_code, Some(BlockCode::WingetUpgradeDenied));
     assert_eq!(read("Hidden").block_code, Some(BlockCode::WingetPackageNotFound));
 

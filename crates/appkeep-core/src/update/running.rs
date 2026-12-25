@@ -52,7 +52,7 @@ pub enum CloseBlock {
     Game,
     /// 다른 프로그램과 작업이 불러 쓰는 실행 환경(Python, Node.js 등)
     SharedRuntime,
-    /// 같은 폴더를 쓰거나 그 아래에 따로 설치된 다른 프로그램
+    /// 같은 폴더를 쓰거나 그 아래에 따로 설치된 다른 프로그램의 것이거나, 그럴 수 있음
     OtherProgram,
     /// 관리자 권한으로 실행 중이라 요청을 보낼 수 없음
     Elevated,
@@ -240,7 +240,8 @@ impl RunningScope<'_> {
         })
     }
 
-    /// 같은 폴더를 쓰거나 그 아래에 따로 설치된 다른 프로그램의 프로세스인지 확인한다.
+    /// 같은 폴더를 쓰거나 그 아래에 따로 설치된 다른 프로그램의 프로세스일 수 있는지 확인한다.
+    /// 폴더를 함께 쓰면 등록된 실행 파일이 아닌 보조 프로세스는 어느 쪽의 것인지 알 수 없다.
     fn belongs_to_other(&self, path: &str, dir: Option<&Path>) -> bool {
         let own_exe = self.app.executable_path.as_deref().map(normalize_exe_path_key);
         let Some(own) = dir.map(inside).filter(|_| own_exe.as_deref() != Some(path)) else {
@@ -253,8 +254,7 @@ impl RunningScope<'_> {
                 .executable_path
                 .as_deref()
                 .and_then(|p| Path::new(p).parent())
-                .map(inside)
-                .filter(|d| *d != own);
+                .map(inside);
             exe.as_deref() == Some(path)
                 || [location, exe_dir].into_iter().flatten().any(|d| d.starts_with(&own) && path.starts_with(&d))
         })

@@ -164,6 +164,15 @@ fn never_closes_another_program_in_the_registered_folder() {
         let found = blocks(&app(), &[case.app()]);
         assert_eq!(found, [other(Some(CloseBlock::OtherProgram)), own.clone()]);
     }
+    // 다른 프로그램이 같은 폴더를 쓰면 어느 쪽의 것인지 모르는 보조 프로세스도 닫지 않는다.
+    let helper_exe = shared.join("a-helper.exe");
+    let helper = start(&helper_exe);
+    let unclear = |block| ("a-helper.exe".to_string(), block);
+    assert_eq!(blocks(&app(), &[]), [unclear(None), other(None), own.clone()]);
+    let beside = Sample::new("Other").exe(&other_exe).app();
+    let blocked = Some(CloseBlock::OtherProgram);
+    assert_eq!(blocks(&app(), &[beside]), [unclear(blocked), other(blocked), own.clone()]);
+    drop(helper);
     // 같은 프로그램의 등록이 둘이면 정상 닫기를 막지 않는다.
     let twin = Sample::new("Own (64-bit)").at(&shared).exe(&other_exe).app();
     assert_eq!(blocks(&app(), &[twin]), [other(None), own.clone()]);

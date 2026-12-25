@@ -523,6 +523,7 @@
   "update.may_remove_previous": "Couldn't tell which method applies to the installed app, and it may remove the current version first. If the new install then fails, the app may be gone, and environments and settings you created may be deleted too. Back up what you need first.",
   "update.running_unknown": "Couldn't check · its folder is unknown. Make sure it's closed.",
   "update.cancel_download": "Cancel download and stop",
+  "update.cancel_pending": "Canceling the download... If the install has already started, this stops after it finishes.",
   "update.stop_after": "Stop after this one",
   "update.stop_pending": "Stopping after this one",
   "update.stop_undo": "Keep going",

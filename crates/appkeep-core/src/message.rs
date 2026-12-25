@@ -169,6 +169,8 @@ message_codes! {
     RiskZeroMinorVersion => "0.x 부 버전 변경: 0.{from} → 0.{to}",
     RiskMajorVersion => "주 버전 변경: {from} → {to}",
     RiskDevTool => "개발 도구",
+    RiskRemovesFirst => "기존 버전을 먼저 지우는 업데이트 · 실패하면 프로그램이 없어질 수 있음",
+    RiskMayRemoveFirst => "기존 버전을 먼저 지울 수 있는 업데이트 · 실패하면 프로그램이 없어질 수 있음",
     RiskUserSet => "직접 지정 (자동 판정: {tier})",
     // 설치 구분 · 저장소 후보
     InstallGeneric => "설치됨",
@@ -545,7 +547,7 @@ message_codes! {
     DesktopBrowserFailed => "기본 브라우저로 주소를 열지 못했습니다.",
     DesktopWindowsOnly => "Windows에서만 지원하는 기능입니다.",
     DesktopSearchStateLocked => "검색 상태 잠금에 실패했습니다.",
-    DesktopRunStateLocked => "실행 상태 잠금에 실패했습니다.",
+    DesktopChangeRunning => "다른 업데이트, 삭제, 되돌리기가 실행 중입니다. 끝난 뒤 다시 시도하세요.",
     DesktopIconFailed => "아이콘을 불러오지 못했습니다: {detail}",
 }
 

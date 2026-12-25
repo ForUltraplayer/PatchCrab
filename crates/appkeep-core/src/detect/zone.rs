@@ -325,14 +325,23 @@ pub fn match_downloads_origin(
 
 /// 파일명·폴더명·앱 이름에서 버전·플랫폼·설치자 꼬리표를 떼어 정규화 키를 만든다.
 pub fn normalize_match_key(raw: &str) -> String {
+    match_key(raw, |c| c.is_ascii_alphanumeric())
+}
+
+/// [`normalize_match_key`]와 같으나 한글 · 일본어 같은 글자도 남긴다. 설치된 프로그램끼리 이름을 비교할 때 쓴다.
+fn program_name_key(raw: &str) -> String {
+    match_key(&raw.to_lowercase(), char::is_alphanumeric)
+}
+
+fn match_key(raw: &str, is_letter: fn(char) -> bool) -> String {
     let lower = raw.to_ascii_lowercase();
     let tokens: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
+        .split(|c: char| !is_letter(c))
         .filter(|t| !t.is_empty())
         .collect();
     let stop: HashSet<&str> = [
         "win", "win32", "win64", "windows", "x64", "x86", "amd64", "arm64", "portable", "setup",
-        "installer", "unsigned", "release", "bin",
+        "installer", "unsigned", "release", "bin", "64비트", "32비트", "64ビット", "32ビット",
     ]
     .into_iter()
     .collect();
@@ -354,10 +363,15 @@ pub fn normalize_match_key(raw: &str) -> String {
     kept.join("")
 }
 
-/// 버전과 구조 표기만 다른 같은 이름인지 비교한다. 한글처럼 비교용 글자가 남지 않는 이름은 원래 이름으로 비교한다.
+/// 다른 프로그램과 우연히 같기 어려운 이름인지 확인한다. 한글 · 일본어 한 글자는 영문 두 글자로 센다.
+pub fn is_distinct_name(raw: &str) -> bool {
+    program_name_key(raw).chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>() >= 3
+}
+
+/// 버전과 구조 표기만 다른 같은 이름인지 비교한다. 짧은 이름은 원래 이름으로 비교한다.
 pub fn same_program_name(a: &str, b: &str) -> bool {
-    let (key_a, key_b) = (normalize_match_key(a), normalize_match_key(b));
-    if key_a.is_empty() || key_b.is_empty() || key_a.len() < 3 {
+    let (key_a, key_b) = (program_name_key(a), program_name_key(b));
+    if !is_distinct_name(a) || key_b.is_empty() {
         a.trim().to_lowercase() == b.trim().to_lowercase()
     } else {
         key_a == key_b

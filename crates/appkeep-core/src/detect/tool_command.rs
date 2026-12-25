@@ -127,8 +127,12 @@ fn split_path_list(path: &OsStr) -> Vec<PathBuf> {
 
 /// PATH에서 실행 파일을 찾는다. 상대 경로 항목은 현재 폴더의 파일을 실행할 수 있어 건너뛴다.
 pub fn find_on_path(file_name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    split_path_list(&path)
+    find_in(&std::env::var_os("PATH")?, file_name)
+}
+
+/// 짝이 맞지 않는 따옴표가 있는 PATH에서도 찾는다.
+pub fn find_in(path: &OsStr, file_name: &str) -> Option<PathBuf> {
+    split_path_list(path)
         .into_iter()
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(file_name))

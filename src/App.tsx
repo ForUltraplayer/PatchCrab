@@ -294,6 +294,8 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** 업데이트나 되돌리기를 보낸 뒤. 화면이 다시 그려지기 전에 한 번 더 누르면 상태 값은 아직 바뀌지 않았다. */
+  const changingRef = useRef(false);
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [batchSuggesting, setBatchSuggesting] = useState(false);
   const [batchProgress, setBatchProgress] = useState<BatchSuggestProgress | null>(null);
@@ -1301,7 +1303,8 @@ export function App() {
   };
 
   const handleExecuteUpdate = async (options: UpdateExecuteOptions) => {
-    if (!updatePlan) return;
+    if (!updatePlan || changingRef.current) return;
+    changingRef.current = true;
     setUpdateStage("running");
     setUpdateProgress(null);
     setErrorMsg(null);
@@ -1321,6 +1324,8 @@ export function App() {
     } catch (err) {
       setErrorMsg(errorText(err));
       setUpdateStage("confirm");
+    } finally {
+      changingRef.current = false;
     }
   };
 
@@ -1349,6 +1354,8 @@ export function App() {
   };
 
   const handleRollback = async (appId: string, backupId?: string) => {
+    if (changingRef.current) return;
+    changingRef.current = true;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -1363,6 +1370,7 @@ export function App() {
     } catch (err) {
       setErrorMsg(errorText(err));
     } finally {
+      changingRef.current = false;
       setBusy(false);
     }
   };

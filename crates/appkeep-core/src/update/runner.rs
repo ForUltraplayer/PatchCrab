@@ -827,6 +827,14 @@ pub async fn prepare_update_plan_with_client(
             winget_source.as_deref(),
         );
 
+        // 업데이트 방식을 계획을 만들면서 처음 읽었을 수 있어, 읽은 값으로 영향을 다시 판정한다.
+        let mut judged = app.clone();
+        if let Some(winget) = &mut judged.winget {
+            winget.upgrade_behavior = winget_check.behavior.or(winget.upgrade_behavior);
+        }
+        let update_risk =
+            crate::risk::compute_app_risk(&judged, config.risk_overrides.get(&app.canonical_key).copied());
+
         let (asset_version_warning, asset_version_warning_i18n) = sentence(asset_version_warning);
         let (installer_format_warning, installer_format_warning_i18n) =
             sentence(installer_format_warning);
@@ -888,10 +896,7 @@ pub async fn prepare_update_plan_with_client(
             protected: app.protected,
             modified_warning,
             modified_warning_i18n,
-            update_risk: crate::risk::compute_app_risk(
-                app,
-                config.risk_overrides.get(&app.canonical_key).copied(),
-            ),
+            update_risk,
             fingerprint,
         });
     }
@@ -1224,7 +1229,7 @@ pub async fn execute_update_plan_with_runtime(
                     emit("close", false, 0, None, msg!(ProgressCloseAnswer, name = &app.name));
                 }
             };
-            close::request_or_force(&scope, options.force_close, &stopped, &on_wait);
+            close::request_or_force(&scope, options.force_close, close::CLI_TOTAL_LIMIT, &stopped, &on_wait);
             gate = check_safety_gates(item, &scope, options, runtime);
         }
         if let Some((code, msg, next)) = gate {

@@ -167,6 +167,7 @@ export function UpdateModal({
   const [checked, setChecked] = useState<StartCheck[]>([]);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [stopping, setStopping] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   /** 업데이트하려고 닫은 프로그램 가운데 다시 열 수 있는 것 */
   const [reopenable, setReopenable] = useState<string[]>([]);
   const [reopenError, setReopenError] = useState<string | null>(null);
@@ -203,6 +204,7 @@ export function UpdateModal({
   useEffect(() => {
     titleRef.current?.focus();
     setStopping(false);
+    setCancelling(false);
     setReopenError(null);
   }, [stage]);
 
@@ -1004,9 +1006,9 @@ export function UpdateModal({
               </div>
             )}
             <div role="status">
-              {stopping && (
+              {(cancelling || stopping) && progress?.stage !== "refresh" && (
                 <div
-                  data-testid="update-stopping"
+                  data-testid={cancelling ? "update-cancelling" : "update-stopping"}
                   className="rounded-md px-3 py-2 font-medium"
                   style={{
                     backgroundColor: "var(--a-banner-bg)",
@@ -1014,7 +1016,7 @@ export function UpdateModal({
                     fontSize: 13,
                   }}
                 >
-                  {t("update.stop_pending")}
+                  {t(cancelling ? "update.cancel_pending" : "update.stop_pending")}
                 </div>
               )}
             </div>
@@ -1031,20 +1033,22 @@ export function UpdateModal({
                     {progress ? `${stageLabel(progress.stage)} · ${messageText(progress.message_i18n, progress.message)}` : t("update.starting")}
                   </div>
                 </div>
-                <span
-                  className="shrink-0 rounded-md px-2.5 py-1 font-medium"
-                  style={{
-                    fontSize: 12,
-                    backgroundColor: progress?.cancellable
-                      ? "var(--a-accent-soft)"
-                      : "var(--a-surface-subtle)",
-                    color: progress?.cancellable
-                      ? "var(--a-accent)"
-                      : "var(--a-ink-muted)",
-                  }}
-                >
-                  {progress?.cancellable ? t("update.cancellable") : t("update.not_cancellable")}
-                </span>
+                {!cancelling && (
+                  <span
+                    className="shrink-0 rounded-md px-2.5 py-1 font-medium"
+                    style={{
+                      fontSize: 12,
+                      backgroundColor: progress?.cancellable
+                        ? "var(--a-accent-soft)"
+                        : "var(--a-surface-subtle)",
+                      color: progress?.cancellable
+                        ? "var(--a-accent)"
+                        : "var(--a-ink-muted)",
+                    }}
+                  >
+                    {progress?.cancellable ? t("update.cancellable") : t("update.not_cancellable")}
+                  </span>
+                )}
               </div>
               <div role="status">
                 {progress?.waiting_for && (
@@ -1446,17 +1450,21 @@ export function UpdateModal({
               {progress?.cancellable && (
                 <button
                   type="button"
-                  onClick={() => void onCancelRun()}
+                  disabled={cancelling}
+                  onClick={() => {
+                    setCancelling(true);
+                    void onCancelRun();
+                  }}
                   className="ak-cancel-btn min-h-8 cursor-pointer rounded-md px-3 font-medium"
                   style={{ fontSize: 13 }}
                 >
                   {t("update.cancel_download")}
                 </button>
               )}
-              {/* 마지막 항목이면 끝내고 멈추는 것과 그냥 두는 것이 같으므로 누를 수 없게 한다. */}
+              {/* 마지막 항목이나 목록 갱신 단계에서는 멈출 것이 없고, 취소는 되돌릴 수 없다. */}
               <button
                 type="button"
-                disabled={isLastItem || progress === null}
+                disabled={isLastItem || progress === null || progress.stage === "refresh" || cancelling}
                 onClick={() => void changeStop(!stopping)}
                 className="ak-cancel-btn min-h-8 cursor-pointer rounded-md px-3 font-medium"
                 style={{ fontSize: 13 }}

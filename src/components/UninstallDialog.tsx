@@ -174,6 +174,8 @@ export function UninstallDialog({
   const [plan, setPlan] = useState<UninstallPlan | null>(null);
   const [result, setResult] = useState<UninstallResult | null>(null);
   const [running, setRunning] = useState(false);
+  /** 화면이 다시 그려지기 전에 연속으로 눌러도 한 번만 실행한다. */
+  const startedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (appId: string) => {
@@ -204,7 +206,8 @@ export function UninstallDialog({
   }, [app, load]);
 
   const start = async () => {
-    if (!app || !plan) return;
+    if (!app || !plan || startedRef.current) return;
+    startedRef.current = true;
     setRunning(true);
     setError(null);
     try {
@@ -212,6 +215,7 @@ export function UninstallDialog({
     } catch (err) {
       setError(errorText(err));
     } finally {
+      startedRef.current = false;
       setRunning(false);
     }
   };
