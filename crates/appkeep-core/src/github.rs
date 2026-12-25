@@ -1,7 +1,7 @@
 //! @file github.rs
 //! @brief GitHub HTTPS API 클라이언트 · 메모리 전용 토큰 · ETag 조건부 요청 · 1시간 캐시 · 한도 초과 복원
 
-use crate::model::{ReleaseInfo, RepoCandidate, UntrustedText};
+use crate::model::{ReleaseAsset, ReleaseInfo, RepoCandidate, UntrustedText};
 use crate::state::ApiCache;
 use crate::version;
 use crate::AppKeepError;
@@ -18,6 +18,9 @@ use url::Url;
 const DEFAULT_API_BASE: &str = "https://api.github.com";
 const MAX_REDIRECTS: usize = 5;
 const APP_USER_AGENT: &str = "AppKeep/0.1 (read-only release checker)";
+
+/// 캐시 항목 형식 버전(v2부터 릴리스 `assets` 목록이 포함됨을 보장함).
+pub const REPO_CACHE_FORMAT_VERSION: u32 = 2;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -55,6 +58,8 @@ impl fmt::Display for SecretToken {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CachedRepoEntry {
+    #[serde(default)]
+    pub format_version: u32,
     pub full_name: String,
     pub html_url: String,
     pub etag_repo: Option<String>,
@@ -171,6 +176,17 @@ struct ApiRepoResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct ApiReleaseAsset {
+    name: String,
+    size: u64,
+    browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
+    content_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct ApiReleaseResponse {
     tag_name: String,
     name: Option<String>,
@@ -179,6 +195,8 @@ struct ApiReleaseResponse {
     draft: bool,
     html_url: String,
     body: Option<String>,
+    #[serde(default)]
+    assets: Vec<ApiReleaseAsset>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -256,7 +274,10 @@ impl GitHubClient {
     }
 
     pub async fn export_cache(&self) -> ApiCache {
-        self.cache.lock().await.clone()
+        let mut exported = self.cache.lock().await.clone();
+        exported.schema_version = crate::model::SCHEMA_VERSION.to_string();
+        exported.format_version = REPO_CACHE_FORMAT_VERSION;
+        exported
     }
 
     fn validate_url(&self, raw: &str) -> Result<Url, String> {
@@ -311,6 +332,15 @@ impl GitHubClient {
                 .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e.to_string())))?;
             let status = resp.status();
 
+            if status == StatusCode::NOT_MODIFIED {
+                let new_etag = resp
+                    .headers()
+                    .get(ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
+                return Ok(HttpFetchResult::NotModified { etag: new_etag });
+            }
+
             if status.is_redirection() {
                 let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
                     return Err(HttpFetchError::Other(format!(
@@ -324,15 +354,6 @@ impl GitHubClient {
                     .validate_url(next.as_str())
                     .map_err(|e| HttpFetchError::Other(self.sanitize_error(&e)))?;
                 continue;
-            }
-
-            if status == StatusCode::NOT_MODIFIED {
-                let new_etag = resp
-                    .headers()
-                    .get(ETAG)
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_string());
-                return Ok(HttpFetchResult::NotModified { etag: new_etag });
             }
 
             if status == StatusCode::TOO_MANY_REQUESTS
@@ -469,9 +490,14 @@ impl GitHubClient {
         let now = Utc::now();
         let cache_key = format!("{owner}/{repo}").to_ascii_lowercase();
         let cached = self.cache.lock().await.repos.get(&cache_key).cloned();
+        let has_current_format = cached
+            .as_ref()
+            .is_some_and(|c| c.format_version >= REPO_CACHE_FORMAT_VERSION);
 
-        // 1시간 캐시가 유효하고 강제 갱신이 아니면 API를 호출하지 않는다.
+        // 현재 형식의 1시간 캐시가 유효하고 강제 갱신이 아니면 API를 호출하지 않는다.
+        // 자산 정보가 없는 구형 캐시는 TTL과 ETag를 모두 무시하고 다시 조회한다.
         if !force
+            && has_current_format
             && let Some(ref c) = cached
             && c.include_prerelease == include_prerelease
             && c.release_fetched_at
@@ -535,14 +561,18 @@ impl GitHubClient {
         let (rel_owner, rel_repo) = crate::split_full_name(&resolved_full_name).unwrap_or((owner, repo));
         let etag_release_in = cached
             .as_ref()
-            .filter(|c| c.include_prerelease == include_prerelease)
+            .filter(|c| has_current_format && c.include_prerelease == include_prerelease)
             .and_then(|c| c.etag_release.as_deref());
 
         let (release, etag_release_out, from_cache) = if !include_prerelease {
             let latest_url = format!("{}/repos/{rel_owner}/{rel_repo}/releases/latest", self.api_base);
             match self.get_json_with_redirects(&latest_url, etag_release_in).await {
                 Ok(HttpFetchResult::Ok { body, etag, .. }) => match serde_json::from_str::<ApiReleaseResponse>(&body) {
-                    Ok(item) => (Some(to_release_info(item, now)), etag, false),
+                    Ok(item) => (
+                        Some(to_release_info(item, now, self.allow_insecure_for_tests)),
+                        etag,
+                        false,
+                    ),
                     Err(e) => {
                         return error_with_optional_cache(
                             cached.as_ref(),
@@ -591,6 +621,7 @@ impl GitHubClient {
 
         let fetched_at = now.to_rfc3339();
         let entry = CachedRepoEntry {
+            format_version: REPO_CACHE_FORMAT_VERSION,
             full_name: resolved_full_name.clone(),
             html_url: resolved_html_url,
             etag_repo,
@@ -635,7 +666,7 @@ impl GitHubClient {
                         !r.prerelease && !version::is_prerelease_tag(&r.tag_name)
                     }
                 });
-                Ok(chosen.map(|item| to_release_info(item, now)))
+                Ok(chosen.map(|item| to_release_info(item, now, self.allow_insecure_for_tests)))
             }
             HttpFetchResult::NotModified { .. } => Ok(None),
         }
@@ -942,6 +973,86 @@ impl GitHubClient {
         })
     }
 
+    /// 특정 태그(설치 버전 대조용)의 릴리스 메타데이터와 자산 목록을 조회한다.
+    pub async fn fetch_release_by_tag(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+    ) -> Result<Option<ReleaseInfo>, String> {
+        let now = Utc::now();
+        let trimmed = tag.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let mut candidates = vec![trimmed.to_string()];
+        if !trimmed.starts_with('v') && !trimmed.starts_with('V') {
+            candidates.push(format!("v{trimmed}"));
+        }
+        for t in candidates {
+            let url = format!("{}/repos/{owner}/{repo}/releases/tags/{t}", self.api_base);
+            match self.get_json_with_redirects(&url, None).await {
+                Ok(HttpFetchResult::Ok { body, .. }) => {
+                    let parsed: ApiReleaseResponse = serde_json::from_str(&body)
+                        .map_err(|e| format!("태그 릴리스 파싱 실패: {e}"))?;
+                    return Ok(Some(to_release_info(parsed, now, self.allow_insecure_for_tests)));
+                }
+                Err(HttpFetchError::NotFound) => continue,
+                Err(HttpFetchError::RateLimited { reset_at }) => {
+                    return Err(match reset_at {
+                        Some(r) => format!("GitHub 호출 한도 초과 (초기화: {r})"),
+                        None => "GitHub 호출 한도 초과".to_string(),
+                    });
+                }
+                Err(HttpFetchError::Other(e)) => return Err(self.sanitize_error(&e)),
+                Ok(HttpFetchResult::NotModified { .. }) => continue,
+            }
+        }
+        Ok(None)
+    }
+
+    /// HTTPS 텍스트 파일(체크섬 목록 등)을 최대 바이트 상한 내에서 읽는다.
+    pub async fn fetch_text_https(&self, url: &str, max_bytes: usize) -> Result<String, String> {
+        let mut current = self.validate_url(url)?;
+        for _ in 0..=MAX_REDIRECTS {
+            let resp = self
+                .http
+                .get(current.as_str())
+                .header(USER_AGENT, APP_USER_AGENT)
+                .send()
+                .await
+                .map_err(|e| self.sanitize_error(&e.to_string()))?;
+            let status = resp.status();
+            if status.is_redirection() {
+                let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
+                    return Err("리다이렉트 위치 헤더 없음".to_string());
+                };
+                let next = current
+                    .join(loc)
+                    .map_err(|e| format!("리다이렉트 URL 오류: {e}"))?;
+                current = self.validate_url(next.as_str())?;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(format!("체크섬 파일 응답 오류 (HTTP {})", status.as_u16()));
+            }
+            let mut resp = resp;
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| self.sanitize_error(&e.to_string()))?
+            {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err("체크섬 파일 크기가 상한을 초과함".to_string());
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            return String::from_utf8(buf).map_err(|_| "체크섬 파일 인코딩 오류".to_string());
+        }
+        Err("체크섬 다운로드 리다이렉트 횟수 초과".to_string())
+    }
+
     /// 연결되지 않은 프로그램 이름으로 GitHub 저장소 후보를 검색한다(자동 연결하지 않음).
     pub async fn search_candidates(
         &self,
@@ -1043,13 +1154,19 @@ enum HttpFetchError {
     Other(String),
 }
 
-fn to_release_info(item: ApiReleaseResponse, now: DateTime<Utc>) -> ReleaseInfo {
+fn to_release_info(
+    item: ApiReleaseResponse,
+    now: DateTime<Utc>,
+    allow_insecure_for_tests: bool,
+) -> ReleaseInfo {
     let age_days = item
         .published_at
         .as_deref()
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
         .map(|dt| (now - dt.with_timezone(&Utc)).num_days().max(0));
-    let html_url = if item.html_url.starts_with("https://") {
+    let html_url = if item.html_url.starts_with("https://")
+        || (allow_insecure_for_tests && item.html_url.starts_with("http://127.0.0.1"))
+    {
         item.html_url
     } else {
         String::new()
@@ -1058,6 +1175,24 @@ fn to_release_info(item: ApiReleaseResponse, now: DateTime<Utc>) -> ReleaseInfo 
         .body
         .filter(|b| !b.trim().is_empty())
         .map(UntrustedText::github_release_notes);
+
+    let assets = item
+        .assets
+        .into_iter()
+        .filter(|a| {
+            a.browser_download_url.starts_with("https://")
+                || (allow_insecure_for_tests
+                    && (a.browser_download_url.starts_with("http://127.0.0.1")
+                        || a.browser_download_url.starts_with("http://localhost")))
+        })
+        .map(|a| ReleaseAsset {
+            name: a.name,
+            size: a.size,
+            download_url: a.browser_download_url,
+            digest: a.digest,
+            content_type: a.content_type,
+        })
+        .collect();
 
     ReleaseInfo {
         display_version: version::display_version(&item.tag_name),
@@ -1068,6 +1203,7 @@ fn to_release_info(item: ApiReleaseResponse, now: DateTime<Utc>) -> ReleaseInfo 
         prerelease: item.prerelease,
         html_url,
         release_notes,
+        assets,
     }
 }
 
@@ -1600,5 +1736,152 @@ mod tests {
         assert_eq!(look.len(), 1);
         assert!(!look[0].strong_match);
         assert!(look[0].match_reason.contains("미일치"));
+    }
+
+    #[tokio::test]
+    async fn repro_legacy_cache_without_assets_bypasses_ttl_and_etag_while_zero_asset_v2_uses_cache() {
+        let now = Utc::now().to_rfc3339();
+        let legacy_json = serde_json::json!({
+            "schema_version": "1.2",
+            "repos": {
+                "acme/missing-assets": {
+                    "full_name": "acme/missing-assets",
+                    "html_url": "https://github.com/acme/missing-assets",
+                    "etag_repo": "\"repo-1\"",
+                    "etag_release": "\"rel-legacy\"",
+                    "release": {
+                        "tag_name": "v1.0.0",
+                        "display_version": "1.0.0",
+                        "name": "v1.0.0",
+                        "published_at": "2026-12-01T00:00:00Z",
+                        "age_days": 10,
+                        "prerelease": false,
+                        "html_url": "https://github.com/acme/missing-assets/releases/tag/v1.0.0",
+                        "release_notes": null
+                    },
+                    "release_fetched_at": now,
+                    "repo_fetched_at": now,
+                    "include_prerelease": false
+                },
+                "acme/empty-assets-arr": {
+                    "full_name": "acme/empty-assets-arr",
+                    "html_url": "https://github.com/acme/empty-assets-arr",
+                    "etag_repo": "\"repo-2\"",
+                    "etag_release": "\"rel-empty\"",
+                    "release": {
+                        "tag_name": "v2.0.0",
+                        "display_version": "2.0.0",
+                        "name": "v2.0.0",
+                        "published_at": "2026-12-01T00:00:00Z",
+                        "age_days": 10,
+                        "prerelease": false,
+                        "html_url": "https://github.com/acme/empty-assets-arr/releases/tag/v2.0.0",
+                        "release_notes": null,
+                        "assets": []
+                    },
+                    "release_fetched_at": now,
+                    "repo_fetched_at": now,
+                    "include_prerelease": false
+                }
+            },
+            "owner_probes": {}
+        });
+        let cache: ApiCache = serde_json::from_value(legacy_json).unwrap();
+        let zero_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let zero_hits_ref = Arc::clone(&zero_hits);
+
+        let base = spawn_mock_server(move |path, req| {
+            let req_lower = req.to_ascii_lowercase();
+            if path == "/repos/acme/missing-assets" {
+                if req_lower.contains("if-none-match: \"repo-1\"") {
+                    return (304, vec![("ETag".into(), "\"repo-1\"".into())], String::new());
+                }
+                return (
+                    200,
+                    vec![("ETag".into(), "\"repo-1\"".into())],
+                    r#"{"full_name":"acme/missing-assets","html_url":"https://github.com/acme/missing-assets"}"#.into(),
+                );
+            }
+            if path == "/repos/acme/missing-assets/releases/latest" {
+                if req_lower.contains("if-none-match: \"rel-legacy\"") {
+                    return (304, vec![("ETag".into(), "\"rel-legacy\"".into())], String::new());
+                }
+                return (
+                    200,
+                    vec![("ETag".into(), "\"rel-new-1\"".into())],
+                    r#"{"tag_name":"v1.0.0","published_at":"2026-12-01T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/acme/missing-assets/releases/tag/v1.0.0","body":null,"assets":[{"name":"Tool-1.0.0-setup.exe","size":1024,"browser_download_url":"https://github.com/acme/missing-assets/releases/download/v1.0.0/Tool-1.0.0-setup.exe","digest":null}]}"#.into(),
+                );
+            }
+            if path == "/repos/acme/empty-assets-arr" {
+                return (
+                    200,
+                    vec![("ETag".into(), "\"repo-2\"".into())],
+                    r#"{"full_name":"acme/empty-assets-arr","html_url":"https://github.com/acme/empty-assets-arr"}"#.into(),
+                );
+            }
+            if path == "/repos/acme/empty-assets-arr/releases/latest" {
+                if req_lower.contains("if-none-match: \"rel-empty\"") {
+                    return (304, vec![("ETag".into(), "\"rel-empty\"".into())], String::new());
+                }
+                return (
+                    200,
+                    vec![("ETag".into(), "\"rel-new-2\"".into())],
+                    r#"{"tag_name":"v2.0.0","published_at":"2026-12-01T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/acme/empty-assets-arr/releases/tag/v2.0.0","body":null,"assets":[{"name":"App-2.0.0-setup.exe","size":2048,"browser_download_url":"https://github.com/acme/empty-assets-arr/releases/download/v2.0.0/App-2.0.0-setup.exe","digest":null}]}"#.into(),
+                );
+            }
+            if path == "/repos/acme/real-zero-assets" {
+                zero_hits_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return (
+                    200,
+                    vec![("ETag".into(), "\"repo-z\"".into())],
+                    r#"{"full_name":"acme/real-zero-assets","html_url":"https://github.com/acme/real-zero-assets"}"#.into(),
+                );
+            }
+            if path == "/repos/acme/real-zero-assets/releases/latest" {
+                zero_hits_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if req_lower.contains("if-none-match: \"rel-z\"") {
+                    return (304, vec![("ETag".into(), "\"rel-z\"".into())], String::new());
+                }
+                return (
+                    200,
+                    vec![("ETag".into(), "\"rel-z\"".into())],
+                    r#"{"tag_name":"v3.0.0","published_at":"2026-12-01T00:00:00Z","prerelease":false,"draft":false,"html_url":"https://github.com/acme/real-zero-assets/releases/tag/v3.0.0","body":null,"assets":[]}"#.into(),
+                );
+            }
+            (404, vec![], "{}".into())
+        })
+        .await;
+
+        let client = GitHubClient::with_base_url(base, None, cache, 3600).unwrap();
+
+        let r1 = client
+            .fetch_repo_and_release("acme", "missing-assets", false, false)
+            .await;
+        assert!(!r1.from_cache, "legacy cache without assets must refetch");
+        assert_eq!(r1.release.unwrap().assets.len(), 1);
+
+        let r2 = client
+            .fetch_repo_and_release("acme", "empty-assets-arr", false, false)
+            .await;
+        assert!(
+            !r2.from_cache,
+            "legacy cache deserialized with empty assets must refetch"
+        );
+        assert_eq!(r2.release.unwrap().assets.len(), 1);
+
+        // 실제 자산이 0개인 릴리스는 새 형식 캐시로 저장되어 TTL 내 재조회하지 않아야 함
+        let z1 = client
+            .fetch_repo_and_release("acme", "real-zero-assets", false, false)
+            .await;
+        assert_eq!(z1.release.unwrap().assets.len(), 0);
+        let hits_after_z1 = zero_hits.load(std::sync::atomic::Ordering::SeqCst);
+        let z2 = client
+            .fetch_repo_and_release("acme", "real-zero-assets", false, false)
+            .await;
+        assert!(z2.from_cache);
+        assert_eq!(
+            zero_hits.load(std::sync::atomic::Ordering::SeqCst),
+            hits_after_z1
+        );
     }
 }

@@ -1,7 +1,10 @@
 //! @file state.rs
 //! @brief 설정·캐시·인벤토리 경로 결정 및 원자적 JSON 저장소
 
-use crate::github::{CachedOwnerProbe, CachedReleaseHistory, CachedRepoEntry, CachedSearchEntry};
+use crate::github::{
+    CachedOwnerProbe, CachedReleaseHistory, CachedRepoEntry, CachedSearchEntry,
+    REPO_CACHE_FORMAT_VERSION,
+};
 use crate::model::{AppConfig, InventorySnapshot, SCHEMA_VERSION};
 use crate::Result;
 use serde::{Deserialize, Serialize};
@@ -63,11 +66,29 @@ impl AppPaths {
     pub fn icons_dir(&self) -> PathBuf {
         self.cache_dir.join("icons")
     }
+
+    pub fn plans_dir(&self) -> PathBuf {
+        self.cache_dir.join("plans")
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.cache_dir.join("backups")
+    }
+
+    pub fn downloads_staging_dir(&self) -> PathBuf {
+        self.cache_dir.join("downloads")
+    }
+
+    pub fn history_path(&self) -> PathBuf {
+        self.cache_dir.join("history.json")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiCache {
     pub schema_version: String,
+    #[serde(default)]
+    pub format_version: u32,
     pub repos: HashMap<String, CachedRepoEntry>,
     pub owner_probes: HashMap<String, CachedOwnerProbe>,
     #[serde(default)]
@@ -80,6 +101,7 @@ impl Default for ApiCache {
     fn default() -> Self {
         Self {
             schema_version: SCHEMA_VERSION.to_string(),
+            format_version: REPO_CACHE_FORMAT_VERSION,
             repos: HashMap::new(),
             owner_probes: HashMap::new(),
             search_queries: HashMap::new(),

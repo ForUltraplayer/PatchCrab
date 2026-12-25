@@ -5,24 +5,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
+  History,
   RefreshCw,
   Search,
   Settings,
+  Shield,
   WifiOff,
 } from "lucide-react";
 import {
   cancelBatchSuggest,
+  cancelUpdateRun,
+  executeUpdatePlan,
   getAppIcons,
+  getQaExtras,
+  isTauriRuntime,
   linkRepo,
   linkReposBatch,
   listenBatchSuggestProgress,
+  listenUpdateProgress,
   loadInitialState,
+  loadUpdateHistory,
   openExternalUrl,
+  prepareUpdatePlan,
+  rollbackApp,
   runBatchSuggest,
   runCheck,
   setIgnored,
+  setProtected,
   setSkippedVersion,
   suggestRepos,
   unlinkRepo,
@@ -31,8 +44,10 @@ import {
 import { AppIcon } from "./components/AppIcon.tsx";
 import { BatchReviewDialog } from "./components/BatchReviewDialog.tsx";
 import { DetailPane, StatusGlyph } from "./components/DetailPane.tsx";
+import { HistoryDialog } from "./components/HistoryDialog.tsx";
 import { LinkRepoDialog } from "./components/LinkRepoDialog.tsx";
 import { SettingsDialog, type ThemePreference } from "./components/SettingsDialog.tsx";
+import { UpdateModal, type UpdateModalStage } from "./components/UpdateModal.tsx";
 import { VersionDiff } from "./components/VersionDiff.tsx";
 import {
   GROUP_ORDER,
@@ -47,11 +62,17 @@ import type {
   AppConfig,
   AppEntry,
   AppStatus,
+  BackupRecord,
   BatchLinkInput,
   BatchSuggestProgress,
+  HistoryRecord,
   InventorySnapshot,
   ManagementChannel,
   ScanSummary,
+  UpdateExecuteOptions,
+  UpdatePlan,
+  UpdateProgressEvent,
+  UpdateRunSummary,
 } from "./types.ts";
 
 type SourceFilter = "all" | ManagementChannel;
@@ -63,7 +84,7 @@ interface ContextMenuState {
 }
 
 const DEFAULT_CONFIG: AppConfig = {
-  schema_version: "1.2",
+  schema_version: "2.0",
   min_release_age_days: 3,
   include_prerelease: false,
   portable_dirs: [],
@@ -71,6 +92,10 @@ const DEFAULT_CONFIG: AppConfig = {
   unlinked: [],
   ignored: [],
   skipped_versions: {},
+  protected: [],
+  show_download_archives: false,
+  backup_max_count: 3,
+  backup_max_mb: 1024,
 };
 
 const SOURCE_TABS: Array<{ key: SourceFilter; label: string }> = [
@@ -110,6 +135,10 @@ export function App() {
   const expandWeakParam = params.get("expandWeak") === "1";
   const openReviewParam = params.get("openReview") === "1";
   const qaBannerParam = params.get("qaBanner");
+  const qaUpdateParam = params.get("qaUpdate") as UpdateModalStage | null;
+  const qaHistoryParam = params.get("qaHistory") === "1";
+  const qaSelectCount = Number(params.get("qaSelect") ?? "0") || 0;
+  const qaShowArchivesParam = params.get("qaShowArchives") === "1";
 
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [snapshot, setSnapshot] = useState<InventorySnapshot | null>(null);
@@ -123,6 +152,20 @@ export function App() {
   const [batchProgress, setBatchProgress] = useState<BatchSuggestProgress | null>(null);
   const [batchStatusNote, setBatchStatusNote] = useState<string | null>(null);
   const [reviewOpen, setReviewOpen] = useState(openReviewParam);
+  const [selectedUpdateIds, setSelectedUpdateIds] = useState<string[]>([]);
+  const [updateModalOpen, setUpdateModalOpen] = useState(Boolean(qaUpdateParam));
+  const [updateStage, setUpdateStage] = useState<UpdateModalStage>(qaUpdateParam ?? "confirm");
+  const [updatePlan, setUpdatePlan] = useState<UpdatePlan | null>(null);
+  const [confirmBaseIds, setConfirmBaseIds] = useState<string[]>([]);
+  const [confirmExcludedIds, setConfirmExcludedIds] = useState<string[]>([]);
+  const [confirmItemCache, setConfirmItemCache] = useState<Record<string, UpdatePlan["items"][number]>>({});
+  const qaPlanRevRef = useRef(1);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updateRunResult, setUpdateRunResult] = useState<UpdateRunSummary | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(qaHistoryParam);
+  const [historyEntries, setHistoryEntries] = useState<HistoryRecord[]>([]);
+  const [backupsByApp, setBackupsByApp] = useState<Record<string, BackupRecord[]>>({});
+  const [archivesExpanded, setArchivesExpanded] = useState(qaShowArchivesParam);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [offline, setOffline] = useState(
@@ -192,6 +235,33 @@ export function App() {
         } else {
           setSnapshot(initial.snapshot);
           setSummary(initial.summary);
+          const extras = getQaExtras();
+          if (extras.qaPlan) {
+            setUpdatePlan(extras.qaPlan);
+            setConfirmBaseIds(extras.qaPlan.items.map((i) => i.app_id));
+            setConfirmExcludedIds([]);
+            setConfirmItemCache(
+              Object.fromEntries(extras.qaPlan.items.map((i) => [i.app_id, i])),
+            );
+          }
+          if (extras.qaProgress) setUpdateProgress(extras.qaProgress);
+          if (extras.qaRun) setUpdateRunResult(extras.qaRun);
+          if (extras.qaHistory) {
+            setHistoryEntries(extras.qaHistory.entries);
+            setBackupsByApp(extras.qaHistory.backups_by_app);
+          }
+          if (qaSelectCount > 0 && initial.snapshot?.apps.length) {
+            const pick = initial.snapshot.apps
+              .filter(
+                (a) =>
+                  a.status === "outdated" &&
+                  !a.protected &&
+                  !a.github?.owner_changed,
+              )
+              .slice(0, qaSelectCount)
+              .map((a) => a.id);
+            setSelectedUpdateIds(pick);
+          }
           if (initial.snapshot?.apps.length) {
             const target = initialSelectParam
               ? initial.snapshot.apps.find((a) => a.id === initialSelectParam)
@@ -228,14 +298,29 @@ export function App() {
   }, [loading, initialScrollParam]);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenBatch: (() => void) | undefined;
+    let unlistenUpdate: (() => void) | undefined;
     void listenBatchSuggestProgress((p) => {
       setBatchProgress(p);
     }).then((fn) => {
-      unlisten = fn;
+      unlistenBatch = fn;
     });
+    void listenUpdateProgress((p) => {
+      setUpdateProgress(p);
+    }).then((fn) => {
+      unlistenUpdate = fn;
+    });
+    void loadUpdateHistory(undefined, 50)
+      .then((hist) => {
+        setHistoryEntries(hist.entries);
+        setBackupsByApp(hist.backups_by_app);
+      })
+      .catch(() => {
+        // 이력 조회 실패는 초기 화면을 막지 않음
+      });
     return () => {
-      unlisten?.();
+      unlistenBatch?.();
+      unlistenUpdate?.();
     };
   }, []);
 
@@ -530,16 +615,197 @@ export function App() {
     minAgeDays: number,
     includePrerelease: boolean,
     portableDirs: string[],
+    showDownloadArchives: boolean,
+    backupMaxCount: number,
+    backupMaxMb: number,
   ) => {
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await updateSettings(minAgeDays, includePrerelease, portableDirs);
+      const res = await updateSettings(
+        minAgeDays,
+        includePrerelease,
+        portableDirs,
+        showDownloadArchives,
+        backupMaxCount,
+        backupMaxMb,
+      );
       setConfig(res.config);
       if (res.snapshot) setSnapshot(res.snapshot);
       if (res.summary) setSummary(res.summary);
       setSettingsOpen(false);
       flash("설정을 저장했습니다.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refreshHistory = async () => {
+    try {
+      const hist = await loadUpdateHistory(undefined, 100);
+      setHistoryEntries(hist.entries);
+      setBackupsByApp(hist.backups_by_app);
+    } catch {
+      // 무시
+    }
+  };
+
+  const toggleUpdateSelection = (appId: string) => {
+    setSelectedUpdateIds((prev) =>
+      prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId],
+    );
+  };
+
+  const handleOpenUpdateConfirm = async (assetOverrides: Record<string, string> = {}) => {
+    if (selectedUpdateIds.length === 0) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const plan = await prepareUpdatePlan(selectedUpdateIds, assetOverrides);
+      setUpdatePlan(plan);
+      setConfirmBaseIds(plan.items.map((i) => i.app_id));
+      setConfirmExcludedIds([]);
+      setConfirmItemCache(Object.fromEntries(plan.items.map((i) => [i.app_id, i])));
+      setUpdateStage("confirm");
+      setUpdateRunResult(null);
+      setUpdateProgress(null);
+      setUpdateModalOpen(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyConfirmSelection = async (
+    nextExcluded: string[],
+    assetOverrides: Record<string, string> = {},
+  ) => {
+    const baseIds =
+      confirmBaseIds.length > 0
+        ? confirmBaseIds
+        : updatePlan?.items.map((i) => i.app_id) ?? selectedUpdateIds;
+    const activeIds = baseIds.filter((id) => !nextExcluded.includes(id));
+    setConfirmExcludedIds(nextExcluded);
+
+    if (activeIds.length === 0) {
+      setUpdatePlan((prev) => (prev ? { ...prev, items: [] } : null));
+      return;
+    }
+
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      if (isTauriRuntime()) {
+        const plan = await prepareUpdatePlan(activeIds, assetOverrides);
+        setUpdatePlan(plan);
+        setConfirmItemCache((prev) => {
+          const next = { ...prev };
+          plan.items.forEach((it) => {
+            next[it.app_id] = it;
+          });
+          return next;
+        });
+      } else {
+        // 비-Tauri QA 미리 보기에서도 실제 제외/재포함 및 새 plan_id 재설정 경로를 검증한다.
+        const rev = qaPlanRevRef.current++;
+        const sourceItems = Object.values(confirmItemCache);
+        const filteredItems = activeIds
+          .map((id) => confirmItemCache[id] ?? sourceItems.find((i) => i.app_id === id))
+          .filter((it): it is UpdatePlan["items"][number] => Boolean(it));
+        setUpdatePlan((prev) =>
+          prev
+            ? {
+                ...prev,
+                plan_id: `${prev.plan_id.replace(/-r\d+$/, "")}-r${rev}`,
+                items: filteredItems,
+              }
+            : null,
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRefreshUpdatePlan = async (assetOverrides: Record<string, string> = {}) => {
+    await applyConfirmSelection(confirmExcludedIds, assetOverrides);
+  };
+
+  const handleExcludeConfirmItems = async (
+    appIds: string[],
+    assetOverrides: Record<string, string> = {},
+  ) => {
+    const next = Array.from(new Set([...confirmExcludedIds, ...appIds]));
+    await applyConfirmSelection(next, assetOverrides);
+  };
+
+  const handleIncludeConfirmItem = async (
+    appId: string,
+    assetOverrides: Record<string, string> = {},
+  ) => {
+    const next = confirmExcludedIds.filter((id) => id !== appId);
+    await applyConfirmSelection(next, assetOverrides);
+  };
+
+  const handleExecuteUpdate = async (options: UpdateExecuteOptions) => {
+    if (!updatePlan) return;
+    setUpdateStage("running");
+    setUpdateProgress(null);
+    setErrorMsg(null);
+    try {
+      const res = await executeUpdatePlan(updatePlan.plan_id, options);
+      applyCheckResult(res);
+      setUpdateRunResult(res.run);
+      setUpdateStage("result");
+      setSelectedUpdateIds([]);
+      await refreshHistory();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setUpdateStage("confirm");
+    }
+  };
+
+  const handleToggleProtect = async (app: AppEntry) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await setProtected(app.id, !app.protected);
+      applyCheckResult(res);
+      if (!app.protected) {
+        setSelectedUpdateIds((prev) => prev.filter((id) => id !== app.id));
+      }
+      flash(
+        app.protected
+          ? "덮어쓰지 않음 보호를 해제했습니다."
+          : "덮어쓰지 않음으로 보호했습니다.",
+      );
+      if (updateModalOpen && updateStage === "confirm") {
+        await handleRefreshUpdatePlan();
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollback = async (appId: string, backupId?: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await rollbackApp(appId, backupId);
+      applyCheckResult(res);
+      await refreshHistory();
+      if (res.history_warning) {
+        setErrorMsg(res.history_warning);
+      } else {
+        flash("이전 버전으로 되돌렸습니다.");
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -643,6 +909,23 @@ export function App() {
               className={checking ? "animate-spin" : undefined}
             />
             <span>{checking ? "확인 중" : "새로 확인"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void refreshHistory();
+              setHistoryOpen(true);
+            }}
+            className="ak-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-ink-muted)",
+            }}
+          >
+            <History aria-hidden="true" size={14} />
+            <span>기록</span>
           </button>
           <button
             type="button"
@@ -927,7 +1210,7 @@ export function App() {
                         className="m-0 mt-0.5"
                         style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
                       >
-                        체크한 프로그램만 연결합니다. 기본값은 모두 선택 해제입니다.
+                        연결할 프로그램을 골라 주세요.
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -967,31 +1250,41 @@ export function App() {
             <div ref={listScrollRef} className="app-scroll min-h-0 flex-1 overflow-y-auto">
               {grouped.map((group) => {
                 const isOpen = expandedGroups[group.status];
+                const isSelectableGroup =
+                  group.status === "outdated" || group.status === "recent";
+                const bulkCandidates =
+                  group.status === "outdated"
+                    ? group.items.filter((a) => !a.protected && !a.github?.owner_changed)
+                    : [];
+                const allBulkSelected =
+                  bulkCandidates.length > 0 &&
+                  bulkCandidates.every((a) => selectedUpdateIds.includes(a.id));
                 return (
                   <div key={group.status}>
-                    <button
-                      type="button"
-                      aria-expanded={isOpen}
-                      onClick={() =>
-                        setExpandedGroups((prev) => ({
-                          ...prev,
-                          [group.status]: !prev[group.status],
-                        }))
-                      }
-                      className="ak-transition sticky top-0 z-10 flex h-9 w-full cursor-pointer items-center justify-between px-4 text-left"
+                    <div
+                      className="sticky top-0 z-10 flex h-9 w-full items-center justify-between px-4"
                       style={{
                         backgroundColor: "var(--a-surface-subtle)",
-                        borderTop: 0,
-                        borderLeft: 0,
-                        borderRight: 0,
                         borderBottom: "1px solid var(--a-border)",
-                        color:
-                          group.status === "outdated" ? "var(--a-ink)" : "var(--a-ink-muted)",
-                        fontSize: 13,
-                        fontWeight: 600,
                       }}
                     >
-                      <span className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={() =>
+                          setExpandedGroups((prev) => ({
+                            ...prev,
+                            [group.status]: !prev[group.status],
+                          }))
+                        }
+                        className="ak-transition flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left"
+                        style={{
+                          color:
+                            group.status === "outdated" ? "var(--a-ink)" : "var(--a-ink-muted)",
+                          fontSize: 13,
+                          fontWeight: 600,
+                        }}
+                      >
                         {isOpen ? (
                           <ChevronDown aria-hidden="true" size={14} />
                         ) : (
@@ -1005,27 +1298,64 @@ export function App() {
                         >
                           {group.items.length}
                         </span>
-                      </span>
-                      {!isOpen && (
-                        <span
-                          className="font-normal"
-                          style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
+                        {!isOpen && (
+                          <span
+                            className="ml-auto font-normal"
+                            style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
+                          >
+                            펼치기
+                          </span>
+                        )}
+                      </button>
+                      {group.status === "outdated" && isOpen && bulkCandidates.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (allBulkSelected) {
+                              const drop = new Set(bulkCandidates.map((a) => a.id));
+                              setSelectedUpdateIds((prev) => prev.filter((id) => !drop.has(id)));
+                            } else {
+                              setSelectedUpdateIds((prev) => {
+                                const next = new Set(prev);
+                                bulkCandidates.forEach((a) => next.add(a.id));
+                                return Array.from(next);
+                              });
+                            }
+                          }}
+                          className="shrink-0 cursor-pointer border-0 bg-transparent px-1.5 py-0.5 font-normal"
+                          style={{ fontSize: 12, color: "var(--a-accent)" }}
                         >
-                          펼치기
-                        </span>
+                          {allBulkSelected ? "묶음 해제" : "모두 선택"}
+                        </button>
                       )}
-                    </button>
+                    </div>
 
                     {isOpen && (
                       <ul className="m-0 list-none p-0">
                         {group.items.map((item) => {
                           const active = selected?.id === item.id;
                           const changeLabel = repoChangeLabel(item);
+                          const isChecked = selectedUpdateIds.includes(item.id);
+                          const isProtected = Boolean(item.protected);
                           return (
                             <li
                               key={item.id}
+                              className="ak-row relative flex min-h-11 items-center"
+                              data-active={active ? "true" : "false"}
                               style={{ borderBottom: "1px solid var(--a-border)" }}
                             >
+                              {isSelectableGroup && (
+                                <div className="flex shrink-0 items-center pl-3.5 pr-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    disabled={isProtected}
+                                    aria-label={`${item.name} 업데이트 선택`}
+                                    onChange={() => toggleUpdateSelection(item.id)}
+                                    className="h-4 w-4 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                                  />
+                                </div>
+                              )}
                               <button
                                 type="button"
                                 data-app-id={item.id}
@@ -1040,11 +1370,11 @@ export function App() {
                                   setContextMenu({ x: e.clientX, y: e.clientY, app: item });
                                 }}
                                 aria-current={active ? "true" : undefined}
-                                className="ak-row ak-transition relative flex min-h-11 w-full cursor-pointer items-center gap-2.5 px-4 py-1.5 text-left"
+                                className={`ak-transition relative flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1.5 pr-4 text-left ${isSelectableGroup ? "pl-1.5" : "pl-4"}`}
                                 style={{
                                   border: 0,
                                   color: "var(--a-ink)",
-                                  backgroundColor: active ? undefined : "transparent",
+                                  backgroundColor: "transparent",
                                 }}
                               >
                                 {active && (
@@ -1067,6 +1397,19 @@ export function App() {
                                   >
                                     {item.name}
                                   </span>
+                                  {isProtected && (
+                                    <span
+                                      className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5"
+                                      style={{
+                                        fontSize: 11,
+                                        backgroundColor: "var(--a-surface-subtle)",
+                                        color: "var(--a-ink-muted)",
+                                      }}
+                                    >
+                                      <Shield aria-hidden="true" size={11} />
+                                      <span>보호됨</span>
+                                    </span>
+                                  )}
                                   {item.disambiguator && (
                                     <span
                                       className="shrink-0 whitespace-nowrap"
@@ -1114,6 +1457,92 @@ export function App() {
                 );
               })}
 
+              {/* 다운로드 보관함 (설정을 켠 경우에만 기본 접힘으로 표시) */}
+              {(config.show_download_archives || qaShowArchivesParam) &&
+                (snapshot.download_archives?.length ?? 0) > 0 && (
+                  <div>
+                    <button
+                      type="button"
+                      aria-expanded={archivesExpanded}
+                      onClick={() => setArchivesExpanded((prev) => !prev)}
+                      className="ak-transition sticky top-0 z-10 flex h-9 w-full cursor-pointer items-center justify-between px-4 text-left"
+                      style={{
+                        backgroundColor: "var(--a-surface-subtle)",
+                        borderTop: 0,
+                        borderLeft: 0,
+                        borderRight: 0,
+                        borderBottom: "1px solid var(--a-border)",
+                        color: "var(--a-ink-muted)",
+                        fontSize: 13,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        {archivesExpanded ? (
+                          <ChevronDown aria-hidden="true" size={14} />
+                        ) : (
+                          <ChevronRight aria-hidden="true" size={14} />
+                        )}
+                        <Archive aria-hidden="true" size={14} />
+                        <span>다운로드 보관함</span>
+                        <span
+                          className="tabular-nums font-normal"
+                          style={{ color: "var(--a-ink-subtle)" }}
+                        >
+                          {snapshot.download_archives?.length ?? 0}
+                        </span>
+                      </span>
+                      {!archivesExpanded && (
+                        <span
+                          className="font-normal"
+                          style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
+                        >
+                          펼치기
+                        </span>
+                      )}
+                    </button>
+                    {archivesExpanded && (
+                      <ul className="m-0 list-none p-0">
+                        {snapshot.download_archives?.map((arch) => {
+                          const href = safeHttpsUrl(arch.latest_release_url ?? arch.source_url);
+                          return (
+                            <li
+                              key={arch.id}
+                              className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+                              style={{ borderBottom: "1px solid var(--a-border)", fontSize: 13 }}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-medium">{arch.file_name}</div>
+                                <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+                                  {arch.github_full_name}
+                                  {arch.extracted_version ? ` · ${arch.extracted_version}` : ""}
+                                  {arch.latest_version ? ` → ${arch.latest_version}` : ""}
+                                </div>
+                              </div>
+                              {href && (
+                                <button
+                                  type="button"
+                                  onClick={() => void openExternalUrl(href)}
+                                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded px-2"
+                                  style={{
+                                    fontSize: 12,
+                                    backgroundColor: "var(--a-surface-subtle)",
+                                    border: "1px solid var(--a-border)",
+                                    color: "var(--a-ink)",
+                                  }}
+                                >
+                                  <ExternalLink aria-hidden="true" size={12} />
+                                  <span>릴리스 열기</span>
+                                </button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
               {grouped.length === 0 && (
                 <div
                   className="flex h-48 flex-col items-center justify-center gap-2 p-4"
@@ -1134,6 +1563,46 @@ export function App() {
                 </div>
               )}
             </div>
+
+            {/* 선택한 항목이 있을 때만 표시되는 하단 실행 막대 */}
+            {selectedUpdateIds.length > 0 && (
+              <div
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+                style={{
+                  backgroundColor: "var(--a-row-active)",
+                  borderTop: "1px solid var(--a-accent)",
+                  fontSize: 13,
+                }}
+              >
+                <div className="flex items-center gap-3">
+                  <span className="tabular-nums font-semibold">
+                    선택한 프로그램 {selectedUpdateIds.length}개
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUpdateIds([])}
+                    className="cursor-pointer border-0 bg-transparent underline underline-offset-2"
+                    style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+                  >
+                    선택 해제
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleOpenUpdateConfirm()}
+                  className="h-8 cursor-pointer rounded-md px-3.5 font-medium disabled:opacity-50"
+                  style={{
+                    fontSize: 13,
+                    backgroundColor: "var(--a-accent)",
+                    color: "var(--a-accent-text)",
+                    border: 0,
+                  }}
+                >
+                  {busy ? "확인 중..." : "업데이트 확인"}
+                </button>
+              </div>
+            )}
 
             <footer
               className="flex h-8 shrink-0 items-center justify-between gap-2 px-4"
@@ -1162,6 +1631,7 @@ export function App() {
               expandWeakCandidates={expandWeakParam}
               busy={busy}
               suggestLoading={suggestLoading}
+              hasBackup={(backupsByApp[selected.id]?.length ?? 0) > 0}
               onBack={() => setMobileDetailOpen(false)}
               onOpenLinkDialog={() => setLinkDialogApp(selected)}
               onSuggest={() => void handleSuggest(selected)}
@@ -1169,6 +1639,8 @@ export function App() {
               onUnlink={() => void handleUnlink(selected)}
               onToggleIgnore={() => void handleToggleIgnore(selected)}
               onToggleSkip={() => void handleToggleSkip(selected)}
+              onToggleProtect={() => void handleToggleProtect(selected)}
+              onRollback={() => void handleRollback(selected.id)}
             />
           ) : (
             <aside
@@ -1241,6 +1713,44 @@ export function App() {
           </button>
         </div>
       )}
+
+      <UpdateModal
+        open={updateModalOpen}
+        stage={updateStage}
+        plan={updatePlan}
+        excludedItems={confirmExcludedIds
+          .map((id) => confirmItemCache[id])
+          .filter((it): it is UpdatePlan["items"][number] => Boolean(it))}
+        progress={updateProgress}
+        runResult={updateRunResult}
+        busy={busy}
+        onClose={() => {
+          setUpdateModalOpen(false);
+          setUpdateStage("confirm");
+          setConfirmExcludedIds([]);
+        }}
+        onRefreshPlan={handleRefreshUpdatePlan}
+        onExcludeItems={handleExcludeConfirmItems}
+        onIncludeItem={handleIncludeConfirmItem}
+        onProtectApp={async (appId) => {
+          const target = apps.find((a) => a.id === appId);
+          if (target) await handleToggleProtect(target);
+        }}
+        onExecute={handleExecuteUpdate}
+        onCancelRun={async () => {
+          await cancelUpdateRun();
+        }}
+        onRollback={handleRollback}
+      />
+
+      <HistoryDialog
+        open={historyOpen}
+        entries={historyEntries}
+        backupsByApp={backupsByApp}
+        busy={busy}
+        onClose={() => setHistoryOpen(false)}
+        onRollback={handleRollback}
+      />
 
       <BatchReviewDialog
         open={reviewOpen}

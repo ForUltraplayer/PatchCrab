@@ -6,8 +6,8 @@ use crate::detect::registry::RegistryRawEntry;
 use crate::detect::winget::{self, WingetRawEntry};
 use crate::detect::zone::{self, DownloadsOrigin};
 use crate::model::{
-    AppConfig, AppEntry, AppStatus, CheckMeta, LinkEvidence, ManagementChannel, OwnerUrlHint,
-    RepoLink, SourceKind, WingetInfo, stable_app_id,
+    AppConfig, AppEntry, AppStatus, CheckMeta, InstallerKind, LinkEvidence, ManagementChannel,
+    OwnerUrlHint, RepoLink, SourceKind, WingetInfo, stable_app_id,
 };
 use crate::split_full_name;
 use crate::version;
@@ -94,6 +94,7 @@ pub fn merge_sources(
             executable_path: reg.executable_path,
             display_icon: reg.display_icon,
             registry_arp_id: Some(reg.arp_id),
+            installer_kind: reg.installer_kind,
             owner_url_hint,
             winget: None,
             github,
@@ -104,6 +105,8 @@ pub fn merge_sources(
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            protected: false,
+            modified_warning: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -199,6 +202,7 @@ pub fn merge_sources(
                 executable_path: None,
                 display_icon: None,
                 registry_arp_id: w.local_identifier,
+                installer_kind: InstallerKind::Unknown,
                 owner_url_hint: None,
                 winget: Some(winget_info),
                 github: None,
@@ -209,6 +213,8 @@ pub fn merge_sources(
                 suggest_checked_at: None,
                 suggest_eligible: false,
                 disambiguator: None,
+                protected: false,
+                modified_warning: None,
                 check_meta: CheckMeta::default(),
             });
         }
@@ -313,6 +319,7 @@ pub fn merge_sources(
             executable_path: Some(p.executable_path),
             display_icon: None,
             registry_arp_id: None,
+            installer_kind: InstallerKind::Portable,
             owner_url_hint: None,
             winget: None,
             github,
@@ -323,6 +330,8 @@ pub fn merge_sources(
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            protected: false,
+            modified_warning: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -467,6 +476,7 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
     }
 
     app.ignored = config.ignored.contains(&app.canonical_key);
+    app.protected = config.protected.contains(&app.canonical_key);
     app.skipped_version = config.skipped_versions.get(&app.canonical_key).cloned();
 
     app.management = match (app.github.is_some(), app.winget.is_some()) {
@@ -584,6 +594,7 @@ mod tests {
             install_location: Some(r"C:\Program Files\HostApp".into()),
             executable_path: None,
             display_icon: None,
+            installer_kind: InstallerKind::Exe,
             github_repo: Some((
                 "acme".into(),
                 "demo-overlay".into(),
@@ -628,6 +639,7 @@ mod tests {
             install_location: Some(r"C:\Apps\SampleApp".into()),
             executable_path: None,
             display_icon: None,
+            installer_kind: InstallerKind::Exe,
             github_repo: None,
             github_owner: None,
             zone_github: None,
@@ -673,6 +685,7 @@ mod tests {
             install_location: None,
             executable_path: None,
             display_icon: None,
+            installer_kind: InstallerKind::Exe,
             github_repo: Some((
                 "acme".into(),
                 "sample".into(),
@@ -740,6 +753,7 @@ mod tests {
             install_location: None,
             executable_path: Some(r"C:\Apps\SampleViewer\viewer.exe".into()),
             display_icon: None,
+            installer_kind: InstallerKind::Exe,
             github_repo: None,
             github_owner: None,
             zone_github: None,

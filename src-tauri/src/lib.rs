@@ -2,10 +2,13 @@
 //! @brief Tauri v2 IPC 명령 · appkeep-core 연결 · 비활성 검증 창 옵션
 
 use appkeep_core::detect::zone::{self, GitHubUrlMatch};
-use appkeep_core::model::{
-    AppConfig, InventorySnapshot, RepoCandidate, ScanSummary,
-};
+use appkeep_core::model::{AppConfig, InventorySnapshot, RepoCandidate, ScanSummary};
 use appkeep_core::state::{AppPaths, InventoryStore};
+use appkeep_core::update::{
+    BackupRecord, HistoryRecord, HistoryStore, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary,
+    backup as update_backup, execute_update_plan as core_execute_update_plan,
+    prepare_update_plan as core_prepare_update_plan, rollback_app as core_rollback_app,
+};
 use appkeep_core::{
     BatchSuggestOptions, BatchSuggestReport, check_updates, icons, link_repos_batch as core_link_repos_batch,
     load_config, save_config_and_refresh, split_full_name, status, suggest_all_repos,
@@ -22,6 +25,33 @@ use url::Url;
 #[derive(Default)]
 struct BatchSuggestState {
     cancel_flag: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+#[derive(Default)]
+struct UpdateRunState {
+    cancel_flag: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+#[derive(Serialize)]
+struct UpdateRunPayload {
+    snapshot: InventorySnapshot,
+    summary: ScanSummary,
+    run: UpdateRunSummary,
+}
+
+#[derive(Serialize)]
+struct RollbackPayload {
+    snapshot: InventorySnapshot,
+    summary: ScanSummary,
+    backup: BackupRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_warning: Option<String>,
+}
+
+#[derive(Serialize)]
+struct HistoryPayload {
+    entries: Vec<HistoryRecord>,
+    backups_by_app: HashMap<String, Vec<BackupRecord>>,
 }
 
 #[derive(Deserialize)]
@@ -350,6 +380,9 @@ fn update_settings(
     min_release_age_days: u32,
     include_prerelease: bool,
     portable_dirs: Vec<String>,
+    show_download_archives: Option<bool>,
+    backup_max_count: Option<usize>,
+    backup_max_mb: Option<u64>,
 ) -> Result<InitialPayload, String> {
     let paths = AppPaths::resolve();
     let mut config = load_config(&paths).map_err(|e| e.to_string())?;
@@ -360,12 +393,157 @@ fn update_settings(
         .map(|d| d.trim().trim_matches('"').to_string())
         .filter(|d| !d.is_empty())
         .collect();
+    if let Some(show) = show_download_archives {
+        config.show_download_archives = show;
+    }
+    if let Some(max_cnt) = backup_max_count {
+        config.backup_max_count = max_cnt.clamp(1, 20);
+    }
+    if let Some(max_mb) = backup_max_mb {
+        config.backup_max_mb = max_mb.clamp(64, 51200);
+    }
     let snapshot = save_config_and_refresh(&paths, &config).map_err(|e| e.to_string())?;
     let summary = snapshot.as_ref().map(summarize_snapshot);
     Ok(InitialPayload {
         config,
         snapshot,
         summary,
+    })
+}
+
+#[tauri::command]
+async fn prepare_update_plan(
+    app_ids: Vec<String>,
+    asset_overrides: HashMap<String, String>,
+) -> Result<UpdatePlan, String> {
+    let paths = AppPaths::resolve();
+    core_prepare_update_plan(&paths, &app_ids, &asset_overrides)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn execute_update_plan(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, UpdateRunState>,
+    plan_id: String,
+    options: UpdateExecuteOptions,
+) -> Result<UpdateRunPayload, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = state
+            .cancel_flag
+            .lock()
+            .map_err(|_| "실행 상태 잠금 실패".to_string())?;
+        if let Some(prev) = slot.replace(Arc::clone(&cancel)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let paths = AppPaths::resolve();
+    let handle = app_handle.clone();
+    let progress = move |ev: appkeep_core::update::UpdateProgressEvent| {
+        let _ = handle.emit("update-progress", &ev);
+    };
+    let result = core_execute_update_plan(&paths, &plan_id, &options, cancel, Some(&progress)).await;
+    if let Ok(mut slot) = state.cancel_flag.lock() {
+        *slot = None;
+    }
+
+    let run = result.map_err(|e| e.to_string())?;
+    let snapshot = InventoryStore::new(paths.inventory_path())
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+    let summary = summarize_snapshot(&snapshot);
+    Ok(UpdateRunPayload {
+        snapshot,
+        summary,
+        run,
+    })
+}
+
+#[tauri::command]
+fn cancel_update_run(state: tauri::State<'_, UpdateRunState>) -> bool {
+    if let Ok(slot) = state.cancel_flag.lock()
+        && let Some(flag) = slot.as_ref()
+    {
+        flag.store(true, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+#[tauri::command]
+fn rollback_app(app_id: String, backup_id: Option<String>) -> Result<RollbackPayload, String> {
+    let paths = AppPaths::resolve();
+    let outcome = core_rollback_app(&paths, &app_id, backup_id.as_deref())
+        .map_err(|e| e.to_string())?;
+    let snapshot = InventoryStore::new(paths.inventory_path())
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "인벤토리를 불러오지 못했습니다.".to_string())?;
+    let summary = summarize_snapshot(&snapshot);
+    Ok(RollbackPayload {
+        snapshot,
+        summary,
+        backup: outcome.backup,
+        history_warning: outcome.history_warning,
+    })
+}
+
+#[tauri::command]
+fn set_protected(app_id: String, protected: bool) -> Result<CheckPayload, String> {
+    let paths = AppPaths::resolve();
+    let mut config = load_config(&paths).map_err(|e| e.to_string())?;
+    let snap = InventoryStore::new(paths.inventory_path())
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "먼저 새로 확인을 실행하세요.".to_string())?;
+    let app = snap
+        .apps
+        .iter()
+        .find(|a| a.id == app_id)
+        .ok_or_else(|| format!("프로그램 ID를 찾지 못함: {app_id}"))?;
+    if protected {
+        config.protected.insert(app.canonical_key.clone());
+    } else {
+        config.protected.remove(&app.canonical_key);
+    }
+    let snapshot = save_config_and_refresh(&paths, &config)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "인벤토리를 갱신하지 못했습니다.".to_string())?;
+    let summary = summarize_snapshot(&snapshot);
+    Ok(CheckPayload { snapshot, summary })
+}
+
+#[tauri::command]
+fn load_update_history(
+    app_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<HistoryPayload, String> {
+    let paths = AppPaths::resolve();
+    let mut entries = HistoryStore::new(paths.history_path())
+        .load()
+        .map_err(|e| e.to_string())?;
+    if let Some(id) = &app_id {
+        entries.retain(|e| &e.app_id == id);
+    }
+    if let Some(n) = limit {
+        entries.truncate(n);
+    }
+    let mut backups_by_app: HashMap<String, Vec<BackupRecord>> = HashMap::new();
+    if let Ok(Some(snap)) = InventoryStore::new(paths.inventory_path()).load() {
+        for app in snap.apps {
+            let bks = update_backup::list_active_backups_for_app(&paths.backups_dir(), &app.id);
+            if !bks.is_empty() {
+                backups_by_app.insert(app.id, bks);
+            }
+        }
+    }
+    Ok(HistoryPayload {
+        entries,
+        backups_by_app,
     })
 }
 
@@ -412,6 +590,7 @@ fn open_external_url(url: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .manage(BatchSuggestState::default())
+        .manage(UpdateRunState::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let no_activate = std::env::var("APPKEEP_NO_ACTIVATE").ok().as_deref() == Some("1");
@@ -460,6 +639,12 @@ pub fn run() {
             set_ignored,
             set_skipped_version,
             update_settings,
+            prepare_update_plan,
+            execute_update_plan,
+            cancel_update_run,
+            rollback_app,
+            set_protected,
+            load_update_history,
             open_external_url,
         ])
         .run(tauri::generate_context!())

@@ -16,7 +16,14 @@ interface SettingsDialogProps {
   busy: boolean;
   onThemeChange: (next: ThemePreference) => void;
   onClose: () => void;
-  onSave: (minAgeDays: number, includePrerelease: boolean, portableDirs: string[]) => Promise<void>;
+  onSave: (
+    minAgeDays: number,
+    includePrerelease: boolean,
+    portableDirs: string[],
+    showDownloadArchives: boolean,
+    backupMaxCount: number,
+    backupMaxMb: number,
+  ) => Promise<void>;
 }
 
 export function SettingsDialog({
@@ -33,6 +40,9 @@ export function SettingsDialog({
   const [includePre, setIncludePre] = useState(config.include_prerelease);
   const [dirs, setDirs] = useState<string[]>(config.portable_dirs);
   const [newDir, setNewDir] = useState("");
+  const [showArchives, setShowArchives] = useState(Boolean(config.show_download_archives));
+  const [backupCount, setBackupCount] = useState(config.backup_max_count ?? 3);
+  const [backupMb, setBackupMb] = useState(config.backup_max_mb ?? 1024);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -42,6 +52,9 @@ export function SettingsDialog({
       setIncludePre(config.include_prerelease);
       setDirs(config.portable_dirs);
       setNewDir("");
+      setShowArchives(Boolean(config.show_download_archives));
+      setBackupCount(config.backup_max_count ?? 3);
+      setBackupMb(config.backup_max_mb ?? 1024);
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
@@ -152,6 +165,68 @@ export function SettingsDialog({
           />
         </label>
 
+        {/* 다운로드 보관함 표시 */}
+        <label className="flex cursor-pointer items-center justify-between gap-4">
+          <span className="font-medium">다운로드 보관함 표시 (설치 위치 미확인 압축 파일)</span>
+          <input
+            type="checkbox"
+            checked={showArchives}
+            onChange={(e) => setShowArchives(e.target.checked)}
+          />
+        </label>
+
+        {/* 무설치 백업 보관 기준 */}
+        <div className="space-y-2 pt-2" style={{ borderTop: "1px solid var(--a-border)" }}>
+          <div className="flex items-center justify-between gap-4">
+            <label htmlFor="backup-count-input" className="font-medium">
+              무설치 백업 최대 보관 개수
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="backup-count-input"
+                type="number"
+                min={1}
+                max={20}
+                value={backupCount}
+                onChange={(e) =>
+                  setBackupCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
+                }
+                className="tabular-nums h-8 w-20 rounded-md px-2 text-right"
+                style={{
+                  backgroundColor: "var(--a-bg)",
+                  border: "1px solid var(--a-border-strong)",
+                  color: "var(--a-ink)",
+                }}
+              />
+              <span style={{ color: "var(--a-ink-muted)" }}>개 (앱별)</span>
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <label htmlFor="backup-mb-input" className="font-medium">
+              무설치 백업 최대 용량
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="backup-mb-input"
+                type="number"
+                min={64}
+                max={51200}
+                value={backupMb}
+                onChange={(e) =>
+                  setBackupMb(Math.max(64, Math.min(51200, Number(e.target.value) || 64)))
+                }
+                className="tabular-nums h-8 w-24 rounded-md px-2 text-right"
+                style={{
+                  backgroundColor: "var(--a-bg)",
+                  border: "1px solid var(--a-border-strong)",
+                  color: "var(--a-ink)",
+                }}
+              />
+              <span style={{ color: "var(--a-ink-muted)" }}>MB (전체)</span>
+            </div>
+          </div>
+        </div>
+
         {/* 무설치 탐색 폴더 */}
         <div className="pt-2" style={{ borderTop: "1px solid var(--a-border)" }}>
           <div className="mb-2 flex items-center justify-between gap-2">
@@ -236,7 +311,9 @@ export function SettingsDialog({
         <button
           type="button"
           disabled={busy}
-          onClick={() => void onSave(minAge, includePre, dirs)}
+          onClick={() =>
+            void onSave(minAge, includePre, dirs, showArchives, backupCount, backupMb)
+          }
           className="h-8 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
           style={{
             fontSize: 13,

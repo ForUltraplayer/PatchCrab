@@ -532,6 +532,7 @@ mod tests {
             executable_path: None,
             display_icon: None,
             registry_arp_id: None,
+            installer_kind: crate::model::InstallerKind::Unknown,
             owner_url_hint: None,
             winget: None,
             github: Some(RepoLink {
@@ -551,6 +552,8 @@ mod tests {
             suggest_checked_at: None,
             suggest_eligible: false,
             disambiguator: None,
+            protected: false,
+            modified_warning: None,
             check_meta: CheckMeta::default(),
         }
     }
@@ -568,6 +571,7 @@ mod tests {
             prerelease: false,
             html_url: "https://github.com/acme/demo/releases/tag/v1.2.0".into(),
             release_notes: None,
+            assets: vec![],
         });
         evaluate_app(&mut recent, 3, now);
         assert_eq!(recent.status, AppStatus::Recent);
@@ -582,6 +586,7 @@ mod tests {
             prerelease: false,
             html_url: "https://github.com/acme/demo/releases/tag/v1.2.0".into(),
             release_notes: None,
+            assets: vec![],
         });
         evaluate_app(&mut outdated, 3, now);
         assert_eq!(outdated.status, AppStatus::Outdated);
@@ -601,6 +606,7 @@ mod tests {
             prerelease: false,
             html_url: "https://github.com/acme/demo/releases/tag/v1.2.0".into(),
             release_notes: None,
+            assets: vec![],
         });
         evaluate_app(&mut skipped, 3, now);
         assert_eq!(skipped.status, AppStatus::Ignored);
@@ -615,6 +621,7 @@ mod tests {
             prerelease: false,
             html_url: "https://github.com/acme/demo/releases/tag/nightly-abc".into(),
             release_notes: None,
+            assets: vec![],
         });
         evaluate_app(&mut bad, 3, now);
         assert_eq!(bad.status, AppStatus::NeedsCheck);
@@ -679,6 +686,7 @@ mod tests {
             prerelease: false,
             html_url: "https://github.com/acme/sample-game/releases/tag/v1.1.0".into(),
             release_notes: None,
+            assets: vec![],
         });
         evaluate_app(&mut game, 3, now);
         assert_eq!(game.status, AppStatus::Outdated);

@@ -38,6 +38,27 @@ export interface UntrustedText {
   content: string;
 }
 
+export interface ReleaseAsset {
+  name: string;
+  size: number;
+  download_url: string;
+  digest?: string | null;
+  content_type?: string | null;
+}
+
+export interface DownloadArchiveEntry {
+  id: string;
+  file_name: string;
+  archive_path: string;
+  size_bytes: number;
+  extracted_version: string | null;
+  github_full_name: string;
+  source_url: string;
+  latest_version: string | null;
+  latest_release_url: string | null;
+  has_update: boolean;
+}
+
 export interface ReleaseInfo {
   tag_name: string;
   display_version: string;
@@ -47,6 +68,7 @@ export interface ReleaseInfo {
   prerelease: boolean;
   html_url: string;
   release_notes: UntrustedText | null;
+  assets?: ReleaseAsset[];
 }
 
 export interface WingetInfo {
@@ -107,6 +129,8 @@ export interface AppEntry {
   suggest_checked_at?: string | null;
   suggest_eligible?: boolean;
   disambiguator?: string | null;
+  protected?: boolean;
+  modified_warning?: string | null;
   check_meta: CheckMeta;
 }
 
@@ -134,6 +158,7 @@ export interface InventorySnapshot {
   winget_error: string | null;
   warnings: string[];
   apps: AppEntry[];
+  download_archives?: DownloadArchiveEntry[];
 }
 
 export interface AppConfig {
@@ -145,6 +170,10 @@ export interface AppConfig {
   unlinked: string[];
   ignored: string[];
   skipped_versions: Record<string, string>;
+  protected?: string[];
+  show_download_archives?: boolean;
+  backup_max_count?: number;
+  backup_max_mb?: number;
 }
 
 export interface InitialPayload {
@@ -209,6 +238,201 @@ export interface BatchLinkInput {
   repo: string;
 }
 
+export type UpdateMethod = "winget" | "github_installer" | "github_portable";
+export type VerificationKind = "github_digest" | "checksum_file" | "none";
+export type BlockCode =
+  | "plan_drifted"
+  | "protected_app"
+  | "owner_changed"
+  | "recent_release"
+  | "asset_selection_required"
+  | "unverified_asset"
+  | "asset_version_mismatch"
+  | "asset_version_not_newer"
+  | "no_executable_asset"
+  | "unsupported_asset_format"
+  | "running_process"
+  | "user_cancelled"
+  | "reboot_required_before_install"
+  | "winget_in_use"
+  | "winget_install_in_progress";
+export type HistoryOutcome =
+  | "succeeded"
+  | "reboot_required"
+  | "user_cancelled"
+  | "needs_verification"
+  | "failed"
+  | "rolled_back";
+
+export interface PreservedConfigFile {
+  relative_path: string;
+  new_default_path: string;
+}
+
+export interface AssetChoice {
+  name: string;
+  size: number;
+  download_url: string;
+  digest: string | null;
+  kind: "installer_exe" | "installer_msi" | "portable_zip" | "portable_exe" | "unsupported_archive";
+  score: number;
+  reason: string;
+}
+
+export interface VerificationInfo {
+  kind: VerificationKind;
+  expected_sha256: string | null;
+  checksum_asset_name: string | null;
+  warning: string | null;
+}
+
+export interface UpdatePlanItem {
+  app_id: string;
+  app_name: string;
+  from_version: string | null;
+  to_version: string | null;
+  management: ManagementChannel;
+  method: UpdateMethod;
+  winget_id: string | null;
+  winget_source: string | null;
+  release_url?: string | null;
+  selected_asset: AssetChoice | null;
+  asset_candidates: AssetChoice[];
+  needs_asset_selection: boolean;
+  asset_version_detected?: string | null;
+  asset_version_mismatch?: boolean;
+  asset_version_not_newer?: boolean;
+  asset_version_warning?: string | null;
+  installer_format_warning?: string | null;
+  block_code?: BlockCode | null;
+  blocked_reason?: string | null;
+  verification: VerificationInfo;
+  requires_admin: boolean;
+  running_processes: string[];
+  can_rollback: boolean;
+  owner_changed: boolean;
+  owner_change_detail: string | null;
+  is_recent: boolean;
+  release_age_days: number | null;
+  protected: boolean;
+  modified_warning: string | null;
+  fingerprint: string;
+}
+
+export interface UpdatePlan {
+  schema_version: string;
+  plan_id: string;
+  created_at: string;
+  fullscreen_active: boolean;
+  items: UpdatePlanItem[];
+}
+
+export interface UpdateExecuteOptions {
+  allow_unverified: boolean;
+  allow_owner_change: boolean;
+  allow_protected: boolean;
+  allow_recent: boolean;
+  allow_version_mismatch: boolean;
+}
+
+export interface UpdateProgressEvent {
+  app_id: string;
+  app_name: string;
+  stage: string;
+  cancellable: boolean;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  message: string;
+}
+
+export type SignerComparison =
+  | { status: "matches"; signer: string }
+  | { status: "mismatch"; old_signer: string; new_signer: string }
+  | { status: "unsigned_new"; old_signer: string }
+  | { status: "not_signed" }
+  | { status: "skipped" };
+
+export interface UpdateItemResult {
+  app_id: string;
+  app_name: string;
+  method: UpdateMethod;
+  from_version: string | null;
+  to_version: string | null;
+  verified_version: string | null;
+  outcome: HistoryOutcome;
+  block_code?: BlockCode | null;
+  reason: string;
+  next_action: string | null;
+  artifact_name: string | null;
+  sha256: string | null;
+  signer_comparison: SignerComparison;
+  backup_id: string | null;
+  can_rollback: boolean;
+  preserved_config_files?: PreservedConfigFile[];
+}
+
+export interface UpdateRunSummary {
+  schema_version: string;
+  plan_id: string;
+  total: number;
+  succeeded: number;
+  reboot_required: number;
+  user_cancelled: number;
+  needs_verification: number;
+  failed: number;
+  history_warnings?: string[];
+  results: UpdateItemResult[];
+}
+
+export interface UpdateRunPayload extends CheckPayload {
+  run: UpdateRunSummary;
+}
+
+export interface BackupRecord {
+  backup_id: string;
+  app_id: string;
+  app_name: string;
+  from_version: string | null;
+  created_at: string;
+  target_path: string;
+  is_single_file: boolean;
+  backup_dir: string;
+  payload_dir: string;
+  size_bytes: number;
+  rolled_back_at?: string | null;
+}
+
+export interface HistoryRecord {
+  history_id: string;
+  app_id: string;
+  app_name: string;
+  timestamp: string;
+  method: string;
+  from_version: string | null;
+  to_version: string | null;
+  artifact_name: string | null;
+  sha256: string | null;
+  outcome: HistoryOutcome;
+  message: string;
+  next_action: string | null;
+  backup_id: string | null;
+  can_rollback: boolean;
+}
+
+export interface HistoryPayload {
+  entries: HistoryRecord[];
+  backups_by_app: Record<string, BackupRecord[]>;
+}
+
+export interface RollbackPayload extends CheckPayload {
+  backup: BackupRecord;
+  history_warning?: string | null;
+}
+
 export interface QaPayload extends InitialPayload {
   icons?: Record<string, string>;
+  qaPlan?: UpdatePlan;
+  qaProgress?: UpdateProgressEvent;
+  qaRun?: UpdateRunSummary;
+  qaHistory?: HistoryPayload;
 }

@@ -310,6 +310,70 @@ pub fn normalize_match_key(raw: &str) -> String {
     kept.join("")
 }
 
+/// 이미 설치된 프로그램과 연결되지 않은 다운로드 폴더의 GitHub 압축 파일을 수집한다.
+pub fn collect_unmatched_download_archives(
+    downloads_map: &HashMap<String, DownloadsOrigin>,
+    apps: &[crate::model::AppEntry],
+) -> Vec<crate::model::DownloadArchiveEntry> {
+    let mut matched_paths = HashSet::new();
+    let mut matched_repos = HashSet::new();
+    for app in apps {
+        if let Some(gh) = &app.github {
+            matched_repos.insert(gh.full_name.to_ascii_lowercase());
+            if let crate::model::LinkEvidence::DownloadsZoneIdentifier { archive_path, .. } =
+                &gh.evidence
+            {
+                matched_paths.insert(archive_path.to_ascii_lowercase());
+            }
+        }
+    }
+
+    let mut seen_paths = HashSet::new();
+    let mut out = Vec::new();
+    for origin in downloads_map.values() {
+        let lower_path = origin.archive_path.to_ascii_lowercase();
+        if !seen_paths.insert(lower_path.clone()) {
+            continue;
+        }
+        let path = Path::new(&origin.archive_path);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "zip" | "7z" | "rar") {
+            continue;
+        }
+        let full_name = format!("{}/{}", origin.owner, origin.repo);
+        if matched_paths.contains(&lower_path)
+            || matched_repos.contains(&full_name.to_ascii_lowercase())
+        {
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&origin.archive_stem)
+            .to_string();
+        let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let id = crate::model::stable_app_id(&file_name, &format!("archive:{lower_path}"));
+        out.push(crate::model::DownloadArchiveEntry {
+            id,
+            file_name,
+            archive_path: origin.archive_path.clone(),
+            size_bytes,
+            extracted_version: origin.extracted_version.clone(),
+            github_full_name: full_name,
+            source_url: origin.source_url.clone(),
+            latest_version: None,
+            latest_release_url: None,
+            has_update: false,
+        });
+    }
+    out.sort_by(|a, b| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()));
+    out
+}
+
 /// 소유자 URL만 있을 때 해당 소유자 아래에서 확인할 저장소 이름 후보 슬러그를 만든다.
 pub fn build_owner_repo_slugs(
     app_name: &str,

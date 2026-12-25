@@ -7,6 +7,7 @@ pub mod icons;
 pub mod model;
 pub mod state;
 pub mod status;
+pub mod update;
 pub mod version;
 
 use chrono::{DateTime, Utc};
@@ -66,6 +67,7 @@ pub async fn scan_inventory(config: &AppConfig, now: DateTime<Utc>) -> (Inventor
         &downloads_map,
         config,
     );
+    let download_archives = detect::zone::collect_unmatched_download_archives(&downloads_map, &apps);
 
     if let Some(err) = &winget_error {
         for app in &mut apps {
@@ -88,6 +90,7 @@ pub async fn scan_inventory(config: &AppConfig, now: DateTime<Utc>) -> (Inventor
         winget_error,
         warnings: warnings.clone(),
         apps,
+        download_archives,
     };
     (snapshot, warnings)
 }
@@ -268,6 +271,26 @@ async fn check_updates_with_filter(
         extra_warnings.push(
             "GitHub API 호출 한도에 도달하여 일부 항목은 마지막 확인 결과를 유지함".to_string(),
         );
+    }
+
+    // 사용자가 설정에서 켠 경우에만 미매칭 다운로드 보관함의 최신 릴리스를 조회한다.
+    if config.show_download_archives {
+        for arch in &mut snapshot.download_archives {
+            if let Some((owner, repo)) = split_full_name(&arch.github_full_name) {
+                let outcome = client.fetch_repo_and_release(owner, repo, config.include_prerelease, force).await;
+                if let Some(rel) = outcome.release {
+                    arch.latest_version = Some(rel.display_version.clone());
+                    arch.latest_release_url = Some(rel.html_url);
+                    arch.has_update = match arch.extracted_version.as_deref() {
+                        Some(inst) => matches!(
+                            version::compare_versions(inst, &rel.tag_name),
+                            version::VersionCompare::Older
+                        ),
+                        None => false,
+                    };
+                }
+            }
+        }
     }
 
     for app in &mut snapshot.apps {
@@ -907,6 +930,7 @@ mod tests {
             executable_path: None,
             display_icon: None,
             registry_arp_id: Some(format!(r"ARP\User\X64\{id}")),
+            installer_kind: crate::model::InstallerKind::Unknown,
             owner_url_hint: None,
             winget: None,
             github: None,
@@ -917,6 +941,8 @@ mod tests {
             suggest_checked_at: None,
             suggest_eligible: true,
             disambiguator: None,
+            protected: false,
+            modified_warning: None,
             check_meta: CheckMeta::default(),
         }
     }
@@ -1018,6 +1044,7 @@ mod tests {
                 untracked_entry("alpha-11111111", "Alpha", "acme", "1.0.0"),
                 untracked_entry("beta-22222222", "Beta", "betaorg", "2.0.0"),
             ],
+            download_archives: vec![],
         };
         InventoryStore::new(paths.inventory_path()).save(&snap).unwrap();
 

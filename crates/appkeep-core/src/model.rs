@@ -5,7 +5,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA_VERSION: &str = "1.2";
+pub const SCHEMA_VERSION: &str = "2.0";
+
+fn default_backup_max_count() -> usize {
+    3
+}
+
+fn default_backup_max_mb() -> u64 {
+    1024
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +41,16 @@ pub enum ManagementChannel {
     Winget,
     Both,
     Unmanaged,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerKind {
+    #[default]
+    Unknown,
+    Msi,
+    Exe,
+    Portable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +96,34 @@ impl UntrustedText {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub size: u64,
+    pub download_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadArchiveEntry {
+    pub id: String,
+    pub file_name: String,
+    pub archive_path: String,
+    pub size_bytes: u64,
+    pub extracted_version: Option<String>,
+    pub github_full_name: String,
+    pub source_url: String,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub latest_release_url: Option<String>,
+    #[serde(default)]
+    pub has_update: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseInfo {
     pub tag_name: String,
     pub display_version: String,
@@ -87,6 +133,8 @@ pub struct ReleaseInfo {
     pub prerelease: bool,
     pub html_url: String,
     pub release_notes: Option<UntrustedText>,
+    #[serde(default)]
+    pub assets: Vec<ReleaseAsset>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +196,8 @@ pub struct AppEntry {
     pub executable_path: Option<String>,
     pub display_icon: Option<String>,
     pub registry_arp_id: Option<String>,
+    #[serde(default)]
+    pub installer_kind: InstallerKind,
     /// 레지스트리에 저장소명 없이 소유자 URL만 있는 경우(예: https://github.com/owner)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_url_hint: Option<OwnerUrlHint>,
@@ -163,6 +213,10 @@ pub struct AppEntry {
     pub suggest_eligible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disambiguator: Option<String>,
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_warning: Option<String>,
     pub check_meta: CheckMeta,
 }
 
@@ -211,6 +265,8 @@ pub struct InventorySnapshot {
     pub winget_error: Option<String>,
     pub warnings: Vec<String>,
     pub apps: Vec<AppEntry>,
+    #[serde(default)]
+    pub download_archives: Vec<DownloadArchiveEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +283,18 @@ pub struct AppConfig {
     pub ignored: BTreeSet<String>,
     /// canonical_key -> 건너뛸 정규화 버전
     pub skipped_versions: BTreeMap<String, String>,
+    /// 덮어쓰지 않음으로 보호할 canonical_key 목록
+    #[serde(default)]
+    pub protected: BTreeSet<String>,
+    /// 다운로드 보관함(미매칭 압축 파일) 표시 여부
+    #[serde(default)]
+    pub show_download_archives: bool,
+    /// 앱별 무설치 백업 최대 보관 개수
+    #[serde(default = "default_backup_max_count")]
+    pub backup_max_count: usize,
+    /// 전체 무설치 백업 최대 용량(MB)
+    #[serde(default = "default_backup_max_mb")]
+    pub backup_max_mb: u64,
 }
 
 impl Default for AppConfig {
@@ -240,6 +308,10 @@ impl Default for AppConfig {
             unlinked: BTreeSet::new(),
             ignored: BTreeSet::new(),
             skipped_versions: BTreeMap::new(),
+            protected: BTreeSet::new(),
+            show_download_archives: false,
+            backup_max_count: default_backup_max_count(),
+            backup_max_mb: default_backup_max_mb(),
         }
     }
 }

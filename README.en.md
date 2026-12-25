@@ -1,6 +1,6 @@
 # AppKeep
 
-A read-only Windows desktop app and agent-friendly CLI that tracks updates across GitHub-released installers, portable apps, and winget packages in one unified list.
+A Windows desktop app and agent-friendly CLI that tracks updates across GitHub-released installers, portable apps, and winget packages, and executes user-selected, verified updates safely in one unified list.
 
 > Korean documentation (primary): [README.md](README.md)
 
@@ -22,7 +22,7 @@ A read-only Windows desktop app and agent-friendly CLI that tracks updates acros
 
 These third-party DESIGN.md files analyze public marketing sites and are used only as principle references.
 
-## Phase 1 Scope (Read-Only)
+## Phase 1–2 Scope
 
 - Detects HKLM 64/32-bit and HKCU uninstall registry entries, winget installed/upgradeable packages, `%LOCALAPPDATA%\Programs`, and user-configured portable folders.
 - Links GitHub repos only when concrete evidence exists (registry URL, resolved owner URL, NTFS `Zone.Identifier`, matched `Downloads` archive stream). Name-similar repos appear only as user-confirmed candidates.
@@ -38,6 +38,9 @@ These third-party DESIGN.md files analyze public marketing sites and are used on
 - Uses HTTPS only, memory-only tokens from `gh auth token` (fallback to unauthenticated mode), ETag conditional requests, 1-hour caching, and stale-cache fallback on rate limits.
 - Treats unexpected `winget` output formats as explicit errors (`winget_error`, `needs_check`, CLI exit code `20`) rather than empty/up-to-date results.
 - Renders release notes safely as plain text without HTML/script execution and opens `https://` links only.
+- Executes user-selected updates only (no auto-update, scheduled tasks, or "update all" flag): prefers `winget` pinned to the planned `--version` with official `returnCodes.md` exit classification; runs GitHub installers visibly via `ShellExecuteExW` with `Zone.Identifier` preserved (never guessing silent flags) and neutral messaging for unknown non-zero exit codes; updates portable apps with free-space checks, pre-persisted overwrite/add manifests, exact executable name matching, user-config preservation (`new-defaults`), subset-only rollback preserving post-update user data, and explicit rollback-failure paths.
+- Uses cache format versioning (`format_version: 2`) to refetch legacy entries lacking `assets`, matches existing installer kind (MSI/EXE) with cross-format warnings, hard-blocks non-executable `.zip` archives/zero-asset releases/non-newer installer filenames, verifies downloads via GitHub `digest` or release checksum files, compares Authenticode signers for both direct installers and extracted ZIP main executables, blocks zip path traversal/symlinks/bombs, guards rollbacks with running-process/path checks and pre-rollback snapshots, preserves corrupt `history.json` files without blocking update results, and protects each app's latest backup during pruning inside the canonical backup root.
+- **Security caveat:** Checksum verification catches corruption and transit tampering only; it does not prevent attacks from a compromised publisher account.
 
 ## Build & Run
 
@@ -60,12 +63,13 @@ Launch the desktop app:
 ## CLI Usage
 
 - stdout emits results only; progress, warnings, and errors go to stderr.
-- Every command supports `--json` with `schema_version: "1.2"` and stable deterministic `id`s.
+- Every command supports `--json` with `schema_version: "2.0"` and stable deterministic `id`s.
   - `1.0` -> `1.1`: added `untracked` status, `summary.untracked`, and candidate fields (`owner`, `latest_release_date`, `strong_match`).
-  - `1.1` -> `1.2`: added batch-suggest metadata (`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`), preserving existing fields.
+  - `1.1` -> `1.2`: added batch-suggest metadata (`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`).
+  - `1.2` -> `2.0`: added Phase 2 asset/protection/archive fields (`release.assets`, `protected`, `modified_warning`, `download_archives`, config `protected`/`show_download_archives`/`backup_max_*`).
 - Untrusted GitHub release notes live under `release.release_notes` with `untrusted: true`.
-- Mutating commands (`link`, `unlink`, `ignore`, `skip`, `dirs add/remove`) support `--dry-run`.
-- Exit codes: `0` ok, `1` general error, `2` usage error, `3` ID not found, `10` updates available, `20` partial check failure (takes precedence over `10`).
+- Mutating commands (`link`, `unlink`, `ignore`, `skip`, `protect`, `rollback`, `dirs add/remove`) support `--dry-run`.
+- Exit codes: `0` ok, `1` general error, `2` usage error, `3` ID not found, `10` updates available, `11` confirmation required / plan drift / user cancelled, `12` reboot required, `20` partial failure / unverified outcome (takes precedence).
 
 ```powershell
 appkeep scan --json
@@ -82,6 +86,12 @@ appkeep unlink <id> --dry-run --json
 appkeep ignore <id> --json
 appkeep skip <id> 2.0.0 --json
 appkeep dirs add "C:\Tools" --dry-run --json
+appkeep update <id> --json
+appkeep update <id> --plan <plan-id> --yes --progress-json --json
+# optional confirmation gates: --allow-unverified, --allow-owner-change, --allow-protected, --allow-recent, --allow-version-mismatch
+appkeep protect <id> --dry-run --json
+appkeep rollback <id> --dry-run --json
+appkeep history --limit 20 --json
 ```
 
 Data is stored under `%APPDATA%\AppKeep` (config) and `%LOCALAPPDATA%\AppKeep` (inventory, cache, icon cache), overridable via `APPKEEP_DATA_DIR`.

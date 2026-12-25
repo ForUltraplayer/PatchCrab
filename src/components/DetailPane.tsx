@@ -13,7 +13,10 @@ import {
   HelpCircle,
   Link2,
   MinusCircle,
+  RotateCcw,
   Search,
+  Shield,
+  ShieldAlert,
 } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
 import {
@@ -38,6 +41,7 @@ interface DetailPaneProps {
   expandWeakCandidates?: boolean;
   busy: boolean;
   suggestLoading: boolean;
+  hasBackup?: boolean;
   onBack: () => void;
   onOpenLinkDialog: () => void;
   onSuggest: () => void;
@@ -45,6 +49,8 @@ interface DetailPaneProps {
   onUnlink: () => void;
   onToggleIgnore: () => void;
   onToggleSkip: () => void;
+  onToggleProtect?: () => void;
+  onRollback?: () => void;
 }
 
 export function StatusGlyph({ status, size = 14 }: { status: AppStatus; size?: number }) {
@@ -147,6 +153,7 @@ export function DetailPane({
   expandWeakCandidates = false,
   busy,
   suggestLoading,
+  hasBackup = false,
   onBack,
   onOpenLinkDialog,
   onSuggest,
@@ -154,6 +161,8 @@ export function DetailPane({
   onUnlink,
   onToggleIgnore,
   onToggleSkip,
+  onToggleProtect,
+  onRollback,
 }: DetailPaneProps) {
   const releaseHref = safeHttpsUrl(app.release?.html_url ?? app.github?.html_url);
   const repoHref = safeHttpsUrl(app.github?.html_url);
@@ -294,6 +303,44 @@ export function DetailPane({
         </div>
       )}
 
+      {/* 직접 수정 감지 경고 및 보호 제안 */}
+      {app.modified_warning && !app.protected && (
+        <div
+          className="mt-4 flex flex-wrap items-center justify-between gap-2.5 py-2.5 pl-3 pr-3"
+          style={{
+            borderLeft: "3px solid var(--a-check)",
+            backgroundColor: "var(--a-error-bg)",
+            fontSize: 13,
+          }}
+        >
+          <span className="inline-flex min-w-0 flex-1 items-start gap-2">
+            <ShieldAlert
+              aria-hidden="true"
+              size={15}
+              className="mt-0.5 shrink-0"
+              style={{ color: "var(--a-check)" }}
+            />
+            <span>{app.modified_warning}</span>
+          </span>
+          {onToggleProtect && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onToggleProtect}
+              className="h-7 shrink-0 cursor-pointer rounded-md px-2.5 font-medium disabled:opacity-50"
+              style={{
+                fontSize: 12,
+                backgroundColor: "var(--a-surface)",
+                border: "1px solid var(--a-border-strong)",
+                color: "var(--a-ink)",
+              }}
+            >
+              덮어쓰지 않음으로 보호
+            </button>
+          )}
+        </div>
+      )}
+
       {/* 호출 한도 / 개별 확인 오류 안내 */}
       {(app.check_meta.stale_due_to_rate_limit || app.check_meta.error) && (
         <div
@@ -382,6 +429,40 @@ export function DetailPane({
             }}
           >
             {app.skipped_version ? "건너뛰기 해제" : "이 버전 건너뛰기"}
+          </button>
+        )}
+        {onToggleProtect && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onToggleProtect}
+            className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2.5 disabled:opacity-50"
+            style={{
+              fontSize: 13,
+              backgroundColor: app.protected ? "var(--a-accent-soft)" : "var(--a-surface)",
+              border: app.protected ? "1px solid var(--a-accent)" : "1px solid var(--a-border)",
+              color: app.protected ? "var(--a-accent)" : "var(--a-ink-muted)",
+            }}
+          >
+            <Shield aria-hidden="true" size={13} />
+            <span>{app.protected ? "보호 해제" : "덮어쓰지 않음"}</span>
+          </button>
+        )}
+        {hasBackup && onRollback && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onRollback}
+            className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2.5 disabled:opacity-50"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-border)",
+              color: "var(--a-ink)",
+            }}
+          >
+            <RotateCcw aria-hidden="true" size={13} />
+            <span>이전 버전으로 되돌리기</span>
           </button>
         )}
         <button
@@ -529,9 +610,9 @@ export function DetailPane({
               후보 찾기를 눌러 저장소를 검색하거나 직접 연결할 수 있습니다.
             </p>
           ) : (
-            <div className="space-y-3">
+            <div className="flex flex-col gap-3">
               {strongCandidates.length > 0 && (
-                <ul className="m-0 list-none space-y-2.5 p-0">
+                <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
                   {strongCandidates.map((cand) => (
                     <CandidateRow
                       key={cand.full_name}
@@ -564,7 +645,7 @@ export function DetailPane({
                   >
                     저장소 이름이 일부만 일치하거나 별 수가 적습니다. 저장소를 먼저 열어 확인한 뒤 연결하세요.
                   </p>
-                  <ul className="m-0 list-none space-y-2.5 p-0">
+                  <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
                     {weakCandidates.map((cand) => (
                       <CandidateRow
                         key={cand.full_name}

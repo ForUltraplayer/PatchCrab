@@ -1,0 +1,687 @@
+//! @file asset.rs
+//! @brief Windows 릴리스 자산 선택 및 SHA-256 체크섬 파일 탐색·파싱
+
+use crate::detect::registry::is_pure_guid_subkey;
+use crate::model::{AppEntry, InstallerKind, ReleaseAsset, SourceKind};
+use crate::version::{self, VersionCompare};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+static ASSET_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[-_\s.])v?(\d+\.\d+(?:\.\d+){0,2})(?:$|[-_\s.])")
+        .expect("valid asset version regex")
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKind {
+    InstallerExe,
+    InstallerMsi,
+    PortableZip,
+    PortableExe,
+    UnsupportedArchive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetChoice {
+    pub name: String,
+    pub size: u64,
+    pub download_url: String,
+    pub digest: Option<String>,
+    pub kind: AssetKind,
+    pub score: i32,
+    pub reason: String,
+}
+
+/// GitHub API `digest` 필드(`sha256:<64hex>`)에서 소문자 64자 SHA-256 해시를 추출한다.
+pub fn parse_sha256_digest(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    let hex_part = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))?;
+    if hex_part.len() == 64 && hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(hex_part.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+pub fn is_checksum_file_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "sha256sums"
+        || lower == "sha2-256sums"
+        || lower == "sha256sums.txt"
+        || lower == "sha256.txt"
+        || lower == "checksums.txt"
+        || lower == "checksum.txt"
+        || lower == "hashes.txt"
+        || lower.ends_with(".sha256")
+        || lower.ends_with(".sha256sum")
+        || lower.ends_with(".sha256.txt")
+}
+
+/// 대상 자산과 같은 릴리스의 SHA-256 체크섬 자산을 찾는다.
+pub fn find_checksum_asset<'a>(
+    assets: &'a [ReleaseAsset],
+    target_name: &str,
+) -> Option<&'a ReleaseAsset> {
+    let target_lower = target_name.to_ascii_lowercase();
+    // 1. `<asset>.sha256` 또는 `<asset>.sha256.txt` 정확 매칭 우선
+    for a in assets {
+        let lower = a.name.to_ascii_lowercase();
+        if lower == format!("{target_lower}.sha256")
+            || lower == format!("{target_lower}.sha256sum")
+            || lower == format!("{target_lower}.sha256.txt")
+        {
+            return Some(a);
+        }
+    }
+    // 2. 공용 체크섬 목록 파일
+    let preferred = [
+        "sha256sums.txt",
+        "sha256sums",
+        "sha2-256sums",
+        "checksums.txt",
+        "sha256.txt",
+        "checksum.txt",
+        "hashes.txt",
+    ];
+    for p in preferred {
+        if let Some(found) = assets.iter().find(|a| a.name.eq_ignore_ascii_case(p)) {
+            return Some(found);
+        }
+    }
+    assets.iter().find(|a| {
+        let lower = a.name.to_ascii_lowercase();
+        !lower.ends_with(".sig")
+            && !lower.ends_with(".asc")
+            && lower.contains("sha256")
+            && !lower.ends_with(".exe")
+            && !lower.ends_with(".msi")
+            && !lower.ends_with(".zip")
+    })
+}
+
+/// 체크섬 본문에서 지정 파일의 SHA-256(64자 hex)을 추출한다.
+pub fn parse_checksum_for_asset(content: &str, target_name: &str) -> Option<String> {
+    let target_lower = target_name.to_ascii_lowercase();
+    let mut single_hash: Option<String> = None;
+    let mut line_count = 0usize;
+
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        line_count += 1;
+
+        // BSD 형식: `SHA256 (filename.zip) = <64hex>`
+        if let Some(rest) = line.strip_prefix("SHA256 (").or_else(|| line.strip_prefix("sha256 ("))
+            && let Some((fname, hash_part)) = rest.split_once(") =")
+        {
+            let clean_name = fname
+                .trim()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(fname)
+                .to_ascii_lowercase();
+            let h = hash_part.trim().split_whitespace().next().unwrap_or("");
+            if clean_name == target_lower && is_sha256_hex(h) {
+                return Some(h.to_ascii_lowercase());
+            }
+            continue;
+        }
+
+        // 단일 64hex 라인
+        if is_sha256_hex(line) {
+            single_hash = Some(line.to_ascii_lowercase());
+            continue;
+        }
+
+        // GNU 형식: `<64hex>  filename` 또는 `<64hex> *filename`
+        let mut parts = line.splitn(2, |c: char| c.is_whitespace());
+        let first = parts.next().unwrap_or("");
+        let rest = parts.next().unwrap_or("").trim().trim_start_matches('*');
+        if is_sha256_hex(first) {
+            let file_only = rest
+                .trim_start_matches("./")
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(rest)
+                .to_ascii_lowercase();
+            if file_only == target_lower {
+                return Some(first.to_ascii_lowercase());
+            }
+        }
+    }
+
+    if line_count == 1 {
+        return single_hash;
+    }
+    None
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_non_windows_asset(lower: &str) -> bool {
+    let bad_exts = [
+        ".deb", ".rpm", ".appimage", ".dmg", ".pkg", ".apk", ".tar.gz", ".tar.xz", ".tar.bz2",
+        ".tgz", ".whl", ".jar", ".sig", ".asc", ".blockmap", ".pdb", ".txt", ".md", ".json",
+        ".sha256", ".sha512", ".sha256sum",
+    ];
+    if bad_exts.iter().any(|e| lower.ends_with(e)) {
+        return true;
+    }
+    if is_checksum_file_name(lower) {
+        return true;
+    }
+    let has_win_marker = lower.contains("win") || lower.ends_with(".msi") || lower.ends_with(".exe");
+    let non_win_os = [
+        "linux", "darwin", "macos", "osx", "android", "freebsd", "openbsd", "netbsd", "solaris",
+        "musl", "ubuntu", "debian", "fedora", "archlinux", "ios",
+    ];
+    !has_win_marker && non_win_os.iter().any(|os| lower.contains(os))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetVersionCheck {
+    pub detected: Option<String>,
+    pub mismatch: bool,
+    pub not_newer: bool,
+    pub warning: Option<String>,
+}
+
+/// 자산 파일 이름에서 버전 문자열을 추출한다.
+pub fn extract_version_from_asset_name(asset_name: &str) -> Option<String> {
+    let trimmed = asset_name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let stem = [".exe", ".msi", ".zip", ".7z", ".rar"]
+        .iter()
+        .find_map(|ext| lower.ends_with(ext).then(|| &trimmed[..trimmed.len() - ext.len()]))
+        .unwrap_or(trimmed);
+    ASSET_VERSION_RE.captures(stem).map(|c| c[1].to_string())
+}
+
+/// 자산 파일 이름의 버전을 설치된 버전 및 릴리스 대상 버전과 비교한다.
+pub fn check_asset_version(
+    asset_name: &str,
+    installed_version: Option<&str>,
+    target_version: Option<&str>,
+) -> AssetVersionCheck {
+    let Some(detected) = extract_version_from_asset_name(asset_name) else {
+        return AssetVersionCheck {
+            detected: None,
+            mismatch: false,
+            not_newer: false,
+            warning: None,
+        };
+    };
+
+    if let Some(inst) = installed_version.map(str::trim).filter(|s| !s.is_empty())
+        && matches!(
+            version::compare_versions(&detected, inst),
+            VersionCompare::Equal | VersionCompare::Older
+        )
+    {
+        return AssetVersionCheck {
+            warning: Some(format!(
+                "배포 파일 버전({detected})이 현재 설치 버전({inst}) 이하입니다. 새 버전 파일이 올라오지 않았으므로 실행을 차단했습니다."
+            )),
+            detected: Some(detected),
+            mismatch: true,
+            not_newer: true,
+        };
+    }
+
+    if let Some(target) = target_version.map(str::trim).filter(|s| !s.is_empty())
+        && matches!(
+            version::compare_versions(&detected, target),
+            VersionCompare::Older | VersionCompare::Newer
+        )
+    {
+        let target_disp = version::display_version(target);
+        return AssetVersionCheck {
+            warning: Some(format!(
+                "배포 파일 버전({detected})이 릴리스 버전({target_disp})과 다릅니다. 파일 내용을 확인한 뒤 진행하세요."
+            )),
+            detected: Some(detected),
+            mismatch: true,
+            not_newer: false,
+        };
+    }
+
+    AssetVersionCheck {
+        detected: Some(detected),
+        mismatch: false,
+        not_newer: false,
+        warning: None,
+    }
+}
+
+/// 현재 프로그램의 설치 형식(MSI/EXE/무설치)을 판별한다(기존 인벤토리 하위 호환 포함).
+pub fn infer_installer_kind(app: &AppEntry) -> InstallerKind {
+    if app.installer_kind != InstallerKind::Unknown {
+        return app.installer_kind;
+    }
+    if app.sources == [SourceKind::Portable] {
+        return InstallerKind::Portable;
+    }
+    if let Some(arp) = app.registry_arp_id.as_deref()
+        && let Some(subkey) = arp.rsplit('\\').next()
+    {
+        if is_pure_guid_subkey(subkey) {
+            return InstallerKind::Msi;
+        }
+        return InstallerKind::Exe;
+    }
+    InstallerKind::Unknown
+}
+
+/// 현재 설치 형식과 다른 설치 파일 형식이 선택되었을 때 중복 설치 경고를 반환한다.
+pub fn installer_format_mismatch_warning(app: &AppEntry, selected: &AssetChoice) -> Option<String> {
+    match (infer_installer_kind(app), selected.kind) {
+        (InstallerKind::Msi, AssetKind::InstallerExe | AssetKind::PortableExe) => Some(
+            "현재 MSI로 설치되어 있지만 EXE 파일이 선택되었습니다. 설치 형식이 달라 프로그램이 두 개로 중복 설치될 수 있습니다.".into(),
+        ),
+        (InstallerKind::Exe, AssetKind::InstallerMsi) => Some(
+            "현재 EXE 설치 파일로 설치되어 있지만 MSI 파일이 선택되었습니다. 설치 형식이 달라 프로그램이 두 개로 중복 설치될 수 있습니다.".into(),
+        ),
+        _ => None,
+    }
+}
+
+/// 설치형 프로그램에 실행 가능한 파일은 없고 Windows 압축 파일(.zip/.7z/.rar)만 있는지 확인한다.
+pub fn has_only_non_executable_windows_archives(
+    assets: &[ReleaseAsset],
+    is_portable_install: bool,
+    host_arch: &str,
+) -> bool {
+    if is_portable_install {
+        return false;
+    }
+    let target_is_arm64 = host_arch.eq_ignore_ascii_case("aarch64")
+        || host_arch.eq_ignore_ascii_case("arm64");
+    assets.iter().any(|a| {
+        let lower = a.name.to_ascii_lowercase();
+        if is_non_windows_asset(&lower) {
+            return false;
+        }
+        let is_arm = lower.contains("arm64") || lower.contains("aarch64") || lower.contains("armv7");
+        let is_x64 = lower.contains("x64")
+            || lower.contains("x86_64")
+            || lower.contains("amd64")
+            || lower.contains("win64");
+        if (!target_is_arm64 && is_arm) || (target_is_arm64 && is_x64 && !is_arm) {
+            return false;
+        }
+        matches!(
+            classify_asset(&lower),
+            Some(AssetKind::PortableZip | AssetKind::UnsupportedArchive)
+        )
+    })
+}
+
+fn classify_asset(lower: &str) -> Option<AssetKind> {
+    let is_installer_word = lower.contains("setup")
+        || lower.contains("installer")
+        || lower.contains("install");
+
+    if lower.ends_with(".msi") {
+        Some(AssetKind::InstallerMsi)
+    } else if lower.ends_with(".exe") {
+        if is_installer_word {
+            Some(AssetKind::InstallerExe)
+        } else {
+            Some(AssetKind::PortableExe)
+        }
+    } else if lower.ends_with(".zip") {
+        // .zip은 직접 실행할 수 없으므로 이름이 installer여도 압축 파일로 분류한다.
+        Some(AssetKind::PortableZip)
+    } else if lower.ends_with(".7z") || lower.ends_with(".rar") {
+        Some(AssetKind::UnsupportedArchive)
+    } else {
+        None
+    }
+}
+
+/// 현재 프로그램과 OS·아키텍처·설치 방식·설치 형식에 맞는 Windows 자산을 점수화해 고른다.
+/// 반환: `(추천 자산, 전체 후보 목록, 사용자 선택 필요 여부)`
+pub fn select_assets_for_app(
+    app: &AppEntry,
+    assets: &[ReleaseAsset],
+    host_arch: &str,
+) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
+    let is_portable_install = app.sources == [SourceKind::Portable];
+    let current_kind = infer_installer_kind(app);
+    let target_is_arm64 = host_arch.eq_ignore_ascii_case("aarch64")
+        || host_arch.eq_ignore_ascii_case("arm64");
+
+    let mut choices = Vec::new();
+    for a in assets {
+        let lower = a.name.to_ascii_lowercase();
+        if is_non_windows_asset(&lower) {
+            continue;
+        }
+        let Some(kind) = classify_asset(&lower) else {
+            continue;
+        };
+        if kind == AssetKind::UnsupportedArchive {
+            continue;
+        }
+        if is_portable_install {
+            if !matches!(kind, AssetKind::PortableZip | AssetKind::PortableExe) {
+                continue;
+            }
+        } else if !matches!(
+            kind,
+            AssetKind::InstallerExe | AssetKind::InstallerMsi | AssetKind::PortableExe
+        ) {
+            // 설치형 프로그램은 직접 실행 가능한 .exe/.msi만 허용한다.
+            continue;
+        }
+
+        let is_arm = lower.contains("arm64") || lower.contains("aarch64") || lower.contains("armv7");
+        let is_x64 = lower.contains("x64")
+            || lower.contains("x86_64")
+            || lower.contains("amd64")
+            || lower.contains("win64");
+        let is_x86 = (lower.contains("x86") && !lower.contains("x86_64"))
+            || lower.contains("win32")
+            || lower.contains("ia32")
+            || lower.contains("i686")
+            || lower.contains("i386");
+
+        if !target_is_arm64 && is_arm {
+            continue;
+        }
+        if target_is_arm64 && is_x64 && !is_arm {
+            continue;
+        }
+
+        let mut score = 100i32;
+        let mut reasons = Vec::new();
+
+        if lower.contains("win") {
+            score += 15;
+            reasons.push("Windows");
+        }
+        if target_is_arm64 && is_arm {
+            score += 40;
+            reasons.push("ARM64");
+        } else if !target_is_arm64 && is_x64 {
+            score += 40;
+            reasons.push("x64");
+        } else if !target_is_arm64 && is_x86 {
+            score -= 30;
+            reasons.push("x86");
+        }
+        if lower.contains("debug") || lower.contains("symbols") {
+            score -= 60;
+        }
+
+        if is_portable_install {
+            match kind {
+                AssetKind::PortableZip => {
+                    score += if lower.contains("portable") { 45 } else { 30 };
+                    reasons.push("무설치 압축");
+                }
+                AssetKind::PortableExe => {
+                    score += 25;
+                    reasons.push("단일 실행 파일");
+                }
+                AssetKind::InstallerExe | AssetKind::InstallerMsi | AssetKind::UnsupportedArchive => {}
+            }
+        } else {
+            match (current_kind, kind) {
+                (InstallerKind::Msi, AssetKind::InstallerMsi) => {
+                    score += 55;
+                    reasons.push("MSI 설치 파일 · 현재 형식 일치");
+                }
+                (InstallerKind::Msi, AssetKind::InstallerExe) => {
+                    score += 15;
+                    reasons.push("EXE 설치 파일 · 현재 MSI와 다름");
+                }
+                (InstallerKind::Msi, AssetKind::PortableExe) => {
+                    score += 5;
+                    reasons.push("실행 파일 · 현재 MSI와 다름");
+                }
+                (InstallerKind::Exe, AssetKind::InstallerExe) => {
+                    score += 55;
+                    reasons.push("설치 파일 · 현재 형식 일치");
+                }
+                (InstallerKind::Exe, AssetKind::InstallerMsi) => {
+                    score += 15;
+                    reasons.push("MSI 설치 파일 · 현재 EXE와 다름");
+                }
+                (InstallerKind::Exe, AssetKind::PortableExe) => {
+                    score += 25;
+                    reasons.push("실행 파일");
+                }
+                (_, AssetKind::InstallerExe) => {
+                    score += 40;
+                    reasons.push("설치 파일");
+                }
+                (_, AssetKind::InstallerMsi) => {
+                    score += 35;
+                    reasons.push("MSI 설치 파일");
+                }
+                (_, AssetKind::PortableExe) => {
+                    score += 15;
+                    reasons.push("실행 파일");
+                }
+                (_, AssetKind::PortableZip | AssetKind::UnsupportedArchive) => {}
+            }
+        }
+
+        choices.push(AssetChoice {
+            name: a.name.clone(),
+            size: a.size,
+            download_url: a.download_url.clone(),
+            digest: parse_sha256_digest(a.digest.as_deref()),
+            kind,
+            score,
+            reason: if reasons.is_empty() {
+                "일반 Windows 후보".to_string()
+            } else {
+                reasons.join(" · ")
+            },
+        });
+    }
+
+    choices.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.cmp(&b.name)));
+
+    if choices.is_empty() {
+        return (None, choices, false);
+    }
+
+    let top = choices[0].clone();
+    let ambiguous_tie = choices.len() >= 2 && (top.score - choices[1].score) <= 10;
+    let needs_selection = ambiguous_tie;
+
+    (Some(top), choices, needs_selection)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AppStatus, CheckMeta, ManagementChannel};
+
+    fn dummy_app(sources: Vec<SourceKind>) -> AppEntry {
+        AppEntry {
+            id: "demo-11111111".into(),
+            canonical_key: "reg:demo".into(),
+            name: "Demo".into(),
+            publisher: None,
+            installed_version_raw: Some("1.0.0".into()),
+            installed_version_display: Some("1.0.0".into()),
+            latest_version_raw: Some("v2.0.0".into()),
+            latest_version_display: Some("2.0.0".into()),
+            status: AppStatus::Outdated,
+            status_reason: String::new(),
+            management: ManagementChannel::Github,
+            sources,
+            install_location: None,
+            executable_path: None,
+            display_icon: None,
+            registry_arp_id: None,
+            installer_kind: InstallerKind::Unknown,
+            owner_url_hint: None,
+            winget: None,
+            github: None,
+            release: None,
+            candidates: vec![],
+            ignored: false,
+            skipped_version: None,
+            suggest_checked_at: None,
+            suggest_eligible: false,
+            disambiguator: None,
+            protected: false,
+            modified_warning: None,
+            check_meta: CheckMeta::default(),
+        }
+    }
+
+    fn asset(name: &str) -> ReleaseAsset {
+        ReleaseAsset {
+            name: name.into(),
+            size: 1024,
+            download_url: format!("https://github.com/acme/demo/releases/download/v2.0.0/{name}"),
+            digest: Some(format!("sha256:{}", "a".repeat(64))),
+            content_type: None,
+        }
+    }
+
+    #[test]
+    fn picks_matching_arch_and_install_mode_and_flags_ties() {
+        let assets = vec![
+            asset("Demo-2.0.0-linux-x86_64.AppImage"),
+            asset("Demo-2.0.0-win-arm64-setup.exe"),
+            asset("Demo-2.0.0-win-x64-setup.exe"),
+            asset("Demo-2.0.0-win-x64-portable.zip"),
+        ];
+
+        let (best_inst, _, needs_inst) =
+            select_assets_for_app(&dummy_app(vec![SourceKind::Registry]), &assets, "x86_64");
+        assert_eq!(
+            best_inst.unwrap().name,
+            "Demo-2.0.0-win-x64-setup.exe"
+        );
+        assert!(!needs_inst);
+
+        let (best_port, _, needs_port) =
+            select_assets_for_app(&dummy_app(vec![SourceKind::Portable]), &assets, "x86_64");
+        assert_eq!(
+            best_port.unwrap().name,
+            "Demo-2.0.0-win-x64-portable.zip"
+        );
+        assert!(!needs_port);
+
+        let tied = vec![
+            asset("Demo-2.0.0-win-x64-installer.exe"),
+            asset("Demo-2.0.0-win-x64-setup.msi"),
+        ];
+        let (_, list, needs_sel) =
+            select_assets_for_app(&dummy_app(vec![SourceKind::Registry]), &tied, "x86_64");
+        assert_eq!(list.len(), 2);
+        assert!(needs_sel);
+    }
+
+    #[test]
+    fn parses_gnu_bsd_and_single_checksum_formats() {
+        let h1 = "0123456789abcdef".repeat(4);
+        let h2 = "fedcba9876543210".repeat(4);
+        let gnu = format!("{h1}  demo-win-x64.zip\n{h2} *other.exe\n");
+        assert_eq!(
+            parse_checksum_for_asset(&gnu, "demo-win-x64.zip"),
+            Some(h1.clone())
+        );
+        assert_eq!(
+            parse_checksum_for_asset(&gnu, "other.exe"),
+            Some(h2.clone())
+        );
+
+        let bsd = format!("SHA256 (demo-win-x64.zip) = {h1}\n");
+        assert_eq!(
+            parse_checksum_for_asset(&bsd, "demo-win-x64.zip"),
+            Some(h1.clone())
+        );
+
+        assert_eq!(
+            parse_checksum_for_asset(&format!("{h2}\n"), "anything.exe"),
+            Some(h2)
+        );
+        assert_eq!(
+            parse_sha256_digest(Some(&format!("sha256:{}", h1.to_ascii_uppercase()))),
+            Some(h1)
+        );
+        assert_eq!(parse_sha256_digest(Some("sha256:short")), None);
+    }
+
+    #[test]
+    fn checks_asset_version_mismatch_and_blocks_not_newer() {
+        let stale = check_asset_version("SampleTool-1.0.1-setup.exe", Some("1.0.1"), Some("v1.1.0"));
+        assert_eq!(stale.detected.as_deref(), Some("1.0.1"));
+        assert!(stale.not_newer);
+        assert!(stale.mismatch);
+        assert!(stale.warning.is_some());
+
+        let diff = check_asset_version("SampleTool-1.1.0-setup.exe", Some("1.0.0"), Some("v1.2.0"));
+        assert!(diff.mismatch);
+        assert!(!diff.not_newer);
+        assert!(diff.warning.is_some());
+
+        let ok = check_asset_version(
+            "SampleTool-0.18.2-100-windows-x64-setup.exe",
+            Some("0.15.6"),
+            Some("v0.18.2"),
+        );
+        assert_eq!(ok.detected.as_deref(), Some("0.18.2"));
+        assert!(!ok.mismatch);
+        assert!(!ok.not_newer);
+        assert!(ok.warning.is_none());
+    }
+
+    #[test]
+    fn matches_existing_installer_format_and_rejects_zip_for_installed_apps() {
+        let both = vec![
+            asset("Sample-2.0.0-windows-x86_64-setup.exe"),
+            asset("Sample-2.0.0-windows-x86_64.msi"),
+        ];
+        let mut exe_app = dummy_app(vec![SourceKind::Registry]);
+        exe_app.installer_kind = InstallerKind::Exe;
+        let (best_exe, _, needs_exe) = select_assets_for_app(&exe_app, &both, "x86_64");
+        assert_eq!(best_exe.as_ref().unwrap().kind, AssetKind::InstallerExe);
+        assert!(!needs_exe);
+        assert!(installer_format_mismatch_warning(&exe_app, &best_exe.unwrap()).is_none());
+
+        let mut msi_app = dummy_app(vec![SourceKind::Registry]);
+        msi_app.installer_kind = InstallerKind::Msi;
+        let (best_msi, all_msi, needs_msi) = select_assets_for_app(&msi_app, &both, "x86_64");
+        assert_eq!(best_msi.as_ref().unwrap().kind, AssetKind::InstallerMsi);
+        assert!(!needs_msi);
+        let alt_exe = all_msi
+            .iter()
+            .find(|c| c.kind == AssetKind::InstallerExe)
+            .unwrap();
+        assert!(installer_format_mismatch_warning(&msi_app, alt_exe).is_some());
+
+        // 설치형에 .zip만 있을 때(이름이 installer.zip이어도) 선택 차단
+        let zip_only = vec![
+            asset("Sample-2.0.0-win-x64-installer.zip"),
+            asset("Sample-2.0.0-win-x64.zip"),
+        ];
+        let (picked_zip, list_zip, _) = select_assets_for_app(&exe_app, &zip_only, "x86_64");
+        assert!(picked_zip.is_none());
+        assert!(list_zip.is_empty());
+        assert!(has_only_non_executable_windows_archives(&zip_only, false, "x86_64"));
+
+        // Windows 배포 파일 0개
+        let linux_only = vec![asset("Sample-2.0.0-linux-x86_64.AppImage")];
+        let (picked_none, _, _) = select_assets_for_app(&exe_app, &linux_only, "x86_64");
+        assert!(picked_none.is_none());
+        assert!(!has_only_non_executable_windows_archives(&linux_only, false, "x86_64"));
+    }
+}

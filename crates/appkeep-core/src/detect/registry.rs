@@ -2,6 +2,7 @@
 //! @brief Windows 제거 목록 레지스트리(HKLM 64/32비트, HKCU) 스캔
 
 use crate::detect::zone::{self, GitHubUrlMatch};
+use crate::model::InstallerKind;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -15,9 +16,54 @@ pub struct RegistryRawEntry {
     pub install_location: Option<String>,
     pub executable_path: Option<String>,
     pub display_icon: Option<String>,
+    pub installer_kind: InstallerKind,
     pub github_repo: Option<(String, String, String, String)>, // (owner, repo, field, url)
     pub github_owner: Option<(String, String, String)>,        // (owner, field, url)
     pub zone_github: Option<(String, String, String, String)>, // (owner, repo, file_path, url)
+}
+
+/// 레지스트리 하위 키가 접미사 없는 순수 GUID(`{xxxxxxxx-...}`)인지 판별한다.
+pub fn is_pure_guid_subkey(subkey: &str) -> bool {
+    let s = subkey.trim();
+    if s.len() != 38 || !s.starts_with('{') || !s.ends_with('}') {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    for (idx, &b) in bytes[1..37].iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn uninstall_str_looks_like_exe_non_msi(uninstall_str: Option<&str>) -> bool {
+    let Some(raw) = uninstall_str else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("msiexec") {
+        return false;
+    }
+    lower.contains(".exe")
+}
+
+pub fn classify_registry_installer_kind(
+    subkey: &str,
+    windows_installer_flag: u32,
+    uninstall_string: Option<&str>,
+) -> InstallerKind {
+    if windows_installer_flag == 1 {
+        return InstallerKind::Msi;
+    }
+    if is_pure_guid_subkey(subkey) && !uninstall_str_looks_like_exe_non_msi(uninstall_string) {
+        return InstallerKind::Msi;
+    }
+    InstallerKind::Exe
 }
 
 #[cfg(windows)]
@@ -90,6 +136,13 @@ pub fn scan_registry() -> Vec<RegistryRawEntry> {
             let publisher = read_reg_str(&key, "Publisher");
             let install_location = read_reg_str(&key, "InstallLocation").map(|s| clean_dir_path(&s));
             let display_icon = read_reg_str(&key, "DisplayIcon");
+            let windows_installer_flag: u32 = key.get_value("WindowsInstaller").unwrap_or(0);
+            let uninstall_string = read_reg_str(&key, "UninstallString");
+            let installer_kind = classify_registry_installer_kind(
+                &subkey_name,
+                windows_installer_flag,
+                uninstall_string.as_deref(),
+            );
             let executable_path =
                 guess_executable(display_icon.as_deref(), install_location.as_deref());
 
@@ -137,6 +190,7 @@ pub fn scan_registry() -> Vec<RegistryRawEntry> {
                 install_location,
                 executable_path,
                 display_icon,
+                installer_kind,
                 github_repo,
                 github_owner,
                 zone_github,
@@ -228,4 +282,45 @@ fn guess_executable(display_icon: Option<&str>, install_location: Option<&str>) 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_msi_and_exe_registry_keys() {
+        assert!(is_pure_guid_subkey("{C4D0C93A-6445-4A74-A4E1-133F1589994B}"));
+        assert!(!is_pure_guid_subkey("{C4D0C93A-6445-4A74-A4E1-133F1589994B}_is1"));
+        assert!(!is_pure_guid_subkey("SampleApp"));
+
+        assert_eq!(
+            classify_registry_installer_kind("SampleApp", 1, None),
+            InstallerKind::Msi
+        );
+        assert_eq!(
+            classify_registry_installer_kind(
+                "{C4D0C93A-6445-4A74-A4E1-133F1589994B}",
+                0,
+                Some(r"MsiExec.exe /X{C4D0C93A-6445-4A74-A4E1-133F1589994B}"),
+            ),
+            InstallerKind::Msi
+        );
+        assert_eq!(
+            classify_registry_installer_kind(
+                "{7B1E5C3A-3B9E-4F0B-9C6D-2F1D0C0A0C47}_is1",
+                0,
+                Some(r#""C:\Apps\Sample\unins000.exe""#),
+            ),
+            InstallerKind::Exe
+        );
+        assert_eq!(
+            classify_registry_installer_kind(
+                "{7B1E5C3A-3B9E-4F0B-9C6D-2F1D0C0A0C47}",
+                0,
+                Some(r#""C:\Apps\Sample\uninstall.exe""#),
+            ),
+            InstallerKind::Exe
+        );
+    }
 }

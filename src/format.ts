@@ -51,6 +51,18 @@ export function formatRawVersionForUi(raw: string | null | undefined): string {
   return candidate;
 }
 
+/** 화면 표시용 버전(앞의 `v`, `v.`, `release-` 등 접두사 제거, JSON 원문은 유지). */
+export function formatDisplayVersionForUi(raw: string | null | undefined): string {
+  const candidate = (raw ?? "").trim();
+  if (!candidate || candidate.toLowerCase() === "unknown" || candidate.toLowerCase() === "n/a") {
+    return "버전 확인 안 됨";
+  }
+  const stripped = candidate
+    .replace(/^(?:version[\s._-]*|ver\.?\s*|release[_-]|rel[_-]|tag[_-]|v\.)(?=\d)/i, "")
+    .replace(/^v(?=\d)/i, "");
+  return stripped || candidate;
+}
+
 export function formatReasonForUi(reason: string): string {
   return reason
     .replace(/\bUnknown\b/gi, "버전 확인 안 됨")

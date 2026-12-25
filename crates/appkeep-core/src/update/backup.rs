@@ -1,0 +1,1481 @@
+//! @file backup.rs
+//! @brief 무설치 프로그램 백업 · 사용자 데이터/설정 보존 교체 · 자동 복원 · 되돌리기 · 이력 저장소
+
+use crate::model::SCHEMA_VERSION;
+use crate::{AppKeepError, Result};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreservedConfigFile {
+    pub relative_path: String,
+    pub new_default_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupRecord {
+    pub backup_id: String,
+    pub app_id: String,
+    pub app_name: String,
+    pub from_version: Option<String>,
+    pub created_at: String,
+    pub target_path: String,
+    pub is_single_file: bool,
+    pub backup_dir: String,
+    pub payload_dir: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub overwritten_files: Vec<String>,
+    #[serde(default)]
+    pub added_files: Vec<String>,
+    #[serde(default)]
+    pub preserved_config_files: Vec<PreservedConfigFile>,
+    #[serde(default)]
+    pub skipped_symlinks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled_back_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayOutcome {
+    pub preserved_config_files: Vec<PreservedConfigFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlayError {
+    RolledBack {
+        cause: String,
+    },
+    RollbackFailed {
+        cause: String,
+        rollback_error: String,
+        backup_dir: String,
+        target_path: String,
+    },
+    PrecheckFailed {
+        cause: String,
+    },
+}
+
+impl fmt::Display for OverlayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OverlayError::PrecheckFailed { cause } => write!(f, "{cause}"),
+            OverlayError::RolledBack { cause } => {
+                write!(f, "교체 실패 (원래 상태로 복원됨): {cause}")
+            }
+            OverlayError::RollbackFailed {
+                cause,
+                rollback_error,
+                backup_dir,
+                target_path,
+            } => write!(
+                f,
+                "교체 실패 및 자동 복원 실패: {cause} / 복원 오류: {rollback_error} / 백업 위치: {backup_dir} / 대상 위치: {target_path}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OverlayError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryOutcome {
+    Succeeded,
+    RebootRequired,
+    UserCancelled,
+    NeedsVerification,
+    Failed,
+    RolledBack,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryRecord {
+    pub history_id: String,
+    pub app_id: String,
+    pub app_name: String,
+    pub timestamp: String,
+    pub method: String,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+    pub artifact_name: Option<String>,
+    pub sha256: Option<String>,
+    pub outcome: HistoryOutcome,
+    pub message: String,
+    pub next_action: Option<String>,
+    pub backup_id: Option<String>,
+    pub can_rollback: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryLoadResult {
+    pub entries: Vec<HistoryRecord>,
+    pub corrupted_backup_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HistoryFile {
+    schema_version: String,
+    entries: Vec<HistoryRecord>,
+}
+
+pub struct HistoryStore(PathBuf);
+
+impl HistoryStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn load(&self) -> Result<Vec<HistoryRecord>> {
+        if !self.0.exists() {
+            return Ok(Vec::new());
+        }
+        let text = fs::read_to_string(&self.0)?;
+        let parsed: HistoryFile = serde_json::from_str(&text)?;
+        Ok(parsed.entries)
+    }
+
+    /// 기록 파일이 손상되어 있으면 원본을 `history.corrupt-<시각>.json`으로 보존하고 빈 목록을 반환한다.
+    pub fn load_preserving_corrupt(&self) -> Result<HistoryLoadResult> {
+        if !self.0.exists() {
+            return Ok(HistoryLoadResult {
+                entries: Vec::new(),
+                corrupted_backup_path: None,
+            });
+        }
+        let text = fs::read_to_string(&self.0)?;
+        match serde_json::from_str::<HistoryFile>(&text) {
+            Ok(parsed) => Ok(HistoryLoadResult {
+                entries: parsed.entries,
+                corrupted_backup_path: None,
+            }),
+            Err(_) => {
+                let ts = Utc::now().format("%Y%m%d%H%M%S%3f");
+                let backup_name = format!("history.corrupt-{ts}.json");
+                let backup_path = self
+                    .0
+                    .parent()
+                    .map(|p| p.join(&backup_name))
+                    .unwrap_or_else(|| PathBuf::from(&backup_name));
+                fs::rename(&self.0, &backup_path)?;
+                Ok(HistoryLoadResult {
+                    entries: Vec::new(),
+                    corrupted_backup_path: Some(backup_path.to_string_lossy().to_string()),
+                })
+            }
+        }
+    }
+
+    /// 기록을 추가한다. 기존 파일이 손상된 경우 이름을 바꿔 보존한 경로를 반환한다.
+    pub fn append(&self, record: HistoryRecord) -> Result<Option<String>> {
+        let loaded = self.load_preserving_corrupt()?;
+        let mut entries = loaded.entries;
+        entries.insert(0, record);
+        entries.truncate(500);
+        if let Some(parent) = self.0.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = HistoryFile {
+            schema_version: SCHEMA_VERSION.to_string(),
+            entries,
+        };
+        let tmp = self.0.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(&file)?)?;
+        if self.0.exists() {
+            let _ = fs::remove_file(&self.0);
+        }
+        fs::rename(&tmp, &self.0)?;
+        Ok(loaded.corrupted_backup_path)
+    }
+}
+
+/// 기존 무설치 폴더 또는 단일 실행 파일을 백업 폴더로 복사하고 메타데이터를 저장한다.
+pub fn create_portable_backup(
+    app_id: &str,
+    app_name: &str,
+    from_version: Option<&str>,
+    target_path: &Path,
+    backups_dir: &Path,
+) -> Result<BackupRecord> {
+    create_portable_backup_with_space_check(
+        app_id,
+        app_name,
+        from_version,
+        target_path,
+        backups_dir,
+        None,
+    )
+}
+
+pub fn create_portable_backup_with_space_check(
+    app_id: &str,
+    app_name: &str,
+    from_version: Option<&str>,
+    target_path: &Path,
+    backups_dir: &Path,
+    free_space_override: Option<u64>,
+) -> Result<BackupRecord> {
+    if !target_path.exists() {
+        return Err(AppKeepError::InvalidInput(format!(
+            "백업 대상 경로가 없음: {}",
+            target_path.display()
+        )));
+    }
+
+    let is_single_file = target_path.is_file();
+    let mut skipped_symlinks = Vec::new();
+    let estimated_bytes = if is_single_file {
+        fs::metadata(target_path)?.len()
+    } else {
+        measure_dir_size_strict(target_path, target_path, &mut skipped_symlinks)?
+    };
+    let required_bytes = estimated_bytes.saturating_add((estimated_bytes / 10).max(16 * 1024 * 1024));
+    let free_bytes = free_space_override.or_else(|| query_free_disk_bytes(backups_dir));
+    if let Some(free) = free_bytes
+        && free < required_bytes
+    {
+        return Err(AppKeepError::InvalidInput(format!(
+            "백업에 필요한 디스크 여유 공간이 부족합니다 (필요 약 {} MB, 남은 공간 {} MB).",
+            (required_bytes + 1_048_575) / 1_048_576,
+            free / 1_048_576
+        )));
+    }
+
+    let now = Utc::now();
+    let backup_id = format!(
+        "bk-{}-{}",
+        now.format("%Y%m%d%H%M%S"),
+        now.timestamp_subsec_millis()
+    );
+    let backup_dir = backups_dir.join(sanitize_path_segment(app_id)).join(&backup_id);
+    let payload_dir = backup_dir.join("payload");
+    fs::create_dir_all(&payload_dir)?;
+
+    let mut copy_skipped = Vec::new();
+    let size_bytes = if is_single_file {
+        let file_name = target_path
+            .file_name()
+            .ok_or_else(|| AppKeepError::InvalidInput("백업 파일 이름 확인 불가".into()))?;
+        let dst = payload_dir.join(file_name);
+        match fs::copy(target_path, &dst) {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&backup_dir);
+                return Err(AppKeepError::Io(e));
+            }
+        }
+    } else {
+        match copy_dir_recursive_strict(target_path, target_path, &payload_dir, &mut copy_skipped) {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&backup_dir);
+                return Err(e);
+            }
+        }
+    };
+
+    let record = BackupRecord {
+        backup_id,
+        app_id: app_id.to_string(),
+        app_name: app_name.to_string(),
+        from_version: from_version.map(str::to_string),
+        created_at: now.to_rfc3339(),
+        target_path: target_path.to_string_lossy().to_string(),
+        is_single_file,
+        backup_dir: backup_dir.to_string_lossy().to_string(),
+        payload_dir: payload_dir.to_string_lossy().to_string(),
+        size_bytes,
+        overwritten_files: Vec::new(),
+        added_files: Vec::new(),
+        preserved_config_files: Vec::new(),
+        skipped_symlinks: if copy_skipped.is_empty() {
+            skipped_symlinks
+        } else {
+            copy_skipped
+        },
+        rolled_back_at: None,
+    };
+    save_backup_meta(&record)?;
+    Ok(record)
+}
+
+pub fn save_backup_meta(record: &BackupRecord) -> Result<()> {
+    let meta_path = Path::new(&record.backup_dir).join("meta.json");
+    let tmp = meta_path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(record)?)?;
+    if meta_path.exists() {
+        let _ = fs::remove_file(&meta_path);
+    }
+    fs::rename(&tmp, &meta_path)?;
+    Ok(())
+}
+
+/// 기존 사용자 설정 파일인지 판별한다(기존 파일이 있을 때만 보존 대상).
+pub fn is_user_config_file(rel: &Path) -> bool {
+    let ext = rel
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        ext.as_str(),
+        "ini" | "cfg" | "conf" | "toml" | "yaml" | "yml"
+    ) {
+        return true;
+    }
+    if matches!(ext.as_str(), "json" | "xml") {
+        let stem = rel
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        return stem.contains("config")
+            || stem.contains("settings")
+            || stem.contains("preferences");
+    }
+    false
+}
+
+/// 대상 폴더에서 교체할 실행 파일 이름과 정확히 일치하는 단일 exe를 찾는다.
+/// 0개이거나 2개 이상이면 오교체를 막기 위해 오류를 반환한다.
+pub fn find_replacement_exe_in_dir(dir: &Path, expected_exe_name: &str) -> Result<PathBuf> {
+    let expected = expected_exe_name.trim();
+    if expected.is_empty() {
+        return Err(AppKeepError::InvalidInput(
+            "기존 실행 파일 이름을 알 수 없어 교체할 수 없습니다.".into(),
+        ));
+    }
+    let mut files = Vec::new();
+    let mut skipped = Vec::new();
+    collect_relative_files_strict(dir, dir, &mut files, &mut skipped)?;
+    let matches: Vec<PathBuf> = files
+        .into_iter()
+        .filter(|rel| {
+            rel.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                && rel
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(expected))
+        })
+        .map(|rel| dir.join(rel))
+        .collect();
+
+    match matches.len() {
+        1 => Ok(matches.into_iter().next().unwrap()),
+        0 => Err(AppKeepError::InvalidInput(format!(
+            "새 배포 파일에서 기존 실행 파일({expected})과 일치하는 파일을 찾지 못했습니다."
+        ))),
+        n => Err(AppKeepError::InvalidInput(format!(
+            "새 배포 파일에 같은 이름의 실행 파일({expected})이 {n}개 있어 안전하게 고를 수 없습니다."
+        ))),
+    }
+}
+
+/// 새 파일을 기존 폴더 위에 덮어쓴다(기존 설정·사용자 데이터는 보존).
+/// 교체 전에 영향받을 전체 파일 목록을 `meta.json`에 먼저 저장한다.
+/// 도중 실패하면 실제로 건드린 파일만 백업에서 복원하고 복원 성패를 구분해 반환한다.
+pub fn apply_portable_overlay(
+    staging_dir: &Path,
+    target_path: &Path,
+    backup: &mut BackupRecord,
+    fail_on_rel_path: Option<&str>,
+) -> std::result::Result<OverlayOutcome, OverlayError> {
+    apply_portable_overlay_with_hooks(staging_dir, target_path, backup, fail_on_rel_path, None)
+}
+
+pub fn apply_portable_overlay_with_hooks(
+    staging_dir: &Path,
+    target_path: &Path,
+    backup: &mut BackupRecord,
+    fail_on_rel_path: Option<&str>,
+    fail_rollback_on_rel: Option<&str>,
+) -> std::result::Result<OverlayOutcome, OverlayError> {
+    if backup.is_single_file {
+        let file_name = target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| OverlayError::PrecheckFailed {
+                cause: "대상 실행 파일 이름 확인 불가".into(),
+            })?;
+        let replacement = find_replacement_exe_in_dir(staging_dir, file_name).map_err(|e| {
+            OverlayError::PrecheckFailed {
+                cause: e.to_string(),
+            }
+        })?;
+        backup.overwritten_files = vec![file_name.to_string()];
+        backup.added_files.clear();
+        backup.preserved_config_files.clear();
+        save_backup_meta(backup).map_err(|e| OverlayError::PrecheckFailed {
+            cause: format!("교체 목록 저장 실패: {e}"),
+        })?;
+
+        if fail_on_rel_path.is_some_and(|p| p.eq_ignore_ascii_case(file_name)) {
+            return Err(OverlayError::PrecheckFailed {
+                cause: "주입된 파일 교체 실패 (대상 파일 미변경)".into(),
+            });
+        }
+        if let Err(err) = fs::copy(&replacement, target_path) {
+            return match restore_portable_backup_subset(
+                backup,
+                &backup.overwritten_files,
+                &[],
+                fail_rollback_on_rel,
+            ) {
+                Ok(()) => Err(OverlayError::RolledBack {
+                    cause: err.to_string(),
+                }),
+                Err(rb_err) => Err(OverlayError::RollbackFailed {
+                    cause: err.to_string(),
+                    rollback_error: rb_err.to_string(),
+                    backup_dir: backup.backup_dir.clone(),
+                    target_path: backup.target_path.clone(),
+                }),
+            };
+        }
+        return Ok(OverlayOutcome {
+            preserved_config_files: Vec::new(),
+        });
+    }
+
+    let mut staged_files = Vec::new();
+    let mut staged_skipped = Vec::new();
+    collect_relative_files_strict(staging_dir, staging_dir, &mut staged_files, &mut staged_skipped)
+        .map_err(|e| OverlayError::PrecheckFailed {
+            cause: format!("교체 대상 파일 목록 확인 실패: {e}"),
+        })?;
+
+    // 1단계: 대상 폴더를 건드리기 전에 덮어쓸·추가할·보존할 파일 목록을 계산해 저장한다.
+    let mut planned_overwrite = Vec::new();
+    let mut planned_add = Vec::new();
+    let mut preserved_configs = Vec::new();
+    let mut preserved_set = HashSet::new();
+    let new_defaults_root = Path::new(&backup.backup_dir).join("new-defaults");
+
+    for rel in &staged_files {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let dst = target_path.join(rel);
+        if dst.exists() {
+            if is_user_config_file(rel) {
+                let default_dst = new_defaults_root.join(rel);
+                preserved_configs.push(PreservedConfigFile {
+                    relative_path: rel_str.clone(),
+                    new_default_path: default_dst.to_string_lossy().to_string(),
+                });
+                preserved_set.insert(rel_str);
+            } else {
+                planned_overwrite.push(rel_str);
+            }
+        } else {
+            planned_add.push(rel_str);
+        }
+    }
+
+    backup.overwritten_files = planned_overwrite;
+    backup.added_files = planned_add;
+    backup.preserved_config_files = preserved_configs.clone();
+    save_backup_meta(backup).map_err(|e| OverlayError::PrecheckFailed {
+        cause: format!("교체 목록 저장 실패: {e}"),
+    })?;
+
+    // 보존할 설정 파일의 새 기본본은 대상 폴더 밖(백업 폴더/new-defaults)에 복사해 안내한다.
+    for rel in &staged_files {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if preserved_set.contains(&rel_str) {
+            let src = staging_dir.join(rel);
+            let default_dst = new_defaults_root.join(rel);
+            if let Some(parent) = default_dst.parent() {
+                fs::create_dir_all(parent).map_err(|e| OverlayError::PrecheckFailed {
+                    cause: format!("새 기본 설정 파일 보관 실패: {e}"),
+                })?;
+            }
+            fs::copy(&src, &default_dst).map_err(|e| OverlayError::PrecheckFailed {
+                cause: format!("새 기본 설정 파일 복사 실패: {e}"),
+            })?;
+        }
+    }
+
+    // 2단계: 실제 교체 수행(보존된 설정 파일은 건드리지 않음).
+    let mut applied_overwrite = Vec::new();
+    let mut applied_add = Vec::new();
+    let mut created_dirs: Vec<PathBuf> = Vec::new();
+
+    for rel in &staged_files {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if preserved_set.contains(&rel_str) {
+            continue;
+        }
+        let src = staging_dir.join(rel);
+        let dst = target_path.join(rel);
+        let existed = dst.exists();
+        if let Some(parent) = dst.parent()
+            && !parent.exists()
+        {
+            if let Err(err) = fs::create_dir_all(parent) {
+                return handle_overlay_failure(
+                    backup,
+                    &applied_overwrite,
+                    &applied_add,
+                    &created_dirs,
+                    format!("폴더 생성 실패 ({rel_str}): {err}"),
+                    fail_rollback_on_rel,
+                );
+            }
+            created_dirs.push(parent.to_path_buf());
+        }
+        // 복사를 시작하기 전에 목록에 넣어, 복사 도중 잘린(truncated) 실패 파일도 복원 대상에 포함한다.
+        if existed {
+            applied_overwrite.push(rel_str.clone());
+        } else {
+            applied_add.push(rel_str.clone());
+        }
+        if fail_on_rel_path.is_some_and(|p| p.eq_ignore_ascii_case(&rel_str)) {
+            return handle_overlay_failure(
+                backup,
+                &applied_overwrite,
+                &applied_add,
+                &created_dirs,
+                format!("파일 교체 중 오류 발생 ({rel_str})"),
+                fail_rollback_on_rel,
+            );
+        }
+        if let Err(err) = fs::copy(&src, &dst) {
+            return handle_overlay_failure(
+                backup,
+                &applied_overwrite,
+                &applied_add,
+                &created_dirs,
+                format!("파일 복사 실패 ({rel_str}): {err}"),
+                fail_rollback_on_rel,
+            );
+        }
+    }
+
+    Ok(OverlayOutcome {
+        preserved_config_files: preserved_configs,
+    })
+}
+
+fn handle_overlay_failure(
+    backup: &BackupRecord,
+    applied_overwrite: &[String],
+    applied_add: &[String],
+    created_dirs: &[PathBuf],
+    cause: String,
+    fail_rollback_on_rel: Option<&str>,
+) -> std::result::Result<OverlayOutcome, OverlayError> {
+    let rb = restore_portable_backup_subset(
+        backup,
+        applied_overwrite,
+        applied_add,
+        fail_rollback_on_rel,
+    );
+    for dir in created_dirs.iter().rev() {
+        let _ = fs::remove_dir(dir);
+    }
+    match rb {
+        Ok(()) => Err(OverlayError::RolledBack { cause }),
+        Err(rb_err) => Err(OverlayError::RollbackFailed {
+            cause,
+            rollback_error: rb_err.to_string(),
+            backup_dir: backup.backup_dir.clone(),
+            target_path: backup.target_path.clone(),
+        }),
+    }
+}
+
+/// 백업 기록의 `overwritten_files`만 복원하고 `added_files`만 제거한다.
+/// 업데이트가 건드리지 않은 사용자 데이터와 설정은 절대 덮어쓰지 않는다.
+pub fn restore_portable_backup(backup: &BackupRecord) -> Result<()> {
+    restore_portable_backup_subset(
+        backup,
+        &backup.overwritten_files,
+        &backup.added_files,
+        None,
+    )
+}
+
+pub fn restore_portable_backup_with_hook(
+    backup: &BackupRecord,
+    fail_on_rel_path: Option<&str>,
+) -> Result<()> {
+    restore_portable_backup_subset(
+        backup,
+        &backup.overwritten_files,
+        &backup.added_files,
+        fail_on_rel_path,
+    )
+}
+
+fn files_match_size_and_sha256(a: &Path, b: &Path) -> Result<bool> {
+    let meta_a = fs::metadata(a)?;
+    let meta_b = fs::metadata(b)?;
+    if meta_a.len() != meta_b.len() {
+        return Ok(false);
+    }
+    let ha = crate::update::verify::compute_file_sha256(a)?;
+    let hb = crate::update::verify::compute_file_sha256(b)?;
+    Ok(ha.eq_ignore_ascii_case(&hb))
+}
+
+fn restore_portable_backup_subset(
+    backup: &BackupRecord,
+    overwritten_files: &[String],
+    added_files: &[String],
+    fail_on_rel_path: Option<&str>,
+) -> Result<()> {
+    let target = Path::new(&backup.target_path);
+    let payload = Path::new(&backup.payload_dir);
+
+    if backup.is_single_file {
+        let file_name = target
+            .file_name()
+            .ok_or_else(|| AppKeepError::InvalidInput("대상 파일 이름 확인 불가".into()))?;
+        if let Some(name) = file_name.to_str()
+            && fail_on_rel_path.is_some_and(|p| p.eq_ignore_ascii_case(name))
+        {
+            return Err(AppKeepError::Io(std::io::Error::other(format!(
+                "주입된 복원 실패 ({name})"
+            ))));
+        }
+        let src = payload.join(file_name);
+        if !src.exists() {
+            return Err(AppKeepError::NotFound("백업 원본 파일을 찾지 못함".into()));
+        }
+        if target.exists() && files_match_size_and_sha256(&src, target).unwrap_or(false) {
+            return Ok(());
+        }
+        fs::copy(&src, target)?;
+        if !files_match_size_and_sha256(&src, target)? {
+            return Err(AppKeepError::Io(std::io::Error::other(
+                "복원 뒤 크기·SHA-256 검증이 백업 원본과 일치하지 않습니다.",
+            )));
+        }
+        return Ok(());
+    }
+
+    if overwritten_files.is_empty() && added_files.is_empty() {
+        return Err(AppKeepError::InvalidInput(
+            "백업에 교체된 파일 목록이 기록되어 있지 않아 안전하게 복원할 수 없습니다.".into(),
+        ));
+    }
+
+    for added in added_files {
+        let rel = validate_relative_entry(added)?;
+        if fail_on_rel_path.is_some_and(|p| p.eq_ignore_ascii_case(added)) {
+            return Err(AppKeepError::Io(std::io::Error::other(format!(
+                "주입된 추가 파일 삭제 실패 ({added})"
+            ))));
+        }
+        let p = target.join(&rel);
+        if p.exists() && p.is_file() {
+            fs::remove_file(&p)?;
+            if p.exists() {
+                return Err(AppKeepError::Io(std::io::Error::other(format!(
+                    "추가된 파일 삭제 확인 실패 ({added})"
+                ))));
+            }
+        }
+    }
+
+    for rel_str in overwritten_files {
+        let rel = validate_relative_entry(rel_str)?;
+        if fail_on_rel_path.is_some_and(|p| p.eq_ignore_ascii_case(rel_str)) {
+            return Err(AppKeepError::Io(std::io::Error::other(format!(
+                "주입된 백업 파일 복원 실패 ({rel_str})"
+            ))));
+        }
+        let src = payload.join(&rel);
+        if !src.exists() {
+            return Err(AppKeepError::NotFound(format!(
+                "백업 원본 파일 누락: {rel_str}"
+            )));
+        }
+        let dst = target.join(&rel);
+        // 대상이 백업과 크기·해시가 이미 같으면 쓰지 않고 성공 처리해 잠긴 파일 오탐을 막는다.
+        if dst.exists() && files_match_size_and_sha256(&src, &dst).unwrap_or(false) {
+            continue;
+        }
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&src, &dst)?;
+        if !files_match_size_and_sha256(&src, &dst)? {
+            return Err(AppKeepError::Io(std::io::Error::other(format!(
+                "복원 뒤 크기·SHA-256 검증 실패 ({rel_str})"
+            ))));
+        }
+    }
+    Ok(())
+}
+
+/// 되돌리기 도중 실패에 대비해 현재 대상의 영향받는 파일만 임시 폴더에 저장한다.
+pub fn snapshot_pre_rollback_state(backup: &BackupRecord, guard_dir: &Path) -> Result<BackupRecord> {
+    if guard_dir.exists() {
+        fs::remove_dir_all(guard_dir)?;
+    }
+    let payload_dir = guard_dir.join("payload");
+    fs::create_dir_all(&payload_dir)?;
+
+    let target = Path::new(&backup.target_path);
+    let mut guard_overwrite = Vec::new();
+    let mut guard_add = Vec::new();
+
+    if backup.is_single_file {
+        let file_name = target
+            .file_name()
+            .ok_or_else(|| AppKeepError::InvalidInput("대상 파일 이름 확인 불가".into()))?;
+        if target.exists() {
+            fs::copy(target, payload_dir.join(file_name))?;
+        }
+        guard_overwrite.push(file_name.to_string_lossy().to_string());
+    } else {
+        for rel_str in backup.overwritten_files.iter().chain(backup.added_files.iter()) {
+            let rel = validate_relative_entry(rel_str)?;
+            let src = target.join(&rel);
+            if src.exists() && src.is_file() {
+                let dst = payload_dir.join(&rel);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(&src, &dst)?;
+                guard_overwrite.push(rel_str.clone());
+            } else {
+                guard_add.push(rel_str.clone());
+            }
+        }
+    }
+
+    Ok(BackupRecord {
+        backup_id: format!("guard-{}", backup.backup_id),
+        app_id: backup.app_id.clone(),
+        app_name: backup.app_name.clone(),
+        from_version: None,
+        created_at: Utc::now().to_rfc3339(),
+        target_path: backup.target_path.clone(),
+        is_single_file: backup.is_single_file,
+        backup_dir: guard_dir.to_string_lossy().to_string(),
+        payload_dir: payload_dir.to_string_lossy().to_string(),
+        size_bytes: 0,
+        overwritten_files: guard_overwrite,
+        added_files: guard_add,
+        preserved_config_files: Vec::new(),
+        skipped_symlinks: Vec::new(),
+        rolled_back_at: None,
+    })
+}
+
+/// 아직 되돌리지 않은 활성 백업만 최신순으로 반환한다.
+pub fn list_active_backups_for_app(backups_dir: &Path, app_id: &str) -> Vec<BackupRecord> {
+    list_backups_for_app(backups_dir, app_id)
+        .into_iter()
+        .filter(|b| b.rolled_back_at.is_none())
+        .collect()
+}
+
+/// 백업 루트 내부인지 확인한 뒤 불필요한 백업 폴더를 안전하게 삭제한다.
+pub fn delete_backup_dir(backups_dir: &Path, backup: &BackupRecord) -> Result<bool> {
+    if !backups_dir.is_dir() {
+        return Ok(false);
+    }
+    let canon_root = fs::canonicalize(backups_dir)?;
+    remove_dir_inside_root(Path::new(&backup.backup_dir), &canon_root)
+}
+
+pub fn list_backups_for_app(backups_dir: &Path, app_id: &str) -> Vec<BackupRecord> {
+    let app_dir = backups_dir.join(sanitize_path_segment(app_id));
+    let Ok(entries) = fs::read_dir(app_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let actual_dir = entry.path();
+        if !actual_dir.is_dir() {
+            continue;
+        }
+        let meta = actual_dir.join("meta.json");
+        if let Ok(text) = fs::read_to_string(meta)
+            && let Ok(mut record) = serde_json::from_str::<BackupRecord>(&text)
+        {
+            // meta.json에 적힌 경로 문자열 대신 실제로 읽은 폴더 경로를 신뢰한다.
+            record.backup_dir = actual_dir.to_string_lossy().to_string();
+            record.payload_dir = actual_dir.join("payload").to_string_lossy().to_string();
+            out.push(record);
+        }
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    out
+}
+
+pub fn find_backup(
+    backups_dir: &Path,
+    app_id: &str,
+    backup_id: Option<&str>,
+) -> Option<BackupRecord> {
+    let list = list_active_backups_for_app(backups_dir, app_id);
+    match backup_id {
+        Some(id) => list.into_iter().find(|b| b.backup_id == id),
+        None => list.into_iter().next(),
+    }
+}
+
+/// 앱별 최대 보관 개수와 전체 최대 용량(MB)을 넘는 오래된 백업을 정리한다.
+/// 앱별 최신 백업 1개는 용량 상한을 넘더라도 삭제하지 않으며, 백업 루트 내부의 실제 폴더만 삭제한다.
+pub fn prune_backups(
+    backups_dir: &Path,
+    max_count_per_app: usize,
+    max_total_mb: u64,
+) -> Result<usize> {
+    if !backups_dir.is_dir() {
+        return Ok(0);
+    }
+    let canon_root = fs::canonicalize(backups_dir)?;
+    let keep_per_app = max_count_per_app.max(1);
+    let mut removed = 0usize;
+    let mut removable_candidates: Vec<(PathBuf, BackupRecord)> = Vec::new();
+    let mut protected_total: u64 = 0;
+
+    for app_entry_res in fs::read_dir(backups_dir)? {
+        let app_entry = app_entry_res?;
+        let app_path = app_entry.path();
+        if !app_path.is_dir() {
+            continue;
+        }
+        if app_entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with('_'))
+        {
+            continue;
+        }
+        let mut records: Vec<(PathBuf, BackupRecord)> = Vec::new();
+        for bk_res in fs::read_dir(&app_path)? {
+            let bk = bk_res?;
+            let actual_dir = bk.path();
+            if !actual_dir.is_dir() {
+                continue;
+            }
+            let meta = actual_dir.join("meta.json");
+            if let Ok(text) = fs::read_to_string(&meta)
+                && let Ok(mut rec) = serde_json::from_str::<BackupRecord>(&text)
+            {
+                rec.backup_dir = actual_dir.to_string_lossy().to_string();
+                rec.payload_dir = actual_dir.join("payload").to_string_lossy().to_string();
+                records.push((actual_dir, rec));
+            }
+        }
+        records.sort_by(|a, b| b.1.created_at.cmp(&a.1.created_at));
+        let mut active_seen = 0usize;
+        for (actual_dir, rec) in records {
+            if rec.rolled_back_at.is_some() {
+                // 이미 되돌린 백업은 보호 대상에서 제외하고 정리 후보로 둔다.
+                removable_candidates.push((actual_dir, rec));
+                continue;
+            }
+            if active_seen == 0 {
+                // 앱별 최신 활성 백업은 어떤 상한 조건에서도 보존한다.
+                protected_total = protected_total.saturating_add(rec.size_bytes);
+            } else if active_seen >= keep_per_app {
+                if remove_dir_inside_root(&actual_dir, &canon_root)? {
+                    removed += 1;
+                }
+            } else {
+                removable_candidates.push((actual_dir, rec));
+            }
+            active_seen += 1;
+        }
+    }
+
+    let limit_bytes = max_total_mb.saturating_mul(1024 * 1024);
+    let mut total = protected_total
+        .saturating_add(removable_candidates.iter().map(|(_, r)| r.size_bytes).sum::<u64>());
+    removable_candidates.sort_by(|a, b| a.1.created_at.cmp(&b.1.created_at));
+    for (actual_dir, rec) in removable_candidates {
+        if total <= limit_bytes {
+            break;
+        }
+        if remove_dir_inside_root(&actual_dir, &canon_root)? {
+            total = total.saturating_sub(rec.size_bytes);
+            removed += 1;
+        }
+    }
+
+    Ok(removed)
+}
+
+fn remove_dir_inside_root(dir: &Path, canon_root: &Path) -> Result<bool> {
+    let Ok(canon_dir) = fs::canonicalize(dir) else {
+        return Ok(false);
+    };
+    if !canon_dir.starts_with(canon_root) || canon_dir == *canon_root {
+        return Err(AppKeepError::InvalidInput(format!(
+            "백업 루트 밖 경로 삭제 시도를 차단함: {}",
+            dir.display()
+        )));
+    }
+    fs::remove_dir_all(&canon_dir)?;
+    Ok(true)
+}
+
+fn validate_relative_entry(raw: &str) -> Result<PathBuf> {
+    if raw.is_empty() || raw.contains('\0') || raw.contains(':') {
+        return Err(AppKeepError::InvalidInput(format!(
+            "잘못된 백업 상대 경로: {raw}"
+        )));
+    }
+    let norm = raw.replace('\\', "/");
+    if norm.starts_with('/') {
+        return Err(AppKeepError::InvalidInput(format!(
+            "절대 경로가 백업 목록에 포함됨: {raw}"
+        )));
+    }
+    let mut out = PathBuf::new();
+    for comp in Path::new(&norm).components() {
+        match comp {
+            Component::Normal(seg) => out.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(AppKeepError::InvalidInput(format!(
+                    "안전하지 않은 백업 상대 경로: {raw}"
+                )));
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err(AppKeepError::InvalidInput(format!(
+            "빈 백업 상대 경로: {raw}"
+        )));
+    }
+    Ok(out)
+}
+
+fn measure_dir_size_strict(root: &Path, dir: &Path, skipped: &mut Vec<String>) -> Result<u64> {
+    let mut bytes = 0u64;
+    for entry_res in fs::read_dir(dir)? {
+        let entry = entry_res?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                skipped.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            bytes = bytes.saturating_add(measure_dir_size_strict(root, &path, skipped)?);
+        } else if meta.is_file() {
+            bytes = bytes.saturating_add(meta.len());
+        }
+    }
+    Ok(bytes)
+}
+
+fn copy_dir_recursive_strict(
+    root: &Path,
+    src: &Path,
+    dst: &Path,
+    skipped: &mut Vec<String>,
+) -> Result<u64> {
+    let mut bytes = 0u64;
+    fs::create_dir_all(dst)?;
+    for entry_res in fs::read_dir(src)? {
+        let entry = entry_res?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                skipped.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if meta.is_dir() {
+            bytes = bytes.saturating_add(copy_dir_recursive_strict(root, &path, &target, skipped)?);
+        } else if meta.is_file() {
+            bytes = bytes.saturating_add(fs::copy(&path, &target)?);
+        }
+    }
+    Ok(bytes)
+}
+
+fn collect_relative_files_strict(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    skipped: &mut Vec<String>,
+) -> Result<()> {
+    for entry_res in fs::read_dir(dir)? {
+        let entry = entry_res?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                skipped.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            collect_relative_files_strict(root, &path, out, skipped)?;
+        } else if meta.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|e| AppKeepError::InvalidInput(format!("상대 경로 계산 실패: {e}")))?;
+            out.push(rel.to_path_buf());
+        }
+    }
+    out.sort();
+    Ok(())
+}
+
+#[cfg(windows)]
+fn query_free_disk_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let mut probe = path;
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    let wide: Vec<u16> = probe.as_os_str().encode_wide().chain([0]).collect();
+    let mut free_avail: u64 = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_avail,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 { Some(free_avail) } else { None }
+}
+
+#[cfg(not(windows))]
+fn query_free_disk_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
+fn sanitize_path_segment(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_preserves_user_data_and_rolls_back_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let stage = tmp.path().join("stage");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+
+        fs::write(app_dir.join("app.exe"), b"v1-binary").unwrap();
+        fs::write(app_dir.join("user-settings.json"), b"{\"theme\":\"dark\"}").unwrap();
+        fs::write(stage.join("app.exe"), b"v2-binary").unwrap();
+        fs::write(stage.join("new-lib.dll"), b"dll-v2").unwrap();
+
+        // 실패 주입: 두 번째 파일에서 실패하면 v1 복원 및 신규 파일 제거, 사용자 설정 유지
+        let mut bk = create_portable_backup(
+            "demo-11111111",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+        let err = apply_portable_overlay(&stage, &app_dir, &mut bk, Some("new-lib.dll"));
+        assert!(matches!(err, Err(OverlayError::RolledBack { .. })));
+        assert_eq!(fs::read(app_dir.join("app.exe")).unwrap(), b"v1-binary");
+        assert!(!app_dir.join("new-lib.dll").exists());
+        assert_eq!(
+            fs::read(app_dir.join("user-settings.json")).unwrap(),
+            b"{\"theme\":\"dark\"}"
+        );
+
+        // 정상 교체 후 사용자 설정 보존 + 명시적 되돌리기
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut bk2 = create_portable_backup(
+            "demo-11111111",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+        apply_portable_overlay(&stage, &app_dir, &mut bk2, None).unwrap();
+        assert_eq!(fs::read(app_dir.join("app.exe")).unwrap(), b"v2-binary");
+        assert!(app_dir.join("new-lib.dll").exists());
+        assert_eq!(
+            fs::read(app_dir.join("user-settings.json")).unwrap(),
+            b"{\"theme\":\"dark\"}"
+        );
+
+        restore_portable_backup(&bk2).unwrap();
+        assert_eq!(fs::read(app_dir.join("app.exe")).unwrap(), b"v1-binary");
+        assert!(!app_dir.join("new-lib.dll").exists());
+        assert_eq!(
+            fs::read(app_dir.join("user-settings.json")).unwrap(),
+            b"{\"theme\":\"dark\"}"
+        );
+
+        // 보관 개수 정리
+        let removed = prune_backups(&backups, 1, 1024).unwrap();
+        assert_eq!(removed, 1);
+    }
+
+    #[test]
+    fn repro_rollback_preserves_post_update_user_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let stage = tmp.path().join("stage");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+
+        fs::write(app_dir.join("app.exe"), b"v1-binary").unwrap();
+        fs::write(app_dir.join("user.db"), b"before-update").unwrap();
+        fs::write(stage.join("app.exe"), b"v2-binary").unwrap();
+        fs::write(stage.join("extra.dll"), b"dll-v2").unwrap();
+
+        let mut bk = create_portable_backup(
+            "demo-33333333",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+        apply_portable_overlay(&stage, &app_dir, &mut bk, None).unwrap();
+
+        // 업데이트 이후 사용자가 바꾼 데이터는 되돌리기 때도 보존되어야 함
+        fs::write(app_dir.join("user.db"), b"after-update-user-change").unwrap();
+
+        restore_portable_backup(&bk).unwrap();
+        assert_eq!(fs::read(app_dir.join("app.exe")).unwrap(), b"v1-binary");
+        assert!(!app_dir.join("extra.dll").exists());
+        assert_eq!(
+            fs::read(app_dir.join("user.db")).unwrap(),
+            b"after-update-user-change"
+        );
+    }
+
+    #[test]
+    fn repro_overlay_persists_manifest_before_mutating_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let stage = tmp.path().join("stage");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+
+        fs::write(app_dir.join("app.exe"), b"v1").unwrap();
+        fs::write(stage.join("app.exe"), b"v2").unwrap();
+        fs::write(stage.join("b.dll"), b"dll").unwrap();
+
+        let mut bk = create_portable_backup(
+            "demo-44444444",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+        let _ = apply_portable_overlay(&stage, &app_dir, &mut bk, Some("b.dll"));
+
+        let meta_text = fs::read_to_string(Path::new(&bk.backup_dir).join("meta.json")).unwrap();
+        let saved: BackupRecord = serde_json::from_str(&meta_text).unwrap();
+        assert!(saved.overwritten_files.iter().any(|f| f == "app.exe"));
+        assert!(saved.added_files.iter().any(|f| f == "b.dll"));
+    }
+
+    #[test]
+    fn repro_prune_backups_protects_latest_per_app_and_ignores_meta_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let backups = tmp.path().join("backups");
+        let innocent_outside = tmp.path().join("outside-keep");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&innocent_outside).unwrap();
+        fs::write(innocent_outside.join("important.txt"), b"do-not-delete").unwrap();
+        fs::write(app_dir.join("app.exe"), vec![1u8; 2048]).unwrap();
+
+        let bk1 = create_portable_backup(
+            "demo-55555555",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let bk2 = create_portable_backup(
+            "demo-55555555",
+            "Demo",
+            Some("2.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+
+        // meta.json의 backup_dir 문자열을 외부 경로로 변조
+        let mut tampered = bk1.clone();
+        tampered.backup_dir = innocent_outside.to_string_lossy().to_string();
+        fs::write(
+            Path::new(&bk1.backup_dir).join("meta.json"),
+            serde_json::to_vec_pretty(&tampered).unwrap(),
+        )
+        .unwrap();
+
+        // 용량 상한이 0MB라도 앱별 최신 백업(bk2)은 남아야 하고 외부 폴더는 절대 지우지 말아야 함
+        let _ = prune_backups(&backups, 1, 0).unwrap();
+        assert!(innocent_outside.join("important.txt").exists());
+        assert!(Path::new(&bk2.backup_dir).exists());
+        assert!(!Path::new(&bk1.backup_dir).exists());
+    }
+
+    #[test]
+    fn repro_history_corrupt_file_is_preserved_not_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hist_path = tmp.path().join("history.json");
+        fs::write(&hist_path, b"{not-valid-json").unwrap();
+
+        let store = HistoryStore::new(hist_path.clone());
+        let corrupt_path = store
+            .append(HistoryRecord {
+                history_id: "hist-1".into(),
+                app_id: "demo-11111111".into(),
+                app_name: "Demo".into(),
+                timestamp: Utc::now().to_rfc3339(),
+                method: "winget".into(),
+                from_version: Some("1.0.0".into()),
+                to_version: Some("2.0.0".into()),
+                artifact_name: None,
+                sha256: None,
+                outcome: HistoryOutcome::Succeeded,
+                message: "ok".into(),
+                next_action: None,
+                backup_id: None,
+                can_rollback: false,
+            })
+            .unwrap();
+        assert!(corrupt_path.is_some());
+
+        let preserved: Vec<PathBuf> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("history.corrupt-"))
+            })
+            .collect();
+        assert_eq!(preserved.len(), 1);
+        assert_eq!(fs::read(&preserved[0]).unwrap(), b"{not-valid-json");
+    }
+
+    #[test]
+    fn overlay_reports_rollback_failure_with_backup_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let stage = tmp.path().join("stage");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(app_dir.join("a.exe"), b"v1").unwrap();
+        fs::write(stage.join("a.exe"), b"v2").unwrap();
+        fs::write(stage.join("b.dll"), b"dll").unwrap();
+
+        let mut bk = create_portable_backup(
+            "demo-66666666",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+        let err = apply_portable_overlay_with_hooks(
+            &stage,
+            &app_dir,
+            &mut bk,
+            Some("b.dll"),
+            Some("a.exe"),
+        )
+        .unwrap_err();
+        match err {
+            OverlayError::RollbackFailed { backup_dir, .. } => {
+                assert_eq!(backup_dir, bk.backup_dir);
+            }
+            other => panic!("expected RollbackFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replacement_exe_must_match_existing_name_uniquely() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("sub")).unwrap();
+        fs::write(tmp.path().join("other.exe"), b"wrong").unwrap();
+        assert!(find_replacement_exe_in_dir(tmp.path(), "tool.exe").is_err());
+
+        fs::write(tmp.path().join("tool.exe"), b"one").unwrap();
+        assert_eq!(
+            find_replacement_exe_in_dir(tmp.path(), "tool.exe").unwrap(),
+            tmp.path().join("tool.exe")
+        );
+
+        fs::write(tmp.path().join("sub").join("tool.exe"), b"two").unwrap();
+        assert!(find_replacement_exe_in_dir(tmp.path(), "tool.exe").is_err());
+    }
+
+    #[test]
+    fn overlay_preserves_existing_user_config_files_and_saves_new_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let stage = tmp.path().join("stage");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+
+        fs::write(app_dir.join("tool.exe"), b"v1").unwrap();
+        fs::write(app_dir.join("config.ini"), b"custom=1").unwrap();
+        fs::write(app_dir.join("app-settings.json"), b"{\"lang\":\"ko\"}").unwrap();
+        fs::write(stage.join("tool.exe"), b"v2").unwrap();
+        fs::write(stage.join("config.ini"), b"default=0").unwrap();
+        fs::write(stage.join("app-settings.json"), b"{\"lang\":\"en\"}").unwrap();
+        fs::write(stage.join("default.toml"), b"new=true").unwrap();
+
+        let mut bk = create_portable_backup(
+            "demo-77777777",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+        let outcome = apply_portable_overlay(&stage, &app_dir, &mut bk, None).unwrap();
+        assert_eq!(fs::read(app_dir.join("tool.exe")).unwrap(), b"v2");
+        assert_eq!(fs::read(app_dir.join("config.ini")).unwrap(), b"custom=1");
+        assert_eq!(
+            fs::read(app_dir.join("app-settings.json")).unwrap(),
+            b"{\"lang\":\"ko\"}"
+        );
+        // 없던 설정 파일은 새로 설치됨
+        assert_eq!(fs::read(app_dir.join("default.toml")).unwrap(), b"new=true");
+        assert_eq!(outcome.preserved_config_files.len(), 2);
+        for p in &outcome.preserved_config_files {
+            assert!(Path::new(&p.new_default_path).is_file());
+        }
+    }
+
+    #[test]
+    fn backup_rejects_insufficient_disk_space() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(app_dir.join("tool.exe"), vec![7u8; 4096]).unwrap();
+
+        let err = create_portable_backup_with_space_check(
+            "demo-88888888",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+            Some(1024),
+        );
+        assert!(err.is_err());
+        assert!(!backups.exists());
+    }
+
+    #[test]
+    fn repro_mid_copy_truncated_file_is_restored_and_verified() {
+        // 기존 코드: fail_on_rel_path 발생 시 applied_overwrite에 넣지 않고 handle_overlay_failure를 호출함.
+        // 실제 복사 도중 대상 파일이 잘린(truncated) 상태에서 실패하는 시나리오를 재현하기 위해
+        // 디렉터리를 읽기 전용으로 만들 수 없는 환경 대신, 파일이 미리 잘린 상태에서 실패한 경우와 동일하게 검증함.
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let stage = tmp.path().join("stage");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+
+        fs::write(app_dir.join("app.exe"), b"v1-original-full-content").unwrap();
+        fs::write(stage.join("app.exe"), b"v2-replacement-content").unwrap();
+
+        let mut bk = create_portable_backup(
+            "demo-99999999",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+
+        // 복사 시작 후 app.exe가 잘린 상태에서 copy가 실패한 상황을 흉내냄(app.exe를 잘린 뒤 실패 주입)
+        fs::write(app_dir.join("app.exe"), b"TRUNC").unwrap();
+        let err = apply_portable_overlay(&stage, &app_dir, &mut bk, Some("app.exe"));
+        assert!(matches!(err, Err(OverlayError::RolledBack { .. })));
+        assert_eq!(
+            fs::read(app_dir.join("app.exe")).unwrap(),
+            b"v1-original-full-content",
+            "복사 도중 잘린 파일은 반드시 원래 내용으로 복원되고 검증되어야 함"
+        );
+    }
+
+    #[test]
+    fn restore_skips_write_for_identical_readonly_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let stage = tmp.path().join("stage");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+
+        let locked_path = app_dir.join("a_same.dll");
+        fs::write(&locked_path, b"unchanged-content").unwrap();
+        fs::write(stage.join("a_same.dll"), b"new-content").unwrap();
+
+        let mut bk = create_portable_backup(
+            "demo-10101010",
+            "Demo",
+            Some("1.0.0"),
+            &app_dir,
+            &backups,
+        )
+        .unwrap();
+
+        // 대상 파일을 읽기 전용으로 만들어 fs::copy는 실패하지만 내용은 백업과 동일함
+        let mut perms = fs::metadata(&locked_path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&locked_path, perms).unwrap();
+
+        let res = apply_portable_overlay(&stage, &app_dir, &mut bk, None);
+        // TempDir 정리를 위해 읽기 전용 해제
+        let mut perms_back = fs::metadata(&locked_path).unwrap().permissions();
+        perms_back.set_readonly(false);
+        let _ = fs::set_permissions(&locked_path, perms_back);
+
+        assert!(
+            matches!(res, Err(OverlayError::RolledBack { .. })),
+            "백업과 내용이 동일한 잠긴/읽기 전용 파일은 쓰기 생략으로 복원 성공 처리되어야 함: {res:?}"
+        );
+    }
+}

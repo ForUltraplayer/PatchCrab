@@ -10,9 +10,16 @@ import type {
   BatchSuggestPayload,
   BatchSuggestProgress,
   CheckPayload,
+  HistoryPayload,
   InitialPayload,
   QaPayload,
+  RollbackPayload,
   SuggestPayload,
+  UpdateExecuteOptions,
+  UpdatePlan,
+  UpdateProgressEvent,
+  UpdateRunPayload,
+  UpdateRunSummary,
 } from "./types.ts";
 
 export function isTauriRuntime(): boolean {
@@ -30,6 +37,16 @@ function getQaDataUrl(): string | null {
 }
 
 let cachedQaIcons: Record<string, string> | null = null;
+let cachedQaExtras: {
+  qaPlan?: UpdatePlan;
+  qaProgress?: UpdateProgressEvent;
+  qaRun?: UpdateRunSummary;
+  qaHistory?: HistoryPayload;
+} = {};
+
+export function getQaExtras() {
+  return cachedQaExtras;
+}
 
 export async function loadInitialState(): Promise<InitialPayload> {
   if (isTauriRuntime()) {
@@ -43,6 +60,12 @@ export async function loadInitialState(): Promise<InitialPayload> {
     }
     const data = (await resp.json()) as QaPayload;
     cachedQaIcons = data.icons ?? {};
+    cachedQaExtras = {
+      qaPlan: data.qaPlan,
+      qaProgress: data.qaProgress,
+      qaRun: data.qaRun,
+      qaHistory: data.qaHistory,
+    };
     return {
       config: data.config,
       snapshot: data.snapshot,
@@ -51,7 +74,7 @@ export async function loadInitialState(): Promise<InitialPayload> {
   }
   return {
     config: {
-      schema_version: "1.2",
+      schema_version: "2.0",
       min_release_age_days: 3,
       include_prerelease: false,
       portable_dirs: [],
@@ -165,6 +188,9 @@ export async function updateSettings(
   minReleaseAgeDays: number,
   includePrerelease: boolean,
   portableDirs: string[],
+  showDownloadArchives?: boolean,
+  backupMaxCount?: number,
+  backupMaxMb?: number,
 ): Promise<InitialPayload> {
   if (!isTauriRuntime()) {
     throw new Error("데스크톱 앱에서 설정을 저장할 수 있습니다.");
@@ -173,6 +199,73 @@ export async function updateSettings(
     minReleaseAgeDays,
     includePrerelease,
     portableDirs,
+    showDownloadArchives: showDownloadArchives ?? null,
+    backupMaxCount: backupMaxCount ?? null,
+    backupMaxMb: backupMaxMb ?? null,
+  });
+}
+
+export async function prepareUpdatePlan(
+  appIds: string[],
+  assetOverrides: Record<string, string>,
+): Promise<UpdatePlan> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 업데이트 계획을 확인할 수 있습니다.");
+  }
+  return invoke<UpdatePlan>("prepare_update_plan", { appIds, assetOverrides });
+}
+
+export async function executeUpdatePlan(
+  planId: string,
+  options: UpdateExecuteOptions,
+): Promise<UpdateRunPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 업데이트를 실행할 수 있습니다.");
+  }
+  return invoke<UpdateRunPayload>("execute_update_plan", { planId, options });
+}
+
+export async function cancelUpdateRun(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("cancel_update_run");
+}
+
+export async function listenUpdateProgress(
+  handler: (progress: UpdateProgressEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdateProgressEvent>("update-progress", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function rollbackApp(appId: string, backupId?: string): Promise<RollbackPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 이전 버전으로 되돌릴 수 있습니다.");
+  }
+  return invoke<RollbackPayload>("rollback_app", {
+    appId,
+    backupId: backupId ?? null,
+  });
+}
+
+export async function setProtected(appId: string, isProtected: boolean): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 보호 설정을 바꿀 수 있습니다.");
+  }
+  return invoke<CheckPayload>("set_protected", { appId, protected: isProtected });
+}
+
+export async function loadUpdateHistory(
+  appId?: string,
+  limit?: number,
+): Promise<HistoryPayload> {
+  if (!isTauriRuntime()) {
+    return cachedQaExtras.qaHistory ?? { entries: [], backups_by_app: {} };
+  }
+  return invoke<HistoryPayload>("load_update_history", {
+    appId: appId ?? null,
+    limit: limit ?? null,
   });
 }
 

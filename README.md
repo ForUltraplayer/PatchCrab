@@ -1,6 +1,6 @@
 # AppKeep
 
-Windows 환경에서 GitHub 릴리스로 직접 설치한 프로그램, 무설치(포터블) 프로그램, winget 패키지의 새 버전을 한 목록에서 조회하는 읽기 전용 데스크톱 도구와 CLI
+Windows 환경에서 GitHub 릴리스로 직접 설치한 프로그램, 무설치(포터블) 프로그램, winget 패키지의 새 버전을 한 목록에서 조회하고 사용자가 선택한 항목만 안전하게 업데이트하는 데스크톱 도구와 CLI
 
 ## 1. 기술 구성 및 대안 검토
 
@@ -22,7 +22,7 @@ Windows 환경에서 GitHub 릴리스로 직접 설치한 프로그램, 무설�
 
 - Linear와 Raycast 문서는 제3자가 공개 웹사이트를 분석한 참고 자료이며 공식 디자인 시스템이 아님
 
-## 3. 기능 범위 (1단계 조회 전용)
+## 3. 기능 범위 (1~2단계)
 
 | 영역 | 제공 기능 |
 |---|---|
@@ -32,10 +32,15 @@ Windows 환경에서 GitHub 릴리스로 직접 설치한 프로그램, 무설�
 | 버전 비교 | `v1.2.3`, `v.3.5.2`, `release-5.3.2`, 4자리 버전, 사전 릴리스(기본 제외), 비교 불가 시 `needs_check` 분류, winget+GitHub 단일 행 병합 |
 | 분류 체계 | 확인 필요(`needs_check`) · 추적하지 않음(`untracked`) 분리 | 버전 비교 불가 · 확인 실패 · 유력 후보(`strong_match`) 보유 항목만 `needs_check`에 남기고, 게임 · 드라이버 · 런타임 · Windows 구성 요소 · 출처 미연결 항목은 `untracked`로 분리(사용자 연결 시 일반 추적 목록 이동) |
 | 중복 제거 | 숨김 업데이트 백업 폴더 제외 · 동일 이름 구분 표시 | `%LOCALAPPDATA%\Programs` 안의 `.` 시작 폴더 · 숨김 속성 · `previous`/`backup`/`runtime` 등 하위 백업 폴더를 제외하고, 서로 다른 설치본이 같은 이름을 가지면 범위 · 폴더 기반 `disambiguator`로 구분 표시 |
-| 저장소 한꺼번에 찾기 | 첫 실행 안내 · 일괄 검색 · 선택 연결 검토 | 추적하지 않는 프로그램 중 게임 · 드라이버 · 런타임 · Windows 구성 요소를 뺀 대상을 사용자 클릭 시에만 검색함(프로그램 이름이 GitHub 검색에 전송됨을 명시). 검색 API 한도 대기 · 취소 · 부분 저장 후 재개를 지원함. 검토 화면은 유력 후보만 모아 비교하고 체크박스는 기본 모두 해제 상태이며 체크한 항목만 연결함 |
+| 저장소 한꺼번에 찾기 | 첫 실행 안내 · 일괄 검색 · 선택 연결 검토 | 추적하지 않는 프로그램 중 게임 · 드라이버 · 런타임 · Windows 구성 요소를 뺀 대상을 사용자 클릭 시에만 검색함(프로그램 이름이 GitHub 검색에 전송됨을 명시). 검색 API 한도 대기 · 취소 · 부분 저장 후 재개를 지원함. 검토 화면은 유력 후보만 모아 비교하며 체크한 항목만 연결함 |
 | 후보 제시 | 유력 후보 판정 강화 · 약한 후보 분리 | 보관되지 않고 릴리스가 있는 정확 일치 저장소 중 (고유 게시자 일치 · 게시자 일치+설치 버전 일치 · 게시자 일치+별 100 이상 · 설치 버전 이력 일치+별 20 이상)만 `strong_match=true`로 올림. 별 100 미만이라도 게시자가 소유자와 같으면 유력으로 판정하고, 이름만 같은 유명 저장소는 유력으로 올리지 않음. 게시자 직접 소유자 조회(Core REST API)로 저스타 본인 저장소도 탐색함 |
 | 형식 오류 방지 | `winget` 출력 형식이 변경되면 빈 목록이나 최신으로 오인하지 않고 `winget_error` · `needs_check` · CLI 종료 코드 `20`으로 보고 |
+| 선택 업데이트 (2단계) | 사용자가 고르고 확인한 항목만 실행 (`winget`은 계획 `--version` 고정 및 공식 `returnCodes.md` 코드 분류, GitHub 설치 파일은 `ShellExecuteExW` 표시 실행 + `Zone.Identifier` 유지 + 미분류 비0 코드는 취소/실패 안내, 무설치 프로그램은 여유 공간 확인 백업 + 교체 전 목록 저장 + 기존 설정 파일 보존 + 실패 시 실제 변경분만 복원 및 복원 실패 경로 안내) |
+| 검증 · 보호 (2단계) | 캐시 형식 버전(`format_version: 2`)으로 자산 누락 구형 캐시 재조회, 설치 형식(MSI/EXE) 자동 일치 및 교차 경고, 비실행 `.zip`/0개 파일/설치 버전 이하 자산 차단, GitHub `digest` / 체크섬 파일 SHA-256 검증(불일치 시 삭제), ZIP 해제 후 주 실행 파일 Authenticode 서명자 비교, 경로 탈출/심볼릭 링크/압축 폭탄 차단, 실행 중 미강제종료, 전체 화면 알림, `덮어쓰지 않음` 보호, 직접 수정 경고 |
+| 기록 · 되돌리기 · 보관함 (2단계) | 실행 결과 사후 버전 재조회, `block_code` 기반 종료 코드 판정, 손상된 `history.json` 이름 변경 보존 및 기록 실패 분리 경고, 되돌리기 시 실행 중·경로 일치 검사 및 실패 복구, 앱별 최신 백업 보호 및 백업 루트 내부 검증 정리, 미매칭 다운로드 압축 파일(`다운로드 보관함`, 기본 꺼짐) |
 | 화면 보안 | 릴리스 노트는 HTML·스크립트를 실행하지 않고 텍스트로만 표시함, 링크는 `https://` 주소만 기본 브라우저로 엶 |
+
+- 체크섬(SHA-256) 검증은 파일 손상이나 전송 중 변조를 잡을 뿐, 제작자 계정이 탈취되거나 악성 릴리스 자체가 올라온 경우를 막지 못함
 
 ## 4. 빌드 및 실행 방법
 
@@ -74,16 +79,18 @@ cargo test --workspace
 ```
 
 - 첫 실행 시 화면이 비어 있으면 상단 `새로 확인` 버튼을 눌러 설치 목록과 GitHub 릴리스를 조회함
-- 1단계는 조회 전용이므로 동작하지 않는 업데이트 버튼을 두지 않고 `릴리스 페이지 열기`만 제공함
+- `업데이트 있음` 또는 `새로 나옴` 항목을 체크하면 목록 아래에 실행 막대가 나타나며, 확인 화면에서 방식·파일·검증·되돌리기 여부를 점검한 뒤 실행함
+- 자동 업데이트·예약 실행·상시 실행 기능은 제공하지 않음
 - 화면 단축키는 `↑`/`↓`(목록 이동), `/`(검색창 이동), `Enter`(릴리스 페이지 열기 또는 좁은 창 상세 이동), `Esc`(검색 초기화 또는 상세 닫기)임
 
 ## 5. CLI 사용법 (AI 에이전트용)
 
 - 모든 명령의 표준 출력(stdout)에는 결과만, 진행·경고·오류는 표준 오류(stderr)에 출력함
-- 모든 명령이 `--json` 옵션을 지원하며 출력 최상위에 `schema_version: "1.2"`를 포함함
+- 모든 명령이 `--json` 옵션을 지원하며 출력 최상위에 `schema_version: "2.0"`을 포함함
 - `schema_version` 변경 이력
   - `1.0` → `1.1`: `untracked` 상태 값, `summary.untracked`, 후보 메타 필드(`owner`, `latest_release_date`, `strong_match`) 추가
-  - `1.1` → `1.2`: 일괄 검색 메타(`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`) 추가(기존 필드 하위 호환 유지)
+  - `1.1` → `1.2`: 일괄 검색 메타(`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`) 추가
+  - `1.2` → `2.0`: 2단계 자산·보호·보관함 메타(`release.assets`, `protected`, `modified_warning`, `download_archives`, 설정 `protected`/`show_download_archives`/`backup_max_*`) 추가(기존 1.x JSON 하위 호환 유지)
 - 같은 프로그램은 실행할 때마다 동일한 안정적 `id`를 유지함
 - 외부 릴리스 노트는 JSON의 `release.release_notes` 객체에 `untrusted: true`와 경고 문구를 함께 담아 반환함
 - 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `dirs add/remove`)은 모두 `--dry-run`을 지원함
@@ -98,7 +105,9 @@ cargo test --workspace
 | `2` | 사용법 오류 (잘못된 인자/옵션) |
 | `3` | 지정한 프로그램 ID 미존재 |
 | `10` | 업데이트 있음 (`check` 또는 `list --outdated`에서 `outdated > 0`) |
-| `20` | 일부 확인 실패 (`check`에서 GitHub 일부 실패 또는 `winget_error` 발생, `10`보다 우선) |
+| `11` | 사용자 확인 필요 (계획 불일치 · 안전 게이트 미충족 · 사용자 취소) |
+| `12` | 재부팅 필요 (업데이트 적용 후 PC 재시작 필요) |
+| `20` | 일부 확인/업데이트 실패 (`10` · `11` · `12`보다 우선) |
 
 ### 명령 목록 및 실행 예시
 
@@ -147,6 +156,18 @@ appkeep skip sample-app-1a2b3c4d --clear --json
 # 무설치(포터블) 탐색 폴더 조회·추가·제거
 appkeep dirs list --json
 appkeep dirs add "C:\Tools" --dry-run --json
+
+# 업데이트 계획 수립 (기본은 실행하지 않고 plan_id 발급, 전체 일괄 옵션 없음)
+appkeep update sample-app-1a2b3c4d --json
+
+# 계획 ID 대조 후 실제 실행 (진행 상황은 stderr 한 줄 JSON, 버전 불일치 확인은 --allow-version-mismatch)
+appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json
+
+# 직접 수정한 프로그램 보호 · 해제 · 무설치 백업 되돌리기 · 기록 조회
+appkeep protect sample-app-1a2b3c4d --dry-run --json
+appkeep protect sample-app-1a2b3c4d --json
+appkeep rollback sample-app-1a2b3c4d --dry-run --json
+appkeep history --limit 20 --json
 ```
 
 ### 데이터 저장 위치
@@ -154,7 +175,7 @@ appkeep dirs add "C:\Tools" --dry-run --json
 | 구분 | 기본 경로 | 테스트/격리 재정의 |
 |---|---|---|
 | 설정 (`config.json`) | `%APPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
-| 인벤토리 (`inventory.json`) · 캐시 (`cache.json`) · 아이콘 캐시 | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
+| 인벤토리 (`inventory.json`) · 캐시 (`cache.json`) · 아이콘 · 계획 (`plans/`) · 백업 (`backups/`) · 기록 (`history.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
 
 - GitHub 토큰은 실행할 때 `gh auth token`으로 받아 메모리에서만 사용하며 위 파일과 로그에 남기지 않음
 - `gh` CLI가 없거나 로그인되지 않은 상태에서도 비인증 모드로 동작함

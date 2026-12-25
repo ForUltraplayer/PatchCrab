@@ -5,6 +5,10 @@ use appkeep_core::model::{
     AppEntry, AppStatus, ManagementChannel, SCHEMA_VERSION, ScanSummary,
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
+use appkeep_core::update::{
+    BlockCode, HistoryOutcome, HistoryStore, PlanStore, UpdateExecuteOptions, UpdateProgressEvent,
+    backup as update_backup, execute_update_plan, prepare_update_plan, rollback_app,
+};
 use appkeep_core::{
     AppKeepError, BatchSuggestOptions, check_updates, load_config, save_config_and_refresh,
     scan_inventory, split_full_name, status, suggest_all_repos, suggest_repos, version,
@@ -12,6 +16,7 @@ use appkeep_core::{
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +25,8 @@ const EXIT_OK: u8 = 0;
 const EXIT_ERROR: u8 = 1;
 const EXIT_NOT_FOUND: u8 = 3;
 const EXIT_UPDATES_AVAILABLE: u8 = 10;
+const EXIT_CONFIRM_REQUIRED: u8 = 11;
+const EXIT_REBOOT_REQUIRED: u8 = 12;
 const EXIT_PARTIAL_FAILURE: u8 = 20;
 
 const HELP_EXAMPLES_AND_EXITS: &str = "\
@@ -37,6 +44,11 @@ const HELP_EXAMPLES_AND_EXITS: &str = "\
   appkeep link sample-app-1a2b3c4d owner/repo --dry-run --json
   appkeep skip sample-app-1a2b3c4d 2.0.0 --dry-run --json
   appkeep ignore sample-app-1a2b3c4d --json
+  appkeep update sample-app-1a2b3c4d --json
+  appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json
+  appkeep protect sample-app-1a2b3c4d --dry-run --json
+  appkeep rollback sample-app-1a2b3c4d --dry-run --json
+  appkeep history --limit 20 --json
   appkeep dirs add C:\\Tools --dry-run --json
 
 종료 코드:
@@ -45,7 +57,9 @@ const HELP_EXAMPLES_AND_EXITS: &str = "\
   2   사용법 오류 (잘못된 인자/옵션)
   3   지정한 프로그램 ID 미존재
   10  업데이트 있음 (check 또는 list --outdated에서 outdated > 0)
-  20  일부 확인 실패 (check 시 GitHub 호출 일부 실패, 10보다 우선)
+  11  사용자 확인 필요 (계획 변경·게이트 미충족·사용자 취소)
+  12  재부팅 필요 (업데이트 적용 후 재시작 필요)
+  20  일부 확인/업데이트 실패 (10·11·12보다 우선)
 
 참고:
   - 모든 명령의 표준 출력(stdout)은 결과 전용이며, 진행·경고·오류는 표준 오류(stderr)로 출력함
@@ -195,6 +209,74 @@ enum Commands {
         dry_run: bool,
     },
 
+    /// 선택한 프로그램의 업데이트 계획을 만들거나(--yes 없음) 확인된 계획을 실행함(전체 일괄 옵션 없음)
+    Update {
+        /// 업데이트할 프로그램 ID (1개 이상 필수)
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// 계획 수립 출력에서 받은 계획 ID (--yes 실행 시 필수)
+        #[arg(long)]
+        plan: Option<String>,
+        /// 지정한 계획이 현재 상태와 일치할 때만 실제 업데이트를 실행함
+        #[arg(long, requires = "plan")]
+        yes: bool,
+        /// 사용할 배포 파일 지정 (형식: <id>=<파일명>, 단건일 때 <파일명> 허용)
+        #[arg(long)]
+        asset: Vec<String>,
+        /// SHA-256 검증 정보가 없는 파일도 진행 허용
+        #[arg(long)]
+        allow_unverified: bool,
+        /// 저장소 소유자가 변경된 프로그램도 진행 허용
+        #[arg(long)]
+        allow_owner_change: bool,
+        /// 덮어쓰지 않음으로 보호된 프로그램도 진행 허용
+        #[arg(long)]
+        allow_protected: bool,
+        /// 최소 경과일 미만(새로 나옴) 릴리스도 진행 허용
+        #[arg(long)]
+        allow_recent: bool,
+        /// 배포 파일 이름의 버전이 릴리스 버전과 다른 경우도 진행 허용(설치 버전 이하 차단은 우회 불가)
+        #[arg(long)]
+        allow_version_mismatch: bool,
+        /// 진행 상황을 표준 오류(stderr)에 한 줄 JSON으로 출력
+        #[arg(long)]
+        progress_json: bool,
+    },
+
+    /// 무설치 프로그램의 이전 백업으로 되돌림
+    Rollback {
+        /// 안정적 프로그램 ID
+        id: String,
+        /// 복원할 백업 ID (생략 시 가장 최근 백업)
+        #[arg(long)]
+        backup: Option<String>,
+        /// 실제 복원 없이 대상 백업만 확인
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// 직접 수정한 프로그램을 '덮어쓰지 않음' 보호 목록에 추가하거나 해제함
+    Protect {
+        /// 안정적 프로그램 ID
+        id: String,
+        /// 보호 해제
+        #[arg(long)]
+        undo: bool,
+        /// 실제 저장 없이 변경 내용만 미리 보기
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// 업데이트 및 되돌리기 기록을 조회함
+    History {
+        /// 특정 프로그램 ID로 필터링
+        #[arg(long)]
+        id: Option<String>,
+        /// 최대 출력 개수
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+
     /// 무설치(포터블) 탐색 폴더를 관리함
     Dirs {
         #[command(subcommand)]
@@ -327,6 +409,23 @@ struct MutationOutput {
 struct DirsOutput {
     schema_version: &'static str,
     portable_dirs: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct HistoryOutput {
+    schema_version: &'static str,
+    returned: usize,
+    entries: Vec<appkeep_core::update::HistoryRecord>,
+}
+
+#[derive(Serialize)]
+struct RollbackOutput {
+    schema_version: &'static str,
+    dry_run: bool,
+    app_id: String,
+    backup: appkeep_core::update::BackupRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_warning: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -874,6 +973,317 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 Ok(EXIT_OK)
             }
         },
+
+        Commands::Update {
+            ids,
+            plan,
+            yes,
+            asset,
+            allow_unverified,
+            allow_owner_change,
+            allow_protected,
+            allow_recent,
+            allow_version_mismatch,
+            progress_json,
+        } => {
+            let mut overrides = HashMap::new();
+            for spec in asset {
+                if let Some((k, v)) = spec.split_once('=') {
+                    overrides.insert(k.trim().to_string(), v.trim().to_string());
+                } else if ids.len() == 1 {
+                    overrides.insert(ids[0].clone(), spec.trim().to_string());
+                } else {
+                    return Err(AppKeepError::InvalidInput(format!(
+                        "여러 프로그램 선택 시 --asset 형식은 <id>=<파일명>이어야 함: {spec}"
+                    )));
+                }
+            }
+
+            if !yes {
+                let created = prepare_update_plan(&paths, &ids, &overrides).await?;
+                if cli.json {
+                    print_json(&created)?;
+                } else {
+                    println!("업데이트 계획 생성됨: {}", created.plan_id);
+                    if created.fullscreen_active {
+                        println!("참고: 전체 화면 앱(게임 등)이 감지됨 — 설치 창이 위로 뜰 수 있음");
+                    }
+                    for it in &created.items {
+                        let asset_text = it
+                            .selected_asset
+                            .as_ref()
+                            .map(|a| format!("{} ({} bytes)", a.name, a.size))
+                            .unwrap_or_else(|| it.winget_id.clone().unwrap_or_else(|| "-".into()));
+                        println!(
+                            "  {} ({}) | {:?} | {} -> {} | {} | 검증: {:?} | 되돌리기: {}",
+                            it.app_name,
+                            it.app_id,
+                            it.method,
+                            it.from_version.as_deref().unwrap_or("-"),
+                            it.to_version.as_deref().unwrap_or("-"),
+                            asset_text,
+                            it.verification.kind,
+                            if it.can_rollback { "가능" } else { "보장 안 됨" }
+                        );
+                        if let Some(reason) = &it.blocked_reason {
+                            println!("    차단: {reason}");
+                        }
+                        if let Some(w) = &it.asset_version_warning {
+                            println!("    버전 경고: {w}");
+                        }
+                        if let Some(w) = &it.installer_format_warning {
+                            println!("    형식 경고: {w}");
+                        }
+                    }
+                    println!(
+                        "실행하려면: appkeep update {} --plan {} --yes",
+                        ids.join(" "),
+                        created.plan_id
+                    );
+                }
+                return Ok(EXIT_OK);
+            }
+
+            let plan_id = plan.expect("clap requires --plan with --yes");
+            let loaded_plan = PlanStore::new(paths.plans_dir()).load(&plan_id)?;
+            let req_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            let plan_set: HashSet<&str> = loaded_plan.items.iter().map(|i| i.app_id.as_str()).collect();
+            if req_set != plan_set {
+                eprintln!("오류: 지정한 프로그램 ID가 계획({plan_id})의 대상 목록과 일치하지 않습니다.");
+                if cli.json {
+                    print_json(&ErrorOutput {
+                        schema_version: SCHEMA_VERSION,
+                        error: "계획 대상 불일치",
+                        code: EXIT_CONFIRM_REQUIRED,
+                    })?;
+                }
+                return Ok(EXIT_CONFIRM_REQUIRED);
+            }
+
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_sig = Arc::clone(&cancel);
+            let sig_task = tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    cancel_sig.store(true, Ordering::Relaxed);
+                    eprintln!("취소 요청됨: 취소 가능한 단계에서 중단합니다...");
+                }
+            });
+            let progress = move |ev: UpdateProgressEvent| {
+                if progress_json {
+                    if let Ok(line) = serde_json::to_string(&ev) {
+                        eprintln!("{line}");
+                    }
+                } else {
+                    eprintln!("[{} · {}] {}", ev.app_name, ev.stage, ev.message);
+                }
+            };
+            let run = execute_update_plan(
+                &paths,
+                &plan_id,
+                &UpdateExecuteOptions {
+                    allow_unverified,
+                    allow_owner_change,
+                    allow_protected,
+                    allow_recent,
+                    allow_version_mismatch,
+                },
+                cancel,
+                Some(&progress),
+            )
+            .await?;
+            sig_task.abort();
+
+            if cli.json {
+                print_json(&run)?;
+            } else {
+                println!(
+                    "업데이트 결과 ({}): 성공 {} · 재부팅 필요 {} · 취소 {} · 확인 불가 {} · 실패 {}",
+                    run.plan_id,
+                    run.succeeded,
+                    run.reboot_required,
+                    run.user_cancelled,
+                    run.needs_verification,
+                    run.failed
+                );
+                for r in &run.results {
+                    println!(
+                        "  {} ({}): {:?} — {}",
+                        r.app_name, r.app_id, r.outcome, r.reason
+                    );
+                    for p in &r.preserved_config_files {
+                        println!(
+                            "    설정 유지: {} (새 기본 파일: {})",
+                            p.relative_path, p.new_default_path
+                        );
+                    }
+                }
+                for w in &run.history_warnings {
+                    println!("경고: {w}");
+                }
+            }
+
+            let only_confirm_blocks = run.failed > 0
+                && run.needs_verification == 0
+                && run
+                    .results
+                    .iter()
+                    .filter(|r| r.outcome == HistoryOutcome::Failed)
+                    .all(|r| {
+                        r.block_code
+                            .is_some_and(BlockCode::requires_user_confirmation)
+                    });
+            let exit_code = if only_confirm_blocks {
+                EXIT_CONFIRM_REQUIRED
+            } else if run.failed > 0 || run.needs_verification > 0 {
+                EXIT_PARTIAL_FAILURE
+            } else if run.user_cancelled > 0 {
+                EXIT_CONFIRM_REQUIRED
+            } else if run.reboot_required > 0 {
+                EXIT_REBOOT_REQUIRED
+            } else {
+                EXIT_OK
+            };
+            Ok(exit_code)
+        }
+
+        Commands::Rollback {
+            id,
+            backup,
+            dry_run,
+        } => {
+            if dry_run {
+                let all = update_backup::list_backups_for_app(&paths.backups_dir(), &id);
+                let active: Vec<_> = all
+                    .iter()
+                    .filter(|b| b.rolled_back_at.is_none())
+                    .collect();
+                let target_bk = if active.is_empty() {
+                    if let Some(req_id) = backup.as_deref()
+                        && all
+                            .iter()
+                            .any(|b| b.backup_id == req_id && b.rolled_back_at.is_some())
+                    {
+                        return Err(AppKeepError::InvalidInput(format!(
+                            "이미 되돌리기를 완료한 백업입니다: {req_id}"
+                        )));
+                    }
+                    return Err(AppKeepError::NotFound(format!("되돌릴 백업이 없음: {id}")));
+                } else if let Some(req_id) = backup.as_deref() {
+                    let found = all
+                        .iter()
+                        .find(|b| b.backup_id == req_id)
+                        .ok_or_else(|| {
+                            AppKeepError::NotFound(format!("되돌릴 백업을 찾지 못함: {req_id}"))
+                        })?;
+                    if found.rolled_back_at.is_some() {
+                        return Err(AppKeepError::InvalidInput(format!(
+                            "이미 되돌리기를 완료한 백업입니다: {req_id}"
+                        )));
+                    }
+                    if found.backup_id != active[0].backup_id {
+                        return Err(AppKeepError::InvalidInput(format!(
+                            "파일 섞임을 막기 위해 가장 최근 백업({})부터 차례로만 되돌릴 수 있습니다.",
+                            active[0].backup_id
+                        )));
+                    }
+                    found.clone()
+                } else {
+                    active[0].clone()
+                };
+                if cli.json {
+                    print_json(&RollbackOutput {
+                        schema_version: SCHEMA_VERSION,
+                        dry_run: true,
+                        app_id: id,
+                        backup: target_bk,
+                        history_warning: None,
+                    })?;
+                } else {
+                    println!(
+                        "되돌리기 미리 보기: {} -> {} ({})",
+                        target_bk.app_name,
+                        target_bk.from_version.as_deref().unwrap_or("-"),
+                        target_bk.backup_id
+                    );
+                }
+                return Ok(EXIT_OK);
+            }
+
+            let outcome = rollback_app(&paths, &id, backup.as_deref())?;
+            if cli.json {
+                print_json(&RollbackOutput {
+                    schema_version: SCHEMA_VERSION,
+                    dry_run: false,
+                    app_id: id,
+                    backup: outcome.backup,
+                    history_warning: outcome.history_warning,
+                })?;
+            } else {
+                println!(
+                    "되돌리기 완료: {} (백업 {})",
+                    outcome.backup.app_name, outcome.backup.backup_id
+                );
+                if let Some(w) = outcome.history_warning {
+                    println!("경고: {w}");
+                }
+            }
+            Ok(EXIT_OK)
+        }
+
+        Commands::Protect { id, undo, dry_run } => {
+            let app = find_app_in_inventory(&inv_store, &id)?;
+            let before = serde_json::json!({ "protected": app.protected });
+            let after = serde_json::json!({ "protected": !undo });
+            if !dry_run {
+                if undo {
+                    config.protected.remove(&app.canonical_key);
+                } else {
+                    config.protected.insert(app.canonical_key.clone());
+                }
+                save_config_and_refresh(&paths, &config)?;
+            }
+            output_mutation(
+                cli.json,
+                if undo { "unprotect" } else { "protect" },
+                dry_run,
+                Some(app.id),
+                before,
+                after,
+            )?;
+            Ok(EXIT_OK)
+        }
+
+        Commands::History { id, limit } => {
+            let mut entries = HistoryStore::new(paths.history_path()).load()?;
+            if let Some(target_id) = &id {
+                entries.retain(|e| &e.app_id == target_id);
+            }
+            if let Some(n) = limit {
+                entries.truncate(n);
+            }
+            if cli.json {
+                print_json(&HistoryOutput {
+                    schema_version: SCHEMA_VERSION,
+                    returned: entries.len(),
+                    entries,
+                })?;
+            } else if entries.is_empty() {
+                println!("업데이트 기록이 없습니다.");
+            } else {
+                for e in entries {
+                    println!(
+                        "{} | {} ({}) | {} | {:?} — {}",
+                        e.timestamp,
+                        e.app_name,
+                        e.app_id,
+                        e.method,
+                        e.outcome,
+                        e.message
+                    );
+                }
+            }
+            Ok(EXIT_OK)
+        }
     }
 }
 

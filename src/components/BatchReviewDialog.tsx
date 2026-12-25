@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, Star } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
-import { formatDateShort, formatRawVersionForUi, safeHttpsUrl } from "../format.ts";
+import { formatDateShort, formatVersionForUi, safeHttpsUrl } from "../format.ts";
 import type { AppEntry, BatchLinkInput } from "../types.ts";
 
 interface BatchReviewDialogProps {
@@ -102,7 +102,7 @@ export function BatchReviewDialog({
           유력 저장소 후보 검토
         </h1>
         <p className="m-0 mt-1" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-          유력 후보 {rows.length}건을 모았습니다. 체크한 항목만 연결하며 기본값은 모두 선택 해제입니다.
+          유력 후보 {rows.length}건을 모았습니다. 연결할 프로그램을 골라 주세요.
         </p>
         {remainingCount > 0 && (
           <p
@@ -154,7 +154,10 @@ export function BatchReviewDialog({
                   const latestDate = cand.latest_release_date
                     ? formatDateShort(cand.latest_release_date)
                     : null;
-                  const versionText = formatRawVersionForUi(app.installed_version_raw);
+                  const versionText = formatVersionForUi(
+                    app.installed_version_raw,
+                    app.installed_version_display,
+                  );
                   const checkboxId = `review-${app.id}-${cIdx}`;
 
                   return (
