@@ -123,8 +123,8 @@
   "group.high_excluded": "{count} high impact: pick yourself",
   "group.high_reason": "High impact updates aren't included in Select all so you can review each one. Turn on only High in the impact filter to select them together.",
   "group.removes_first_excluded": {
-    "one": "{count} removes the old version first: pick yourself",
-    "other": "{count} remove the old version first: pick yourself"
+    "one": "{count} uninstalls first: pick yourself",
+    "other": "{count} uninstall first: pick yourself"
   },
   "group.removes_first_reason": "These updates remove the current version before installing the new one. If one fails, the app may be gone, so Select all leaves them out.",
   "group.select_all": "Select all ({count})",

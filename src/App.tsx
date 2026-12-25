@@ -2152,7 +2152,7 @@ export function App() {
                             [group.status]: !prev[group.status],
                           }))
                         }
-                        className="ak-transition flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left"
+                        className="ak-transition flex flex-1 cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 bg-transparent p-0 text-left [&>svg]:shrink-0"
                         style={{
                           color:
                             group.status === "outdated" ? "var(--a-ink)" : "var(--a-ink-muted)",

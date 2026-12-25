@@ -8,7 +8,7 @@
     return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== "hidden" && !el.closest(".sr-only");
   };
   const root = document.querySelector("dialog[open]") ?? document.body;
-  const found = { clipped: [], spill: [], placeholder: [], untranslated: [], overlap: [] };
+  const found = { clipped: [], spill: [], placeholder: [], untranslated: [], overlap: [], squeezed: [] };
   const all = [...root.querySelectorAll("*")].filter(isVisible);
   all.forEach((el) => {
     const own = [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim());
@@ -43,6 +43,12 @@
     if (/\{\w+\}/.test(text)) found.placeholder.push(label);
     if (document.documentElement.lang !== "ko" && /[가-힣]/.test(text) && !el.closest("[lang=ko]:not(html)")) {
       found.untranslated.push(label);
+    }
+  });
+  // 자리가 모자라면 글자보다 아이콘이 먼저 줄어든다.
+  [...root.querySelectorAll("svg[width]")].filter(isVisible).forEach((icon) => {
+    if (icon.getBoundingClientRect().width < Number(icon.getAttribute("width")) - 1) {
+      found.squeezed.push(icon.parentElement.innerText.slice(0, 40));
     }
   });
   [...root.querySelectorAll(".ak-row-btn")].filter(isVisible).forEach((row) => {
