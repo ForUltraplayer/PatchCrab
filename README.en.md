@@ -68,7 +68,10 @@ Launch the desktop app:
   - `1.1` -> `1.2`: added batch-suggest metadata (`suggest_checked_at`, `suggest_eligible`, `disambiguator`, `latest_release_tag`, `publisher_matched`, `version_matched`, `summary.suggest_*`).
   - `1.2` -> `2.0`: added Phase 2 asset/protection/archive fields (`release.assets`, `protected`, `modified_warning`, `download_archives`, config `protected`/`show_download_archives`/`backup_max_*`).
 - Untrusted GitHub release notes live under `release.release_notes` with `untrusted: true`.
-- Mutating commands (`link`, `unlink`, `ignore`, `skip`, `protect`, `rollback`, `dirs add/remove`) support `--dry-run`.
+- Mutating commands (`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `dirs add/remove`) support `--dry-run`.
+- `--source github` and `--source winget` include dual-managed (`both`) entries (`--source both` stays for compatibility).
+- Update risk tiers (`update_risk`): `easy`, `one_by_one`, `when_needed`, with one-line reason and source (`auto` / `user`); unknown apps default to `one_by_one` (`분류 정보 없음`).
+- When a drive root (e.g. `C:\`) is added to portable scan directories, real system paths (`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`) are excluded unless a subfolder inside them is added explicitly.
 - Exit codes: `0` ok, `1` general error, `2` usage error, `3` ID not found, `10` updates available, `11` confirmation required / plan drift / user cancelled, `12` reboot required, `20` partial failure / unverified outcome (takes precedence).
 
 ```powershell
@@ -76,8 +79,12 @@ appkeep scan --json
 appkeep check --json
 appkeep list --outdated --json
 appkeep list --untracked --json
+appkeep list --source github --json
+appkeep list --risk when-needed --json
 appkeep list --source both --query overlay --json
 appkeep show <id> --json
+appkeep risk <id> when-needed --dry-run --json
+appkeep risk <id> --reset --json
 appkeep suggest <id> --json
 appkeep suggest --all --json
 appkeep suggest --all --limit 10 --no-wait --json

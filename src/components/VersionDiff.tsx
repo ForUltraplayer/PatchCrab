@@ -59,7 +59,7 @@ export function VersionDiff({
   if (isUntracked) {
     return (
       <span
-        className="tabular-nums shrink-0 text-right whitespace-nowrap"
+        className={`tabular-nums w-full text-right ${installed.length > 22 ? "break-all leading-tight" : "whitespace-nowrap"}`}
         style={{
           fontSize: 13,
           color: "var(--a-ink-subtle)",
@@ -73,13 +73,16 @@ export function VersionDiff({
   if (!latest) {
     return (
       <span
-        className="tabular-nums inline-flex shrink-0 flex-wrap items-center justify-end gap-x-1.5"
+        className="tabular-nums inline-flex w-full flex-wrap items-center justify-end gap-x-1.5"
         style={{
           fontSize: 13,
           color: isCheck ? "var(--a-check)" : "var(--a-ink-subtle)",
         }}
       >
-        <span className="whitespace-nowrap" style={{ color: "var(--a-ink-muted)" }}>
+        <span
+          className={installed.length > 22 ? "break-all text-right leading-tight" : "whitespace-nowrap"}
+          style={{ color: "var(--a-ink-muted)" }}
+        >
           {installed}
         </span>
         <span aria-hidden="true" style={{ opacity: 0.55 }}>
@@ -93,16 +96,21 @@ export function VersionDiff({
   const diff = splitChangePoint(installed, latest);
   const showEmphasis = (isOutdated || isRecent) && diff.changed.length > 0;
   const useTwoLines =
-    installed.length > 11 || latest.length > 11 || installed.length + latest.length > 20;
+    installed.length > 10 || latest.length > 10 || installed.length + latest.length > 17;
 
   if (useTwoLines) {
     return (
       <span
-        className="tabular-nums flex shrink-0 flex-col items-end leading-tight whitespace-nowrap"
+        className="tabular-nums flex w-full flex-col items-end leading-tight"
         style={{ fontSize: 13 }}
       >
-        <span style={{ color: "var(--a-ink-muted)" }}>{installed}</span>
-        <span className="inline-flex items-center gap-1">
+        <span
+          className={installed.length > 22 ? "break-all text-right" : "whitespace-nowrap"}
+          style={{ color: "var(--a-ink-muted)" }}
+        >
+          {installed}
+        </span>
+        <span className="inline-flex max-w-full items-center justify-end gap-1">
           <ArrowRight
             aria-hidden="true"
             size={12}
@@ -110,6 +118,7 @@ export function VersionDiff({
             style={{ color: "var(--a-ink-subtle)", flexShrink: 0 }}
           />
           <span
+            className={latest.length > 22 ? "break-all text-right" : "whitespace-nowrap"}
             style={{
               fontWeight: showEmphasis ? 600 : 400,
               color: isCheck ? "var(--a-check)" : "var(--a-ink-muted)",
@@ -131,24 +140,17 @@ export function VersionDiff({
 
   return (
     <span
-      className="tabular-nums grid shrink-0 items-center whitespace-nowrap"
-      style={{
-        gridTemplateColumns: "minmax(68px, auto) 14px minmax(76px, auto)",
-        columnGap: 6,
-        fontSize: 13,
-      }}
+      className="tabular-nums inline-flex w-full items-center justify-end gap-1 whitespace-nowrap"
+      style={{ fontSize: 13 }}
     >
-      <span className="text-right" style={{ color: "var(--a-ink-muted)" }}>
-        {installed}
-      </span>
+      <span style={{ color: "var(--a-ink-muted)" }}>{installed}</span>
       <ArrowRight
         aria-hidden="true"
         size={13}
         strokeWidth={1.75}
-        style={{ color: "var(--a-ink-muted)", justifySelf: "center" }}
+        style={{ color: "var(--a-ink-muted)", flexShrink: 0 }}
       />
       <span
-        className="text-left"
         style={{
           fontWeight: showEmphasis ? 600 : 400,
           color: isCheck ? "var(--a-check)" : "var(--a-ink-muted)",

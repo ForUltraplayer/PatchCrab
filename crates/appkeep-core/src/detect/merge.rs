@@ -107,6 +107,7 @@ pub fn merge_sources(
             disambiguator: None,
             protected: false,
             modified_warning: None,
+            update_risk: crate::model::UpdateRiskInfo::default(),
             check_meta: CheckMeta::default(),
         });
     }
@@ -217,20 +218,30 @@ pub fn merge_sources(
                 disambiguator: None,
                 protected: false,
                 modified_warning: None,
+                update_risk: crate::model::UpdateRiskInfo::default(),
                 check_meta: CheckMeta::default(),
             });
         }
     }
 
     // 무설치(포터블) 항목 병합: 기존 설치 경로와 겹치면 근거/실행파일만 보강
-    let mut existing_exes: HashSet<String> = apps
-        .iter()
-        .filter_map(|a| a.executable_path.as_deref().map(normalize_path_key))
-        .collect();
+    let mut existing_exes: HashSet<String> = HashSet::new();
+    for a in &apps {
+        if let Some(ep) = a.executable_path.as_deref() {
+            existing_exes.insert(normalize_path_key(ep));
+        }
+        if let Some(icon_exe) = a.display_icon.as_deref().and_then(extract_exe_from_icon) {
+            existing_exes.insert(normalize_path_key(&icon_exe));
+        }
+    }
 
     for p in portable_apps {
         let exe_key = normalize_path_key(&p.executable_path);
-        let dir_key = p.install_location.as_deref().map(normalize_path_key);
+        let dir_key = p
+            .install_location
+            .as_deref()
+            .or_else(|| Path::new(&p.executable_path).parent().and_then(|d| d.to_str()))
+            .map(normalize_path_key);
         if existing_exes.contains(&exe_key) {
             continue;
         }
@@ -242,18 +253,24 @@ pub fn merge_sources(
                     if a.sources.contains(&SourceKind::Portable) {
                         return false;
                     }
-                    let loc_candidate = a.install_location.as_deref().or_else(|| {
+                    let icon_parent = a
+                        .display_icon
+                        .as_deref()
+                        .and_then(extract_exe_from_icon)
+                        .and_then(|ep| Path::new(&ep).parent().map(|p| p.to_string_lossy().to_string()));
+                    let loc_candidates = [
+                        a.install_location.as_deref(),
                         a.executable_path
                             .as_deref()
-                            .and_then(|ep| Path::new(ep).parent().and_then(|p| p.to_str()))
-                    });
-                    let Some(loc) = loc_candidate else {
-                        return false;
-                    };
-                    let norm_loc = normalize_path_key(loc);
-                    !norm_loc.is_empty()
-                        && !is_generic_parent_dir(&norm_loc)
-                        && (dk == norm_loc || dk.starts_with(&format!("{norm_loc}\\")))
+                            .and_then(|ep| Path::new(ep).parent().and_then(|p| p.to_str())),
+                        icon_parent.as_deref(),
+                    ];
+                    loc_candidates.into_iter().flatten().any(|loc| {
+                        let norm_loc = normalize_path_key(loc);
+                        !norm_loc.is_empty()
+                            && !is_generic_parent_dir(&norm_loc)
+                            && (dk == norm_loc || dk.starts_with(&format!("{norm_loc}\\")))
+                    })
                 })
             })
             // InstallLocation이 비어 있는 MSI 설치본(예: 동일 이름·동일 버전)을 중복 제거한다.
@@ -335,6 +352,7 @@ pub fn merge_sources(
             disambiguator: None,
             protected: false,
             modified_warning: None,
+            update_risk: crate::model::UpdateRiskInfo::default(),
             check_meta: CheckMeta::default(),
         });
     }
@@ -571,6 +589,21 @@ fn make_link(owner: &str, repo: &str, evidence: LinkEvidence) -> RepoLink {
         owner_changed: false,
         repo_renamed: false,
         evidence,
+    }
+}
+
+fn extract_exe_from_icon(display_icon: &str) -> Option<String> {
+    let trimmed = display_icon.trim();
+    let path_part = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        trimmed.split(',').next().unwrap_or("")
+    }
+    .trim();
+    if path_part.to_ascii_lowercase().ends_with(".exe") {
+        Some(path_part.to_string())
+    } else {
+        None
     }
 }
 
@@ -836,5 +869,49 @@ mod tests {
             merged_new[0].github.as_ref().map(|g| g.full_name.as_str()),
             Some("example/mirror")
         );
+    }
+
+    #[test]
+    fn deduplicates_portable_matching_display_icon_or_registered_install_dir() {
+        let reg = vec![RegistryRawEntry {
+            arp_id: r"ARP\Machine\X64\IconApp".into(),
+            subkey: "IconApp".into(),
+            display_name: "IconApp".into(),
+            display_version: Some("1.0.0".into()),
+            publisher: Some("Example".into()),
+            install_location: None,
+            executable_path: None,
+            display_icon: Some(r#""C:\CustomApps\IconApp\iconapp.exe",0"#.into()),
+            installer_kind: InstallerKind::Exe,
+            github_repo: None,
+            github_owner: None,
+            zone_github: None,
+        }];
+        let port = vec![
+            PortableRawEntry {
+                name: "IconApp".into(),
+                id_seed_name: None,
+                version: Some("1.0.0".into()),
+                publisher: None,
+                install_location: None,
+                executable_path: r"C:\CustomApps\IconApp\iconapp.exe".into(),
+                github_zone: None,
+                downloads_origin: None,
+            },
+            PortableRawEntry {
+                name: "Helper".into(),
+                id_seed_name: None,
+                version: Some("1.0.0".into()),
+                publisher: None,
+                install_location: None,
+                executable_path: r"C:\CustomApps\IconApp\sub\helper.exe".into(),
+                github_zone: None,
+                downloads_origin: None,
+            },
+        ];
+
+        let merged = merge_sources(reg, vec![], port, &HashMap::new(), &AppConfig::default());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "IconApp");
     }
 }

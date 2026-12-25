@@ -11,15 +11,18 @@ import {
   ExternalLink,
   EyeOff,
   HelpCircle,
+  Layers,
   Link2,
   MinusCircle,
   RotateCcw,
   Search,
   Shield,
   ShieldAlert,
+  Sparkles,
 } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
 import {
+  RISK_TIER_LABEL,
   STATUS_LABEL,
   describeEvidence,
   formatAgeDays,
@@ -27,10 +30,12 @@ import {
   formatRawVersionForUi,
   formatReasonForUi,
   formatTimeShort,
+  getAppRisk,
   managementLabel,
+  riskTierColors,
   safeHttpsUrl,
 } from "../format.ts";
-import type { AppEntry, AppStatus, RepoCandidate } from "../types.ts";
+import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../types.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { ReleaseNotesView } from "./ReleaseNotesView.tsx";
 
@@ -50,7 +55,19 @@ interface DetailPaneProps {
   onToggleIgnore: () => void;
   onToggleSkip: () => void;
   onToggleProtect?: () => void;
+  onSetRiskOverride?: (tier: UpdateRiskTier | null) => void;
   onRollback?: () => void;
+}
+
+export function RiskGlyph({ tier, size = 12 }: { tier: UpdateRiskTier; size?: number }) {
+  switch (tier) {
+    case "easy":
+      return <Sparkles aria-hidden="true" size={size} />;
+    case "one_by_one":
+      return <Layers aria-hidden="true" size={size} />;
+    case "when_needed":
+      return <AlertTriangle aria-hidden="true" size={size} />;
+  }
 }
 
 export function StatusGlyph({ status, size = 14 }: { status: AppStatus; size?: number }) {
@@ -162,6 +179,7 @@ export function DetailPane({
   onToggleIgnore,
   onToggleSkip,
   onToggleProtect,
+  onSetRiskOverride,
   onRollback,
 }: DetailPaneProps) {
   const releaseHref = safeHttpsUrl(app.release?.html_url ?? app.github?.html_url);
@@ -190,6 +208,8 @@ export function DetailPane({
 
   const strongCandidates = app.candidates.filter((c) => c.strong_match);
   const weakCandidates = app.candidates.filter((c) => !c.strong_match);
+  const riskInfo = getAppRisk(app);
+  const riskColors = riskTierColors(riskInfo.tier);
 
   return (
     <aside
@@ -494,6 +514,92 @@ export function DetailPane({
           >
             연결 해제
           </button>
+        )}
+      </div>
+
+      {/* 업데이트 구분 및 직접 변경 */}
+      <div
+        className="mt-4 flex flex-col gap-2.5 rounded-md px-3.5 py-3"
+        style={{
+          backgroundColor: "var(--a-surface)",
+          border: "1px solid var(--a-border)",
+          fontSize: 13,
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium whitespace-nowrap"
+              style={{
+                fontSize: 12,
+                backgroundColor: riskColors.bg,
+                color: riskColors.fg,
+              }}
+            >
+              <RiskGlyph tier={riskInfo.tier} size={12} />
+              <span>{RISK_TIER_LABEL[riskInfo.tier]}</span>
+            </span>
+            {riskInfo.source === "user" && (
+              <span
+                className="rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
+                style={{
+                  fontSize: 11,
+                  backgroundColor: "var(--a-surface-subtle)",
+                  color: "var(--a-ink-muted)",
+                  border: "1px solid var(--a-border)",
+                }}
+              >
+                직접 지정
+              </span>
+            )}
+          </div>
+          {riskInfo.source === "user" && onSetRiskOverride && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onSetRiskOverride(null)}
+              className="h-7 cursor-pointer rounded px-2 font-medium disabled:opacity-50"
+              style={{
+                fontSize: 12,
+                backgroundColor: "transparent",
+                border: "1px solid var(--a-border)",
+                color: "var(--a-accent)",
+              }}
+            >
+              자동 판정으로 되돌리기
+            </button>
+          )}
+        </div>
+        <p id="risk-tier-reason" className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+          {riskInfo.reason}
+        </p>
+        {onSetRiskOverride && (
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="risk-tier-select"
+              style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
+            >
+              업데이트 구분 변경
+            </label>
+            <select
+              id="risk-tier-select"
+              aria-describedby="risk-tier-reason"
+              disabled={busy}
+              value={riskInfo.tier}
+              onChange={(e) => onSetRiskOverride(e.target.value as UpdateRiskTier)}
+              className="h-7 rounded px-2 disabled:opacity-50"
+              style={{
+                fontSize: 12,
+                backgroundColor: "var(--a-bg)",
+                border: "1px solid var(--a-border-strong)",
+                color: "var(--a-ink)",
+              }}
+            >
+              <option value="easy">편하게</option>
+              <option value="one_by_one">하나씩</option>
+              <option value="when_needed">필요할 때만</option>
+            </select>
+          </div>
         )}
       </div>
 

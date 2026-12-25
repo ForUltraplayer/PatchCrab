@@ -68,12 +68,87 @@ pub fn effective_portable_dirs(user_dirs: &[String]) -> Vec<(PathBuf, usize)> {
         }
     }
     for raw in user_dirs {
-        let p = PathBuf::from(raw.trim().trim_matches('"'));
+        let trimmed = raw.trim().trim_matches('"');
+        let normalized = if trimmed.len() == 2
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+        {
+            format!("{trimmed}\\")
+        } else {
+            trimmed.to_string()
+        };
+        let p = PathBuf::from(&normalized);
         if p.is_dir() && seen.insert(p.to_string_lossy().to_ascii_lowercase()) {
             dirs.push((p, 2usize));
         }
     }
     dirs
+}
+
+fn normalize_dir_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    normalize_exe_path_key(stripped)
+}
+
+/// 경로가 드라이브 루트(`C:\`, `D:/`, `\\?\C:\`)인지 판별한다.
+pub fn is_drive_root(path: &Path) -> bool {
+    use std::path::Component;
+    let mut has_root = false;
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(_) => {}
+            Component::RootDir => has_root = true,
+            Component::CurDir | Component::ParentDir | Component::Normal(_) => return false,
+        }
+    }
+    has_root
+}
+
+/// 드라이브 루트 탐색 시 제외할 실제 Windows 시스템 경로 목록을 반환한다.
+/// 폴더 이름 문자열이 아니라 환경 변수 기반 실제 경로와 해당 드라이브의 시스템 특수 폴더를 사용한다.
+pub fn resolve_drive_root_system_exclusions(root: &Path) -> HashSet<String> {
+    let mut excluded = HashSet::new();
+    if !is_drive_root(root) {
+        return excluded;
+    }
+    let sys_drive = std::env::var("SystemDrive")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("{}\\", s.trim().trim_end_matches(['\\', '/'])))
+        .unwrap_or_else(|| r"C:\".to_string());
+    let sys_root_base = PathBuf::from(&sys_drive);
+
+    let win_dir = std::env::var("WINDIR")
+        .or_else(|_| std::env::var("SystemRoot"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| sys_root_base.join("Windows"));
+    let prog_files = std::env::var("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| sys_root_base.join("Program Files"));
+    let prog_files_x86 = std::env::var("ProgramFiles(x86)")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| sys_root_base.join("Program Files (x86)"));
+    let prog_data = std::env::var("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| sys_root_base.join("ProgramData"));
+    let users_dir = std::env::var("USERPROFILE")
+        .ok()
+        .and_then(|u| PathBuf::from(u).parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| sys_root_base.join("Users"));
+
+    for sys_path in [
+        win_dir,
+        prog_files,
+        prog_files_x86,
+        prog_data,
+        users_dir,
+        root.join("$Recycle.Bin"),
+        root.join("System Volume Information"),
+    ] {
+        excluded.insert(normalize_dir_key(&sys_path));
+    }
+    excluded
 }
 
 pub fn scan_portable_dirs(
@@ -88,10 +163,23 @@ pub fn scan_portable_dirs_with_versions(
     downloads_map: &HashMap<String, DownloadsOrigin>,
     applied_versions: &HashMap<String, AppliedPortableVersion>,
 ) -> Vec<PortableRawEntry> {
+    scan_portable_dirs_with_exclusions(dirs, downloads_map, applied_versions, None)
+}
+
+fn scan_portable_dirs_with_exclusions(
+    dirs: &[(PathBuf, usize)],
+    downloads_map: &HashMap<String, DownloadsOrigin>,
+    applied_versions: &HashMap<String, AppliedPortableVersion>,
+    override_exclusions: Option<&HashSet<String>>,
+) -> Vec<PortableRawEntry> {
     let mut results = Vec::new();
     let mut seen_exe = HashSet::new();
 
     for (root, max_depth) in dirs {
+        let excluded_paths = match override_exclusions {
+            Some(custom) => custom.clone(),
+            None => resolve_drive_root_system_exclusions(root),
+        };
         scan_dir_recursive(
             root,
             root,
@@ -99,6 +187,7 @@ pub fn scan_portable_dirs_with_versions(
             *max_depth,
             downloads_map,
             applied_versions,
+            &excluded_paths,
             &mut seen_exe,
             &mut results,
         );
@@ -114,6 +203,7 @@ fn scan_dir_recursive(
     max_depth: usize,
     downloads_map: &HashMap<String, DownloadsOrigin>,
     applied_versions: &HashMap<String, AppliedPortableVersion>,
+    excluded_paths: &HashSet<String>,
     seen_exe: &mut HashSet<String>,
     results: &mut Vec<PortableRawEntry>,
 ) {
@@ -129,7 +219,9 @@ fn scan_dir_recursive(
         let file_name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
             let lower = file_name.to_ascii_lowercase();
+            let norm_path = normalize_dir_key(&path);
             if depth < max_depth
+                && !excluded_paths.contains(&norm_path)
                 && !file_name.starts_with('.')
                 && !is_hidden_dir(&entry)
                 && !SKIP_DIRS.contains(&lower.as_str())
@@ -190,6 +282,7 @@ fn scan_dir_recursive(
             max_depth,
             downloads_map,
             applied_versions,
+            excluded_paths,
             seen_exe,
             results,
         );
@@ -386,5 +479,87 @@ mod tests {
             &applied,
         );
         assert_eq!(mismatched[0].version.as_deref(), Some("5.1"));
+    }
+
+    #[test]
+    fn excludes_real_system_paths_on_drive_root_only_and_keeps_explicit_subdirs() {
+        assert!(is_drive_root(Path::new(r"C:\")));
+        assert!(is_drive_root(Path::new("D:/")));
+        assert!(is_drive_root(Path::new(r"\\?\C:\")));
+        assert!(!is_drive_root(Path::new(r"C:\Tools")));
+        assert!(!is_drive_root(Path::new(r"C:\Program Files")));
+        assert!(!is_drive_root(Path::new(r"C:\Users\Dev\Apps")));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_c = tmp.path();
+        let sys_dirs = [
+            "Windows",
+            "Program Files",
+            "Program Files (x86)",
+            "ProgramData",
+            "Users",
+            "$Recycle.Bin",
+            "System Volume Information",
+        ];
+        let mut exclusions = HashSet::new();
+        for name in sys_dirs {
+            let dir = fake_c.join(name).join("NestedApp");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("NestedApp.exe"), b"sys").unwrap();
+            exclusions.insert(normalize_dir_key(&fake_c.join(name)));
+        }
+
+        let sample_dir = fake_c.join("Sample-v1.0");
+        fs::create_dir_all(&sample_dir).unwrap();
+        fs::write(sample_dir.join("Sample.exe"), b"portable").unwrap();
+        fs::write(fake_c.join("RootTool.exe"), b"root").unwrap();
+
+        let from_root = scan_portable_dirs_with_exclusions(
+            &[(fake_c.to_path_buf(), 2)],
+            &HashMap::new(),
+            &HashMap::new(),
+            Some(&exclusions),
+        );
+        let mut names: Vec<String> = from_root.into_iter().map(|e| e.name).collect();
+        names.sort();
+        assert_eq!(names, vec!["RootTool", "Sample"]);
+
+        // 시스템 경로 안이라도 사용자가 직접 하위 폴더를 지정하면 탐색한다.
+        let explicit_pf = fake_c.join("Program Files").join("NestedApp");
+        let from_explicit = scan_portable_dirs_with_exclusions(
+            &[(explicit_pf, 2)],
+            &HashMap::new(),
+            &HashMap::new(),
+            Some(&HashSet::new()),
+        );
+        assert_eq!(from_explicit.len(), 1);
+        assert_eq!(from_explicit[0].name, "NestedApp");
+
+        // 일반 폴더 안에 이름이 "Windows"나 "Users"인 폴더가 있으면 이름만 보고 제외하지 않는다.
+        let custom_root = tmp.path().join("CustomPortableRoot");
+        fs::create_dir_all(custom_root.join("Windows")).unwrap();
+        fs::write(custom_root.join("Windows").join("WinTool.exe"), b"ok").unwrap();
+        fs::create_dir_all(custom_root.join("Users")).unwrap();
+        fs::write(custom_root.join("Users").join("UserTool.exe"), b"ok").unwrap();
+        let non_sys = scan_portable_dirs_with_exclusions(
+            &[(custom_root, 2)],
+            &HashMap::new(),
+            &HashMap::new(),
+            Some(&resolve_drive_root_system_exclusions(Path::new(r"C:\Tools"))),
+        );
+        let mut non_sys_names: Vec<String> = non_sys.iter().map(|e| e.name.clone()).collect();
+        non_sys_names.sort();
+        assert_eq!(non_sys_names, vec!["Users", "Windows"]);
+        let mut non_sys_exes: Vec<String> = non_sys
+            .iter()
+            .filter_map(|e| {
+                Path::new(&e.executable_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+            })
+            .collect();
+        non_sys_exes.sort();
+        assert_eq!(non_sys_exes, vec!["UserTool.exe", "WinTool.exe"]);
     }
 }

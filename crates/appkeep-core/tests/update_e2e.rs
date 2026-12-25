@@ -141,6 +141,7 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         disambiguator: None,
         protected: false,
         modified_warning: None,
+        update_risk: appkeep_core::model::UpdateRiskInfo::default(),
         check_meta: CheckMeta::default(),
     }
 }
@@ -423,6 +424,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         disambiguator: None,
         protected: false,
         modified_warning: None,
+        update_risk: appkeep_core::model::UpdateRiskInfo::default(),
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -821,6 +823,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         disambiguator: None,
         protected: false,
         modified_warning: None,
+        update_risk: appkeep_core::model::UpdateRiskInfo::default(),
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -1681,6 +1684,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         disambiguator: None,
         protected: false,
         modified_warning: None,
+        update_risk: appkeep_core::model::UpdateRiskInfo::default(),
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![app]);
@@ -1799,6 +1803,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         disambiguator: None,
         protected: false,
         modified_warning: None,
+        update_risk: appkeep_core::model::UpdateRiskInfo::default(),
         check_meta: CheckMeta::default(),
     };
 
@@ -2093,6 +2098,10 @@ Available Upgrades:
     assert!(admin_plan.running_as_admin);
     let plan_json: serde_json::Value = serde_json::to_value(&admin_plan).unwrap();
     assert_eq!(plan_json["running_as_admin"], true);
+    assert_eq!(
+        plan_json["items"][0]["update_risk"]["tier"],
+        "one_by_one"
+    );
 
     let user_plan_item = admin_plan.items.iter().find(|i| i.app_id == user_id).unwrap();
     let machine_plan_item = admin_plan.items.iter().find(|i| i.app_id == machine_id).unwrap();

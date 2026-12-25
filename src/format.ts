@@ -2,7 +2,46 @@
  * @file format.ts
  * @brief 화면용 한국어 문구 변환(개발자용 내부 용어 제거, CLI JSON 원본 값 보존)
  */
-import type { AppEntry, AppStatus, LinkEvidence, ManagementChannel } from "./types.ts";
+import type {
+  AppEntry,
+  AppStatus,
+  LinkEvidence,
+  ManagementChannel,
+  UpdateRiskInfo,
+  UpdateRiskTier,
+} from "./types.ts";
+
+export const RISK_TIER_LABEL: Record<UpdateRiskTier, string> = {
+  easy: "편하게",
+  one_by_one: "하나씩",
+  when_needed: "필요할 때만",
+};
+
+export const DEFAULT_RISK_INFO: UpdateRiskInfo = {
+  tier: "one_by_one",
+  reason: "분류 정보 없음",
+  source: "auto",
+};
+
+export function getAppRisk(app: { update_risk?: UpdateRiskInfo | null }): UpdateRiskInfo {
+  const info = app.update_risk;
+  if (!info) return DEFAULT_RISK_INFO;
+  return {
+    ...info,
+    reason: info.reason || "분류 정보 없음",
+  };
+}
+
+export function riskTierColors(tier: UpdateRiskTier): { fg: string; bg: string } {
+  switch (tier) {
+    case "easy":
+      return { fg: "var(--a-risk-easy-fg)", bg: "var(--a-risk-easy-bg)" };
+    case "one_by_one":
+      return { fg: "var(--a-risk-one-fg)", bg: "var(--a-risk-one-bg)" };
+    case "when_needed":
+      return { fg: "var(--a-risk-when-fg)", bg: "var(--a-risk-when-bg)" };
+  }
+}
 
 export const GROUP_ORDER: AppStatus[] = [
   "outdated",

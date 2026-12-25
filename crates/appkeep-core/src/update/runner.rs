@@ -134,6 +134,8 @@ pub struct UpdatePlanItem {
     pub release_age_days: Option<i64>,
     pub protected: bool,
     pub modified_warning: Option<String>,
+    #[serde(default)]
+    pub update_risk: crate::model::UpdateRiskInfo,
     pub fingerprint: String,
 }
 
@@ -344,6 +346,7 @@ pub async fn prepare_update_plan_with_client(
         .load()?
         .ok_or_else(|| AppKeepError::InvalidInput("먼저 scan 또는 check를 실행하세요.".into()))?;
 
+    let config = load_config(paths).unwrap_or_default();
     let running_as_admin = runtime
         .and_then(|r| r.mock_running_as_admin)
         .unwrap_or_else(sys::is_process_elevated);
@@ -565,6 +568,10 @@ pub async fn prepare_update_plan_with_client(
             release_age_days: app.release.as_ref().and_then(|r| r.age_days),
             protected: app.protected,
             modified_warning,
+            update_risk: crate::risk::compute_app_risk(
+                app,
+                config.risk_overrides.get(&app.canonical_key).copied(),
+            ),
             fingerprint,
         });
     }
@@ -2469,6 +2476,7 @@ mod tests {
             release_age_days: Some(20),
             protected: false,
             modified_warning: None,
+            update_risk: crate::model::UpdateRiskInfo::default(),
             fingerprint: "fp".into(),
         }
     }

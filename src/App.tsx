@@ -36,6 +36,7 @@ import {
   runCheck,
   setIgnored,
   setProtected,
+  setRiskOverride,
   setSkippedVersion,
   suggestRepos,
   unlinkRepo,
@@ -43,7 +44,7 @@ import {
 } from "./api.ts";
 import { AppIcon } from "./components/AppIcon.tsx";
 import { BatchReviewDialog } from "./components/BatchReviewDialog.tsx";
-import { DetailPane, StatusGlyph } from "./components/DetailPane.tsx";
+import { DetailPane, RiskGlyph, StatusGlyph } from "./components/DetailPane.tsx";
 import { HistoryDialog } from "./components/HistoryDialog.tsx";
 import { LinkRepoDialog } from "./components/LinkRepoDialog.tsx";
 import { SettingsDialog, type ThemePreference } from "./components/SettingsDialog.tsx";
@@ -51,11 +52,14 @@ import { UpdateModal, type UpdateModalStage } from "./components/UpdateModal.tsx
 import { VersionDiff } from "./components/VersionDiff.tsx";
 import {
   GROUP_ORDER,
+  RISK_TIER_LABEL,
   STATUS_LABEL,
   formatAgeDays,
   formatTimeShort,
+  getAppRisk,
   managementLabel,
   repoChangeLabel,
+  riskTierColors,
   safeHttpsUrl,
 } from "./format.ts";
 import type {
@@ -72,10 +76,18 @@ import type {
   UpdateExecuteOptions,
   UpdatePlan,
   UpdateProgressEvent,
+  UpdateRiskTier,
   UpdateRunSummary,
 } from "./types.ts";
 
-type SourceFilter = "all" | ManagementChannel;
+type SourceFilter = "all" | "github" | "winget" | "unmanaged";
+
+function matchesSourceFilter(management: ManagementChannel, filter: SourceFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "github") return management === "github" || management === "both";
+  if (filter === "winget") return management === "winget" || management === "both";
+  return management === "unmanaged";
+}
 
 interface ContextMenuState {
   x: number;
@@ -96,13 +108,13 @@ const DEFAULT_CONFIG: AppConfig = {
   show_download_archives: false,
   backup_max_count: 3,
   backup_max_mb: 1024,
+  risk_overrides: {},
 };
 
 const SOURCE_TABS: Array<{ key: SourceFilter; label: string }> = [
   { key: "all", label: "전체" },
   { key: "github", label: "GitHub" },
   { key: "winget", label: "winget" },
-  { key: "both", label: "함께 관리" },
   { key: "unmanaged", label: "미연결" },
 ];
 
@@ -343,7 +355,7 @@ export function App() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return apps.filter((a) => {
-      if (sourceFilter !== "all" && a.management !== sourceFilter) return false;
+      if (!matchesSourceFilter(a.management, sourceFilter)) return false;
       if (!q) return true;
       return (
         a.name.toLowerCase().includes(q) ||
@@ -656,6 +668,58 @@ export function App() {
     setSelectedUpdateIds((prev) =>
       prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId],
     );
+  };
+
+  const handleSetRiskOverride = async (app: AppEntry, tier: UpdateRiskTier | null) => {
+    setErrorMsg(null);
+    if (!isTauriRuntime()) {
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          apps: prev.apps.map((item) => {
+            if (item.id !== app.id) return item;
+            const current = getAppRisk(item);
+            const autoTier = current.auto_tier ?? current.tier;
+            const autoReason = current.auto_reason ?? current.reason;
+            if (tier === null) {
+              return {
+                ...item,
+                update_risk: {
+                  tier: autoTier,
+                  reason: autoReason,
+                  source: "auto",
+                },
+              };
+            }
+            return {
+              ...item,
+              update_risk: {
+                tier,
+                reason: `사용자 직접 지정 (자동 판정: ${RISK_TIER_LABEL[autoTier]})`,
+                source: "user",
+                auto_tier: autoTier,
+                auto_reason: autoReason,
+              },
+            };
+          }),
+        };
+      });
+      flash(tier === null ? "자동 판정으로 되돌렸습니다." : "업데이트 구분을 변경했습니다.");
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await setRiskOverride(app.id, tier);
+      setSnapshot(res.snapshot);
+      setSummary(res.summary);
+      flash(tier === null ? "자동 판정으로 되돌렸습니다." : "업데이트 구분을 변경했습니다.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleOpenUpdateConfirm = async (assetOverrides: Record<string, string> = {}) => {
@@ -1254,8 +1318,22 @@ export function App() {
                   group.status === "outdated" || group.status === "recent";
                 const bulkCandidates =
                   group.status === "outdated"
-                    ? group.items.filter((a) => !a.protected && !a.github?.owner_changed)
+                    ? group.items.filter(
+                        (a) =>
+                          !a.protected &&
+                          !a.github?.owner_changed &&
+                          getAppRisk(a).tier !== "when_needed",
+                      )
                     : [];
+                const excludedWhenNeededCount =
+                  group.status === "outdated"
+                    ? group.items.filter(
+                        (a) =>
+                          !a.protected &&
+                          !a.github?.owner_changed &&
+                          getAppRisk(a).tier === "when_needed",
+                      ).length
+                    : 0;
                 const allBulkSelected =
                   bulkCandidates.length > 0 &&
                   bulkCandidates.every((a) => selectedUpdateIds.includes(a.id));
@@ -1307,27 +1385,44 @@ export function App() {
                           </span>
                         )}
                       </button>
-                      {group.status === "outdated" && isOpen && bulkCandidates.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (allBulkSelected) {
-                              const drop = new Set(bulkCandidates.map((a) => a.id));
-                              setSelectedUpdateIds((prev) => prev.filter((id) => !drop.has(id)));
-                            } else {
-                              setSelectedUpdateIds((prev) => {
-                                const next = new Set(prev);
-                                bulkCandidates.forEach((a) => next.add(a.id));
-                                return Array.from(next);
-                              });
-                            }
-                          }}
-                          className="shrink-0 cursor-pointer border-0 bg-transparent px-1.5 py-0.5 font-normal"
-                          style={{ fontSize: 12, color: "var(--a-accent)" }}
-                        >
-                          {allBulkSelected ? "묶음 해제" : "모두 선택"}
-                        </button>
-                      )}
+                      {group.status === "outdated" &&
+                        isOpen &&
+                        (bulkCandidates.length > 0 || excludedWhenNeededCount > 0) && (
+                          <div className="flex shrink-0 items-center gap-2">
+                            {excludedWhenNeededCount > 0 && (
+                              <span
+                                data-testid="when-needed-excluded-note"
+                                className="tabular-nums whitespace-nowrap font-normal"
+                                style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
+                              >
+                                필요할 때만 {excludedWhenNeededCount}개 제외
+                              </span>
+                            )}
+                            {bulkCandidates.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (allBulkSelected) {
+                                    const drop = new Set(bulkCandidates.map((a) => a.id));
+                                    setSelectedUpdateIds((prev) =>
+                                      prev.filter((id) => !drop.has(id)),
+                                    );
+                                  } else {
+                                    setSelectedUpdateIds((prev) => {
+                                      const next = new Set(prev);
+                                      bulkCandidates.forEach((a) => next.add(a.id));
+                                      return Array.from(next);
+                                    });
+                                  }
+                                }}
+                                className="shrink-0 cursor-pointer border-0 bg-transparent px-1.5 py-0.5 font-normal whitespace-nowrap"
+                                style={{ fontSize: 12, color: "var(--a-accent)" }}
+                              >
+                                {allBulkSelected ? "묶음 해제" : "모두 선택"}
+                              </button>
+                            )}
+                          </div>
+                        )}
                     </div>
 
                     {isOpen && (
@@ -1337,6 +1432,13 @@ export function App() {
                           const changeLabel = repoChangeLabel(item);
                           const isChecked = selectedUpdateIds.includes(item.id);
                           const isProtected = Boolean(item.protected);
+                          const showRisk =
+                            item.status === "outdated" ||
+                            item.status === "recent" ||
+                            item.status === "needs_check" ||
+                            item.status === "up_to_date";
+                          const riskInfo = getAppRisk(item);
+                          const riskColors = riskTierColors(riskInfo.tier);
                           return (
                             <li
                               key={item.id}
@@ -1370,7 +1472,7 @@ export function App() {
                                   setContextMenu({ x: e.clientX, y: e.clientY, app: item });
                                 }}
                                 aria-current={active ? "true" : undefined}
-                                className={`ak-transition relative flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1.5 pr-4 text-left ${isSelectableGroup ? "pl-1.5" : "pl-4"}`}
+                                className={`ak-transition ak-row-btn relative min-h-11 min-w-0 flex-1 cursor-pointer py-1.5 pr-4 text-left ${isSelectableGroup ? "pl-1.5" : "pl-4"}`}
                                 style={{
                                   border: 0,
                                   color: "var(--a-ink)",
@@ -1390,7 +1492,7 @@ export function App() {
                                   />
                                 )}
                                 <AppIcon name={item.name} dataUri={icons[item.id]} size={22} />
-                                <span className="flex min-w-0 flex-1 items-center gap-2">
+                                <span className="flex min-w-0 items-center gap-1.5">
                                   <span
                                     className="min-w-0 truncate font-medium"
                                     style={{ fontSize: 14 }}
@@ -1428,21 +1530,42 @@ export function App() {
                                     </span>
                                   )}
                                 </span>
+                                <span data-col="risk" className="ak-col-risk">
+                                  {showRisk && (
+                                    <span
+                                      className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
+                                      style={{
+                                        fontSize: 11,
+                                        backgroundColor: riskColors.bg,
+                                        color: riskColors.fg,
+                                      }}
+                                      title={riskInfo.reason}
+                                    >
+                                      <RiskGlyph tier={riskInfo.tier} size={11} />
+                                      <span className="truncate">{RISK_TIER_LABEL[riskInfo.tier]}</span>
+                                      {riskInfo.source === "user" && <span>· 직접</span>}
+                                    </span>
+                                  )}
+                                </span>
                                 <span
-                                  className="ak-col-source shrink-0 truncate text-right"
+                                  data-col="source"
+                                  className="ak-col-source"
                                   style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
                                 >
                                   {managementLabel(item.management)}
                                 </span>
-                                <VersionDiff
-                                  installedRaw={item.installed_version_raw}
-                                  installedDisplay={item.installed_version_display}
-                                  latestRaw={item.latest_version_raw}
-                                  latestDisplay={item.latest_version_display}
-                                  status={item.status}
-                                />
+                                <span data-col="version" className="ak-col-ver">
+                                  <VersionDiff
+                                    installedRaw={item.installed_version_raw}
+                                    installedDisplay={item.installed_version_display}
+                                    latestRaw={item.latest_version_raw}
+                                    latestDisplay={item.latest_version_display}
+                                    status={item.status}
+                                  />
+                                </span>
                                 <span
-                                  className="ak-col-age tabular-nums w-12 shrink-0 text-right whitespace-nowrap"
+                                  data-col="age"
+                                  className="ak-col-age tabular-nums"
                                   style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
                                 >
                                   {formatAgeDays(item.release?.age_days)}
@@ -1640,6 +1763,7 @@ export function App() {
               onToggleIgnore={() => void handleToggleIgnore(selected)}
               onToggleSkip={() => void handleToggleSkip(selected)}
               onToggleProtect={() => void handleToggleProtect(selected)}
+              onSetRiskOverride={(tier) => void handleSetRiskOverride(selected, tier)}
               onRollback={() => void handleRollback(selected.id)}
             />
           ) : (

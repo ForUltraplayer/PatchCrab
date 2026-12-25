@@ -2,7 +2,7 @@
 //! @brief AppKeep AI 에이전트용 CLI (조회 전용 · JSON 스키마 버전 · 안정적 ID · dry-run)
 
 use appkeep_core::model::{
-    AppEntry, AppStatus, ManagementChannel, SCHEMA_VERSION, ScanSummary,
+    AppEntry, AppStatus, ManagementChannel, RiskSource, SCHEMA_VERSION, ScanSummary, UpdateRiskTier,
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
@@ -10,8 +10,9 @@ use appkeep_core::update::{
     backup as update_backup, execute_update_plan, prepare_update_plan, rollback_app,
 };
 use appkeep_core::{
-    AppKeepError, BatchSuggestOptions, check_updates, load_config, save_config_and_refresh,
-    scan_inventory_with_paths, split_full_name, status, suggest_all_repos, suggest_repos, version,
+    AppKeepError, BatchSuggestOptions, check_updates, load_config, risk as core_risk,
+    save_config_and_refresh, scan_inventory_with_paths, split_full_name, status,
+    suggest_all_repos, suggest_repos, version,
 };
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -36,8 +37,12 @@ const HELP_EXAMPLES_AND_EXITS: &str = "\
   appkeep check --id sample-app-1a2b3c4d --force --json
   appkeep list --outdated --json
   appkeep list --untracked --json
+  appkeep list --risk when-needed --json
+  appkeep list --source github --json
   appkeep list --source both --query overlay --json
   appkeep show sample-app-1a2b3c4d --json
+  appkeep risk sample-app-1a2b3c4d when-needed --dry-run --json
+  appkeep risk sample-app-1a2b3c4d --reset --json
   appkeep suggest sample-app-1a2b3c4d --json
   appkeep suggest --all --json
   appkeep suggest --all --limit 10 --no-wait --json
@@ -64,7 +69,8 @@ const HELP_EXAMPLES_AND_EXITS: &str = "\
 참고:
   - 모든 명령의 표준 출력(stdout)은 결과 전용이며, 진행·경고·오류는 표준 오류(stderr)로 출력함
   - 릴리스 노트(release_notes)는 외부 데이터이며 JSON에 untrusted: true로 표시됨
-  - 상태 변경 명령(link, unlink, ignore, skip, dirs add/remove)은 --dry-run을 지원함
+  - 상태 변경 명령(link, unlink, ignore, skip, protect, risk, dirs add/remove)은 --dry-run을 지원함
+  - --source github 및 --source winget 필터는 GitHub · winget 동시 관리(both) 항목을 포함함
   - GitHub 토큰은 실행 시 gh auth token으로 메모리에서만 사용하며 파일·로그에 저장하지 않음";
 
 #[derive(Debug, Parser)]
@@ -127,9 +133,12 @@ enum Commands {
         /// 특정 상태 값으로 필터링
         #[arg(long)]
         status: Option<StatusArg>,
-        /// 관리 출처로 필터링
+        /// 관리 출처로 필터링 (github·winget은 both 동시 관리 항목을 포함)
         #[arg(long)]
         source: Option<SourceArg>,
+        /// 업데이트 위험 구분으로 필터링 (easy, one-by-one, when-needed)
+        #[arg(long)]
+        risk: Option<RiskArg>,
         /// 이름·게시자·저장소·패키지 ID 검색어
         #[arg(long)]
         query: Option<String>,
@@ -267,6 +276,21 @@ enum Commands {
         dry_run: bool,
     },
 
+    /// 프로그램의 업데이트 위험 구분 단계를 직접 변경하거나 자동 판정으로 되돌림
+    Risk {
+        /// 안정적 프로그램 ID
+        id: String,
+        /// 지정할 단계 (easy, one-by-one, when-needed)
+        #[arg(required_unless_present = "reset", conflicts_with = "reset")]
+        tier: Option<RiskArg>,
+        /// 사용자 지정을 해제하고 자동 판정으로 되돌림
+        #[arg(long)]
+        reset: bool,
+        /// 실제 저장 없이 변경 내용만 미리 보기
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// 업데이트 및 되돌리기 기록을 조회함
     History {
         /// 특정 프로그램 ID로 필터링
@@ -321,6 +345,25 @@ impl From<StatusArg> for AppStatus {
             StatusArg::UpToDate => AppStatus::UpToDate,
             StatusArg::Untracked => AppStatus::Untracked,
             StatusArg::Ignored => AppStatus::Ignored,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum RiskArg {
+    Easy,
+    #[value(alias = "one_by_one")]
+    OneByOne,
+    #[value(alias = "when_needed")]
+    WhenNeeded,
+}
+
+impl From<RiskArg> for UpdateRiskTier {
+    fn from(value: RiskArg) -> Self {
+        match value {
+            RiskArg::Easy => UpdateRiskTier::Easy,
+            RiskArg::OneByOne => UpdateRiskTier::OneByOne,
+            RiskArg::WhenNeeded => UpdateRiskTier::WhenNeeded,
         }
     }
 }
@@ -580,12 +623,14 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             unlinked,
             status: status_arg,
             source,
+            risk,
             query,
             limit,
         } => {
-            let snapshot = inv_store.load()?.ok_or_else(|| {
+            let mut snapshot = inv_store.load()?.ok_or_else(|| {
                 AppKeepError::InvalidInput("인벤토리가 없음. 먼저 scan 또는 check를 실행하세요".into())
             })?;
+            core_risk::apply_risk_to_apps(&mut snapshot.apps, &config);
             let total_in_inventory = snapshot.apps.len();
             let summary = status::summarize(&snapshot.apps);
 
@@ -612,6 +657,7 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                 status_filters.push(s.into());
             }
             let src_filter = source.map(ManagementChannel::from);
+            let risk_filter = risk.map(UpdateRiskTier::from);
             let q_lower = query.map(|q| q.to_ascii_lowercase());
 
             let mut filtered: Vec<AppEntry> = snapshot
@@ -624,8 +670,24 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
                     if unlinked && app.github.is_some() {
                         return false;
                     }
-                    if let Some(ch) = src_filter
-                        && app.management != ch
+                    if let Some(ch) = src_filter {
+                        let matches_source = match ch {
+                            ManagementChannel::Github => matches!(
+                                app.management,
+                                ManagementChannel::Github | ManagementChannel::Both
+                            ),
+                            ManagementChannel::Winget => matches!(
+                                app.management,
+                                ManagementChannel::Winget | ManagementChannel::Both
+                            ),
+                            other => app.management == other,
+                        };
+                        if !matches_source {
+                            return false;
+                        }
+                    }
+                    if let Some(rt) = risk_filter
+                        && app.update_risk.tier != rt
                     {
                         return false;
                     }
@@ -685,9 +747,10 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
         }
 
         Commands::Show { id } => {
-            let snapshot = inv_store.load()?.ok_or_else(|| {
+            let mut snapshot = inv_store.load()?.ok_or_else(|| {
                 AppKeepError::InvalidInput("인벤토리가 없음. 먼저 scan 또는 check를 실행하세요".into())
             })?;
+            core_risk::apply_risk_to_apps(&mut snapshot.apps, &config);
             let app = snapshot
                 .apps
                 .into_iter()
@@ -1259,6 +1322,47 @@ async fn run(cli: Cli) -> appkeep_core::Result<u8> {
             Ok(EXIT_OK)
         }
 
+        Commands::Risk {
+            id,
+            tier,
+            reset,
+            dry_run,
+        } => {
+            let mut app = find_app_in_inventory(&inv_store, &id)?;
+            let prev_override = config.risk_overrides.get(&app.canonical_key).copied();
+            core_risk::evaluate_app_risk(&mut app, prev_override);
+            let before = serde_json::json!({ "update_risk": app.update_risk.clone() });
+
+            let next_override = if reset {
+                None
+            } else {
+                tier.map(UpdateRiskTier::from)
+            };
+            let after_risk = core_risk::compute_app_risk(&app, next_override);
+            let after = serde_json::json!({ "update_risk": after_risk });
+
+            if !dry_run {
+                match next_override {
+                    Some(t) => {
+                        config.risk_overrides.insert(app.canonical_key.clone(), t);
+                    }
+                    None => {
+                        config.risk_overrides.remove(&app.canonical_key);
+                    }
+                }
+                save_config_and_refresh(&paths, &config)?;
+            }
+            output_mutation(
+                cli.json,
+                if reset { "risk_reset" } else { "risk_set" },
+                dry_run,
+                Some(app.id),
+                before,
+                after,
+            )?;
+            Ok(EXIT_OK)
+        }
+
         Commands::History { id, limit } => {
             let mut entries = HistoryStore::new(paths.history_path()).load()?;
             if let Some(target_id) = &id {
@@ -1378,8 +1482,13 @@ fn print_app_line(app: &AppEntry) {
         .as_deref()
         .map(|d| format!(" [{d}]"))
         .unwrap_or_default();
+    let risk_src = if app.update_risk.source == RiskSource::User {
+        " · 직접 지정"
+    } else {
+        ""
+    };
     println!(
-        "[{}] {}{} ({}) | {} -> {} | {:?}{}",
+        "[{}] {}{} ({}) | {} -> {} | {:?} | 구분: {}{} ({}){}",
         status_label(app.status),
         app.name,
         disambig,
@@ -1387,6 +1496,9 @@ fn print_app_line(app: &AppEntry) {
         inst,
         latest,
         app.management,
+        core_risk::tier_label(app.update_risk.tier),
+        risk_src,
+        app.update_risk.reason,
         owner_note
     );
 }
@@ -1397,8 +1509,19 @@ fn print_app_detail(app: &AppEntry) {
         .as_deref()
         .map(|d| format!(" [{d}]"))
         .unwrap_or_default();
+    let risk_src = if app.update_risk.source == RiskSource::User {
+        "직접 지정"
+    } else {
+        "자동"
+    };
     println!("{}{} ({})", app.name, disambig, app.id);
     println!("상태: {} — {}", status_label(app.status), app.status_reason);
+    println!(
+        "업데이트 구분: {} [{}] — {}",
+        core_risk::tier_label(app.update_risk.tier),
+        risk_src,
+        app.update_risk.reason
+    );
     println!(
         "버전: {} -> {}",
         app.installed_version_raw.as_deref().unwrap_or("-"),

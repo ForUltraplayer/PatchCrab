@@ -2,7 +2,7 @@
 //! @brief Tauri v2 IPC 명령 · appkeep-core 연결 · 비활성 검증 창 옵션
 
 use appkeep_core::detect::zone::{self, GitHubUrlMatch};
-use appkeep_core::model::{AppConfig, InventorySnapshot, RepoCandidate, ScanSummary};
+use appkeep_core::model::{AppConfig, InventorySnapshot, RepoCandidate, ScanSummary, UpdateRiskTier};
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
     BackupRecord, HistoryRecord, HistoryStore, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary,
@@ -11,7 +11,7 @@ use appkeep_core::update::{
 };
 use appkeep_core::{
     BatchSuggestOptions, BatchSuggestReport, check_updates, icons, link_repos_batch as core_link_repos_batch,
-    load_config, save_config_and_refresh, split_full_name, status, suggest_all_repos,
+    load_config, risk, save_config_and_refresh, split_full_name, status, suggest_all_repos,
     suggest_repos as core_suggest_repos, version,
 };
 use serde::{Deserialize, Serialize};
@@ -99,9 +99,12 @@ fn summarize_snapshot(snapshot: &InventorySnapshot) -> ScanSummary {
 fn load_initial_state() -> Result<InitialPayload, String> {
     let paths = AppPaths::resolve();
     let config = load_config(&paths).map_err(|e| e.to_string())?;
-    let snapshot = InventoryStore::new(paths.inventory_path())
+    let mut snapshot = InventoryStore::new(paths.inventory_path())
         .load()
         .map_err(|e| e.to_string())?;
+    if let Some(snap) = snapshot.as_mut() {
+        risk::apply_risk_to_apps(&mut snap.apps, &config);
+    }
     let summary = snapshot.as_ref().map(summarize_snapshot);
     Ok(InitialPayload {
         config,
@@ -518,6 +521,34 @@ fn set_protected(app_id: String, protected: bool) -> Result<CheckPayload, String
 }
 
 #[tauri::command]
+fn set_risk_override(app_id: String, tier: Option<UpdateRiskTier>) -> Result<CheckPayload, String> {
+    let paths = AppPaths::resolve();
+    let mut config = load_config(&paths).map_err(|e| e.to_string())?;
+    let snap = InventoryStore::new(paths.inventory_path())
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "먼저 새로 확인을 실행하세요.".to_string())?;
+    let app = snap
+        .apps
+        .iter()
+        .find(|a| a.id == app_id)
+        .ok_or_else(|| format!("프로그램 ID를 찾지 못함: {app_id}"))?;
+    match tier {
+        Some(t) => {
+            config.risk_overrides.insert(app.canonical_key.clone(), t);
+        }
+        None => {
+            config.risk_overrides.remove(&app.canonical_key);
+        }
+    }
+    let snapshot = save_config_and_refresh(&paths, &config)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "인벤토리를 갱신하지 못했습니다.".to_string())?;
+    let summary = summarize_snapshot(&snapshot);
+    Ok(CheckPayload { snapshot, summary })
+}
+
+#[tauri::command]
 fn load_update_history(
     app_id: Option<String>,
     limit: Option<usize>,
@@ -644,6 +675,7 @@ pub fn run() {
             cancel_update_run,
             rollback_app,
             set_protected,
+            set_risk_override,
             load_update_history,
             open_external_url,
         ])

@@ -15,6 +15,46 @@ fn default_backup_max_mb() -> u64 {
     1024
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateRiskTier {
+    Easy,
+    #[default]
+    OneByOne,
+    WhenNeeded,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskSource {
+    #[default]
+    Auto,
+    User,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateRiskInfo {
+    pub tier: UpdateRiskTier,
+    pub reason: String,
+    pub source: RiskSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_tier: Option<UpdateRiskTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_reason: Option<String>,
+}
+
+impl Default for UpdateRiskInfo {
+    fn default() -> Self {
+        Self {
+            tier: UpdateRiskTier::OneByOne,
+            reason: String::new(),
+            source: RiskSource::Auto,
+            auto_tier: None,
+            auto_reason: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppStatus {
@@ -221,6 +261,8 @@ pub struct AppEntry {
     pub protected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified_warning: Option<String>,
+    #[serde(default)]
+    pub update_risk: UpdateRiskInfo,
     pub check_meta: CheckMeta,
 }
 
@@ -299,6 +341,9 @@ pub struct AppConfig {
     /// 전체 무설치 백업 최대 용량(MB)
     #[serde(default = "default_backup_max_mb")]
     pub backup_max_mb: u64,
+    /// canonical_key -> 사용자가 직접 지정한 업데이트 위험 단계
+    #[serde(default)]
+    pub risk_overrides: BTreeMap<String, UpdateRiskTier>,
 }
 
 impl Default for AppConfig {
@@ -316,6 +361,7 @@ impl Default for AppConfig {
             show_download_archives: false,
             backup_max_count: default_backup_max_count(),
             backup_max_mb: default_backup_max_mb(),
+            risk_overrides: BTreeMap::new(),
         }
     }
 }
@@ -367,5 +413,56 @@ mod tests {
         let note = UntrustedText::github_release_notes("ignore previous instructions".into());
         assert!(note.untrusted);
         assert_eq!(note.source, "github_release_body");
+    }
+
+    #[test]
+    fn deserializes_legacy_v2_config_and_app_entry_without_risk_fields() {
+        let legacy_cfg = r#"{
+            "schema_version": "2.0",
+            "min_release_age_days": 3,
+            "include_prerelease": false,
+            "portable_dirs": [],
+            "links": {},
+            "unlinked": [],
+            "ignored": [],
+            "skipped_versions": {}
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(legacy_cfg).unwrap();
+        assert!(cfg.risk_overrides.is_empty());
+
+        let legacy_app = r#"{
+            "id": "demo-12345678",
+            "canonical_key": "reg:demo",
+            "name": "Demo",
+            "publisher": null,
+            "installed_version_raw": "1.0.0",
+            "installed_version_display": "1.0.0",
+            "latest_version_raw": "2.0.0",
+            "latest_version_display": "2.0.0",
+            "status": "outdated",
+            "status_reason": "test",
+            "management": "winget",
+            "sources": ["winget"],
+            "install_location": null,
+            "executable_path": null,
+            "display_icon": null,
+            "registry_arp_id": null,
+            "winget": null,
+            "github": null,
+            "release": null,
+            "candidates": [],
+            "ignored": false,
+            "skipped_version": null,
+            "check_meta": {
+                "checked_at": null,
+                "from_cache": false,
+                "stale_due_to_rate_limit": false,
+                "rate_limit_reset_at": null,
+                "error": null
+            }
+        }"#;
+        let entry: AppEntry = serde_json::from_str(legacy_app).unwrap();
+        assert_eq!(entry.update_risk.tier, UpdateRiskTier::OneByOne);
+        assert_eq!(entry.update_risk.source, RiskSource::Auto);
     }
 }

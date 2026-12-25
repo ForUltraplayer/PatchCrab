@@ -93,7 +93,10 @@ cargo test --workspace
   - `1.2` → `2.0`: 2단계 자산·보호·보관함 메타(`release.assets`, `protected`, `modified_warning`, `download_archives`, 설정 `protected`/`show_download_archives`/`backup_max_*`) 추가(기존 1.x JSON 하위 호환 유지)
 - 같은 프로그램은 실행할 때마다 동일한 안정적 `id`를 유지함
 - 외부 릴리스 노트는 JSON의 `release.release_notes` 객체에 `untrusted: true`와 경고 문구를 함께 담아 반환함
-- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `dirs add/remove`)은 모두 `--dry-run`을 지원함
+- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `dirs add/remove`)은 모두 `--dry-run`을 지원함
+- `--source github` · `--source winget` 필터는 GitHub · winget 동시 관리(`both`) 항목을 포함함(`--source both`는 기존 호환 유지)
+- 업데이트 위험 구분(`update_risk`): `easy`(편하게) · `one_by_one`(하나씩) · `when_needed`(필요할 때만) 3단계, 판정 이유, 주체(`auto` · `user`)를 `list` · `show` JSON에 포함하며 미분류 프로그램은 `one_by_one`("분류 정보 없음")으로 표시함
+- 드라이브 루트(예: `C:\`)를 탐색 폴더에 추가하면 실제 시스템 경로(`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`)를 제외하며, 해당 경로 안의 하위 폴더를 직접 추가한 경우에는 탐색함
 - 대화형 입력을 기다리지 않으며 아래 종료 코드로 결과를 구분함
 
 ### 종료 코드
@@ -129,11 +132,18 @@ appkeep list --outdated --json
 # 추적하지 않음(게임·출처 없는 항목) 필터링
 appkeep list --untracked --json
 
-# 출처·검색어·개수 제한 필터링
+# 출처·위험 구분·검색어·개수 제한 필터링
+appkeep list --source github --json
+appkeep list --risk when-needed --json
 appkeep list --source both --query overlay --limit 10 --json
 
-# 상세 정보(버전, 출처 근거, 소유자 변경, 릴리스 노트 원문) 조회
+# 상세 정보(버전, 위험 구분, 출처 근거, 소유자 변경, 릴리스 노트 원문) 조회
 appkeep show sample-app-1a2b3c4d --json
+
+# 업데이트 위험 구분 직접 변경 · 자동 판정 복원
+appkeep risk sample-app-1a2b3c4d when-needed --dry-run --json
+appkeep risk sample-app-1a2b3c4d when-needed --json
+appkeep risk sample-app-1a2b3c4d --reset --json
 
 # 미연결 프로그램의 GitHub 저장소 후보 검색 (자동 연결 없음)
 appkeep suggest sample-app-1a2b3c4d --json

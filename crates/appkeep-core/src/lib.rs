@@ -5,6 +5,7 @@ pub mod detect;
 pub mod github;
 pub mod icons;
 pub mod model;
+pub mod risk;
 pub mod state;
 pub mod status;
 pub mod update;
@@ -96,6 +97,7 @@ pub async fn scan_inventory_with_paths(
     for app in &mut apps {
         status::evaluate_app(app, config.min_release_age_days, now);
     }
+    risk::apply_risk_to_apps(&mut apps, config);
     sort_apps(&mut apps);
 
     let snapshot = InventorySnapshot {
@@ -312,6 +314,7 @@ async fn check_updates_with_filter(
     for app in &mut snapshot.apps {
         status::evaluate_app(app, config.min_release_age_days, now);
     }
+    risk::apply_risk_to_apps(&mut snapshot.apps, config);
     sort_apps(&mut snapshot.apps);
 
     snapshot.checked_at = Some(now.to_rfc3339());
@@ -741,6 +744,7 @@ async fn suggest_all_with_client(
     for app in &mut snapshot.apps {
         status::evaluate_app(app, config.min_release_age_days, now);
     }
+    risk::apply_risk_to_apps(&mut snapshot.apps, &config);
     sort_apps(&mut snapshot.apps);
     inv_store.save(&snapshot)?;
     cache_store.save(&client.export_cache().await)?;
@@ -913,6 +917,7 @@ pub fn save_config_and_refresh(
             detect::merge::apply_config_overrides(app, config);
             status::evaluate_app(app, config.min_release_age_days, now);
         }
+        risk::apply_risk_to_apps(&mut snap.apps, config);
         sort_apps(&mut snap.apps);
         inv_store.save(&snap)?;
         return Ok(Some(snap));
@@ -959,6 +964,7 @@ mod tests {
             disambiguator: None,
             protected: false,
             modified_warning: None,
+            update_risk: model::UpdateRiskInfo::default(),
             check_meta: CheckMeta::default(),
         }
     }

@@ -20,6 +20,7 @@ import type {
   UpdateProgressEvent,
   UpdateRunPayload,
   UpdateRunSummary,
+  UpdateRiskTier,
 } from "./types.ts";
 
 export function isTauriRuntime(): boolean {
@@ -254,6 +255,16 @@ export async function setProtected(appId: string, isProtected: boolean): Promise
     throw new Error("데스크톱 앱에서 보호 설정을 바꿀 수 있습니다.");
   }
   return invoke<CheckPayload>("set_protected", { appId, protected: isProtected });
+}
+
+export async function setRiskOverride(
+  appId: string,
+  tier: UpdateRiskTier | null,
+): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("데스크톱 앱에서 업데이트 구분을 바꿀 수 있습니다.");
+  }
+  return invoke<CheckPayload>("set_risk_override", { appId, tier });
 }
 
 export async function loadUpdateHistory(

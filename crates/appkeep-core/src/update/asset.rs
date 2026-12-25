@@ -540,6 +540,7 @@ mod tests {
             disambiguator: None,
             protected: false,
             modified_warning: None,
+            update_risk: crate::model::UpdateRiskInfo::default(),
             check_meta: CheckMeta::default(),
         }
     }

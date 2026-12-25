@@ -13,7 +13,14 @@ import {
   XCircle,
 } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
-import { formatDisplayVersionForUi, safeHttpsUrl } from "../format.ts";
+import {
+  RISK_TIER_LABEL,
+  formatDisplayVersionForUi,
+  getAppRisk,
+  riskTierColors,
+  safeHttpsUrl,
+} from "../format.ts";
+import { RiskGlyph } from "./DetailPane.tsx";
 import type {
   HistoryOutcome,
   UpdateExecuteOptions,
@@ -447,6 +454,45 @@ export function UpdateModal({
                     >
                       <dt style={{ color: "var(--a-ink-subtle)" }}>방식</dt>
                       <dd className="m-0">{methodLabel(item.method)}</dd>
+
+                      <dt style={{ color: "var(--a-ink-subtle)" }}>업데이트 구분</dt>
+                      <dd className="m-0 flex flex-wrap items-center gap-2">
+                        {(() => {
+                          const riskInfo = getAppRisk(item);
+                          const colors = riskTierColors(riskInfo.tier);
+                          return (
+                            <>
+                              <span
+                                className="inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium whitespace-nowrap"
+                                style={{
+                                  fontSize: 12,
+                                  backgroundColor: colors.bg,
+                                  color: colors.fg,
+                                }}
+                              >
+                                <RiskGlyph tier={riskInfo.tier} size={12} />
+                                <span>{RISK_TIER_LABEL[riskInfo.tier]}</span>
+                              </span>
+                              {riskInfo.source === "user" && (
+                                <span
+                                  className="rounded px-1.5 py-0.5 whitespace-nowrap"
+                                  style={{
+                                    fontSize: 11,
+                                    backgroundColor: "var(--a-surface-subtle)",
+                                    color: "var(--a-ink-muted)",
+                                    border: "1px solid var(--a-border)",
+                                  }}
+                                >
+                                  직접 지정
+                                </span>
+                              )}
+                              <span style={{ color: "var(--a-ink-muted)" }}>
+                                {riskInfo.reason}
+                              </span>
+                            </>
+                          );
+                        })()}
+                      </dd>
 
                       <dt style={{ color: "var(--a-ink-subtle)" }}>대상 · 파일</dt>
                       <dd className="m-0 break-all">

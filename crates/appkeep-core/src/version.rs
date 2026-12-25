@@ -67,6 +67,55 @@ pub enum VersionCompare {
     Incomparable(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionJump {
+    Major(u64, u64),
+    ZeroMinor(u64, u64),
+}
+
+/// 날짜형(CalVer) 버전인지 판별한다(예: `2025.12-1`, `2026.08.19`, `26.1215.5372.0`).
+pub fn is_date_version(parsed: &ParsedVersion) -> bool {
+    let Some(&s0) = parsed.segments.first() else {
+        return false;
+    };
+    if (2000..=2099).contains(&s0) || (2000_01_01..=2099_12_31).contains(&s0) {
+        return true;
+    }
+    if (20..=39).contains(&s0)
+        && let Some(&s1) = parsed.segments.get(1)
+        && (101..=1231).contains(&s1)
+    {
+        return true;
+    }
+    false
+}
+
+/// 주 버전 변경(예: 2.x → 3.x, 0.x → 1.x) 및 0.x 마이너 변경(예: 0.15 → 0.18)을 판별한다.
+/// 날짜형(CalVer) 버전과 비교 불가·다운그레이드는 `None`을 반환한다.
+pub fn detect_major_version_jump(installed: &str, latest: &str) -> Option<VersionJump> {
+    if compare_versions(installed, latest) != VersionCompare::Older {
+        return None;
+    }
+    let left = parse_version(installed).ok()?;
+    let right = parse_version(latest).ok()?;
+    if is_date_version(&left) || is_date_version(&right) {
+        return None;
+    }
+    let l0 = *left.segments.first()?;
+    let r0 = *right.segments.first()?;
+    if l0 < r0 {
+        return Some(VersionJump::Major(l0, r0));
+    }
+    if l0 == 0 && r0 == 0 {
+        let l1 = *left.segments.get(1).unwrap_or(&0);
+        let r1 = *right.segments.get(1).unwrap_or(&0);
+        if l1 < r1 {
+            return Some(VersionJump::ZeroMinor(l1, r1));
+        }
+    }
+    None
+}
+
 /// winget의 `< 175.4.0.13459`처럼 상한만 알려진 버전 표기인지 판별한다.
 pub fn is_winget_less_than(raw: &str) -> bool {
     raw.trim().starts_with('<')
@@ -341,5 +390,31 @@ mod tests {
         ));
         assert!(is_winget_less_than("< 175.4.0.13459"));
         assert_eq!(parse_winget_less_than("< 175.4.0.13459"), Some("175.4.0.13459"));
+    }
+
+    #[test]
+    fn detects_major_and_zero_minor_jumps_while_ignoring_calver() {
+        assert_eq!(
+            detect_major_version_jump("2.3.2", "v3.2.0"),
+            Some(VersionJump::Major(2, 3))
+        );
+        assert_eq!(
+            detect_major_version_jump("0.9.5", "1.0.0"),
+            Some(VersionJump::Major(0, 1))
+        );
+        assert_eq!(
+            detect_major_version_jump("0.15.6", "0.18.2"),
+            Some(VersionJump::ZeroMinor(15, 18))
+        );
+        assert_eq!(detect_major_version_jump("0.2.9", "0.2.14"), None);
+        assert_eq!(detect_major_version_jump("1.1.2", "1.2.0"), None);
+        assert_eq!(detect_major_version_jump("2025.12-1", "2026.07-1"), None);
+        assert_eq!(detect_major_version_jump("2026.08.19", "2026.12.12"), None);
+        assert_eq!(
+            detect_major_version_jump("26.1215.5372.0", "26.1218.6710.0"),
+            None
+        );
+        assert_eq!(detect_major_version_jump("3.0.0", "2.0.0"), None);
+        assert_eq!(detect_major_version_jump("Unknown", "2.0.0"), None);
     }
 }

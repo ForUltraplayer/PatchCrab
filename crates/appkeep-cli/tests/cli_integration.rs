@@ -73,6 +73,7 @@ fn sample_snapshot() -> InventorySnapshot {
             disambiguator: None,
             protected: false,
             modified_warning: None,
+            update_risk: appkeep_core::model::UpdateRiskInfo::default(),
             check_meta: CheckMeta::default(),
         },
         AppEntry {
@@ -105,6 +106,7 @@ fn sample_snapshot() -> InventorySnapshot {
             disambiguator: None,
             protected: false,
             modified_warning: None,
+            update_risk: appkeep_core::model::UpdateRiskInfo::default(),
             check_meta: CheckMeta::default(),
         }],
     }
@@ -226,6 +228,7 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         disambiguator: None,
         protected: false,
         modified_warning: None,
+        update_risk: appkeep_core::model::UpdateRiskInfo::default(),
         check_meta: CheckMeta::default(),
     });
     InventoryStore::new(tmp.path().join("inventory.json"))
@@ -407,4 +410,93 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
         .output()
         .unwrap();
     assert_eq!(rb_miss.status.code(), Some(3));
+}
+
+#[test]
+fn cli_risk_command_and_source_filter_include_both() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut snap = sample_snapshot();
+    // alpha-tool을 GitHub + winget 동시 관리(both) 항목으로 설정한다.
+    snap.apps[0].management = ManagementChannel::Both;
+    snap.apps[0].sources = vec![SourceKind::Registry, SourceKind::Winget];
+    snap.apps[0].winget = Some(appkeep_core::model::WingetInfo {
+        package_id: "Example.AlphaTool".into(),
+        installed_version: Some("1.0.0".into()),
+        available_version: Some("1.2.0".into()),
+        source: Some("winget".into()),
+        local_identifier: None,
+        installed_scope: None,
+        installer_category: None,
+    });
+    InventoryStore::new(tmp.path().join("inventory.json"))
+        .save(&snap)
+        .unwrap();
+    let bin = env!("CARGO_BIN_EXE_appkeep");
+
+    // 1. --source github / --source winget 모두 both 항목 포함, --source both 호환 유지
+    for src in ["github", "winget", "both"] {
+        let out = Command::new(bin)
+            .env("APPKEEP_DATA_DIR", tmp.path())
+            .args(["list", "--source", src, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(val["returned"], 1, "source={src}");
+        assert_eq!(val["apps"][0]["id"], "alpha-tool-11223344");
+        assert_eq!(val["apps"][0]["update_risk"]["tier"], "one_by_one");
+        assert_eq!(val["apps"][0]["update_risk"]["reason"], "분류 정보 없음");
+        assert_eq!(val["apps"][0]["update_risk"]["source"], "auto");
+    }
+
+    // 2. risk --dry-run은 설정 파일을 만들지 않음
+    let dry = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", tmp.path())
+        .args(["risk", "alpha-tool-11223344", "when-needed", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0));
+    let dry_val: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_val["dry_run"], true);
+    assert_eq!(dry_val["after"]["update_risk"]["tier"], "when_needed");
+    assert_eq!(dry_val["after"]["update_risk"]["source"], "user");
+    assert!(!tmp.path().join("config.json").exists());
+
+    // 3. 실제 변경 후 list --risk 및 show JSON 검증
+    let set = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", tmp.path())
+        .args(["risk", "alpha-tool-11223344", "when-needed", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(set.status.code(), Some(0));
+    let filtered = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", tmp.path())
+        .args(["list", "--risk", "when-needed", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(filtered.status.code(), Some(0));
+    let f_val: serde_json::Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    assert_eq!(f_val["returned"], 1);
+    assert_eq!(f_val["apps"][0]["update_risk"]["source"], "user");
+
+    let show = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", tmp.path())
+        .args(["show", "alpha-tool-11223344", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(show.status.code(), Some(0));
+    let s_val: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(s_val["app"]["update_risk"]["tier"], "when_needed");
+    assert_eq!(s_val["app"]["update_risk"]["auto_tier"], "one_by_one");
+
+    // 4. --reset 시 자동 판정으로 복원
+    let reset = Command::new(bin)
+        .env("APPKEEP_DATA_DIR", tmp.path())
+        .args(["risk", "alpha-tool-11223344", "--reset", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(reset.status.code(), Some(0));
+    let r_val: serde_json::Value = serde_json::from_slice(&reset.stdout).unwrap();
+    assert_eq!(r_val["after"]["update_risk"]["tier"], "one_by_one");
+    assert_eq!(r_val["after"]["update_risk"]["source"], "auto");
 }

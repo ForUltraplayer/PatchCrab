@@ -12,6 +12,16 @@ export type AppStatus =
   | "ignored";
 export type SourceKind = "registry" | "winget" | "portable";
 export type ManagementChannel = "github" | "winget" | "both" | "unmanaged";
+export type UpdateRiskTier = "easy" | "one_by_one" | "when_needed";
+export type RiskSource = "auto" | "user";
+
+export interface UpdateRiskInfo {
+  tier: UpdateRiskTier;
+  reason: string;
+  source: RiskSource;
+  auto_tier?: UpdateRiskTier | null;
+  auto_reason?: string | null;
+}
 
 export type LinkEvidence =
   | { kind: "user_manual" }
@@ -133,6 +143,7 @@ export interface AppEntry {
   disambiguator?: string | null;
   protected?: boolean;
   modified_warning?: string | null;
+  update_risk?: UpdateRiskInfo;
   check_meta: CheckMeta;
 }
 
@@ -176,6 +187,7 @@ export interface AppConfig {
   show_download_archives?: boolean;
   backup_max_count?: number;
   backup_max_mb?: number;
+  risk_overrides?: Record<string, UpdateRiskTier>;
 }
 
 export interface InitialPayload {
@@ -320,6 +332,7 @@ export interface UpdatePlanItem {
   release_age_days: number | null;
   protected: boolean;
   modified_warning: string | null;
+  update_risk?: UpdateRiskInfo;
   fingerprint: string;
 }
 
