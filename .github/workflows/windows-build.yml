@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-build-${{ github.ref }}
+  group: windows-build-${{ github.ref }}-${{ inputs.arch || 'arm64' }}
   cancel-in-progress: true
 
 jobs:

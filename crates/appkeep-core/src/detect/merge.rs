@@ -803,6 +803,37 @@ fn normalize_path_key(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    /// winget은 ARM64 PC에서 64비트 등록 항목을 `ARP\Machine\Arm64\...`로 적는다. AppKeep의 ID는 `X64`이다.
+    #[test]
+    fn merges_winget_arm64_identifiers_by_product_code() {
+        let reg = RegistryRawEntry {
+            arp_id: r"ARP\Machine\X64\SampleEditor".into(),
+            subkey: "SampleEditor".into(),
+            display_name: "Sample Editor".into(),
+            display_version: Some("1.0.0".into()),
+            publisher: None,
+            install_location: None,
+            install_date: None,
+            executable_path: None,
+            display_icon: None,
+            installer_kind: InstallerKind::Exe,
+            github_repo: None,
+            github_owner: None,
+            zone_github: None,
+            site_origin: None,
+        };
+        let wg = WingetRawEntry {
+            id: "Acme.SampleEditor".into(),
+            name: "Sample Editor".into(),
+            local_identifier: Some(r"ARP\Machine\Arm64\SampleEditor".into()),
+            product_code: Some("sampleeditor".into()),
+            ..WingetRawEntry::default()
+        };
+        let merged = merge_sources(vec![reg], vec![wg], vec![], &HashMap::new(), &AppConfig::default());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].sources, [SourceKind::Registry, SourceKind::Winget]);
+    }
+
     #[test]
     fn merges_registry_and_winget_into_single_both_entry() {
         let reg = vec![RegistryRawEntry {
