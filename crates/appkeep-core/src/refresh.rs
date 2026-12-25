@@ -4,6 +4,7 @@
 //! 업데이트하면 제거 목록의 이름과 등록 키가 바뀔 수 있다(이름에 버전이 들어감, MSI에서 EXE로 바뀜).
 //! 키를 기준으로 저장하는 저장소 연결 · 메모 · 무시 같은 설정이 끊기지 않도록 새 키로 옮긴다.
 
+use crate::detect::merge::apply_config_overrides;
 use crate::detect::registry::{self, RegistryRawEntry};
 use crate::message::Message;
 use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, PackageOrigin, WingetInfo, WingetMatch};
@@ -55,26 +56,70 @@ pub async fn rescan(
     now: DateTime<Utc>,
     read_files: bool,
 ) -> Result<(InventorySnapshot, Vec<Message>)> {
-    let renames = find_renames(&previous.apps, &registry::scan_registry());
-    if move_settings(config, &renames) {
-        ConfigStore::new(paths.config_path()).save(config)?;
-    }
-    if !renames.is_empty() {
-        let origin_store = OriginRecordStore::new(paths.origin_records_path());
-        let mut loaded = origin_store.load_or_recover_for_write(now);
-        if loaded.can_save {
-            for (old, new) in &renames {
-                move_entry(&mut loaded.data.first_seen_apps, old, new);
-            }
-            // 처음 발견한 시각만 새로 기록될 뿐이므로 저장하지 못해도 계속한다.
-            let _ = origin_store.save(&loaded.data);
-        }
-    }
+    let mut renames = find_renames(&previous.apps, &registry::scan_registry());
+    save_moves(paths, config, &renames, now)?;
     let (mut snapshot, warnings) = crate::scan_inventory_with(paths, config, now, read_files).await;
+    let by_id = find_moves_by_id(&previous.apps, &renames, &snapshot.apps);
+    if !by_id.is_empty() {
+        save_moves(paths, config, &by_id, now)?;
+        let moved: HashSet<&str> = by_id.iter().map(|(_, new)| new.as_str()).collect();
+        for app in snapshot.apps.iter_mut().filter(|a| moved.contains(a.canonical_key.as_str())) {
+            apply_config_overrides(app, config);
+        }
+        renames.extend(by_id);
+    }
     carry_over(&mut snapshot, previous, &renames);
     // 이어받은 업데이트 방식과 최신 버전도 영향 판정에 쓴다.
     crate::finish_judgements(&mut snapshot.apps, config);
     Ok((snapshot, warnings))
+}
+
+fn save_moves(paths: &AppPaths, config: &mut AppConfig, moves: &[(String, String)], now: DateTime<Utc>) -> Result<()> {
+    if move_settings(config, moves) {
+        ConfigStore::new(paths.config_path()).save(config)?;
+    }
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let origin_store = OriginRecordStore::new(paths.origin_records_path());
+    let mut loaded = origin_store.load_or_recover_for_write(now);
+    if loaded.can_save {
+        for (old, new) in moves {
+            move_entry(&mut loaded.data.first_seen_apps, old, new);
+        }
+        // 처음 발견한 시각만 새로 기록될 뿐이므로 저장하지 못해도 계속한다.
+        let _ = origin_store.save(&loaded.data);
+    }
+    Ok(())
+}
+
+/// 제거 목록만으로 이어지지 않은 프로그램을 winget 패키지 ID로 잇는다.
+/// 설치 파일이 스토어 형식(MSIX)으로 바뀌어 제거 목록에서 빠지거나, 게시자 이름이 달라진 때이다.
+/// 같은 ID가 없어진 쪽과 새로 생긴 쪽에 하나씩만 있을 때 이어진 것으로 본다.
+fn find_moves_by_id(previous: &[AppEntry], renames: &[(String, String)], current: &[AppEntry]) -> Vec<(String, String)> {
+    let renamed: HashSet<&str> = renames.iter().map(|(old, _)| old.as_str()).collect();
+    let taken: HashSet<&str> = renames.iter().map(|(_, new)| new.as_str()).collect();
+    let keys = |apps: &[AppEntry]| apps.iter().map(|a| a.canonical_key.clone()).collect::<HashSet<_>>();
+    let (before, after) = (keys(previous), keys(current));
+    let id = |app: &AppEntry| {
+        let winget = app.winget.as_ref().filter(|w| !matches!(w.confirmed_match, Some(m) if m != WingetMatch::Matched))?;
+        Some(winget.package_id.to_ascii_lowercase()).filter(|id| !id.is_empty())
+    };
+    let gone: Vec<_> = previous
+        .iter()
+        .filter(|a| !after.contains(&a.canonical_key) && !renamed.contains(a.canonical_key.as_str()))
+        .filter_map(|a| Some((id(a)?, &a.canonical_key)))
+        .collect();
+    let new: Vec<_> = current
+        .iter()
+        .filter(|a| !before.contains(&a.canonical_key) && !taken.contains(a.canonical_key.as_str()))
+        .filter_map(|a| Some((id(a)?, &a.canonical_key)))
+        .collect();
+    let only = |list: &[(String, &String)], id: &String| list.iter().filter(|(other, _)| other == id).count() == 1;
+    gone.iter()
+        .filter(|(id, _)| only(&gone, id) && only(&new, id))
+        .filter_map(|(id, old)| Some((old.to_string(), new.iter().find(|(other, _)| other == id)?.1.clone())))
+        .collect()
 }
 
 /// 등록 키가 바뀐 프로그램의 (이전 키, 새 키). 이어지는 등록이 하나로 정해질 때만 넣는다.
@@ -410,5 +455,41 @@ mod tests {
         config.notes.insert("reg:new".into(), "직접 적음".into());
         assert!(!move_settings(&mut config, &[("reg:old".into(), "reg:new".into())]));
         assert_eq!(config.notes["reg:new"], "직접 적음");
+    }
+
+    #[test]
+    fn follows_a_program_that_left_the_uninstall_list_by_its_winget_id() {
+        let mut config = AppConfig::default();
+        let with_id = |mut app: AppEntry, id: &str| {
+            app.winget = Some(WingetInfo { package_id: id.into(), ..Default::default() });
+            app
+        };
+        let apps = |entries: Vec<RegistryRawEntry>| snapshot(entries, &AppConfig::default()).apps;
+        let msix = |name: &str, id: &str| {
+            let raw = crate::detect::winget::WingetRawEntry { id: id.into(), name: name.into(), ..Default::default() };
+            merge_sources(vec![], vec![raw], vec![], &HashMap::new(), &AppConfig::default()).remove(0)
+        };
+        let old = with_id(apps(vec![entry("Tool", "샘플 도구", "1.0")]).remove(0), "Acme.Tool");
+        let new = msix("샘플 도구", "Acme.Tool");
+        let moves = find_moves_by_id(std::slice::from_ref(&old), &[], std::slice::from_ref(&new));
+        assert_eq!(moves, [(old.canonical_key.clone(), new.canonical_key.clone())]);
+        config.links.insert(old.canonical_key.clone(), "acme/tool".into());
+        config.notes.insert(old.canonical_key.clone(), "메모".into());
+        config.ignored.insert(old.canonical_key.clone());
+        assert!(move_settings(&mut config, &moves));
+        let mut current = new.clone();
+        apply_config_overrides(&mut current, &config);
+        assert_eq!(current.github.as_ref().map(|g| g.full_name.as_str()), Some("acme/tool"));
+        assert!(current.ignored && current.note.as_deref() == Some("메모"));
+
+        // 둘 다 남아 있거나, 없어진 쪽이 둘이거나, 이미 다른 등록으로 이어졌으면 옮기지 않는다.
+        let twin = with_id(apps(vec![entry("Tool x86", "샘플 도구 (x86)", "1.0")]).remove(0), "Acme.Tool");
+        assert!(find_moves_by_id(std::slice::from_ref(&old), &[], &[old.clone(), new.clone()]).is_empty());
+        assert!(find_moves_by_id(&[old.clone(), twin], &[], std::slice::from_ref(&new)).is_empty());
+        let renamed = [(old.canonical_key.clone(), "reg:other".to_string())];
+        assert!(find_moves_by_id(std::slice::from_ref(&old), &renamed, std::slice::from_ref(&new)).is_empty());
+        // winget 조회에 실패해 새 목록에 ID가 없으면 옮기지 않는다.
+        let unknown = apps(vec![entry("Tool2", "샘플 도구", "1.0")]);
+        assert!(find_moves_by_id(&[old], &[], &unknown).is_empty());
     }
 }

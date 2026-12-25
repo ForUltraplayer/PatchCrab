@@ -59,7 +59,7 @@ fn touch(path: &Path) -> PathBuf {
 }
 
 fn dir_of(app: &AppEntry, others: &[AppEntry], uninstaller: Option<&Path>) -> Option<PathBuf> {
-    program_dir(&RunningScope { app, apps: others, config: &AppConfig::default() }, uninstaller)
+    program_dir(&RunningScope { app, apps: others, config: &AppConfig::default() }, uninstaller, |_| Vec::new())
 }
 
 /// 시험이 실패해도 남지 않게 한다.
@@ -249,4 +249,39 @@ fn lists_a_tool_process_once() {
     let running = Running(running);
     let found = RunningScope { app: &app, apps: &[], config: &AppConfig::default() }.check().processes;
     assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [running.0.id()]);
+}
+
+/// 설치 위치도 실행 파일도 등록하지 않는 MSI 프로그램. 구성 요소의 실행 파일로 폴더를 정한다.
+#[test]
+fn finds_the_folder_of_an_msi_from_its_installed_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("앱");
+    let mut app = Sample::new("Relay").app();
+    app.installer_kind = InstallerKind::Msi;
+    app.registry_arp_id = Some(r"ARP\Machine\X64\{0A1B2C3D-0000-0000-0000-000000000000}".into());
+    let find = |app: &AppEntry, others: &[AppEntry], files: Vec<PathBuf>| {
+        // 실제 제거 명령은 경로 없이 적혀 있거나 Windows 폴더의 파일을 가리킨다.
+        let found = ["MsiExec.exe", r"C:\Windows\System32\msiexec.exe"].map(|command| {
+            let scope = RunningScope { app, apps: others, config: &AppConfig::default() };
+            program_dir(&scope, Some(Path::new(command)), |code| {
+                assert_eq!(code, "{0A1B2C3D-0000-0000-0000-000000000000}");
+                files.clone()
+            })
+        });
+        assert_eq!(found[0], found[1]);
+        found.into_iter().next().unwrap()
+    };
+    let (main, tool) = (root.join(r"relay\relay.exe"), root.join(r"relay\tools\relay-cli.exe"));
+    assert_eq!(find(&app, &[], vec![tool.clone(), main.clone()]), Some(root.join("relay")));
+    assert_eq!(find(&app, &[], vec![]), None);
+    // 실행 파일이 깊은 곳에 하나뿐이어도 다른 파일까지 보고 전체 폴더를 정한다. 시작 메뉴의 파일은 세지 않는다.
+    let (library, menu) = (root.join(r"relay\lib\core.dll"), PathBuf::from(r"C:\ProgramData\Menu\relay.lnk"));
+    assert_eq!(find(&app, &[], vec![menu, tool.clone(), library.clone()]), Some(root.join("relay")));
+    assert_eq!(find(&app, &[], vec![library]), None);
+    // 그 폴더에 다른 프로그램도 있으면 정하지 않는다.
+    let neighbor = Sample::new("Neighbor").at(&root.join(r"relay\other")).app();
+    assert_eq!(find(&app, &[neighbor], vec![main.clone(), tool]), None);
+    // MSI로 등록되지 않은 프로그램은 묻지 않는다.
+    app.installer_kind = InstallerKind::Exe;
+    assert_eq!(find(&app, &[], vec![main]), None);
 }

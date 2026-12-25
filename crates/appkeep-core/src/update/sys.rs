@@ -687,9 +687,9 @@ pub fn service_process_ids() -> Option<HashSet<u32>> {
         }
         let mut read = false;
         let (mut needed, mut count, mut resume) = (0u32, 0u32, 0u32);
-        // 필요한 크기를 물은 뒤 그만큼 받는다. 그사이 늘어난 서비스는 다음 확인 때 반영된다.
+        // 처음에는 필요한 크기만 묻고, 그만큼 받는 일을 네 번까지 한다. 그사이 서비스가 늘면 크기가 모자라 다시 물어야 한다.
         let mut buf: Vec<u64> = Vec::new();
-        for _ in 0..2 {
+        for _ in 0..5 {
             resume = 0;
             let ok = EnumServicesStatusExW(
                 manager,

@@ -1,8 +1,8 @@
 //! @file running.rs
 //! @brief 프로그램 폴더 판정 · 그 폴더에서 실행 중인 프로세스와 AppKeep이 닫지 않는 이유
 
-use crate::detect::{pe_version, portable, registry, zone};
-use crate::model::{AppConfig, AppEntry, PackageManager};
+use crate::detect::{msi, pe_version, portable, registry, zone};
+use crate::model::{AppConfig, AppEntry, InstallerKind, PackageManager};
 use crate::risk;
 use crate::state::normalize_exe_path_key;
 use crate::status;
@@ -139,11 +139,15 @@ impl RunningScope<'_> {
 
     /// 프로그램이 설치된 폴더. 모르면 `None`이다.
     pub fn program_dir(&self) -> Option<PathBuf> {
-        program_dir(self, registered_uninstaller(self.app).as_deref())
+        self.dir_with(registered_uninstaller(self.app).as_deref())
+    }
+
+    fn dir_with(&self, uninstaller: Option<&Path>) -> Option<PathBuf> {
+        program_dir(self, uninstaller, msi::installed_files)
     }
 
     fn check_with(&self, uninstaller: Option<&Path>) -> RunningCheck {
-        let dir = program_dir(self, uninstaller);
+        let dir = self.dir_with(uninstaller);
         let exe = self
             .app
             .executable_path
@@ -270,17 +274,21 @@ fn key(path: &Path) -> String {
     normalize_exe_path_key(&path.to_string_lossy())
 }
 
-/// 제거 목록에 등록된 제거 프로그램. `msiexec`처럼 Windows가 실행하는 명령이면 `None`이다.
+/// 제거 목록에 등록된 제거 명령의 실행 파일
 fn registered_uninstaller(app: &AppEntry) -> Option<PathBuf> {
     let info = registry::read_uninstall_info(app.registry_arp_id.as_deref()?)?;
     let (exe, _) = split_command(info.uninstall_string.as_deref()?)?;
     Some(exe)
 }
 
-/// 등록된 위치가 없으면 실행 파일과 제거 프로그램의 위치로 추정한다.
+/// 등록된 위치가 없으면 실행 파일과 제거 프로그램의 위치로 추정한다. 둘 다 없는 MSI 프로그램은 `installed`로 설치된 파일을 찾는다.
 /// 여러 프로그램이 함께 쓰는 폴더는 쓰지 않는다. 등록된 위치에 다른 프로그램이 함께 있으면 폴더는 그대로 확인하고,
 /// 그 프로그램의 프로세스만 [`RunningScope::belongs_to_other`]에서 가려 낸다.
-fn program_dir(scope: &RunningScope<'_>, uninstaller: Option<&Path>) -> Option<PathBuf> {
+fn program_dir(
+    scope: &RunningScope<'_>,
+    uninstaller: Option<&Path>,
+    installed: impl Fn(&str) -> Vec<PathBuf>,
+) -> Option<PathBuf> {
     let app = scope.app;
     let protected: Vec<String> = protected_folders(scope.config).iter().map(|p| key(p)).collect();
     let usable = |dir: &Path| {
@@ -296,16 +304,33 @@ fn program_dir(scope: &RunningScope<'_>, uninstaller: Option<&Path>) -> Option<P
     }
     let exe = app.executable_path.as_deref().map(Path::new);
     let program = exe.filter(|p| !pe_version::is_helper_exe(p));
+    // MSI의 제거 명령은 `MsiExec.exe`라 프로그램의 위치를 알려 주지 않는다.
+    let is_msiexec = |p: &Path| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("msiexec.exe"));
     let remover_dir = uninstaller
+        .filter(|p| p.is_absolute() && !is_msiexec(p))
         .or_else(|| exe.filter(|p| pe_version::is_helper_exe(p)))
         .and_then(Path::parent);
     let guess = match (program, remover_dir) {
         // `App\uninstall.exe`와 `App\bin\app.exe`이면 위쪽 폴더가 프로그램 전체이다.
-        (Some(exe), Some(dir)) if key(exe).starts_with(&inside(dir)) => Some(dir),
-        (Some(exe), _) => exe.parent(),
-        (None, dir) => dir,
+        (Some(exe), Some(dir)) if key(exe).starts_with(&inside(dir)) => Some(dir.to_path_buf()),
+        (Some(exe), _) => exe.parent().map(Path::to_path_buf),
+        (None, Some(dir)) => Some(dir.to_path_buf()),
+        (None, None) if app.installer_kind == InstallerKind::Msi => app
+            .registry_arp_id
+            .as_deref()
+            .and_then(|arp| arp.rsplit('\\').next())
+            .filter(|code| registry::is_pure_guid_subkey(code))
+            .and_then(|code| {
+                let files = installed(code);
+                let exe = files.iter().find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))?;
+                // 시작 메뉴의 바로 가기처럼 다른 곳에 있는 파일은 뺀다. 실행 파일만 보면 하위 폴더 하나를 전체로 잘못 볼 수 있다.
+                let together: Vec<&PathBuf> =
+                    files.iter().filter(|f| common_folder(&[exe, f]).is_some_and(|dir| usable(&dir))).collect();
+                common_folder(&together)
+            }),
+        (None, None) => None,
     }?;
-    let own = inside(guess);
+    let own = inside(&guess);
     let holds_other = scope.others().any(|other| {
         [&other.install_location, &other.executable_path]
             .into_iter()
@@ -313,7 +338,13 @@ fn program_dir(scope: &RunningScope<'_>, uninstaller: Option<&Path>) -> Option<P
             .any(|p| inside(Path::new(p)).starts_with(&own))
     });
     let shared = SHARED_FOLDER_MARKERS.iter().any(|m| own.contains(m));
-    (usable(guess) && !holds_other && !shared).then(|| guess.to_path_buf())
+    (usable(&guess) && !holds_other && !shared).then_some(guess)
+}
+
+/// 파일이 모두 들어 있는 가장 아래 폴더
+fn common_folder(files: &[&PathBuf]) -> Option<PathBuf> {
+    let first = files.first()?.parent()?;
+    first.ancestors().find(|dir| files.iter().all(|f| key(f).starts_with(&inside(dir)))).map(Path::to_path_buf)
 }
 
 /// 안티치트 파일이 있는지 확인한다. 파일이 너무 많아 끝까지 보지 못하면 `None`이다.

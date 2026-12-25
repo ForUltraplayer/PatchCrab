@@ -2,6 +2,7 @@
 //! @brief 설치된 프로그램 탐지 모듈 묶음
 
 pub mod merge;
+pub mod msi;
 pub mod npm;
 pub mod pe_version;
 pub mod portable;
