@@ -41,6 +41,7 @@ import {
   loadUpdateHistory,
   openExternalUrl,
   prepareUpdatePlan,
+  recoverInterrupted,
   registerManualApp,
   rollbackApp,
   runBatchSuggest,
@@ -62,6 +63,7 @@ import {
 import { AppIcon } from "./components/AppIcon.tsx";
 import { BatchReviewDialog } from "./components/BatchReviewDialog.tsx";
 import { DetailPane, RiskGlyph, StatusGlyph } from "./components/DetailPane.tsx";
+import { DiagnosticsDialog } from "./components/DiagnosticsDialog.tsx";
 import { HistoryDialog } from "./components/HistoryDialog.tsx";
 import { ImpactFilter, impactLabel } from "./components/ImpactFilter.tsx";
 import { LinkRepoDialog } from "./components/LinkRepoDialog.tsx";
@@ -117,6 +119,7 @@ import type {
   BatchLinkInput,
   BatchSuggestProgress,
   HistoryRecord,
+  Interruption,
   InventorySnapshot,
   Language,
   LanguageSetting,
@@ -305,6 +308,10 @@ export function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState(Boolean(qaUpdateParam));
   /** 업데이트할 수 있는 프로그램이 달라지는 실행 권한 */
   const [privilege, setPrivilege] = useState<"admin" | "other_account" | null>(null);
+  const [interruption, setInterruption] = useState<Interruption | null>(null);
+  const [diagnosticsTarget, setDiagnosticsTarget] = useState<{ appId?: string } | null>(null);
+  const [reportsOpen, setReportsOpen] = useState(false);
+  const [logDir, setLogDir] = useState("");
   const [updateStage, setUpdateStage] = useState<UpdateModalStage>(qaUpdateParam ?? "confirm");
   const [updatePlan, setUpdatePlan] = useState<UpdatePlan | null>(null);
   const [confirmBaseIds, setConfirmBaseIds] = useState<string[]>([]);
@@ -374,6 +381,21 @@ export function App() {
     setLanguage(next);
   }, []);
 
+  /** 도중에 꺼진 업데이트나 삭제가 있으면 확인한 결과를 배너로 알린다. */
+  const noticeInterrupted = useCallback(async () => {
+    try {
+      const found = await recoverInterrupted();
+      if (!found) return;
+      setInterruption(found.interruption);
+      if (found.snapshot) {
+        setSnapshot(found.snapshot);
+        setSummary(found.summary);
+      }
+    } catch (err) {
+      setErrorMsg(errorText(err));
+    }
+  }, []);
+
   const flash = useCallback((msg: string) => {
     setNotice(msg);
     window.setTimeout(() => setNotice(null), 2600);
@@ -403,6 +425,8 @@ export function App() {
         applyLanguage(initial.language);
         setSystemLanguage(initial.system_language);
         setPrivilege(initial.other_account ? "other_account" : initial.running_as_admin ? "admin" : null);
+        setReportsOpen(initial.reports_open);
+        setLogDir(initial.log_dir);
         setConfig(initial.config);
         if (qaState === "empty") {
           setSnapshot(null);
@@ -421,6 +445,7 @@ export function App() {
           }
           if (extras.qaProgress) setUpdateProgress(extras.qaProgress);
           if (extras.qaRun) setUpdateRunResult(extras.qaRun);
+          if (extras.qaInterrupted) setInterruption(extras.qaInterrupted);
           if (extras.qaHistory) {
             setHistoryEntries(extras.qaHistory.entries);
             setBackupsByApp(extras.qaHistory.backups_by_app);
@@ -453,6 +478,7 @@ export function App() {
           }
         }
         if (qaState === "offline") setOffline(true);
+        void noticeInterrupted();
       } catch (err) {
         if (active) setErrorMsg(errorText(err));
       } finally {
@@ -463,7 +489,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [qaState, initialSelectParam, applyLanguage]);
+  }, [qaState, initialSelectParam, applyLanguage, noticeInterrupted]);
 
   useEffect(() => {
     if (!loading && initialScrollParam > 0 && listScrollRef.current) {
@@ -799,6 +825,7 @@ export function App() {
     setChecking(true);
     setErrorMsg(null);
     try {
+      await noticeInterrupted();
       const res = await runCheck(true, true);
       setSnapshot(res.snapshot);
       setSummary(res.summary);
@@ -1524,6 +1551,7 @@ export function App() {
           <button
             type="button"
             aria-label={t("header.settings")}
+            data-testid="open-settings"
             onClick={() => setSettingsOpen(true)}
             className="ak-transition inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md"
             style={{
@@ -1538,7 +1566,7 @@ export function App() {
       </header>
 
       {/* 상태 알림 배너 */}
-      {(offline || rateLimited || privilege || wingetErrorText || toolErrorText || errorMsg) && (
+      {(offline || rateLimited || interruption || privilege || wingetErrorText || toolErrorText || errorMsg) && (
         <div className="shrink-0 space-y-px">
           {offline && (
             <div
@@ -1572,6 +1600,34 @@ export function App() {
               <span>
                 {t("banner.rate_limited", { time: lastCheckedText })}
               </span>
+            </div>
+          )}
+          {interruption && (
+            <div
+              role="status"
+              data-testid="interrupted-banner"
+              className="flex items-start gap-2 px-4 py-2"
+              style={{
+                backgroundColor: "var(--a-banner-bg)",
+                borderBottom: "1px solid var(--a-banner-border)",
+                fontSize: 13,
+              }}
+            >
+              <AlertTriangle aria-hidden="true" size={14} className="mt-0.5 shrink-0" style={{ color: "var(--a-recent)" }} />
+              <span className="min-w-0 flex-1 break-words">
+                {t("banner.interrupted", {
+                  name: interruption.app_name,
+                  message: messageText(interruption.message_i18n, interruption.message),
+                })}
+              </span>
+              <button
+                type="button"
+                onClick={() => setInterruption(null)}
+                className="shrink-0 cursor-pointer border-0 bg-transparent p-0 underline"
+                style={{ fontSize: 13, color: "var(--a-ink)" }}
+              >
+                {t("common.close")}
+              </button>
             </div>
           )}
           {privilege && (
@@ -2878,12 +2934,16 @@ export function App() {
         }}
         onRollback={handleRollback}
         onResume={(appIds) => handleOpenUpdateConfirm({}, appIds)}
+        reportsOpen={reportsOpen}
+        onDiagnose={(appId) => setDiagnosticsTarget({ appId })}
       />
 
       <UninstallDialog
         app={uninstallApp}
         onClose={() => setUninstallApp(null)}
         onExecute={handleUninstall}
+        reportsOpen={reportsOpen}
+        onDiagnose={(appId) => setDiagnosticsTarget({ appId })}
       />
 
       <HistoryDialog
@@ -2930,6 +2990,8 @@ export function App() {
         systemLanguage={systemLanguage}
         theme={theme}
         busy={busy}
+        logDir={logDir}
+        onDiagnose={() => setDiagnosticsTarget({})}
         onThemeChange={(next) => {
           setTheme(next);
           applyThemePreference(next);
@@ -2937,6 +2999,8 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         onSave={handleSaveSettings}
       />
+
+      <DiagnosticsDialog target={diagnosticsTarget} onClose={() => setDiagnosticsTarget(null)} />
 
       <RegisterAppDialog
         open={registerOpen}

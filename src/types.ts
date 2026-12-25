@@ -531,8 +531,32 @@ export interface InitialPayload {
   running_as_admin: boolean;
   /** 로그인한 사용자와 다른 계정으로 실행 중임 */
   other_account: boolean;
+  /** 저장소를 공개한 뒤에만 제보하기 단추를 보여 준다. */
+  reports_open: boolean;
+  log_dir: string;
   snapshot: InventorySnapshot | null;
   summary: ScanSummary | null;
+}
+
+/** 도중에 꺼진 업데이트나 삭제를 다음에 시작했을 때 확인한 결과 */
+export interface Interruption {
+  app_id: string;
+  app_name: string;
+  message: string;
+  message_i18n: Message;
+}
+
+export interface InterruptedPayload {
+  interruption: Interruption;
+  snapshot: InventorySnapshot | null;
+  summary: ScanSummary | null;
+}
+
+export interface DiagnosticsPreview {
+  files: { name: string; bytes: number }[];
+  total_bytes: number;
+  redactions: number;
+  apps: string[];
 }
 
 export interface CheckPayload {
@@ -927,8 +951,8 @@ export interface WingetDescriptionUpdate {
 }
 
 export interface QaPayload
-  extends Omit<InitialPayload, "language" | "system_language" | "running_as_admin" | "other_account">,
-    Partial<Pick<InitialPayload, "running_as_admin" | "other_account">> {
+  extends Pick<InitialPayload, "config" | "snapshot" | "summary">,
+    Partial<Pick<InitialPayload, "running_as_admin" | "other_account" | "reports_open">> {
   icons?: Record<string, string>;
   qaPlan?: UpdatePlan;
   qaProgress?: UpdateProgressEvent;
@@ -937,4 +961,6 @@ export interface QaPayload
   qaWinget?: WingetCandidateReport;
   qaUninstall?: Record<string, UninstallPlan>;
   qaClose?: Record<string, CloseView>;
+  qaInterrupted?: Interruption;
+  qaDiagnostics?: DiagnosticsPreview;
 }

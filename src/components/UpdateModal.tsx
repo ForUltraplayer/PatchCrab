@@ -27,6 +27,7 @@ import {
 import { errorText, messageText, t } from "../i18n.ts";
 import { CloseControl, useCloser } from "./CloseRunning.tsx";
 import { CopyCommand } from "./CopyCommand.tsx";
+import { ProblemActions } from "./ProblemActions.tsx";
 import { RiskGlyph } from "./DetailPane.tsx";
 import { impactOf, removesPrevious } from "../selection.ts";
 import {
@@ -70,6 +71,8 @@ interface UpdateModalProps {
   onRollback: (appId: string, backupId?: string) => Promise<void>;
   /** 멈춘 뒤 남은 항목을 다시 골라 확인 단계를 연다. */
   onResume: (appIds: string[]) => Promise<void>;
+  reportsOpen: boolean;
+  onDiagnose: (appId: string) => void;
 }
 
 /** npm · uv 도구는 파일이 아니라 설치 명령을 실행한다. */
@@ -164,6 +167,8 @@ export function UpdateModal({
   onCancelRun,
   onRollback,
   onResume,
+  reportsOpen,
+  onDiagnose,
 }: UpdateModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -1429,6 +1434,14 @@ export function UpdateModal({
                       <div style={{ fontSize: 13 }}>
                         <CopyCommand command={r.reinstall_command} />
                       </div>
+                    )}
+                    {(r.outcome === "failed" || r.outcome === "needs_verification") && (
+                      <ProblemActions
+                        appId={r.app_id}
+                        code={r.reason_i18n?.code ?? r.block_code ?? undefined}
+                        reportsOpen={reportsOpen}
+                        onDiagnose={onDiagnose}
+                      />
                     )}
                     {r.verified_version && (
                       <div className="tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>

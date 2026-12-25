@@ -637,6 +637,7 @@
   "core.desktop_url_invalid": "Invalid address.",
   "core.desktop_https_only": "Only https addresses can be opened.",
   "core.desktop_browser_failed": "Couldn't open the address in your default browser.",
+  "core.desktop_folder_failed": "Couldn't open the folder.",
   "core.desktop_windows_only": "This is available only on Windows.",
   "core.desktop_search_state_locked": "Couldn't access the search state",
   "core.desktop_change_running": "Another update, uninstall or rollback is running. Try again after it finishes.",
@@ -705,5 +706,6 @@
   "core.recycle_no_bin": "Not moved because this drive has no Recycle Bin and the change couldn't be undone",
   "core.recycle_turned_off": "Not moved because the Recycle Bin is turned off",
   "core.recycle_too_large": "Not moved because it's larger than the Recycle Bin limit",
-  "core.recycle_path_too_long": "Can't move to the Recycle Bin because the path is longer than 260 characters"
+  "core.recycle_path_too_long": "Can't move to the Recycle Bin because the path is longer than 260 characters",
+  "diagnostics.file_type": "ZIP file"
 }

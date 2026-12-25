@@ -14,8 +14,10 @@ import type {
   CheckPayload,
   CloseOutcome,
   CloseProgress,
+  DiagnosticsPreview,
   HistoryPayload,
   InitialPayload,
+  InterruptedPayload,
   LanguageSetting,
   QaPayload,
   RegisterAppPayload,
@@ -33,6 +35,7 @@ import type {
   WingetCandidateReport,
   WingetDescriptionUpdate,
 } from "./types.ts";
+import type { UiError } from "./uiErrors.ts";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -57,6 +60,8 @@ let cachedQaExtras: {
   qaWinget?: WingetCandidateReport;
   qaUninstall?: Record<string, UninstallPlan>;
   qaClose?: QaPayload["qaClose"];
+  qaInterrupted?: QaPayload["qaInterrupted"];
+  qaDiagnostics?: DiagnosticsPreview;
 } = {};
 
 export function getQaExtras() {
@@ -83,12 +88,16 @@ export async function loadInitialState(): Promise<InitialPayload> {
       qaWinget: data.qaWinget,
       qaUninstall: data.qaUninstall,
       qaClose: data.qaClose,
+      qaInterrupted: data.qaInterrupted,
+      qaDiagnostics: data.qaDiagnostics,
     };
     return {
       language: browserLanguage(),
       system_language: browserLanguage(),
       running_as_admin: data.running_as_admin ?? false,
       other_account: data.other_account ?? false,
+      reports_open: data.reports_open ?? false,
+      log_dir: "%LOCALAPPDATA%\\AppKeep\\logs",
       config: data.config,
       snapshot: data.snapshot,
       summary: data.summary,
@@ -99,6 +108,8 @@ export async function loadInitialState(): Promise<InitialPayload> {
     system_language: browserLanguage(),
     running_as_admin: false,
     other_account: false,
+    reports_open: false,
+    log_dir: "%LOCALAPPDATA%\\AppKeep\\logs",
     config: {
       schema_version: "2.0",
       min_release_age_days: 3,
@@ -112,6 +123,45 @@ export async function loadInitialState(): Promise<InitialPayload> {
     snapshot: null,
     summary: null,
   };
+}
+
+export async function recoverInterrupted(): Promise<InterruptedPayload | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<InterruptedPayload | null>("recover_interrupted");
+}
+
+/** 기록하지 못한 오류를 다시 오류로 만들지 않는다. */
+export function reportUiError(error: UiError): void {
+  if (isTauriRuntime()) invoke("report_ui_error", { ...error }).catch(() => {});
+}
+
+export async function getProblemText(appId: string): Promise<string> {
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.diagnostics"));
+  return invoke<string>("problem_text", { appId });
+}
+
+export async function previewDiagnostics(appId?: string): Promise<DiagnosticsPreview> {
+  if (!isTauriRuntime()) {
+    if (cachedQaExtras.qaDiagnostics) return cachedQaExtras.qaDiagnostics;
+    throw new Error(t("desktop_only.diagnostics"));
+  }
+  return invoke<DiagnosticsPreview>("preview_diagnostics", { appId: appId ?? null });
+}
+
+/** 저장 창을 띄우고 저장한 경로를 돌려준다. 취소하면 `null`이다. */
+export async function saveDiagnostics(): Promise<string | null> {
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.diagnostics"));
+  return invoke<string | null>("save_diagnostics");
+}
+
+export async function openDiagnosticsFolder(): Promise<void> {
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.diagnostics"));
+  await invoke("open_diagnostics_folder");
+}
+
+export async function openReportPage(code?: string): Promise<void> {
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.diagnostics"));
+  await invoke("open_report_page", { code: code ?? null });
 }
 
 export async function runCheck(

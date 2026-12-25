@@ -2,6 +2,9 @@
 //! @brief Tauri v2 IPC 명령 · appkeep-core 연결 · 비활성 검증 창 옵션
 
 use appkeep_core::detect::zone::{self, GitHubUrlMatch};
+use appkeep_core::diagnostics::bundle::{self, Bundle};
+use appkeep_core::diagnostics::log::{Event, Log, install_panic_hook, log_dir};
+use appkeep_core::diagnostics::run::{Interruption, recover};
 use appkeep_core::message::Message;
 use appkeep_core::model::{
     AppConfig, AppEntry, InventorySnapshot, LanguageSetting, RegisterOutcome, RepoCandidate, ScanSummary,
@@ -32,11 +35,13 @@ use appkeep_core::{
 use appkeep_i18n::{Lang, tr};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{Emitter, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
 use url::Url;
 
 #[derive(Default)]
@@ -55,6 +60,27 @@ struct CloseState {
     waiting: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// 닫기 전에 창이 있던 실행 파일. 화면이 보낸 경로가 아니라 여기에 있는 것만 다시 연다.
     reopen: Mutex<HashMap<String, String>>,
+}
+
+#[derive(Default)]
+struct DiagnosticsState {
+    preview: Mutex<DiagnosticsPreview>,
+    /// 폴더 열기는 화면이 보낸 경로가 아니라 여기에 있는 파일의 폴더만 연다.
+    saved: Mutex<Option<PathBuf>>,
+}
+
+#[derive(Default)]
+struct DiagnosticsPreview {
+    /// 먼저 시작한 조회가 나중에 끝나, 화면에 보이는 것과 다른 내용을 저장하지 않게 하는 번호
+    requested: u64,
+    bundle: Option<Bundle>,
+}
+
+#[derive(Serialize)]
+struct InterruptedPayload {
+    interruption: Interruption,
+    snapshot: Option<InventorySnapshot>,
+    summary: Option<ScanSummary>,
 }
 
 #[derive(Serialize)]
@@ -110,6 +136,9 @@ struct InitialPayload {
     system_language: Lang,
     running_as_admin: bool,
     other_account: bool,
+    /// 저장소를 공개한 뒤에만 제보하기 단추를 보여 준다.
+    reports_open: bool,
+    log_dir: String,
     snapshot: Option<InventorySnapshot>,
     summary: Option<ScanSummary>,
 }
@@ -158,10 +187,112 @@ fn load_initial_state() -> Result<InitialPayload, Message> {
         system_language: Lang::system(),
         running_as_admin: sys::is_process_elevated(),
         other_account: sys::is_other_account(),
+        reports_open: bundle::REPORTS_OPEN,
+        log_dir: log_dir(&paths).display().to_string(),
         config,
         snapshot,
         summary,
     })
+}
+
+/// 도중에 꺼진 업데이트나 삭제가 있으면 결과를 확인해 알린다. 바뀐 목록도 함께 돌려준다.
+#[tauri::command]
+async fn recover_interrupted() -> Result<Option<InterruptedPayload>, Message> {
+    let paths = AppPaths::resolve();
+    let Some(interruption) = recover(&paths).await else {
+        return Ok(None);
+    };
+    let config = load_config(&paths)?;
+    let mut snapshot = InventoryStore::new(paths.inventory_path()).load()?;
+    if let Some(snap) = snapshot.as_mut() {
+        hydrate_snapshot_for_view(&paths, &config, snap);
+    }
+    let summary = snapshot.as_ref().map(summarize_snapshot);
+    Ok(Some(InterruptedPayload { interruption, snapshot, summary }))
+}
+
+#[tauri::command]
+fn report_ui_error(kind: String, message: String, stack: Option<String>) {
+    Log::new(&AppPaths::resolve()).write(&Event::UiError {
+        kind: &kind,
+        message: &message,
+        stack: stack.as_deref(),
+    });
+}
+
+#[tauri::command]
+fn problem_text(app_id: String) -> Result<String, Message> {
+    bundle::problem_text(&AppPaths::resolve(), &app_id).map_err(Message::from)
+}
+
+#[tauri::command]
+async fn preview_diagnostics(
+    state: tauri::State<'_, DiagnosticsState>,
+    app_id: Option<String>,
+) -> Result<Bundle, Message> {
+    let paths = AppPaths::resolve();
+    let requested = {
+        let mut preview = state.preview.lock().unwrap_or_else(|e| e.into_inner());
+        preview.requested += 1;
+        preview.bundle = None;
+        preview.requested
+    };
+    let language = Lang::resolve(load_config(&paths).map(|c| c.language).unwrap_or_default());
+    let options = bundle::Options { app_id: app_id.as_deref(), all_apps: false, language: language.code() };
+    let made = bundle::build(&paths, &options).await?;
+    let mut preview = state.preview.lock().unwrap_or_else(|e| e.into_inner());
+    if preview.requested == requested {
+        preview.bundle = Some(made.clone());
+    }
+    Ok(made)
+}
+
+/// 화면에 보여 준 내용을 그대로 저장한다. 저장 창을 여기서 띄워, 화면이 임의의 경로에 쓰지 못하게 한다.
+#[tauri::command]
+async fn save_diagnostics(
+    app_handle: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DiagnosticsState>,
+) -> Result<Option<String>, Message> {
+    let Some(made) = state.preview.lock().unwrap_or_else(|e| e.into_inner()).bundle.clone() else {
+        return Ok(None);
+    };
+    let setting = load_config(&AppPaths::resolve()).map(|c| c.language).unwrap_or_default();
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    app_handle
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_file_name(bundle::suggested_name())
+        .add_filter(tr!(Lang::resolve(setting), "diagnostics.file_type"), &["zip"])
+        .save_file(move |path| {
+            let _ = send.send(path);
+        });
+    let Some(path) = chosen.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+        return Ok(None);
+    };
+    made.write(&path)?;
+    let shown = path.display().to_string();
+    *state.saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    Ok(Some(shown))
+}
+
+#[tauri::command]
+fn open_diagnostics_folder(state: tauri::State<'_, DiagnosticsState>) -> Result<(), Message> {
+    let saved = state.saved.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match saved.as_deref().and_then(Path::parent) {
+        Some(folder) if folder.is_dir() => shell_open(folder.as_os_str(), msg!(DesktopFolderFailed)),
+        _ => Err(msg!(DesktopFolderFailed)),
+    }
+}
+
+/// 새 이슈 화면만 연다. 주소에는 버전과 오류 코드만 넣는다.
+#[tauri::command]
+fn open_report_page(code: Option<String>) -> Result<(), Message> {
+    match bundle::report_url(code.as_deref()) {
+        Some(url) => open_external_url(url),
+        None => Err(msg!(DesktopBrowserFailed)),
+    }
 }
 
 #[tauri::command]
@@ -530,6 +661,8 @@ fn update_settings(
         system_language: Lang::system(),
         running_as_admin: sys::is_process_elevated(),
         other_account: sys::is_other_account(),
+        reports_open: bundle::REPORTS_OPEN,
+        log_dir: log_dir(&paths).display().to_string(),
         config,
         snapshot,
         summary,
@@ -842,46 +975,53 @@ fn open_external_url(url: String) -> Result<(), Message> {
     if parsed.scheme() != "https" {
         return Err(msg!(DesktopHttpsOnly));
     }
-    #[cfg(windows)]
-    {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    shell_open(parsed.as_str().as_ref(), msg!(DesktopBrowserFailed))
+}
 
-        let op: Vec<u16> = OsStr::new("open").encode_wide().chain([0]).collect();
-        let target: Vec<u16> = OsStr::new(parsed.as_str())
-            .encode_wide()
-            .chain([0])
-            .collect();
-        let res = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                op.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if (res as isize) <= 32 {
-            return Err(msg!(DesktopBrowserFailed));
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = parsed;
-        Err(msg!(DesktopWindowsOnly))
-    }
+/// Windows가 정한 프로그램으로 주소나 폴더를 연다.
+#[cfg(windows)]
+fn shell_open(target: &OsStr, failed: Message) -> Result<(), Message> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let op: Vec<u16> = OsStr::new("open").encode_wide().chain([0]).collect();
+    let target: Vec<u16> = target.encode_wide().chain([0]).collect();
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res as isize) <= 32 { Err(failed) } else { Ok(()) }
+}
+
+#[cfg(not(windows))]
+fn shell_open(_target: &OsStr, _failed: Message) -> Result<(), Message> {
+    Err(msg!(DesktopWindowsOnly))
 }
 
 pub fn run() {
+    let paths = AppPaths::resolve();
+    install_panic_hook(paths.clone());
+    let log = Log::new(&paths);
+    log.write(&Event::AppStarted {
+        version: bundle::VERSION,
+        commit: bundle::COMMIT,
+        arch: std::env::consts::ARCH,
+        running_as_admin: sys::is_process_elevated(),
+        other_account: sys::is_other_account(),
+    });
     tauri::Builder::default()
         .manage(BatchSuggestState::default())
         .manage(RunSlot::default())
         .manage(UninstallState::default())
         .manage(CloseState::default())
+        .manage(DiagnosticsState::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let no_activate = std::env::var("APPKEEP_NO_ACTIVATE").ok().as_deref() == Some("1");
@@ -920,6 +1060,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             load_initial_state,
+            recover_interrupted,
+            report_ui_error,
+            problem_text,
+            preview_diagnostics,
+            save_diagnostics,
+            open_diagnostics_folder,
+            open_report_page,
             run_check,
             get_app_icons,
             suggest_repos,
@@ -958,6 +1105,11 @@ pub fn run() {
             load_update_history,
             open_external_url,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AppKeep desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while running AppKeep desktop application")
+        .run(move |_, event| {
+            if let RunEvent::Exit = event {
+                log.write(&Event::AppStopped);
+            }
+        });
 }

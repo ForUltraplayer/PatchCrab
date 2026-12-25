@@ -355,6 +355,28 @@ const base = {
 /** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
 export const SAMPLES = {
   list: { ...base, running_as_admin: true, qaUninstall: uninstall, qaHistory: history },
+  interrupted: {
+    ...base,
+    qaInterrupted: {
+      app_id: "player",
+      app_name: "Sample Player",
+      message: "",
+      message_i18n: message("interrupted_update"),
+    },
+    qaDiagnostics: {
+      files: [
+        { name: "system.json", bytes: 1204 },
+        { name: "apps.json", bytes: 2310 },
+        { name: "plan.json", bytes: 4096 },
+        { name: "history.json", bytes: 1893 },
+        { name: "log.jsonl", bytes: 48211 },
+        { name: "winget/20261226-031500-7f1c-Example.LongPackageName.SamplePlayer.log", bytes: 20480 },
+      ],
+      total_bytes: 78194,
+      redactions: 37,
+      apps: ["Sample Player"],
+    },
+  },
   removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
   checks: {
@@ -379,6 +401,8 @@ export const SAMPLES = {
     qaProgress: progress({ item_index: 50, stage: "wait_finish", waiting_for: "leftover_process", message_i18n: message("progress_wait_leftover") }),
     qaRun: run(results),
   },
+  // 저장소를 공개한 뒤의 결과 화면
+  reportable: { ...base, qaPlan: plan(risky), qaRun: run(results), reports_open: true },
   // 멈춘 뒤 목록을 다시 읽는 단계. 네 개 중 두 개만 실행했다.
   refreshing: {
     ...base,

@@ -617,6 +617,7 @@
   "core.desktop_url_invalid": "無効なアドレスです。",
   "core.desktop_https_only": "https のアドレスのみ開けます。",
   "core.desktop_browser_failed": "既定のブラウザーでアドレスを開けませんでした。",
+  "core.desktop_folder_failed": "フォルダーを開けませんでした。",
   "core.desktop_windows_only": "Windows でのみ利用できます。",
   "core.desktop_search_state_locked": "検索の状態にアクセスできません",
   "core.desktop_change_running": "別の更新、アンインストール、または元に戻す処理を実行中です。終わってからもう一度お試しください。",
@@ -685,5 +686,6 @@
   "core.recycle_no_bin": "このドライブにはごみ箱がなく元に戻せないため移動しません",
   "core.recycle_turned_off": "ごみ箱が無効のため移動しません",
   "core.recycle_too_large": "ごみ箱の最大容量を超えるため移動しません",
-  "core.recycle_path_too_long": "パスが 260 文字を超えるためごみ箱に移動できません"
+  "core.recycle_path_too_long": "パスが 260 文字を超えるためごみ箱に移動できません",
+  "diagnostics.file_type": "ZIP ファイル"
 }

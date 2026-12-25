@@ -1,6 +1,6 @@
 /**
  * @file SettingsDialog.tsx
- * @brief 표시 언어, 테마(시스템/밝음/어두움), 최소 경과일, 사전 릴리스, 무설치 탐색 폴더 설정 대화상자
+ * @brief 표시 언어, 테마(시스템/밝음/어두움), 최소 경과일, 사전 릴리스, 무설치 탐색 폴더, 문제 해결 설정 대화상자
  */
 import { useEffect, useRef, useState } from "react";
 import { FolderPlus, Trash2 } from "lucide-react";
@@ -16,6 +16,8 @@ interface SettingsDialogProps {
   systemLanguage: Language;
   theme: ThemePreference;
   busy: boolean;
+  logDir: string;
+  onDiagnose: () => void;
   onThemeChange: (next: ThemePreference) => void;
   onClose: () => void;
   onSave: (
@@ -35,6 +37,8 @@ export function SettingsDialog({
   systemLanguage,
   theme,
   busy,
+  logDir,
+  onDiagnose,
   onThemeChange,
   onClose,
   onSave,
@@ -325,6 +329,29 @@ export function SettingsDialog({
               ))}
             </ul>
           )}
+        </div>
+
+        <div className="pt-1" style={{ borderTop: "1px solid var(--a-border)" }}>
+          <h2 className="m-0 mt-3 font-medium" style={{ fontSize: 13 }}>
+            {t("settings.trouble")}
+          </h2>
+          <p className="m-0 mt-1 mb-2 break-words" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
+            {t("settings.trouble_hint", { path: logDir })}
+          </p>
+          <button
+            type="button"
+            data-testid="open-diagnostics"
+            onClick={onDiagnose}
+            className="h-8 cursor-pointer rounded-md px-3"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-border-strong)",
+              color: "var(--a-ink)",
+            }}
+          >
+            {t("diagnostics.title")}
+          </button>
         </div>
       </div>
 

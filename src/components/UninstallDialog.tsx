@@ -10,6 +10,7 @@ import { currentLanguage, errorText, messageText, t } from "../i18n.ts";
 import type { AppEntry, AutostartEntry, UninstallPlan, UninstallResult } from "../types.ts";
 import { CloseControl, useCloser } from "./CloseRunning.tsx";
 import { CopyCommand } from "./CopyCommand.tsx";
+import { ProblemActions } from "./ProblemActions.tsx";
 
 function formatSize(bytes: number): string {
   const megabytes = bytes / (1024 * 1024);
@@ -164,11 +165,15 @@ export function UninstallDialog({
   app,
   onClose,
   onExecute,
+  reportsOpen,
+  onDiagnose,
 }: {
   app: AppEntry | null;
   onClose: () => void;
   /** 삭제가 끝난 뒤 다시 읽은 목록은 호출한 쪽에서 반영한다. */
   onExecute: (app: AppEntry, planId: string) => Promise<UninstallResult>;
+  reportsOpen: boolean;
+  onDiagnose: (appId: string) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [plan, setPlan] = useState<UninstallPlan | null>(null);
@@ -278,6 +283,14 @@ export function UninstallDialog({
             )}
             {result.history_warning && (
               <Notice>{messageText(result.history_warning_i18n, result.history_warning)}</Notice>
+            )}
+            {app && (result.outcome === "failed" || result.outcome === "needs_verification") && (
+              <ProblemActions
+                appId={app.id}
+                code={result.reason_i18n?.code}
+                reportsOpen={reportsOpen}
+                onDiagnose={onDiagnose}
+              />
             )}
           </div>
         ) : running ? (

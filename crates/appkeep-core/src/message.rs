@@ -579,6 +579,7 @@ message_codes! {
     DesktopUrlInvalid => "올바르지 않은 주소입니다.",
     DesktopHttpsOnly => "보안상 https:// 주소만 열 수 있습니다.",
     DesktopBrowserFailed => "기본 브라우저로 주소를 열지 못했습니다.",
+    DesktopFolderFailed => "폴더를 열지 못했습니다.",
     DesktopWindowsOnly => "Windows에서만 지원하는 기능입니다.",
     DesktopSearchStateLocked => "검색 상태 잠금에 실패했습니다.",
     DesktopChangeRunning => "다른 업데이트, 삭제, 되돌리기가 실행 중입니다. 끝난 뒤 다시 시도하세요.",

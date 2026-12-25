@@ -266,6 +266,23 @@ mod tests {
         assert!(lines[0].get("winget_log").is_none());
     }
 
+    /// 화면이 넘긴 글자도 다른 사건처럼 가리고, 어느 줄에서 났는지는 남긴다.
+    #[test]
+    fn ui_errors_are_redacted_and_keep_the_script_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        Log::new(&paths).write(&Event::UiError {
+            kind: "error",
+            message: r"TypeError: cannot read C:\Users\someone\한글 폴더\a.json?token=abc123secret",
+            stack: Some("at render (http://tauri.localhost/assets/index-Ab12.js:10:2000)"),
+        });
+        let line = lines(&paths).remove(0);
+        assert_eq!((line["event"].as_str(), line["kind"].as_str()), (Some("ui_error"), Some("error")));
+        let message = line["message"].as_str().unwrap();
+        assert!(!message.contains("someone") && !message.contains("abc123secret"), "{message}");
+        assert!(line["stack"].as_str().unwrap().contains("index-Ab12.js:10:2000"), "{line}");
+    }
+
     #[test]
     fn keeps_a_fixed_number_of_files() {
         let dir = tempfile::tempdir().unwrap();

@@ -263,6 +263,39 @@ async function checkSize(lang, theme, size) {
   await capture(name("result-stopped"));
   expect(name("result-stopped"), /(?=[^]*3)(?=[^]*Sample Music)/.test(await text("[data-testid=not-run]")), "실행하지 않은 항목이 없음");
 
+  // 저장소를 공개하기 전에는 제보하기 단추가 없어야 한다.
+  const problemButtons = "document.querySelector('[data-testid=problem-actions]')?.querySelectorAll('button').length";
+  await go("risky", "&qaUpdate=result");
+  expect(name("result-problem"), (await evaluate(problemButtons)) === 2, "공개 전 문제 정보 단추가 두 개가 아님");
+  await go("reportable", "&qaUpdate=result");
+  expect(name("result-problem"), (await evaluate(problemButtons)) === 3, "공개한 뒤에도 제보하기 단추가 없음");
+
+  await go("interrupted", "");
+  await capture(name("interrupted"));
+  expect(name("interrupted"), await evaluate(seen("[data-testid=interrupted-banner] span")), "끝나지 않은 작업 안내가 보이지 않음");
+  await click("button[data-testid=open-settings]");
+  await click("dialog[open] [data-testid=open-diagnostics]");
+  await capture(name("diagnostics"));
+  expect(name("diagnostics"), await evaluate(seen("[data-testid=diagnostics-files] td")), "들어갈 파일이 설정 창 위에 보이지 않음");
+  expect(name("diagnostics"), (await text("[data-testid=diagnostics-redacted]")).includes("37"), "가린 곳의 수가 없음");
+  const sentErrors = await evaluate(`(async () => {
+    const sent = [];
+    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => (sent.push([command, args]), "C:\\\\진단\\\\appkeep.zip") };
+    [...document.querySelectorAll("dialog[open]")].at(-1).querySelector(".ak-run-btn").click();
+    setTimeout(() => { throw new TypeError("sample uncaught"); });
+    Promise.reject({ code: "sample_rejected" });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    delete window.__TAURI_INTERNALS__;
+    return sent.map(([command, args]) => [command, args?.kind, args?.message].join(" ").trim());
+  })()`);
+  expect(
+    name("ui-errors"),
+    ["save_diagnostics", "report_ui_error error TypeError: sample uncaught", 'report_ui_error rejection {"code":"sample_rejected"}'].every((line) => sentErrors.includes(line)),
+    `처리되지 않은 오류를 로그로 넘기지 않음: ${sentErrors.join(" / ")}`,
+  );
+  expect(name("diagnostics-saved"), await evaluate(seen("[data-testid=diagnostics-saved] button")), "저장한 뒤 폴더 열기 단추가 보이지 않음");
+  await capture(name("diagnostics-saved"));
+
   await go("list", "&qaHistory=1");
   await evaluate("[...document.querySelectorAll('dialog[open] li button')].at(-1).click()");
   await sleep(150);

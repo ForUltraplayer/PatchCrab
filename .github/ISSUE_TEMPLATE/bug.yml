@@ -1,0 +1,40 @@
+name: 버그 제보 / Bug report
+description: 업데이트, 삭제, 되돌리기, 확인이 잘못되었을 때 / When an update, uninstall, rollback or check goes wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이슈는 누구나 볼 수 있습니다. 비밀번호, 토큰, 개인 경로를 적지 마세요. 진단 파일은 올리기 전에 열어서 내용을 확인하세요.
+
+        Issues are public. Don't include passwords, tokens or personal paths. Open the diagnostics file and check it before you attach it.
+  - type: input
+    id: version
+    attributes:
+      label: AppKeep 버전 / AppKeep version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: code
+    attributes:
+      label: 오류 코드 / Error code
+      description: 앱의 "GitHub에 제보하기"로 열었으면 채워져 있습니다. 모르면 비워 두세요. / Filled in when opened from the app. Leave it empty if you don't know it.
+  - type: textarea
+    id: what
+    attributes:
+      label: 무슨 일이 있었나요? / What happened?
+      description: 한 일, 기대한 결과, 실제 결과를 순서대로 적어 주세요. / What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 문제 정보 / Problem details
+      description: 실패한 결과의 "문제 정보 복사"를 눌러 붙여 넣으세요. / Paste the text from "Copy problem details" on the failed result.
+      render: text
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 진단 파일 / Diagnostics file
+      description: 설정의 "진단 파일 만들기" 또는 `appkeep diagnose --out 파일.zip`으로 만든 ZIP을 끌어다 놓으세요. / Drag in the ZIP from Settings > "Create diagnostics file" or `appkeep diagnose --out file.zip`.
