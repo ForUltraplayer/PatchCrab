@@ -219,6 +219,10 @@ fn file_arch(lower: &str) -> Option<FileArch> {
     }
 }
 
+fn is_debug_file(lower: &str) -> bool {
+    lower.contains("debug") || lower.contains("symbols")
+}
+
 fn is_arm64_host(host_arch: &str) -> bool {
     host_arch.eq_ignore_ascii_case("aarch64") || host_arch.eq_ignore_ascii_case("arm64")
 }
@@ -384,7 +388,7 @@ fn classify_asset(lower: &str) -> Option<AssetKind> {
 }
 
 /// 현재 프로그램과 OS·아키텍처·설치 방식·설치 형식에 맞는 Windows 자산을 점수화해 고른다.
-/// ARM64 PC에서는 ARM64 파일이 하나도 없을 때만 x64 파일을 후보에 넣는다(Windows 11이 에뮬레이션으로 실행).
+/// ARM64 PC에서는 정식 ARM64 파일이 없고 정식 x64 파일이 있을 때만 x64 파일을 후보에 넣는다(Windows 11이 에뮬레이션으로 실행).
 /// 반환: `(추천 자산, 전체 후보 목록, 사용자 선택 필요 여부)`
 pub fn select_assets_for_app(
     app: &AppEntry,
@@ -423,7 +427,17 @@ pub fn select_assets_for_app(
     }
 
     let arm64_host = is_arm64_host(host_arch);
-    let use_arm64 = arm64_host && usable.iter().any(|(.., arch)| *arch == Some(FileArch::Arm64));
+    // 디버그용이거나 설치형 프로그램의 무설치 실행 파일은 정식 배포 파일로 보지 않는다.
+    let has_proper = |wanted: FileArch| {
+        usable.iter().any(|(_, lower, kind, arch)| {
+            *arch == Some(wanted)
+                && !is_debug_file(lower)
+                && (is_portable_install || *kind != AssetKind::PortableExe)
+        })
+    };
+    let use_arm64 = arm64_host
+        && usable.iter().any(|(.., arch)| *arch == Some(FileArch::Arm64))
+        && (has_proper(FileArch::Arm64) || !has_proper(FileArch::X64));
     let mut choices = Vec::new();
     for (a, lower, kind, arch) in usable {
         let other_arch = if use_arm64 { FileArch::X64 } else { FileArch::Arm64 };
@@ -453,7 +467,7 @@ pub fn select_assets_for_app(
             }
             Some(FileArch::Arm32) | None => {}
         }
-        if lower.contains("debug") || lower.contains("symbols") {
+        if is_debug_file(&lower) {
             score -= 60;
         }
 
@@ -674,6 +688,18 @@ mod tests {
         // 받을 수 없는 형식의 ARM64 파일만 있으면 x64 설치 파일을 고른다.
         let zip_arm = ["Demo-win-arm64.zip", "Demo-win-x64-setup.exe"];
         assert_eq!(pick(SourceKind::Registry, &zip_arm, "aarch64").1, zip_arm[1..]);
+
+        // ARM64 쪽이 디버그용이거나 무설치 실행 파일뿐이면 정식 x64 설치 파일을 고른다.
+        for arm in ["Demo-win-arm64-debug-setup.exe", "Demo-win-arm64.exe"] {
+            let (best, list, _) = pick(SourceKind::Registry, &[arm, "Demo-win-x64-setup.exe"], "aarch64");
+            assert_eq!(best.map(|b| b.0).as_deref(), Some("Demo-win-x64-setup.exe"), "{arm}");
+            assert_eq!(list, ["Demo-win-x64-setup.exe"]);
+        }
+        // x64 쪽에도 정식 설치 파일이 없으면 ARM64 파일을 고른다.
+        let bare = ["Demo-win-arm64.exe", "Demo-win-x64.exe"];
+        assert_eq!(pick(SourceKind::Registry, &bare, "aarch64").1, bare[..1]);
+        let debug = ["Demo-win-arm64-debug.zip", "Demo-win-x64.zip"];
+        assert_eq!(pick(SourceKind::Portable, &debug, "aarch64").1, debug[1..]);
 
         // macOS용(darwin) 파일과 32비트 ARM 파일은 고르지 않는다.
         let mac = ["demo-darwin-arm64.zip", "demo-win-armv7.zip", "demo-win-x64.zip"];

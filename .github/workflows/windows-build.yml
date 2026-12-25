@@ -72,29 +72,32 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Type check and build frontend
+        id: frontend
         run: npm run build
 
       - name: Test frontend
         run: npm test
 
       # 한 번의 실행에서 결과를 모두 얻도록, 앞 단계의 시험이 실패해도 이어서 실행한다.
+      # 도구 확인이나 화면 빌드가 실패하면 쓸 수 있는 결과가 나오지 않으므로 아래 단계를 모두 건너뛴다.
       - name: Test workspace
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         run: cargo test --workspace --locked --no-fail-fast
 
       - name: Build CLI
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         run: cargo build --release --locked -p appkeep-cli
 
       - name: Build desktop app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         run: cargo build --release --locked -p appkeep-desktop --features tauri/custom-protocol
 
       - name: Verify binaries
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         run: ./.github/scripts/verify-windows.ps1 -Arch $env:ARCH -BinDir target/release -OutDir verify
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         with:
           name: appkeep-windows-${{ matrix.arch }}
           path: |
