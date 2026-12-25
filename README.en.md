@@ -44,6 +44,8 @@ As an optional indicator, it marks a row with `Security fix` only when an availa
 - **Version detection by file hash**: A portable file without version information gets its version from the linked repository when its SHA-256 matches a release file. The match is shown as evidence.
 - **Outdated install records**: Apps that update themselves can leave an old version in the install record. If the version of the .exe file is at or above the latest version and clearly belongs to the same product, the app is shown as `Up to date`; if that is uncertain, it is shown as `Needs review`.
 - **Verified selective updates & portable rollback**: Pins `winget` upgrades to the planned `--version`, launches GitHub installers visibly with `Zone.Identifier` preserved, and protects portable updates with SHA-256 verification, Authenticode signer checks, user-config preservation (`new-defaults`), backups, and subset-only rollback on failure.
+- **Confirm updates that could remove an app**: Some winget updates uninstall the current version before installing the new one. AppKeep points these out and runs them only after you confirm separately. If an update fails, AppKeep checks whether the app is still installed and, if it's gone, shows how to reinstall it. Failure reasons follow the official documentation.
+- **Close running apps and stop midway**: AppKeep asks a running app to close only when you click the button, and waits for your answer if the app asks about unsaved work. Force closing needs one more confirmation. While updating several apps, choose `Stop after this one` and continue with the rest later.
 - **Update impact filter & `Unknown source` view**: Shows each app as `Low impact`, `Medium impact`, `High impact`, or `Unknown impact` (you can change it), and lets you filter by impact and use `Select all`. `High impact` is left out of `Select all` unless `High` is the only filter you turned on. Includes an `Unknown source` view sorted with unsigned binaries first, searchable single-line notes (up to 200 chars), and drag-and-drop `Add app`.
 - **Downloaded files kept apart**: Installers and older executables left in the Downloads folder are folded into `Downloaded files`, so they aren't mistaken for installed apps. AppKeep never moves or deletes them.
 - **npm & uv tool updates**: Shows installed version, latest version, and publish date for global tools in the same list and updates them together with other apps. It installs the exact version shown and can roll back by reinstalling the previous one. Only tools installed from the public npm registry or PyPI are updated.
@@ -75,6 +77,8 @@ No prebuilt release binaries are published yet. Follow [Building from Source](#b
 | Scan and check updates | Click `Check for updates` in the top bar on first launch |
 | Selective update | Check `Update available` or `Just released` items (or `Select all`) → bottom bar `Review updates` → verify method, file, checks, and rollback before running |
 | Filter by impact | Turn on `Low`, `Medium`, `High`, or `Unknown` next to the source tabs (more than one is fine) |
+| Update a running app | `Close and include in update` in the review window → answer if the app asks about unsaved work → run the update once it's closed |
+| Stop updating | `Stop after this one` in the progress window → `Continue with the remaining n` in the results |
 | npm · uv tools | Open the `npm · uv` tab → check a tool with an update → `Review updates` → verify the command and install location before running |
 | Confirm a winget ID | Select an app that isn't linked → `Find winget ID` in the details → read the version and any caution → `Confirm this ID` |
 | Uninstall an app | Select an app → `Uninstall...` at the bottom of the details (also in the right-click menu) → review the method, location, and undo option before running |
@@ -129,6 +133,7 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 | GitHub advisories (`api.github.com`) | Linked repository name (`owner/repo`) | `check` · `Check for updates` |
 | CISA KEV (`www.cisa.gov`) | None (full list downloaded and matched locally) | `check` · `Check for updates` |
 | NVD (`services.nvd.nist.gov`) | CVE IDs only (max 5 per check) | `check` · `Check for updates` |
+| winget package repository (`raw.githubusercontent.com`) | ID and new version number of winget packages that have an update | `check` · `Check for updates` |
 | GitHub Search API (`api.github.com`) | App name being searched | User click · `suggest` |
 
 - **Never reads browser download history or browsing history.**
@@ -146,6 +151,8 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 - **No security information does not mean there are no vulnerabilities.** Not covered, no data, lookup failed, and pending are reported separately.
 - **Checksum (SHA-256) verification catches file corruption and transit tampering only; it does not prevent attacks from a compromised publisher account or a malicious release uploaded directly.**
 - **Install scripts of npm and uv tools**: A package's install scripts may run during an update. Tools installed from another registry, git, or a local folder are not updated.
+- **Limits of updates that remove the current version first**: If the package information can't be read, AppKeep says so, and you should back up what you need first. If an app is removed, AppKeep shows how to reinstall it but doesn't restore it for you.
+- **Apps AppKeep doesn't close**: Games, apps with anti-cheat, Windows components, drivers, services, and runtimes such as Python. Close them yourself, then update.
 - **Uninstall limits**: Settings and saved files may remain, and AppKeep does not look for leftover folders. Only portable apps moved to the Recycle Bin can be restored. Drivers, runtimes, and Windows components are blocked.
 - **winget ID limits**: winget matches by name, so a preview package (Beta, Nightly) can also match. Confirming the wrong one may switch your app to that edition on the next update, so such matches carry a caution.
 - Security information and update impact tiers (`Low impact`, `Medium impact`, `High impact`, `Unknown impact`) are independent. `High impact` apps are excluded from `Select all` even for a security fix (unless `High` is the only impact filter turned on).
@@ -168,7 +175,7 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 
 ## Building from Source
 
-Requires Rust 1.97+ (edition 2024), Node.js 20+ (22.18+ for `npm test`), and the Windows WebView2 Runtime.
+Requires Rust 1.97+ (edition 2024), Node.js 20+ (22.18+ for `npm test` and `npm run check:screens`), and the Windows WebView2 Runtime.
 
 On an ARM64 PC, the same commands produce ARM64 binaries. You also need the MSVC ARM64 build tools from Visual Studio and `clang` (LLVM) on your PATH.
 
@@ -185,6 +192,9 @@ cargo build --workspace
 # Run automated tests
 cargo test --workspace
 npm test
+
+# Layout check (after npm run build, uses Edge without a window)
+npm run check:screens
 
 # Build release binaries
 cargo build --release -p appkeep-cli

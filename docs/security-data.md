@@ -11,11 +11,13 @@
 | GitHub 연결 프로그램 | 저장소 보안 공지(`api.github.com`) | 저장소 이름(`owner/repo`) | 버전 범위 정확 해석 시에만 비교 |
 | winget 프로그램 | CISA KEV(`www.cisa.gov`) · NVD(`services.nvd.nist.gov`) | CISA: 없음 · NVD: CVE 번호만 | `kev_map.rs` 표 대상 제품만 NVD 버전 범위 비교 |
 | 실제 공격 여부 | CISA KEV 목록 | 없음(전체 목록 다운로드 후 로컬 대조) | 위 확인 취약점과 식별 번호 일치 시에만 표시 |
+| winget 업데이트 방식 | winget 공식 패키지 저장소(`raw.githubusercontent.com/microsoft/winget-pkgs`) | 새 버전이 있는 winget 패키지의 ID · 새 버전 번호(주소에 포함) | 패키지 정보의 `UpgradeBehavior` · winget이 저장해 둔 사본이 있으면 전송 없음 |
 | 저장소 후보 검색 | GitHub 검색 API(`api.github.com`) | 검색 대상 프로그램 이름 | 사용자 클릭 또는 `suggest` 실행 시에만 전송 · 자동 연결 없음 |
 
 - 설치 목록 전체를 한 번에 보내지 않으며, 컴퓨터 이름 · 사용자 이름 · 설치 경로도 보내지 않음
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음
 - winget ID 후보는 사용자가 `winget ID 찾기`를 누르거나 `suggest --winget`을 실행할 때만 찾으며, 프로그램 이름을 `winget search --source winget` 명령에 넘김
+- 업데이트를 확인할 때 새 버전이 있는 winget 패키지의 ID를 `winget list --id <ID> --exact` 명령에 넘김
 - npm · uv 도구를 업데이트하면 `npm`과 `uv`가 각자의 저장소에서 패키지를 내려받음
 - 파일 해시로 버전을 판정할 때는 이 PC에서 해시를 비교하며 해시를 보내지 않음
 - 보안 자료는 `check` 실행 또는 화면의 `업데이트 확인` 클릭 시에만 조회하고 24시간 보관하며, 다시 조회하지 못하면 이전 자료와 확인 시각을 표시함

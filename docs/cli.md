@@ -15,6 +15,8 @@
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음
 - `--source github` · `--source winget` 필터는 GitHub · winget 동시 관리(`both`) 항목을 포함함(`--source both`는 기존 호환 유지)
 - npm · uv 도구도 `update`로 업데이트하며 `show`의 `package.update_command`와 같은 명령을 실행함. 이 값이 없는 도구(다른 출처, 옮길 수 없는 설치 옵션)는 실행할 수 없음
+- 업데이트 순서는 설치 창의 클릭이나 관리자 권한 확인이 필요할 수 있는 항목이 먼저이고, 창 없이 끝나는 항목이 뒤임. npm 자신은 npm 도구 가운데 마지막임
+- `check`는 새 버전이 있는 winget 프로그램마다 기존 버전을 먼저 지우는지(`winget.upgrade_behavior`)와 업데이트 명령이 그 프로그램을 찾는지(`winget.found_by_id`)를 함께 확인함
 - `uninstall`은 계획만 표시하고, 계획 ID와 `--yes`를 함께 넣어야 실행함. 한 번에 하나만 삭제함
 - 다운로드 폴더에 남은 설치 파일과 이전 실행 파일은 `received_file`이 있으며, `summary`의 개수와 상태 · 출처 · 영향 필터 결과에서 빠지고 `summary.received_files`로만 셈
 - `list --security`는 보안 정보가 있는 항목만 실제 공격에 악용됨, 취약함, 제작자가 적음, 확인 필요 순서로 표시하며 `security.fixed_by_update`가 있으면 받을 수 있는 업데이트로 해결되는 취약점임
@@ -31,7 +33,7 @@
 | `2` | 사용법 오류(잘못된 인자/옵션) |
 | `3` | 지정한 프로그램 ID 미존재 |
 | `10` | 업데이트 있음(`check` 또는 `list --outdated`에서 `outdated > 0`) |
-| `11` | 직접 확인 필요(계획 불일치 · 필요한 확인 옵션 없음 · 취소됨 · `uninstall`에서 삭제할 수 없는 프로그램) |
+| `11` | 직접 확인 필요(계획 불일치 · 필요한 확인 옵션 없음 · 취소됨 · 멈춰서 실행하지 않은 항목 있음 · `uninstall`에서 삭제할 수 없는 프로그램) |
 | `12` | PC 다시 시작 필요(업데이트 · 삭제 마무리) |
 | `13` | 설치된 버전이 취약한 프로그램 존재(`list --security` 전용 · `10` · `20`보다 우선) |
 | `20` | 일부 확인/업데이트/삭제 실패 또는 결과 확인 필요(`10` · `11` · `12`보다 우선 · `list --security` 시 보안 자료 조회 실패) |
@@ -54,7 +56,7 @@
 | `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 확정한 winget ID만, `--package`는 선택한 패키지만 취소 |
 | `ignore` | `<id>` · `--undo` · `--dry-run` | 프로그램 무시 목록 추가 또는 해제(`--undo`) |
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
-| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가) |
+| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
 | `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램은 백업 복원, npm · uv 도구는 이전 버전 재설치(가장 최근 백업부터 순서대로만 가능) |
 | `protect` | `<id>` · `--undo` · `--dry-run` | 직접 수정한 프로그램의 `덮어쓰기 방지` 설정 또는 해제(`--undo`) |
 | `risk` | `<id> [<tier> \| --reset]` · `--dry-run` | 업데이트 영향 수동 지정 또는 자동 판정 복원(`--reset`) |
@@ -63,7 +65,7 @@
 | `note` | `<id> [<text> \| --clear]` · `--dry-run` | 한 줄 메모(200자 이하) 저장 또는 삭제(`--clear`) |
 | `origin-hide` | `<id>` · `--undo` · `--dry-run` | 출처 모름 묶음에서만 숨김 또는 해제(`--undo` · 기존 `ignore`와 분리) |
 | `received-show` | `<id>` · `--undo` · `--dry-run` | 받은 파일을 프로그램 목록에 표시하거나 되돌림(`--undo` · 파일 미이동) |
-| `uninstall` | `<id>` · `--plan <plan_id>` · `--yes` | 기본은 실행하지 않고 삭제 계획 발급 · `--plan`과 `--yes` 지정 시 계획이 현재 상태와 같을 때만 실행하고 실제로 없어졌는지 확인 |
+| `uninstall` | `<id>` · `--plan <plan_id>` · `--yes` · `--close-running` · `--force-close` | 기본은 실행하지 않고 삭제 계획 발급 · `--plan`과 `--yes` 지정 시 계획이 현재 상태와 같을 때만 실행하고 실제로 없어졌는지 확인 |
 | `register` | `<path>` · `--name <이름>` · `--repo <owner/repo>` · `--dry-run` | 실행 파일(`.exe`) 또는 폴더를 무설치 프로그램으로 직접 등록(파일 미이동 · 미실행 · 미삭제, 중복 시 기존 항목 반환) |
 | `unregister` | `<id>` · `--dry-run` | 직접 등록한 무설치 프로그램을 AppKeep 목록에서만 해제(파일 삭제 없음) |
 
@@ -183,6 +185,10 @@ appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-jso
 
 # 선택 확인 게이트 옵션(필요한 경우에만 지정)
 # --allow-unverified --allow-owner-change --allow-protected --allow-recent --allow-version-mismatch
+# --allow-uninstall-previous
+
+# 실행 중인 프로그램에 닫기를 요청한 뒤 업데이트 (--force-close를 더하면 닫히지 않을 때 강제 종료)
+appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --close-running --json
 
 # 직접 수정한 프로그램의 덮어쓰기 방지 · 해제 · 되돌리기 · 기록 조회
 appkeep protect sample-app-1a2b3c4d --dry-run --json
@@ -191,6 +197,71 @@ appkeep rollback sample-app-1a2b3c4d --dry-run --json
 appkeep rollback sample-app-1a2b3c4d --backup backup-0123456789ab --dry-run --json
 appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 ```
+
+## 업데이트 절차
+
+1. `appkeep update <id>... --json`을 실행하면 아무것도 바꾸지 않고 계획을 돌려줌
+2. 항목마다 `block_code`, `upgrade_behavior`, `running`, `running_unknown`을 확인함
+3. `block_code`가 `winget_upgrade_denied`나 `winget_package_not_found`이면 winget으로 업데이트할 수 없음. 프로그램 안의 업데이트 기능이나 공식 설치 파일을 사용함
+4. `upgrade_behavior`가 `uninstall_previous`나 `may_uninstall_previous`이면 새 설치가 실패했을 때 프로그램이 없어질 수 있음. 따로 만든 환경과 설정을 먼저 백업하고, 5번 명령에 `--allow-uninstall-previous`를 더함
+5. `appkeep update <id>... --plan <plan_id> --yes --json`을 실행함. 1번과 같은 ID와 `--asset`을 넣음
+6. 결과의 `removed`가 `0`이 아니면 없어진 프로그램이 있음. 해당 항목의 `next_action`과 `reinstall_command`에 따라 다시 설치함
+7. `needs_verification` 항목은 설치 창을 마친 뒤 `check`를 실행해 설치된 버전을 확인함
+
+| `upgrade_behavior` | 뜻 | 실행 조건 |
+|---|---|---|
+| `install` | 기존 버전 위에 설치함 | 없음 |
+| `uninstall_previous` | 기존 버전을 먼저 지우고 설치함 | `--allow-uninstall-previous` |
+| `may_uninstall_previous` | 적용할 방식을 하나로 정하지 못했고, 후보 가운데 먼저 지우는 방식이 있음 | `--allow-uninstall-previous` |
+| `deny` | 패키지 정보에 winget으로 업데이트하지 않도록 지정됨 | 실행할 수 없음 |
+| `unknown` | 확인하지 못함. 먼저 지우는 방식일 수도 있음 | 없음. 필요한 파일을 먼저 백업함 |
+
+### 실행 중인 프로그램 닫기
+
+- `--close-running`이 없으면 실행 중인 프로그램은 닫지 않고 `running_process`로 끝남
+- `--close-running`을 넣으면 창에 닫기를 요청하고 30초까지 기다림. 저장 여부를 묻는 창이 열려 있는 동안은 이 시간을 세지 않음
+- `--force-close`를 함께 넣으면 닫히지 않을 때 강제로 끝냄. 저장하지 않은 내용은 사라짐. `--force-close`만 넣으면 종료 코드 `2`로 끝남
+- 창이 없는 트레이 프로그램에는 닫기를 요청하지 않음. 트레이에서 직접 끝내거나 `--force-close`를 함께 넣음
+- `close_block`에 값이 있으면 두 옵션을 넣어도 닫지 않으므로 직접 닫음
+- `running_unknown`이 `true`이면 프로그램 폴더를 알 수 없어 실행 중인지 확인하지 못한 것이므로 직접 닫았는지 확인함
+- 닫은 프로그램을 다시 열지는 않음
+
+| `close_block` | 닫지 않는 이유 |
+|---|---|
+| `app_keep_itself` · `parent_program` | AppKeep 자신 · AppKeep을 실행한 프로그램(터미널 등) |
+| `windows_component` · `driver` · `service` | Windows 구성 요소 · 드라이버 · Windows 서비스 |
+| `game` | 게임이거나 안티치트가 들어 있음 |
+| `shared_runtime` | 다른 작업이 쓰고 있을 수 있는 실행 환경(Python · Node.js · JDK · .NET 등). 사용 중인 프로그램은 `running[].started_by`에 있음 |
+| `other_program` | 같은 폴더의 다른 프로그램 |
+| `elevated` | 관리자 권한으로 실행 중임 |
+| `unchecked` | 서비스나 안티치트인지 확인하지 못함 |
+
+### 실행 중 멈추기
+
+- `Ctrl+C`를 한 번 누르면 지금 항목을 끝까지 마친 뒤 멈춤. 진행 중인 설치를 강제로 끝내지 않음
+- 한 번 더 누르면 내려받는 중인 파일을 바로 취소함. 이미 설치 중이면 끝날 때까지 기다림
+- 실행하지 않은 항목은 `not_run`에 있으며 실패로 세지 않음. 이 항목이 있으면 종료 코드는 `11`이고, 실패나 확인하지 못한 항목도 있으면 `20`임
+- 이어서 하려면 `not_run`의 ID로 1번부터 다시 함
+
+### 실행 결과
+
+- 실행이 끝나면 시도한 항목의 설치 상태를 다시 읽어 프로그램 목록을 고침. 실패하면 `refresh_error`에 이유가 있으며, `check`를 실행해 목록을 갱신함
+- 성공과 실패는 `outcome`, 지금 설치되어 있는지는 `install_state`로 판단함
+
+| `install_state` | 뜻 |
+|---|---|
+| `kept` | 기존 버전이 그대로 있음 |
+| `changed` | 설치되어 있으나 버전이 바뀜 |
+| `removed` | 업데이트가 실패했고 프로그램이 없어짐 |
+| `unknown` | 확인하지 못함. 제거 프로그램이나 설치 프로그램이 아직 실행 중일 수 있음 |
+
+| 필드 | 내용 |
+|---|---|
+| `state_basis` | `install_state`를 정한 근거: `registry_entry` · `registry_replaced` · `registry_missing` · `registry_ambiguous` · `registry_unreadable` · `conflict` · `winget_found` · `winget_missing` · `winget_unavailable` · `file_found` · `file_missing` · `file_unreachable` · `tool_list` · `still_running` |
+| `exit_code` | 실행한 명령의 종료 코드(부호 있는 10진수) |
+| `installer_exit_code` | winget이 알린 설치 파일의 종료 코드 |
+| `reinstall_command` | 다시 설치하는 명령. AppKeep이 실행하지는 않음 |
+| `removed` · `not_run` | 없어진 프로그램 수 · 실행하지 않은 항목(`app_id` · `app_name` · `reason`: `stopped` · `cancelled`) |
 
 ## 업데이트 진행 상황 JSON
 
@@ -203,9 +274,9 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 |---|---|
 | `item_index` · `item_total` | 계획에서 이 항목의 순서(1부터) · 계획의 전체 항목 수 |
 | `completed` | 끝난 항목의 결과별 개수: `succeeded` · `reboot_required` · `user_cancelled` · `needs_verification` · `failed` |
-| `stage` | `preflight` · `download` · `verify` · `backup` · `apply` · `post_verify` |
-| `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치가 끝나기를 기다림<br>`null`: 기다리는 창 없음 |
-| `cancellable` | `true`이면 `Ctrl+C`로 취소할 수 있음 |
+| `stage` | `close`(프로그램 닫기) · `preflight` · `download` · `verify` · `backup` · `apply` · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
+| `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치가 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`null`: 기다리는 창 없음 |
+| `cancellable` | `true`이면 `Ctrl+C`를 두 번 눌러 바로 취소할 수 있음. 한 번은 지금 항목을 마친 뒤 멈춤 |
 | `downloaded_bytes` · `total_bytes` | 받은 크기 · 전체 크기(모르면 `null`) |
 
 - 아래는 형식을 보이기 위한 예시이며 실제 실행 결과가 아님
@@ -219,7 +290,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 1. `appkeep uninstall <id> --json`을 실행하면 아무것도 지우지 않고 계획을 돌려줌
 2. `block_code`가 있으면 삭제할 수 없는 프로그램이며 종료 코드 `11`로 끝남. 이유는 `blocked_reason`에 있음
 3. `method`, `command`, `target_path`, `files`, `can_restore`, `autostart`, `running_processes`를 확인함
-4. `running_processes`가 있으면 해당 프로그램을 직접 닫음. AppKeep은 강제로 끝내지 않음
+4. `running_processes`가 있으면 해당 프로그램을 직접 닫거나 5번 명령에 `--close-running`을 더함. 닫는 규칙과 `--force-close`는 `실행 중인 프로그램 닫기`와 같음
 5. `appkeep uninstall <id> --plan <plan_id> --yes --json`을 실행함. 계획을 만든 뒤 파일이나 버전이 바뀌었으면 실행하지 않으므로 1번부터 다시 함
 6. 제거 프로그램 창이 열리면 안내에 따라 진행함. `Ctrl+C`를 누르면 열린 창은 그대로 두고 기다리기만 멈춤
 7. 결과의 `outcome`과 종료 코드를 확인함
@@ -282,7 +353,7 @@ appkeep --lang en help update
 | 확인 정보(`check_meta`) | `error_i18n` |
 | 목록 전체 | `winget_error_i18n` · `warnings_i18n`(배열) |
 | 업데이트 계획 | `blocked_reason_i18n` · `asset_version_warning_i18n` · `installer_format_warning_i18n` · `owner_change_detail_i18n` · `checksum_asset_name_i18n` · `warning_i18n` · 배포 파일의 `reason_i18n`(배열) |
-| 진행 · 결과 · 기록 | `message_i18n` · `reason_i18n` · `next_action_i18n` · `history_warnings_i18n`(배열) · `history_warning_i18n` |
+| 진행 · 결과 · 기록 | `message_i18n` · `reason_i18n` · `next_action_i18n` · `history_warnings_i18n`(배열) · `history_warning_i18n` · `refresh_error_i18n` |
 | 오류 · `suggest` | `error_i18n` · `privacy_notice_i18n` |
 | 설정(`config.json`) | `language`: `system`(기본값) · `ko` · `en` · `ja` |
 
@@ -315,6 +386,7 @@ appkeep show missing-00000000 --json
 | `2.0` 내 다국어 · 영향 추가 필드 | 문장 필드 옆 `<필드>_i18n`(코드 · 값), `update_risk.unclassified`, 설정 `language`(`system` · `ko` · `en` · `ja`) | 버전 번호 · 기존 한국어 문장 필드 유지 |
 | `2.0` 내 7차 추가 필드 | 프로그램: `version_evidence`(버전 확인 근거) · `downloads_file` · `received_file` · `received_copies` · `no_update_file`<br>저장소 · 릴리스: `github.package` · `github.packages` · `release.file_version`<br>winget: `winget.confirmed_match`(`matched` · `not_matched` · `check_failed`)<br>요약: `summary.received_files`(받은 파일은 `summary.total` 등 다른 개수에서 제외)<br>계획: `method`의 `npm` · `uv` 값, `command` · `install_location`, `block_code`의 `admin_required` 값<br>백업 · 기록: `backup.reinstall`, `outcome`의 `uninstalled` 값<br>설정: `winget_ids` · `link_packages` · `received_shown` | 버전 번호 · 기존 필드 의미 유지 |
 | `2.0` 내 10차 추가 필드 | 프로그램: `executable_version.version`(실행 파일 버전) · `executable_version.same_product`(실행 파일의 제품 이름과 프로그램 이름 일치 여부)<br>상태 사유 코드: `executable_up_to_date` · `executable_version_unclear`<br>진행 상황: `item_index` · `item_total` · `completed` · `waiting_for` | 버전 번호 · 기존 필드 의미 유지 · `installed_version_raw`는 설치 정보의 값 유지 |
+| `2.0` 내 11차 추가 필드 | 프로그램: `winget.installed_architecture` · `winget.upgrade_behavior` · `winget.found_by_id`<br>계획: `needs_attention` · `upgrade_behavior` · `running`(`pid` · `started_at` · `name` · `path` · `started_by` · `close_block`) · `running_unknown` · `close_block`, `block_code`의 `uninstalls_previous` · `winget_upgrade_denied` · `winget_package_not_found` 값<br>결과 · 기록: `install_state` · `state_basis` · `exit_code` · `installer_exit_code` · `reinstall_command`<br>실행 요약: `removed` · `not_run` · `refresh_error`<br>진행 상황: `stage`의 `close` · `wait_finish` · `refresh` 값, `waiting_for`의 `leftover_process` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 
 ## 데이터 저장 위치
 
