@@ -10,6 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4" alt="Windows 10/11 x64">
+  <img src="https://img.shields.io/badge/ARM64-Windows%2011%20preview-lightgrey" alt="Windows 11 ARM64 preview">
   <img src="https://img.shields.io/badge/Built%20with-Tauri%20v2%20%C2%B7%20Rust-orange" alt="Tauri v2 · Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License"></a>
 </p>
@@ -56,10 +57,13 @@ No prebuilt release binaries are published yet. Follow [Building from Source](#b
 
 | Item | Details |
 |---|---|
-| OS | Windows 10/11 (x64) |
+| OS | Windows 10/11 (x64)<br>Windows 11 (ARM64, preview) |
 | Runtime | Windows WebView2 Runtime |
 | Config path | `%APPDATA%\AppKeep\config.json` |
 | Data path | `%LOCALAPPDATA%\AppKeep` (overridable via `APPKEEP_DATA_DIR`) |
+
+> [!NOTE]
+> **ARM64 support is a preview.** The build, automated tests, CLI, and app window were checked on a Windows 11 ARM64 virtual machine in GitHub Actions. Nobody has used it on a real ARM64 PC yet, and no app update or uninstall has been run to completion there. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
 
 ## Quick Start
 
@@ -163,7 +167,9 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 
 ## Building from Source
 
-Requires Rust 1.85+ (edition 2024), Node.js 20+ (22.18+ for `npm test`), and the Windows WebView2 Runtime.
+Requires Rust 1.97+ (edition 2024), Node.js 20+ (22.18+ for `npm test`), and the Windows WebView2 Runtime.
+
+On an ARM64 PC, the same commands produce ARM64 binaries. You also need the MSVC ARM64 build tools from Visual Studio and `clang` (LLVM) on your PATH.
 
 ```powershell
 # (Optional) Limit parallel build jobs and separate build output
