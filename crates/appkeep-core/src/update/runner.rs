@@ -25,7 +25,7 @@ use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
 use crate::update::winget_code;
 use crate::update::tool;
 use crate::update::verify::{self, SignerComparison, ZipLimits};
-use crate::{AppKeepError, DEFAULT_CACHE_TTL_SECS, Result, load_config, version};
+use crate::{AppKeepError, DEFAULT_CACHE_TTL_SECS, Result, load_config, refresh, version};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -47,8 +47,6 @@ const WATCH_POLL: Duration = Duration::from_millis(100);
 const LEFTOVER_LIMIT: Duration = Duration::from_secs(2 * 60);
 /// 설치가 정상으로 끝난 뒤 등록 정보가 바뀌기를 기다리는 시간
 const SETTLE_GRACE: Duration = Duration::from_secs(5);
-/// 명령줄에서 닫기를 요청한 뒤 기다리는 시간
-const CLI_CLOSE_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -402,6 +400,13 @@ pub struct UpdateItemResult {
     pub preserved_config_files: Vec<PreservedConfigFile>,
 }
 
+impl UpdateItemResult {
+    /// 실행 조건에 막히지 않고 실제로 시도했으면 참이다. 시도한 항목은 결과와 관계없이 설치 상태를 다시 읽는다.
+    pub fn was_attempted(&self) -> bool {
+        self.state_basis.is_some() || matches!(self.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateRunSummary {
     pub schema_version: String,
@@ -417,6 +422,11 @@ pub struct UpdateRunSummary {
     pub removed: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_run: Vec<NotRunItem>,
+    /// 실행을 마친 뒤 프로그램 목록을 다시 읽지 못한 이유
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_error_i18n: Option<Message>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history_warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1000,7 +1010,35 @@ pub async fn execute_update_plan(
     on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
 ) -> Result<UpdateRunSummary> {
     let runtime = UpdateRuntime::default();
-    execute_update_plan_with_runtime(paths, plan_id, options, control, &runtime, on_progress).await
+    let mut summary =
+        execute_update_plan_with_runtime(paths, plan_id, options, control, &runtime, on_progress).await?;
+    let Some(last) = summary.results.iter().rfind(|r| r.was_attempted()) else {
+        return Ok(summary);
+    };
+    if let Some(cb) = on_progress {
+        let message = msg!(ProgressRefresh);
+        cb(UpdateProgressEvent {
+            app_id: last.app_id.clone(),
+            app_name: last.app_name.clone(),
+            item_index: summary.results.len(),
+            item_total: summary.total,
+            completed: OutcomeCounts::of(&summary.results),
+            waiting_for: None,
+            stage: "refresh".into(),
+            cancellable: false,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            message: message.to_string(),
+            message_i18n: message,
+        });
+    }
+    // 업데이트는 이미 끝났으므로 목록을 다시 읽지 못해도 결과는 그대로 돌려주고 따로 알린다.
+    let attempted: Vec<String> =
+        summary.results.iter().filter(|r| r.was_attempted()).map(|r| r.app_id.clone()).collect();
+    if let Err(e) = refresh::refresh_inventory(paths, &attempted).await {
+        (summary.refresh_error, summary.refresh_error_i18n) = sentence(Some(msg!(RefreshFailed, detail = e)));
+    }
+    Ok(summary)
 }
 
 pub async fn execute_update_plan_with_runtime(
@@ -1179,16 +1217,14 @@ pub async fn execute_update_plan_with_runtime(
         if options.close_running && gate.as_ref().is_some_and(|(code, ..)| *code == BlockCode::RunningProcess) {
             emit("close", false, 0, None, msg!(ProgressClosing, name = &app.name));
             let stopped = || cancel.load(Ordering::Relaxed) || stop_after_current.load(Ordering::Relaxed);
+            let last = std::cell::Cell::new(None);
             let on_wait = |progress: CloseProgress| {
-                if progress.phase == ClosePhase::WaitingAnswer {
+                let changed = last.replace(Some(progress.phase)) != Some(progress.phase);
+                if changed && progress.phase == ClosePhase::WaitingAnswer {
                     emit("close", false, 0, None, msg!(ProgressCloseAnswer, name = &app.name));
                 }
             };
-            let outcome = close::request_close(&scope, CLI_CLOSE_LIMIT, &stopped, &on_wait);
-            // 강제 종료는 `--force-close`까지 지정했고 멈추라고 하지 않았을 때만 한다.
-            if options.force_close && !stopped() && !outcome.closed && outcome.close_block.is_none() {
-                close::force_close(&scope, &outcome.remaining);
-            }
+            close::request_or_force(&scope, options.force_close, &stopped, &on_wait);
             gate = check_safety_gates(item, &scope, options, runtime);
         }
         if let Some((code, msg, next)) = gate {
@@ -1275,6 +1311,8 @@ pub async fn execute_update_plan_with_runtime(
         failed: counts.failed,
         removed: counts.removed,
         not_run,
+        refresh_error: None,
+        refresh_error_i18n: None,
         history_warnings: history_warnings.iter().map(Message::to_string).collect(),
         history_warnings_i18n: history_warnings,
         results,
@@ -1307,7 +1345,9 @@ async fn with_install_state(
     known_entries: &HashSet<String>,
     runtime: &UpdateRuntime,
 ) -> UpdateItemResult {
-    if res.state_basis.is_some() || matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired) {
+    // npm · uv는 실행한 뒤 항상 도구 목록을 다시 읽는다. 읽지 않은 결과는 명령을 실행하기 전에 멈춘 것이다.
+    let done = res.state_basis.is_some() || res.method.is_tool();
+    if done || matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired) {
         return res;
     }
     let found_before = app.winget.as_ref().and_then(|w| w.found_by_id);

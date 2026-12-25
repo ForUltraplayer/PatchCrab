@@ -256,6 +256,12 @@ pub fn print_uninstall_plan(lang: Lang, plan: &UninstallPlan) {
     print_autostart(lang, "uninstall.autostart", &plan.autostart);
     if !plan.running_processes.is_empty() {
         println!("  {}", tr!(lang, "uninstall.close_first", processes = plan.running_processes.join(", ")));
+        match &plan.close_block {
+            Some(block) => println!("  {}", label(lang, "close_block", block)),
+            None => println!("  {}", tr!(lang, "uninstall.close_option")),
+        }
+    } else if plan.running_unknown {
+        println!("  {}", tr!(lang, "update.running_unknown"));
     }
     let command = format!("appkeep uninstall {} --plan {} --yes", plan.app_id, plan.plan_id);
     println!("{}", tr!(lang, "update.run_hint", command = command));

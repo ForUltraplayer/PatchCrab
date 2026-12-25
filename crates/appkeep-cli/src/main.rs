@@ -13,13 +13,13 @@ use appkeep_core::message::Message;
 use appkeep_core::origin;
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
-    BlockCode, HistoryOutcome, HistoryStore, PlanStore, UpdateExecuteOptions, UpdateProgressEvent,
-    backup as update_backup, execute_update_plan, prepare_update_plan, rollback_any,
+    BlockCode, HistoryOutcome, HistoryStore, PlanStore, RunControl, UpdateExecuteOptions, UpdateProgressEvent,
+    backup as update_backup, close_app_or_force, execute_update_plan, prepare_update_plan, rollback_any,
 };
 use appkeep_core::uninstall::{execute_uninstall, prepare_uninstall};
 use appkeep_core::{
     AppKeepError, BatchSuggestOptions, check_updates, find_winget_candidates, hydrate_snapshot_for_view, load_config,
-    msg, register_manual_app, risk as core_risk, save_config_and_refresh, scan_inventory_with_paths,
+    msg, refresh, register_manual_app, risk as core_risk, save_config_and_refresh, scan_inventory_with_paths,
     set_app_note, set_link_package, set_origin_hidden, set_received_shown, set_winget_id, split_full_name, status, suggest_all_repos, suggest_repos,
     unregister_manual_app, version,
 };
@@ -183,6 +183,12 @@ enum Commands {
         #[arg(long)]
         allow_version_mismatch: bool,
         #[arg(long)]
+        allow_uninstall_previous: bool,
+        #[arg(long, requires = "yes")]
+        close_running: bool,
+        #[arg(long, requires = "close_running")]
+        force_close: bool,
+        #[arg(long)]
         progress_json: bool,
     },
 
@@ -256,6 +262,10 @@ enum Commands {
         plan: Option<String>,
         #[arg(long, requires = "plan")]
         yes: bool,
+        #[arg(long, requires = "yes")]
+        close_running: bool,
+        #[arg(long, requires = "close_running")]
+        force_close: bool,
     },
 
     Register {
@@ -553,7 +563,11 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
     match cli.command {
         Commands::Scan => {
             eprintln!("{}", tr!(lang, "scan.started"));
-            let (snapshot, warnings) = scan_inventory_with_paths(&paths, &config, Utc::now()).await;
+            // 이전 목록이 있으면 등록 이름이 바뀐 프로그램의 설정과 마지막 확인 결과를 이어받는다.
+            let (snapshot, warnings) = match inv_store.load()? {
+                Some(previous) => refresh::rescan(&paths, &mut config, previous, Utc::now(), true).await?,
+                None => scan_inventory_with_paths(&paths, &config, Utc::now()).await,
+            };
             for w in &warnings {
                 print_warning(lang, message(lang, w));
             }
@@ -1360,8 +1374,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             Ok(EXIT_OK)
         }
 
-        Commands::Uninstall { id, plan: Some(plan_id), yes: true } => {
-            eprintln!("{}", tr!(lang, "uninstall.running"));
+        Commands::Uninstall { id, plan: Some(plan_id), yes: true, close_running, force_close } => {
             // Ctrl+C는 제거 프로그램을 끝내지 않고 기다리기만 멈춘다.
             let stop = Arc::new(AtomicBool::new(false));
             let stop_sig = Arc::clone(&stop);
@@ -1370,6 +1383,20 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     stop_sig.store(true, Ordering::Relaxed);
                 }
             });
+            if close_running {
+                let name = find_app_in_inventory(&inv_store, &id)?.name;
+                eprintln!("{}", tr!(lang, "uninstall.closing", name = name));
+                let last = std::cell::Cell::new(None);
+                let outcome = close_app_or_force(&paths, &id, force_close, &|| stop.load(Ordering::Relaxed), &|p| {
+                    if last.replace(Some(p.phase)) != Some(p.phase) {
+                        eprintln!("{}", label(lang, "close_phase", &p.phase));
+                    }
+                })?;
+                if let Some(reason) = outcome.close_block {
+                    eprintln!("{}", label(lang, "close_block", &reason));
+                }
+            }
+            eprintln!("{}", tr!(lang, "uninstall.running"));
             let result = execute_uninstall(&paths, &id, &plan_id, stop).await?;
             sig_task.abort();
             if cli.json {
@@ -1467,6 +1494,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             allow_protected,
             allow_recent,
             allow_version_mismatch,
+            allow_uninstall_previous,
+            close_running,
+            force_close,
             progress_json,
         } => {
             let mut overrides = HashMap::new();
@@ -1491,6 +1521,10 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     }
                     if created.fullscreen_active {
                         println!("{}", tr!(lang, "update.fullscreen_notice"));
+                    }
+                    let attention = created.items.iter().filter(|i| i.needs_attention).count();
+                    if attention > 0 {
+                        println!("{}", tr!(lang, "update.attention_first", count = attention));
                     }
                     for it in &created.items {
                         let asset_text = it
@@ -1535,6 +1569,28 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                             let w = message_or(lang, it.installer_format_warning_i18n.as_ref(), w);
                             println!("    {}", tr!(lang, "update.format_warning", warning = w));
                         }
+                        if let Some(behavior) = it.upgrade_behavior {
+                            let text = label(lang, "upgrade_behavior", &behavior);
+                            println!("    {}", tr!(lang, "update.behavior", behavior = text));
+                            if behavior.removes_first() {
+                                println!("    {}", tr!(lang, "update.removes_previous"));
+                            }
+                        }
+                        if !it.running_processes.is_empty() {
+                            let processes = it.running_processes.join(", ");
+                            println!(
+                                "    {}",
+                                match &it.close_block {
+                                    Some(block) => {
+                                        let reason = label(lang, "close_block", block);
+                                        tr!(lang, "update.running_blocked", processes = processes, reason = reason)
+                                    }
+                                    None => tr!(lang, "update.running", processes = processes),
+                                }
+                            );
+                        } else if it.running_unknown {
+                            println!("    {}", tr!(lang, "update.running_unknown"));
+                        }
                     }
                     let command =
                         format!("appkeep update {} --plan {} --yes", ids.join(" "), created.plan_id);
@@ -1561,11 +1617,17 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 return Ok(EXIT_CONFIRM_REQUIRED);
             }
 
-            let cancel = Arc::new(AtomicBool::new(false));
-            let cancel_sig = Arc::clone(&cancel);
+            // winget과 설치 명령은 별도 콘솔(CREATE_NO_WINDOW)에서 실행되어 Ctrl+C를 받지 않는다.
+            // 그래서 한 번은 지금 항목을 마친 뒤 멈추고, 두 번째는 내려받는 중일 때 바로 취소한다.
+            let control = RunControl::default();
+            let signals = control.clone();
             let sig_task = tokio::spawn(async move {
                 if tokio::signal::ctrl_c().await.is_ok() {
-                    cancel_sig.store(true, Ordering::Relaxed);
+                    signals.stop_after_current.store(true, Ordering::Relaxed);
+                    eprintln!("{}", tr!(lang, "update.stopping"));
+                }
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    signals.cancel.store(true, Ordering::Relaxed);
                     eprintln!("{}", tr!(lang, "update.cancelling"));
                 }
             });
@@ -1594,9 +1656,11 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     allow_protected,
                     allow_recent,
                     allow_version_mismatch,
-                    ..Default::default()
+                    allow_uninstall_previous,
+                    close_running,
+                    force_close,
                 },
-                cancel,
+                control,
                 Some(&progress),
             )
             .await?;
@@ -1618,6 +1682,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         failed = run.failed
                     )
                 );
+                if run.removed > 0 {
+                    println!("{}", tr!(lang, "update.removed_notice", count = run.removed));
+                }
                 for r in &run.results {
                     println!(
                         "  {} ({}): {} — {}",
@@ -1626,9 +1693,16 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         label(lang, "outcome", &r.outcome),
                         message_or(lang, r.reason_i18n.as_ref(), &r.reason)
                     );
+                    if let Some(state) = &r.install_state {
+                        let state = label(lang, "install_state", state);
+                        println!("    {}", tr!(lang, "update.install_state", state = state));
+                    }
                     if let Some(next) = &r.next_action {
                         let next = message_or(lang, r.next_action_i18n.as_ref(), next);
                         println!("    {}", tr!(lang, "update.next_action", action = next));
+                    }
+                    if let Some(command) = &r.reinstall_command {
+                        println!("    {}", tr!(lang, "update.reinstall", command = command));
                     }
                     for p in &r.preserved_config_files {
                         println!(
@@ -1641,6 +1715,16 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                             )
                         );
                     }
+                }
+                if !run.not_run.is_empty() {
+                    println!("{}", tr!(lang, "update.not_run", count = run.not_run.len()));
+                    for item in &run.not_run {
+                        println!("  {} ({}): {}", item.app_name, item.app_id, label(lang, "not_run", &item.reason));
+                    }
+                }
+                if let Some(e) = &run.refresh_error {
+                    let e = message_or(lang, run.refresh_error_i18n.as_ref(), e);
+                    println!("{}", tr!(lang, "warning_prefix", message = e));
                 }
                 for (i, w) in run.history_warnings.iter().enumerate() {
                     let w = message_or(lang, run.history_warnings_i18n.get(i), w);
@@ -1662,7 +1746,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 EXIT_CONFIRM_REQUIRED
             } else if run.failed > 0 || run.needs_verification > 0 {
                 EXIT_PARTIAL_FAILURE
-            } else if run.user_cancelled > 0 {
+            } else if run.user_cancelled > 0 || !run.not_run.is_empty() {
                 EXIT_CONFIRM_REQUIRED
             } else if run.reboot_required > 0 {
                 EXIT_REBOOT_REQUIRED

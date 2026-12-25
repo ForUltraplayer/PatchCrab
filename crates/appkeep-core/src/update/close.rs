@@ -16,6 +16,8 @@ const POLL: Duration = Duration::from_millis(200);
 pub const CLOSE_LIMIT: Duration = Duration::from_secs(15);
 /// 창이 모두 없어진 뒤에도 프로세스가 이만큼 더 남아 있으면 트레이나 백그라운드로 옮겨 간 것으로 본다.
 const TRAY_GRACE: Duration = Duration::from_secs(3);
+/// 명령줄에서 닫기를 요청한 뒤 기다리는 시간. 창을 보며 다시 누를 수 없으므로 더 길게 둔다.
+const CLI_CLOSE_LIMIT: Duration = Duration::from_secs(30);
 const FORCE_LIMIT_MS: u32 = 5000;
 
 /// 아직 닫히지 않은 프로그램의 상태.
@@ -61,6 +63,30 @@ pub fn close_app(
     on_progress: &dyn Fn(CloseProgress),
 ) -> Result<CloseOutcome> {
     with_scope(paths, app_id, |scope| request_close(scope, limit, stop, on_progress))
+}
+
+/// 명령줄용. 닫히지 않으면 `force`일 때만 강제로 끝낸다. 멈추라고 했으면 강제로 끝내지 않는다.
+pub fn close_app_or_force(
+    paths: &AppPaths,
+    app_id: &str,
+    force: bool,
+    stop: &dyn Fn() -> bool,
+    on_progress: &dyn Fn(CloseProgress),
+) -> Result<CloseOutcome> {
+    with_scope(paths, app_id, |scope| request_or_force(scope, force, stop, on_progress))
+}
+
+pub(crate) fn request_or_force(
+    scope: &RunningScope<'_>,
+    force: bool,
+    stop: &dyn Fn() -> bool,
+    on_progress: &dyn Fn(CloseProgress),
+) -> CloseOutcome {
+    let outcome = request_close(scope, CLI_CLOSE_LIMIT, stop, on_progress);
+    if outcome.closed || outcome.close_block.is_some() || !force || stop() {
+        return outcome;
+    }
+    force_close(scope, &outcome.remaining)
 }
 
 /// 사용자가 확인한 프로세스만 강제로 끝낸다. 그사이 바뀐 프로세스는 건드리지 않는다.

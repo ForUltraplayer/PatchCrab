@@ -1,0 +1,354 @@
+//! @file refresh.rs
+//! @brief 설치된 프로그램을 다시 읽고 이전 확인 결과 · 설정 · ID를 이어 붙임
+//!
+//! 업데이트하면 제거 목록의 이름과 등록 키가 바뀔 수 있다(이름에 버전이 들어감, MSI에서 EXE로 바뀜).
+//! 키를 기준으로 저장하는 저장소 연결 · 메모 · 무시 같은 설정이 끊기지 않도록 새 키로 옮긴다.
+
+use crate::detect::registry::{self, RegistryRawEntry};
+use crate::message::Message;
+use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, PackageOrigin, WingetInfo, WingetMatch};
+use crate::origin::{self, OriginRecordStore};
+use crate::security::cache::SecurityCacheStore;
+use crate::state::{AppPaths, ConfigStore, InventoryStore};
+use crate::update::install_state::{Registered, find_registered};
+use crate::{AppKeepError, Result, dedup_warnings, load_config, risk, same_repo, security, sort_apps, upsert_description};
+use chrono::{DateTime, Utc};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// 새 버전은 조회하지 않고 설치 상태만 다시 읽어 저장한다. 업데이트를 실행한 뒤에 쓴다.
+/// 파일이 바뀌었을 수 있는 `attempted` 항목만 서명을 다시 읽고, 나머지는 이전 결과를 쓴다.
+pub async fn refresh_inventory(paths: &AppPaths, attempted: &[String]) -> Result<InventorySnapshot> {
+    let store = InventoryStore::new(paths.inventory_path());
+    let previous = store.load()?.ok_or_else(|| AppKeepError::InvalidInput(msg!(ScanRequired)))?;
+    let mut config = load_config(paths)?;
+    let (checked_at, warnings) = (previous.checked_at.clone(), previous.warnings_i18n.clone());
+    let now = Utc::now();
+    let (mut snapshot, scan_warnings) = rescan(paths, &mut config, previous, now, false).await?;
+    let origin_store = OriginRecordStore::new(paths.origin_records_path());
+    let mut loaded = origin_store.load_or_recover_for_write(now);
+    for app in snapshot.apps.iter_mut().filter(|a| attempted.contains(&a.id)) {
+        app.signature = None;
+        origin::populate_signatures_with_cache(std::slice::from_mut(app), &mut loaded.data.signature_cache, false);
+    }
+    if loaded.can_save {
+        // 저장하지 못하면 다음 확인 때 서명을 다시 읽을 뿐이다.
+        let _ = origin_store.save(&loaded.data);
+    }
+    let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
+    for app in &mut snapshot.apps {
+        app.origin = origin::compute_origin_summary(app);
+        security::refresh_app(app, &security_cache, config.min_release_age_days, now);
+    }
+    risk::apply_risk_to_apps(&mut snapshot.apps, &config);
+    sort_apps(&mut snapshot.apps);
+    snapshot.checked_at = checked_at;
+    snapshot.warnings_i18n = dedup_warnings(warnings.into_iter().chain(scan_warnings).collect());
+    snapshot.warnings = snapshot.warnings_i18n.iter().map(Message::to_string).collect();
+    store.save(&snapshot)?;
+    Ok(snapshot)
+}
+
+/// 다시 탐지한 목록에 이전 목록의 확인 결과를 이어 붙인다. 등록 키가 바뀐 프로그램은 설정도 새 키로 옮긴다.
+pub async fn rescan(
+    paths: &AppPaths,
+    config: &mut AppConfig,
+    previous: InventorySnapshot,
+    now: DateTime<Utc>,
+    read_files: bool,
+) -> Result<(InventorySnapshot, Vec<Message>)> {
+    let renames = find_renames(&previous.apps, &registry::scan_registry());
+    if move_settings(config, &renames) {
+        ConfigStore::new(paths.config_path()).save(config)?;
+    }
+    if !renames.is_empty() {
+        let origin_store = OriginRecordStore::new(paths.origin_records_path());
+        let mut loaded = origin_store.load_or_recover_for_write(now);
+        if loaded.can_save {
+            for (old, new) in &renames {
+                move_entry(&mut loaded.data.first_seen_apps, old, new);
+            }
+            // 처음 발견한 시각만 새로 기록될 뿐이므로 저장하지 못해도 계속한다.
+            let _ = origin_store.save(&loaded.data);
+        }
+    }
+    let (mut snapshot, warnings) = crate::scan_inventory_with(paths, config, now, read_files).await;
+    carry_over(&mut snapshot, previous, &renames);
+    Ok((snapshot, warnings))
+}
+
+/// 등록 키가 바뀐 프로그램의 (이전 키, 새 키). 이어지는 등록이 하나로 정해질 때만 넣는다.
+fn find_renames(previous: &[AppEntry], entries: &[RegistryRawEntry]) -> Vec<(String, String)> {
+    let known: HashSet<String> =
+        previous.iter().filter_map(|a| a.registry_arp_id.as_deref()).map(str::to_ascii_lowercase).collect();
+    let found: Vec<_> = previous
+        .iter()
+        .filter(|app| app.registry_arp_id.is_some())
+        .filter_map(|app| match find_registered(app, &known, entries) {
+            Registered::Replaced(entry) => {
+                Some((app.canonical_key.clone(), format!("reg:{}", entry.arp_id.to_ascii_lowercase())))
+            }
+            _ => None,
+        })
+        .collect();
+    // 두 등록이 하나로 합쳐졌으면 어느 쪽 설정을 쓸지 정할 수 없다.
+    let shared = |key: &String| found.iter().filter(|(_, new)| new == key).count() > 1;
+    found.iter().filter(|(_, new)| !shared(new)).cloned().collect()
+}
+
+fn move_entry<V>(map: &mut BTreeMap<String, V>, old: &str, new: &str) -> bool {
+    if map.contains_key(new) {
+        return false;
+    }
+    match map.remove(old) {
+        Some(value) => map.insert(new.to_string(), value).is_none(),
+        None => false,
+    }
+}
+
+fn move_member(set: &mut BTreeSet<String>, old: &str, new: &str) -> bool {
+    set.remove(old) && set.insert(new.to_string())
+}
+
+/// 새 키에 이미 설정이 있으면 덮어쓰지 않는다. 바꾼 것이 있으면 참을 돌려준다.
+fn move_settings(config: &mut AppConfig, renames: &[(String, String)]) -> bool {
+    renames.iter().fold(false, |changed, (old, new)| {
+        // 직접 정한 연결이 있으면 "연결하지 않음"을 옮기지 않는다.
+        let moved = [
+            move_entry(&mut config.links, old, new),
+            move_entry(&mut config.skipped_versions, old, new),
+            move_entry(&mut config.risk_overrides, old, new),
+            move_entry(&mut config.notes, old, new),
+            move_entry(&mut config.winget_ids, old, new),
+            move_entry(&mut config.link_packages, old, new),
+            move_member(&mut config.unlinked, old, new),
+            move_member(&mut config.ignored, old, new),
+            move_member(&mut config.protected, old, new),
+            move_member(&mut config.origin_hidden, old, new),
+            move_member(&mut config.received_shown, old, new),
+        ];
+        changed || moved.contains(&true)
+    })
+}
+
+/// 캐시나 요청 한도 때문에 다시 조회하지 못해도 마지막 결과를 잃지 않게 한다. 백업과 기록이 가리키는 ID도 유지한다.
+fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, renames: &[(String, String)]) {
+    let new_key: HashMap<&str, &str> = renames.iter().map(|(old, new)| (old.as_str(), new.as_str())).collect();
+    let mut old_apps: HashMap<String, AppEntry> = previous
+        .apps
+        .into_iter()
+        .map(|a| (new_key.get(a.canonical_key.as_str()).map_or(a.canonical_key.clone(), |k| k.to_string()), a))
+        .collect();
+    let winget_failed = snapshot.winget_error.is_some();
+    let failed_tools: Vec<PackageManager> = snapshot.tool_scan_errors.iter().map(|e| e.manager).collect();
+    let mut used_ids: HashSet<String> = snapshot.apps.iter().map(|a| a.id.clone()).collect();
+    for app in &mut snapshot.apps {
+        let Some(old) = old_apps.remove(&app.canonical_key) else {
+            continue;
+        };
+        if app.id != old.id && used_ids.insert(old.id.clone()) {
+            app.id = old.id.clone();
+        }
+        if app.release.is_none() && same_repo(&app.github, &old.github) {
+            app.release = old.release.clone();
+            app.check_meta = old.check_meta.clone();
+        }
+        if app.signature.is_none() {
+            app.signature = old.signature.clone();
+        }
+        carry_package(app, &old);
+        if app.descriptions.is_empty() {
+            for desc in &old.descriptions {
+                let same_gh = desc.source == "github_repo_description" && same_repo(&app.github, &old.github);
+                let same_wg = desc.source == "winget_package_description"
+                    && app.winget.as_ref().map(|w| w.package_id.as_str())
+                        == old.winget.as_ref().map(|w| w.package_id.as_str());
+                if same_gh || same_wg {
+                    upsert_description(&mut app.descriptions, desc.clone());
+                }
+            }
+        }
+        let repo_kept = same_repo(&app.github, &old.github);
+        if let (Some(curr_gh), Some(old_gh)) = (&mut app.github, &old.github) {
+            if repo_kept {
+                if curr_gh.archived.is_none() {
+                    curr_gh.archived = old_gh.archived;
+                }
+                if curr_gh.packages.is_empty() {
+                    curr_gh.packages = old_gh.packages.clone();
+                }
+            }
+            if curr_gh.evidence == old_gh.evidence && (old_gh.owner_changed || old_gh.repo_renamed) {
+                curr_gh.owner = old_gh.owner.clone();
+                curr_gh.repo = old_gh.repo.clone();
+                curr_gh.full_name = old_gh.full_name.clone();
+                curr_gh.html_url = old_gh.html_url.clone();
+                curr_gh.original_full_name = old_gh.original_full_name.clone();
+                curr_gh.owner_changed = old_gh.owner_changed;
+                curr_gh.repo_renamed = old_gh.repo_renamed;
+            }
+        }
+        if app.github.is_none() {
+            if app.candidates.is_empty() {
+                app.candidates = old.candidates.clone();
+            }
+            if app.suggest_checked_at.is_none() {
+                app.suggest_checked_at = old.suggest_checked_at.clone();
+            }
+        }
+        if let (Some(curr), Some(old_winget)) = (&mut app.winget, &old.winget)
+            && curr.package_id == old_winget.package_id
+        {
+            if curr.confirmed_match == Some(WingetMatch::CheckFailed)
+                && old.installed_version_raw == app.installed_version_raw
+            {
+                // 조회만 실패했고 설치 버전이 그대로이면 마지막으로 확인한 새 버전을 유지한다.
+                *curr = WingetInfo { confirmed_match: curr.confirmed_match, ..old_winget.clone() };
+            }
+            if curr.available_version == old_winget.available_version
+                && curr.installed_version == old_winget.installed_version
+            {
+                curr.upgrade_behavior = curr.upgrade_behavior.or(old_winget.upgrade_behavior);
+                curr.found_by_id = curr.found_by_id.or(old_winget.found_by_id);
+            }
+        }
+        if winget_failed
+            && app.winget.is_none()
+            && old.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none())
+        {
+            app.winget = old.winget.clone();
+            app.check_meta.set_error(snapshot.winget_error_i18n.clone());
+        }
+    }
+    for mut old in old_apps.into_values() {
+        if used_ids.contains(&old.id) {
+            continue;
+        }
+        // 제거 목록은 다시 읽었으므로, winget에만 나오는 프로그램만 유지한다.
+        let winget_only = old.registry_arp_id.is_none() && old.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none());
+        if winget_failed && winget_only {
+            old.check_meta.set_error(snapshot.winget_error_i18n.clone());
+            snapshot.apps.push(old);
+        } else if old.package.as_ref().is_some_and(|p| failed_tools.contains(&p.manager)) {
+            // 목록 조회만 실패했으므로 마지막으로 확인한 도구를 유지한다.
+            snapshot.apps.push(old);
+        }
+    }
+}
+
+/// 최신 버전 조회 결과는 설치된 버전별로 저장한다. 그 최신 버전으로 업데이트했으면 다시 조회하지 않아도 최신인 것을 안다.
+fn carry_package(app: &mut AppEntry, old: &AppEntry) {
+    let version = app.installed_version_raw.clone();
+    let (Some(now), Some(before)) = (&mut app.package, &old.package) else {
+        return;
+    };
+    let same_tool = now.manager == before.manager && now.name == before.name;
+    let known_version = version == old.installed_version_raw || version == before.latest_version;
+    if same_tool && known_version && before.origin.is_public() && now.origin == PackageOrigin::Unconfirmed {
+        now.origin = before.origin;
+        now.latest_version = before.latest_version.clone();
+        now.published_at = before.published_at.clone();
+        now.age_days = before.age_days;
+        now.checked_at = before.checked_at.clone();
+        now.lookup_error = before.lookup_error;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect::merge::merge_sources;
+    use crate::model::{InstallerKind, UpgradeBehavior};
+
+    fn entry(subkey: &str, name: &str, version: &str) -> RegistryRawEntry {
+        RegistryRawEntry {
+            arp_id: format!(r"ARP\Machine\X64\{subkey}"),
+            subkey: subkey.into(),
+            display_name: name.into(),
+            display_version: Some(version.into()),
+            publisher: Some("Acme".into()),
+            install_location: None,
+            install_date: None,
+            executable_path: None,
+            display_icon: None,
+            installer_kind: InstallerKind::Exe,
+            github_repo: None,
+            github_owner: None,
+            zone_github: None,
+            site_origin: None,
+        }
+    }
+
+    fn snapshot(entries: Vec<RegistryRawEntry>, config: &AppConfig) -> InventorySnapshot {
+        let apps = merge_sources(entries, vec![], vec![], &HashMap::new(), config);
+        serde_json::from_value(serde_json::json!({
+            "schema_version": "1", "scanned_at": "2026-12-26T00:00:00Z", "checked_at": null,
+            "min_release_age_days": 3, "winget_error": null, "warnings": [], "apps": apps
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn keeps_settings_and_ids_when_the_registered_name_changes() {
+        // 이름과 키에 버전이 들어 있는 프로그램, MSI에서 EXE로 바뀐 한글 이름 프로그램, 그대로인 프로그램
+        let mut msi = entry("{F2EA}", "맵 트래커", "1.5.3");
+        msi.install_location = Some(r"C:\Apps\Tracker".into());
+        let old = vec![entry("Paint 3.2.6", "Paint 3.2.6", "3.2.6"), msi.clone(), entry("Same", "Same", "1.0")];
+        let mut exe = entry("Tracker", "맵 트래커", "2.3.1");
+        exe.install_location = Some(r"C:\Apps\Tracker\".into());
+        let new = vec![entry("Paint 3.2.8.0", "Paint 3.2.8.0", "3.2.8.0"), exe, entry("Same", "Same", "1.0")];
+
+        let key = |raw: &RegistryRawEntry| format!("reg:{}", raw.arp_id.to_ascii_lowercase());
+        let mut config = AppConfig::default();
+        config.links.insert(key(&old[1]), "acme/tracker".into());
+        config.notes.insert(key(&old[0]), "메모".into());
+        config.ignored.insert(key(&old[1]));
+        config.protected.insert(key(&old[2]));
+        let mut previous = snapshot(old.clone(), &config);
+        previous.apps.iter_mut().for_each(|a| {
+            a.winget = Some(WingetInfo {
+                package_id: "Acme.X".into(),
+                upgrade_behavior: Some(UpgradeBehavior::Deny),
+                ..Default::default()
+            });
+        });
+        let ids: HashMap<_, _> = previous.apps.iter().map(|a| (a.registry_arp_id.clone().unwrap(), a.id.clone())).collect();
+
+        let renames = find_renames(&previous.apps, &new);
+        assert_eq!(renames, [(key(&old[0]), key(&new[0])), (key(&old[1]), key(&new[1]))]);
+        assert!(move_settings(&mut config, &renames));
+        let mut current = snapshot(new.clone(), &config);
+        current.apps.iter_mut().for_each(|a| {
+            a.winget = Some(WingetInfo { package_id: "Acme.X".into(), ..Default::default() });
+        });
+        carry_over(&mut current, previous, &renames);
+
+        let read = |raw: &RegistryRawEntry| current.apps.iter().find(|a| a.registry_arp_id.as_ref() == Some(&raw.arp_id)).unwrap();
+        let (paint, tracker, same) = (read(&new[0]), read(&new[1]), read(&new[2]));
+        assert_eq!((paint.name.as_str(), paint.note.as_deref()), ("Paint 3.2.8.0", Some("메모")));
+        assert_eq!(tracker.github.as_ref().map(|g| g.full_name.as_str()), Some("acme/tracker"));
+        assert!(tracker.ignored && same.protected && !config.ignored.contains(&key(&old[1])));
+        for (now, before) in [(paint, &old[0]), (tracker, &old[1]), (same, &old[2])] {
+            assert_eq!(now.id, ids[&before.arp_id]);
+            assert_eq!(now.winget.as_ref().unwrap().upgrade_behavior, Some(UpgradeBehavior::Deny));
+        }
+        // 바뀐 것이 없으면 설정 파일을 다시 쓰지 않는다.
+        assert!(!move_settings(&mut config, &renames));
+    }
+
+    #[test]
+    fn never_moves_settings_to_an_uncertain_or_configured_program() {
+        let old = vec![entry("Suite 1", "Suite 1.0", "1.0"), entry("Suite 1 x86", "Suite 1.0 (x86)", "1.0")];
+        let config = AppConfig::default();
+        let previous = snapshot(old, &config);
+        // 등록 두 개가 하나로 합쳐짐
+        assert!(find_renames(&previous.apps, &[entry("Suite 2", "Suite 2.0", "2.0")]).is_empty());
+        // 삭제됨
+        assert!(find_renames(&previous.apps, &[entry("Other", "Other", "1.0")]).is_empty());
+
+        let mut config = AppConfig::default();
+        config.notes.insert("reg:old".into(), "이전".into());
+        config.notes.insert("reg:new".into(), "직접 적음".into());
+        assert!(!move_settings(&mut config, &[("reg:old".into(), "reg:new".into())]));
+        assert_eq!(config.notes["reg:new"], "직접 적음");
+    }
+}

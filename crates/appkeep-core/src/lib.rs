@@ -8,6 +8,7 @@ pub mod github;
 pub mod icons;
 pub mod model;
 pub mod origin;
+pub mod refresh;
 pub mod risk;
 pub mod security;
 pub mod state;
@@ -98,6 +99,16 @@ pub async fn scan_inventory_with_paths(
     config: &AppConfig,
     now: DateTime<Utc>,
 ) -> (InventorySnapshot, Vec<Message>) {
+    scan_inventory_with(paths, config, now, true).await
+}
+
+/// `read_files`가 거짓이면 다운로드 폴더의 해시와 실행 파일의 서명을 새로 읽지 않는다. 처음 읽을 때는 1분 넘게 걸릴 수 있다.
+async fn scan_inventory_with(
+    paths: &AppPaths,
+    config: &AppConfig,
+    now: DateTime<Utc>,
+    read_files: bool,
+) -> (InventorySnapshot, Vec<Message>) {
     let mut warnings = Vec::new();
     let downloads_map = detect::zone::scan_downloads_zone_map();
 
@@ -146,7 +157,9 @@ pub async fn scan_inventory_with_paths(
             origin_scan_dirs.push((dir.clone(), 2usize));
         }
     }
-    let _collect_stats = origin::collect_origin_records_in(&origin_scan_dirs, &mut origin_data, now);
+    if read_files {
+        origin::collect_origin_records_in(&origin_scan_dirs, &mut origin_data, now);
+    }
 
     let applied_versions = state::PortableVersionStore::new(paths.portable_versions_path())
         .load()
@@ -226,7 +239,9 @@ pub async fn scan_inventory_with_paths(
         app.first_seen_at = Some(seen.clone());
         app.origin_candidates = origin::match_origin_candidates(app, &origin_data.records);
     }
-    origin::populate_signatures_with_cache(&mut apps, &mut origin_data.signature_cache, false);
+    if read_files {
+        origin::populate_signatures_with_cache(&mut apps, &mut origin_data.signature_cache, false);
+    }
     let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
     for app in &mut apps {
         app.origin = origin::compute_origin_summary(app);
@@ -307,7 +322,7 @@ pub async fn check_updates(
 
 async fn check_updates_with_filter(
     paths: &AppPaths,
-    config: &AppConfig,
+    mut config: &AppConfig,
     existing: Option<InventorySnapshot>,
     only_ids: Option<&HashSet<String>>,
     force: bool,
@@ -315,108 +330,22 @@ async fn check_updates_with_filter(
     on_progress: Option<&(dyn Fn(Message) + Send + Sync)>,
 ) -> Result<(InventorySnapshot, ScanSummary)> {
     let now = Utc::now();
+    let moved_config;
     let (mut snapshot, scan_warnings) = if rescan || existing.is_none() {
         if let Some(cb) = on_progress {
             cb(msg!(ProgressListing));
         }
-        let (mut snap, warns) = scan_inventory_with_paths(paths, config, now).await;
-        // 이전 확인 결과를 보존해 캐시/한도 초과 시에도 확인 시각과 마지막 결과를 잃지 않는다.
-        if let Some(prev) = existing {
-            let prev_by_id: HashMap<String, AppEntry> =
-                prev.apps.into_iter().map(|a| (a.id.clone(), a)).collect();
-            let winget_failed = snap.winget_error.is_some();
-            let failed_tools: Vec<PackageManager> =
-                snap.tool_scan_errors.iter().map(|e| e.manager).collect();
-            for app in &mut snap.apps {
-                if let Some(old) = prev_by_id.get(&app.id) {
-                    if app.release.is_none() && same_repo(&app.github, &old.github) {
-                        app.release = old.release.clone();
-                        app.check_meta = old.check_meta.clone();
-                    }
-                    if app.descriptions.is_empty() && !old.descriptions.is_empty() {
-                        for desc in &old.descriptions {
-                            let same_gh = desc.source == "github_repo_description"
-                                && same_repo(&app.github, &old.github);
-                            let same_wg = desc.source == "winget_package_description"
-                                && app.winget.as_ref().map(|w| w.package_id.as_str())
-                                    == old.winget.as_ref().map(|w| w.package_id.as_str());
-                            if same_gh || same_wg {
-                                upsert_description(&mut app.descriptions, desc.clone());
-                            }
-                        }
-                    }
-                    if let (Some(curr_gh), Some(old_gh)) = (&mut app.github, &old.github)
-                        && same_repo(&Some(curr_gh.clone()), &Some(old_gh.clone()))
-                    {
-                        if curr_gh.archived.is_none() {
-                            curr_gh.archived = old_gh.archived;
-                        }
-                        if curr_gh.packages.is_empty() {
-                            curr_gh.packages = old_gh.packages.clone();
-                        }
-                    }
-                    if app.candidates.is_empty() && !old.candidates.is_empty() && app.github.is_none() {
-                        app.candidates = old.candidates.clone();
-                    }
-                    if app.suggest_checked_at.is_none()
-                        && old.suggest_checked_at.is_some()
-                        && app.github.is_none()
-                    {
-                        app.suggest_checked_at = old.suggest_checked_at.clone();
-                    }
-                    if let (Some(curr), Some(old_winget)) = (&mut app.winget, &old.winget)
-                        && curr.confirmed_match == Some(WingetMatch::CheckFailed)
-                        && curr.package_id == old_winget.package_id
-                        && old.installed_version_raw == app.installed_version_raw
-                    {
-                        // 조회만 실패했고 설치 버전이 그대로이면 마지막으로 확인한 새 버전을 유지한다.
-                        *curr = WingetInfo {
-                            confirmed_match: curr.confirmed_match,
-                            ..old_winget.clone()
-                        };
-                    }
-                    if winget_failed
-                        && app.winget.is_none()
-                        && old.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none())
-                    {
-                        app.winget = old.winget.clone();
-                        app.check_meta.set_error(snap.winget_error_i18n.clone());
-                    }
-                    if let (Some(curr_gh), Some(old_gh)) = (&mut app.github, &old.github)
-                        && curr_gh.evidence == old_gh.evidence
-                        && (old_gh.owner_changed || old_gh.repo_renamed)
-                    {
-                        curr_gh.owner = old_gh.owner.clone();
-                        curr_gh.repo = old_gh.repo.clone();
-                        curr_gh.full_name = old_gh.full_name.clone();
-                        curr_gh.html_url = old_gh.html_url.clone();
-                        curr_gh.original_full_name = old_gh.original_full_name.clone();
-                        curr_gh.owner_changed = old_gh.owner_changed;
-                        curr_gh.repo_renamed = old_gh.repo_renamed;
-                    }
-                }
+        match existing {
+            // 등록 키가 바뀐 프로그램이 있으면 설정도 새 키로 옮겨 저장한다.
+            Some(previous) => {
+                let mut moved = config.clone();
+                let scanned = refresh::rescan(paths, &mut moved, previous, now, true).await?;
+                moved_config = moved;
+                config = &moved_config;
+                scanned
             }
-            if winget_failed || !failed_tools.is_empty() {
-                let known_ids: HashSet<String> = snap.apps.iter().map(|a| a.id.clone()).collect();
-                for (old_id, mut old_app) in prev_by_id {
-                    if known_ids.contains(&old_id) {
-                        continue;
-                    }
-                    if winget_failed && old_app.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none()) {
-                        old_app.check_meta.set_error(snap.winget_error_i18n.clone());
-                        snap.apps.push(old_app);
-                    } else if old_app
-                        .package
-                        .as_ref()
-                        .is_some_and(|p| failed_tools.contains(&p.manager))
-                    {
-                        // 목록 조회만 실패했으므로 마지막으로 확인한 도구를 유지한다.
-                        snap.apps.push(old_app);
-                    }
-                }
-            }
+            None => scan_inventory_with_paths(paths, config, now).await,
         }
-        (snap, warns)
     } else {
         let mut snap = existing.unwrap();
         // 수동 연결·무시·건너뛰기 등 최신 설정을 즉시 반영한다.
@@ -467,6 +396,23 @@ async fn check_updates_with_filter(
     if let Some(cb) = on_progress {
         cb(msg!(ProgressCheckingRepos, count = targets.len()));
     }
+
+    // 먼저 지우는 업데이트는 `모두 선택`에서 빠져야 하므로 계획을 만들기 전에 확인한다. GitHub 확인과 동시에 실행한다.
+    let winget_targets: Vec<_> = snapshot
+        .apps
+        .iter()
+        .filter(|app| only_ids.map_or(!app.ignored, |ids| ids.contains(&app.id)))
+        .filter_map(|app| Some((app.id.clone(), app.winget.clone().filter(|w| w.available_version.is_some())?)))
+        .collect();
+    let winget_client = Arc::clone(&client);
+    let winget_checks = tokio::spawn(async move {
+        let source = detect::winget_manifest::WingetCheckSource {
+            client: Some(&winget_client),
+            cache_dir: None,
+            winget_exe: Some(update::sys::resolve_winget_exe()),
+        };
+        detect::winget_manifest::check_updates(winget_targets, source).await
+    });
 
     let sem = Arc::new(Semaphore::new(GITHUB_CONCURRENCY));
     let mut handles = Vec::with_capacity(targets.len());
@@ -524,6 +470,16 @@ async fn check_updates_with_filter(
                     app.check_meta.set_error(error);
                 }
             }
+        }
+    }
+
+    let winget_checks = winget_checks
+        .await
+        .map_err(|e| AppKeepError::Command(msg!(AsyncTaskFailed, detail = e)))?;
+    for app in &mut snapshot.apps {
+        if let (Some(winget), Some(check)) = (&mut app.winget, winget_checks.get(&app.id)) {
+            winget.upgrade_behavior = check.behavior;
+            winget.found_by_id = check.found_by_id;
         }
     }
 

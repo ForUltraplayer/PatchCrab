@@ -329,6 +329,7 @@ message_codes! {
     RollbackLocationUnknown => "현재 프로그램 설치 위치를 확인할 수 없어 되돌리기를 중단했습니다.",
     HistoryCorruptPreserved => "기존 기록 파일이 손상되어 따로 보관했습니다: {path}",
     HistorySaveFailed => "업데이트는 완료되었지만 기록을 저장하지 못했습니다: {detail}",
+    RefreshFailed => "프로그램 목록을 다시 읽지 못했습니다. 업데이트 확인을 실행해 목록을 갱신하세요: {detail}",
     VersionRecordFailed => "적용된 버전 기록을 저장하지 못했습니다: {detail}",
     // 업데이트 결과
     ResultUpdateFailed => "업데이트에 실패했습니다 (종료 코드 {exit_code}).",
