@@ -1,0 +1,20 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: Git.Git
+PackageVersion: 2.56.1.2
+ReleaseDate: '2026-11-30'
+InstallerType: inno
+ElevationRequirement: elevatesSelf
+UpgradeBehavior: install
+Installers:
+- Architecture: x64
+  Scope: user
+  InstallerSha256: 4666C08263A3D9E2B2631CC27A4B4B4FAC67CE9815470B8FE10219DC09BD8B1F
+- Architecture: x64
+  Scope: machine
+  InstallerSha256: 4666C08263A3D9E2B2631CC27A4B4B4FAC67CE9815470B8FE10219DC09BD8B1F
+- Architecture: arm64
+  Scope: user
+  InstallerSha256: 5FF5BB442AD5CFEAD030B4A3E490DC7E7D74B83F3A6B1ED85C8E66529C36CBFF
+- Architecture: arm64
+  Scope: machine
+  InstallerSha256: 5FF5BB442AD5CFEAD030B4A3E490DC7E7D74B83F3A6B1ED85C8E66529C36CBFF

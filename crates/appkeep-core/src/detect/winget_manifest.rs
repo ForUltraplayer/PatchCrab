@@ -6,7 +6,9 @@
 use crate::detect::winget_link::is_valid_package_id;
 use crate::github::GitHubClient;
 use crate::detect::scope;
-use crate::model::{AppEntry, ElevationRequirement, InstallerFacts, ScopeSupport, UpgradeBehavior, WingetInfo};
+use crate::model::{
+    AppEntry, ElevationRequirement, InstallScope, InstallerFacts, InstallerFormat, ScopeSupport, UpgradeBehavior, WingetInfo,
+};
 use crate::detect::winget;
 use std::collections::HashMap;
 use std::fs;
@@ -58,7 +60,7 @@ pub async fn check_updates(
         let (cache_dir, winget_exe) = (source.cache_dir.map(Path::to_path_buf), source.winget_exe.clone());
         set.spawn(async move {
             let _permit = limit.acquire_owned().await;
-            let known = info.upgrade_behavior.filter(|_| info.installer.is_some());
+            let known = info.upgrade_behavior.filter(|_| info.installer.is_some_and(|f| f.format.is_some()));
             let (behavior, installer) = match (known, info.available_version.as_deref()) {
                 (Some(known), _) => (known, info.installer),
                 (None, Some(version)) => {
@@ -155,6 +157,7 @@ struct Installer {
     architecture: String,
     scope: Option<String>,
     category: Option<&'static str>,
+    format: InstallerFormat,
     behavior: UpgradeBehavior,
     elevation: Option<ElevationRequirement>,
     packaged_service: bool,
@@ -199,13 +202,26 @@ fn judge(manifest: &str, info: &WingetInfo, os_arch: &str) -> (UpgradeBehavior, 
         Some(_) => risk_among(installers.iter().copied()),
         None => risk_among(candidates.iter()),
     };
-    let elevation = installers.first().and_then(|first| first.elevation);
+    // 설치 파일의 종류나 범위가 바뀌어 맞는 항목이 없으면 이 PC에서 쓸 수 있는 항목 전체로 정한다.
+    let usable = if installers.is_empty() { candidates.iter().collect() } else { installers.clone() };
     let facts = (!candidates.is_empty()).then(|| InstallerFacts {
-        elevation: elevation.filter(|e| installers.iter().all(|i| i.elevation == Some(*e))),
+        elevation: common(&usable, |i| i.elevation),
+        format: Some(common(&usable, |i| Some(i.format)).unwrap_or(InstallerFormat::Mixed)),
+        listed_scope: common(&usable, |i| match i.scope.as_deref()? {
+            "machine" => Some(InstallScope::Machine),
+            "user" => Some(InstallScope::User),
+            _ => None,
+        }),
         scope_support: scope_support(&candidates, &installers, info),
         packaged_service: installers.iter().any(|i| i.packaged_service),
     });
     (behavior, facts)
+}
+
+/// 맞는 설치 파일의 값이 모두 같을 때만 그 값을 돌려준다.
+fn common<T: PartialEq>(installers: &[&Installer], value: impl Fn(&Installer) -> Option<T>) -> Option<T> {
+    let first = value(installers.first()?)?;
+    installers.iter().all(|i| value(i).as_ref() == Some(&first)).then_some(first)
 }
 
 /// winget은 설치된 범위를 알면 다른 범위가 적힌 설치 파일을 스스로 뺀다(winget-cli v1.30 `InstalledScopeFilter`).
@@ -265,6 +281,14 @@ fn read_installer(root: &Yaml, node: &Yaml) -> Installer {
             "portable" => Some("portable"),
             _ => None,
         }),
+        format: match kind.as_deref() {
+            Some("msi" | "wix") => InstallerFormat::WindowsInstaller,
+            Some("burn") => InstallerFormat::Burn,
+            Some("exe" | "inno" | "nullsoft") => InstallerFormat::Exe,
+            Some("msix" | "appx") => InstallerFormat::Msix,
+            Some("portable") => InstallerFormat::Portable,
+            _ => InstallerFormat::Mixed,
+        },
         behavior: match lower(field("UpgradeBehavior")).as_deref() {
             // 공식 형식에서 생략하면 `install`이다.
             None | Some("install") => UpgradeBehavior::Install,
@@ -433,5 +457,31 @@ Installers:
             assert_eq!(support(&any, ""), ScopeSupport::Unlisted, "{kind}");
             assert_eq!(support(&any, kind), ScopeSupport::Listed, "{kind}");
         }
+    }
+
+    /// 실제 패키지 정보에서 관리자 권한 판정에 쓰는 값
+    #[test]
+    fn reads_format_and_scope_from_real_packages() {
+        use {ElevationRequirement::*, InstallerFormat::*};
+        let read = |yaml: &str, scope, category| {
+            let facts = judge(yaml, &installed(scope, category, None), "x86_64").1.unwrap();
+            (facts.format.unwrap(), facts.listed_scope, facts.elevation)
+        };
+        macro_rules! real {
+            ($id:literal) => {
+                include_str!(concat!("../../tests/fixtures/winget/", $id, ".yaml"))
+            };
+        }
+        let machine = Some(InstallScope::Machine);
+        assert_eq!(read(real!("Parsec.ParsecVUD"), Some("Machine"), "exe"), (Exe, machine, None));
+        assert_eq!(read(real!("Tailscale.Tailscale"), Some("Machine"), "msi"), (WindowsInstaller, machine, None));
+        assert_eq!(read(real!("Tailscale.Tailscale"), Some("Machine"), "exe"), (Burn, machine, None));
+        assert_eq!(read(real!("Tailscale.Tailscale"), Some("Machine"), ""), (Mixed, machine, None));
+        assert_eq!(read(real!("REALiX.HWiNFO"), Some("Machine"), "exe"), (Exe, machine, Some(ElevatesSelf)));
+        assert_eq!(read(real!("Microsoft.WSL"), None, "msix"), (Msix, None, Some(ElevationRequired)));
+        assert_eq!(read(real!("Microsoft.GameInput"), Some("Machine"), "msi"), (WindowsInstaller, machine, Some(ElevatesSelf)));
+        assert_eq!(read(real!("yt-dlp.yt-dlp"), Some("User"), "portable").0, Portable);
+        // 설치된 것은 MSI인데 새 버전에는 EXE만 있으면 그 EXE로 판정한다.
+        assert_eq!(read(real!("Parsec.ParsecVUD"), Some("Machine"), "msi"), (Exe, machine, None));
     }
 }

@@ -1,0 +1,13 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: REALiX.HWiNFO
+PackageVersion: '8.70'
+ReleaseDate: '2026-12-22'
+InstallerType: inno
+Scope: machine
+ElevationRequirement: elevatesSelf
+UpgradeBehavior: install
+Installers:
+- Architecture: x64
+  InstallerSha256: B3046D54C08AA05B38F85A727EEA17903F4DD042821D091FBE39F03CF6558612
+- Architecture: arm64
+  InstallerSha256: B3046D54C08AA05B38F85A727EEA17903F4DD042821D091FBE39F03CF6558612

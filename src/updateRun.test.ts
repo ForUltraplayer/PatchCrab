@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { UpdatePlanItem, UpdateRunSummary } from "./types.ts";
-import { changesOthers, countAdmin, countAttention, finishedCounts, finishedTotal, requiredChecks, retryable, startBlock } from "./updateRun.ts";
+import { adminContinuable, changesOthers, countAdmin, countAttention, finishedCounts, finishedTotal, requiredChecks, retryable, startBlock } from "./updateRun.ts";
 
 function item(id: string, extra: Partial<UpdatePlanItem> = {}): UpdatePlanItem {
   return {
@@ -111,4 +111,22 @@ test("other packages changed by apt need their own check", () => {
   assert.deepEqual(startBlock(ready, false, [], ["editor"]), { kind: "unchecked", count: 1 });
   assert.deepEqual(requiredChecks(ready, ["editor"]).map((c) => [c.check, c.items.map((i) => i.app_id)]), [["allow_system_changes", ["editor"]]]);
   assert.equal(startBlock(ready, false, ["allow_system_changes"], ["editor"]), null);
+});
+
+test("only items stopped for administrator rights continue as administrator", () => {
+  const items = [
+    { app_id: "driver", block_code: "admin_required" as const },
+    { app_id: "plain", block_code: null },
+    { app_id: "portable", block_code: "admin_context_prohibited" as const },
+    { app_id: "driver", block_code: "admin_required" as const },
+  ];
+  assert.deepEqual(adminContinuable({}, items), ["driver"]);
+  // 이미 관리자 권한으로 판정했는데 막힌 항목에는 같은 단추를 다시 보이지 않는다.
+  assert.deepEqual(adminContinuable({ for_admin: true }, items), []);
+  assert.deepEqual(adminContinuable({ running_as_admin: true }, items), []);
+});
+
+test("a driver update needs its own check", () => {
+  const items = [item("a", { driver: true }), item("b", { driver: true, blocked_reason: "x" })];
+  assert.deepEqual(requiredChecks(items).map((c) => [c.check, c.items.length]), [["allow_driver_update", 1]]);
 });

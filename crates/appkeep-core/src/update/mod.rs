@@ -7,8 +7,11 @@ pub mod asset;
 pub mod backup;
 pub mod close;
 pub mod download;
+pub mod drivers;
+pub mod handoff;
 pub mod host;
 pub mod install_state;
+pub mod privilege;
 pub mod run_lock;
 pub mod run_slot;
 pub mod runner;
@@ -30,7 +33,7 @@ pub use runner::{
     BlockCode, NotRunItem, NotRunReason, OutcomeCounts, PlanStore, ProgressWait, RollbackOutcome, RunControl, ScopeChange, ScopeChangeKind, UpdateExecuteOptions, UpdateItemResult, UpdateMethod,
     UpdatePlan, UpdatePlanItem, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
     VerificationInfo, VerificationKind, choose_update_method, compute_item_fingerprint,
-    execute_update_plan, execute_update_plan_with_runtime, prepare_update_plan,
+    execute_update_plan, execute_update_plan_with_runtime, prepare_admin_plan, prepare_update_plan,
     prepare_update_plan_with_client, rollback_any, rollback_app, rollback_app_with_runtime,
 };
 pub use run_lock::RunLock;

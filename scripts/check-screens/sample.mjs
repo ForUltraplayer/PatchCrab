@@ -159,6 +159,14 @@ const risky = [
   item("unread", "Sample Unread", { upgrade_behavior: "unknown", running_unknown: true }),
 ];
 
+/** 관리자 권한이 필요한 항목이 섞인 계획과, 그 항목만 모아 다시 확인하는 계획 */
+const adminItem = (extra) => item("driver", "Sample Virtual Display Driver", { requires_admin: true, needs_attention: true, driver: true, ...extra });
+const needsAdmin = [
+  adminItem({ block_code: "admin_required", blocked_reason: "x", blocked_reason_i18n: message("admin_undeclared") }),
+  item("subsystem", "Sample Subsystem", { block_code: "admin_required", blocked_reason: "x", blocked_reason_i18n: message("admin_required_by_package") }),
+  item("notes", "Sample Notes"),
+];
+
 const closing = ["Editor", "Paint", "Music", "Chat", "Reader", "Board"].map((name) =>
   item(name.toLowerCase(), `Sample ${name}`, { running_processes: [`sample-${name.toLowerCase()}.exe`] }),
 );
@@ -478,6 +486,15 @@ export const SAMPLES = {
       },
     },
   },
+  admin: {
+    ...base,
+    qaPlan: plan(needsAdmin),
+    qaRun: run([
+      result("driver", "Sample Virtual Display Driver", "failed", message("admin_undeclared"), { block_code: "admin_required", ...next("next_continue_as_admin") }),
+      ...results.slice(5),
+    ]),
+  },
+  elevated: { ...base, qaPlan: { ...plan([adminItem()]), for_admin: true, running_as_admin: true } },
   removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
   checks: {

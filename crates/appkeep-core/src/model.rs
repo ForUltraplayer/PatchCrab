@@ -1080,6 +1080,22 @@ pub enum ElevationRequirement {
     ElevatesSelf,
 }
 
+/// 설치 파일의 형식. 관리자 권한을 누가 요청하는지가 형식마다 다르다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerFormat {
+    /// `msi` · `wix`. Windows Installer가 권한을 요청한다.
+    WindowsInstaller,
+    /// WiX의 묶음 설치 파일. 권한이 필요한 부분만 따로 실행하며 요청한다.
+    Burn,
+    /// Inno Setup · NSIS와 그 밖의 `.exe`. 권한을 요청하는지는 파일마다 다르다.
+    Exe,
+    Msix,
+    Portable,
+    /// 이 설치본에 맞는 설치 파일의 형식이 서로 다르거나 모르는 형식임
+    Mixed,
+}
+
 /// 새 버전의 설치 파일이 지금 설치된 범위를 지원하는지
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1099,6 +1115,12 @@ pub enum ScopeSupport {
 pub struct InstallerFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elevation: Option<ElevationRequirement>,
+    /// 이전 버전이 저장한 값에는 없다. 없으면 패키지 정보를 다시 읽는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<InstallerFormat>,
+    /// 이 설치본에 맞는 설치 파일에 공통으로 적힌 범위
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_scope: Option<InstallScope>,
     pub scope_support: ScopeSupport,
     /// 스토어 형식(MSIX) 패키지에 Windows 서비스가 들어 있음. 관리자 권한이 없으면 0x80073D28로 실패한다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -1,0 +1,11 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: Microsoft.WindowsInstallationAssistant
+PackageVersion: 1.4.19041.7779
+ReleaseDate: '2026-09-29'
+InstallerType: exe
+Scope: machine
+ElevationRequirement: elevatesSelf
+UpgradeBehavior: install
+Installers:
+- Architecture: x86
+  InstallerSha256: a54d847bc7da71e7e291ba321c80cf6e2f0345b20e399f11670378912d0db14a

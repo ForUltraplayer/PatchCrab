@@ -31,6 +31,7 @@ import { ProblemActions } from "./ProblemActions.tsx";
 import { RiskGlyph } from "./DetailPane.tsx";
 import { impactOf, isSystemManager, removesPrevious } from "../selection.ts";
 import {
+  adminContinuable,
   changesOthers,
   countAdmin,
   countAttention,
@@ -72,6 +73,9 @@ interface UpdateModalProps {
   onRollback: (appId: string, backupId?: string) => Promise<void>;
   /** 멈춘 뒤 남은 항목을 다시 골라 확인 단계를 연다. */
   onResume: (appIds: string[]) => Promise<void>;
+  /** 관리자 권한 항목을 먼저 실행하느라 남겨 둔 항목 */
+  restIds: string[];
+  onContinueAsAdmin: (appIds: string[], assetOverrides: Record<string, string>, restIds: string[]) => Promise<void>;
   reportsOpen: boolean;
   onDiagnose: (appId: string) => void;
 }
@@ -168,6 +172,8 @@ export function UpdateModal({
   onCancelRun,
   onRollback,
   onResume,
+  restIds,
+  onContinueAsAdmin,
   reportsOpen,
   onDiagnose,
 }: UpdateModalProps) {
@@ -237,7 +243,8 @@ export function UpdateModal({
   const closable = items.filter((i) => i.running_processes.length > 0 && !i.close_block && !closer.views[i.app_id]);
   const removed = (runResult?.results ?? []).filter((r) => r.install_state === "removed");
   const notRun = runResult?.not_run ?? [];
-  const retryIds = runResult ? retryable(runResult) : [];
+  const adminIds = adminContinuable(plan, stage === "result" ? [...excludedItems, ...(runResult?.results ?? [])] : items);
+  const retryIds = runResult ? retryable(runResult).filter((id) => !adminIds.includes(id)) : [];
   const runBytes = { done: progress?.run_downloaded_bytes ?? 0, total: progress?.run_total_bytes ?? 0 };
   const isLastItem = progress !== null && progress.item_index >= progress.item_total;
 
@@ -262,6 +269,38 @@ export function UpdateModal({
     target?.scrollIntoView({ block: "center" });
     target?.focus({ preventScroll: true });
   };
+
+  const continueAsAdmin = () => {
+    const rest = stage === "result" ? notRun.map((n) => n.app_id) : items.map((i) => i.app_id);
+    void onContinueAsAdmin(adminIds, overrides, rest.filter((id) => !adminIds.includes(id)));
+  };
+
+  const adminBanner = adminIds.length > 0 && (
+    <div
+      data-testid="continue-as-admin"
+      className="flex flex-wrap items-center justify-between gap-2.5 rounded-md px-3.5 py-2.5"
+      style={{ backgroundColor: "var(--a-banner-bg)", border: "1px solid var(--a-banner-border)", fontSize: 13 }}
+    >
+      <span className="inline-flex min-w-0 flex-1 basis-64 items-start gap-2">
+        <Shield aria-hidden="true" size={15} className="mt-0.5 shrink-0" style={{ color: "var(--a-recent)" }} />
+        <span className="min-w-0 break-words">{t("update.admin_continue_hint", { count: adminIds.length })}</span>
+      </span>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={continueAsAdmin}
+        className="h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
+        style={{
+          fontSize: 12,
+          backgroundColor: "var(--a-surface)",
+          border: "1px solid var(--a-border-strong)",
+          color: "var(--a-ink)",
+        }}
+      >
+        {t("update.admin_continue", { count: adminIds.length })}
+      </button>
+    </div>
+  );
 
   const highImpactCount = items.filter((item) => impactOf(item) === "high").length;
   const titleText =
@@ -422,7 +461,7 @@ export function UpdateModal({
                 </span>
               </div>
             ))}
-            {(plan.running_as_admin || plan.other_account) && (
+            {(plan.for_admin || plan.running_as_admin || plan.other_account) && (
               <div
                 role="status"
                 className="flex items-start gap-2.5 rounded-md px-3.5 py-2.5"
@@ -439,7 +478,13 @@ export function UpdateModal({
                   style={{ color: "var(--a-recent)" }}
                 />
                 <span>
-                  {t(plan.other_account ? "update.other_account_banner" : "update.admin_banner")}
+                  {t(
+                    plan.other_account
+                      ? "update.other_account_banner"
+                      : plan.for_admin
+                        ? "update.admin_plan_banner"
+                        : "update.admin_banner",
+                  )}
                 </span>
               </div>
             )}
@@ -465,6 +510,8 @@ export function UpdateModal({
                 </span>
               </div>
             )}
+
+            {adminBanner}
 
             {blockedActiveItems.length > 0 && (
               <div
@@ -916,6 +963,26 @@ export function UpdateModal({
                       </div>
                     )}
 
+                    {!item.blocked_reason && item.driver && (
+                      <div
+                        data-testid="driver-warning"
+                        className="flex items-start gap-2 rounded px-2.5 py-2"
+                        style={{
+                          fontSize: 13,
+                          backgroundColor: "var(--a-error-bg)",
+                          border: "1px solid var(--a-error-border)",
+                        }}
+                      >
+                        <AlertTriangle
+                          aria-hidden="true"
+                          size={14}
+                          className="mt-0.5 shrink-0"
+                          style={{ color: "var(--a-check)" }}
+                        />
+                        <span>{t("update.driver_warning")}</span>
+                      </div>
+                    )}
+
                     {!item.blocked_reason && item.asset_version_warning && (
                       <div
                         className="flex items-start gap-2 rounded px-2.5 py-1.5"
@@ -1350,6 +1417,36 @@ export function UpdateModal({
               </div>
             )}
 
+            {adminBanner}
+
+            {restIds.length > 0 && (
+              <div
+                data-testid="rest-items"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-md px-3.5 py-2.5"
+                style={{
+                  backgroundColor: "var(--a-surface-subtle)",
+                  border: "1px solid var(--a-border)",
+                  fontSize: 13,
+                }}
+              >
+                <span className="min-w-0 flex-1 basis-64">{t("update.rest_title", { count: restIds.length })}</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onResume(restIds)}
+                  className="h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
+                  style={{
+                    fontSize: 13,
+                    backgroundColor: "var(--a-surface)",
+                    border: "1px solid var(--a-border-strong)",
+                    color: "var(--a-ink)",
+                  }}
+                >
+                  {t("update.resume", { count: restIds.length })}
+                </button>
+              </div>
+            )}
+
             {retryIds.length > 0 && (
               <div
                 data-testid="retry-failed"
@@ -1639,13 +1736,16 @@ export function UpdateModal({
                     allow_version_mismatch: checked.includes("allow_version_mismatch"),
                     allow_scope_change: checked.includes("allow_scope_change"),
                     allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
+                    allow_driver_update: checked.includes("allow_driver_update"),
                     allow_system_changes: checked.includes("allow_system_changes"),
                   });
                 }}
                 className="ak-run-btn h-8 cursor-pointer rounded-md px-3.5 font-medium"
                 style={{ fontSize: 13 }}
               >
-                {busy ? t("update.preparing_button") : t("update.start", { count: items.length })}
+                {busy
+                  ? t("update.preparing_button")
+                  : t(plan?.for_admin ? "update.start_as_admin" : "update.start", { count: items.length })}
               </button>
             </>
           )}

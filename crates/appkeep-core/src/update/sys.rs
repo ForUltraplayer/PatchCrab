@@ -220,7 +220,7 @@ pub fn run_installer_via_shell_execute_with_show(
     parameters: Option<&str>,
     n_show: i32,
 ) -> ShellExecOutcome {
-    run_via_shell_execute(file_path, parameters, n_show, |_| true)
+    run_via_shell_execute("open", file_path, parameters, n_show, |_| true)
         .expect("기다리기를 멈추지 않음")
 }
 
@@ -234,7 +234,7 @@ pub fn run_installer_watched(
 ) -> ShellExecOutcome {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
     let show = if hidden { SW_HIDE } else { SW_SHOWNORMAL };
-    run_via_shell_execute(file_path, parameters, show, |pid| {
+    run_via_shell_execute("open", file_path, parameters, show, |pid| {
         watch.add_root(pid);
         watch.refresh();
         true
@@ -252,9 +252,27 @@ pub fn run_installer_watched(
     ShellExecOutcome::Failed(msg!(InstallerWindowsOnly))
 }
 
+/// 관리자 권한을 요청해 실행하고 끝날 때까지 기다린다. 기다리는 동안 `on_wait`을 되풀이해 부른다.
+/// 이 PC의 설정에 따라 Windows가 묻지 않고 바로 실행할 수 있으므로, 사용자가 단추로 확인한 뒤에만 부른다.
+#[cfg(windows)]
+pub fn run_as_admin(file_path: &Path, parameters: &str, on_wait: &mut dyn FnMut()) -> ShellExecOutcome {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    run_via_shell_execute("runas", file_path, Some(parameters), SW_HIDE, |_| {
+        on_wait();
+        true
+    })
+    .expect("기다리기를 멈추지 않음")
+}
+
+#[cfg(not(windows))]
+pub fn run_as_admin(_file_path: &Path, _parameters: &str, _on_wait: &mut dyn FnMut()) -> ShellExecOutcome {
+    ShellExecOutcome::Failed(msg!(InstallerWindowsOnly))
+}
+
 /// 실행 중에는 `keep_waiting`을 0.2초마다 프로세스 ID와 함께 부른다. 거짓을 돌려주면 프로세스는 두고 `None`을 돌려준다.
 #[cfg(windows)]
 fn run_via_shell_execute(
+    verb: &str,
     file_path: &Path,
     parameters: Option<&str>,
     n_show: i32,
@@ -277,7 +295,7 @@ fn run_via_shell_execute(
         Err(hr) => return Some(ShellExecOutcome::Failed(msg!(ComInitFailed, code = format!("{:08X}", hr as u32)))),
     };
 
-    let verb: Vec<u16> = OsStr::new("open").encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = OsStr::new(verb).encode_wide().chain([0]).collect();
     let file_w: Vec<u16> = file_path.as_os_str().encode_wide().chain([0]).collect();
     let params_w: Option<Vec<u16>> =
         parameters.map(|p| OsStr::new(p).encode_wide().chain([0]).collect());
@@ -368,7 +386,7 @@ pub fn run_uninstaller(
         family.update(&running, process_started_at);
     };
     let show = if hidden { SW_HIDE } else { SW_SHOWNORMAL };
-    let outcome = run_via_shell_execute(file_path, parameters, show, |root| {
+    let outcome = run_via_shell_execute("open", file_path, parameters, show, |root| {
         let started_at = process_started_at(root);
         on_root(root, started_at);
         family.add_root(root, started_at);

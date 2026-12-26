@@ -5,7 +5,7 @@
 mod common;
 
 use appkeep_core::model::{
-    ElevationRequirement, InstallScope, InstallerFacts, ScopeSupport, UpdateRiskTier, UpgradeBehavior,
+    ElevationRequirement, InstallScope, InstallerFacts, InstallerFormat, ScopeSupport, UpdateRiskTier, UpgradeBehavior,
 };
 use appkeep_core::update::{
     BlockCode, HistoryOutcome, InstallState, NotRunReason, RunControl, ScopeChangeKind, StateBasis,
@@ -99,7 +99,7 @@ async fn blocks_updates_that_remove_first_or_cannot_work() {
     fs::create_dir_all(&manifest).unwrap();
     fs::write(
         manifest.join("a1b2"),
-        "InstallerType: exe\nInstallers:\n- Architecture: x64\n  Scope: machine\n  UpgradeBehavior: uninstallPrevious\n",
+        "InstallerType: exe\nElevationRequirement: elevatesSelf\nInstallers:\n- Architecture: x64\n  Scope: machine\n  UpgradeBehavior: uninstallPrevious\n",
     )
     .unwrap();
     let mut remover = pc.install("Remover");
@@ -212,8 +212,9 @@ async fn stops_only_when_the_failure_was_the_network_and_the_pc_is_offline() {
     }
 }
 
+/// 관리자 권한 판정에 막히지 않도록 Windows Installer 형식으로 둔다.
 fn facts(scope_support: ScopeSupport) -> InstallerFacts {
-    InstallerFacts { elevation: None, scope_support, packaged_service: false }
+    InstallerFacts { elevation: None, format: Some(InstallerFormat::WindowsInstaller), listed_scope: None, scope_support, packaged_service: false }
 }
 
 #[tokio::test]
@@ -299,7 +300,7 @@ async fn uses_the_registered_scope_when_winget_does_not_know_it() {
         let _ = fs::remove_file(&ran);
         let folder = pc.path(&format!("manifests-cache/manifests/a/Acme/{name}/2.0.0"));
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("1"), format!("InstallerType: nullsoft\nInstallers:\n{installers}")).unwrap();
+        fs::write(folder.join("1"), format!("InstallerType: nullsoft\nElevationRequirement: elevatesSelf\nInstallers:\n{installers}")).unwrap();
         let mut app = pc.install_in("Machine", name, None);
         app.winget.as_mut().unwrap().installed_scope = None;
         let plan = pc.plan(vec![app], &runtime).await;
@@ -330,7 +331,7 @@ async fn names_the_scope_only_for_an_installer_that_fits_this_app() {
     for (name, category, root, installers, asks) in cases {
         let folder = pc.path(&format!("manifests-cache/manifests/a/Acme/{name}/2.0.0"));
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("1"), format!("{root}\nInstallers:\n{installers}")).unwrap();
+        fs::write(folder.join("1"), format!("{root}\nElevationRequirement: elevatesSelf\nInstallers:\n{installers}")).unwrap();
         let mut app = pc.install_in("Machine", name, None);
         let winget = app.winget.as_mut().unwrap();
         (winget.installed_scope, winget.installed_architecture) = (None, Some("X64".into()));

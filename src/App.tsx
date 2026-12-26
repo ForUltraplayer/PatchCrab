@@ -27,6 +27,7 @@ import {
   cancelBatchSuggest,
   cancelUpdateRun,
   executeUninstall,
+  executeAdminPlan,
   executeUpdatePlan,
   fetchWingetDescription,
   getAppIcons,
@@ -41,6 +42,7 @@ import {
   loadInitialState,
   loadUpdateHistory,
   openExternalUrl,
+  prepareAdminPlan,
   prepareUpdatePlan,
   recoverInterrupted,
   registerManualApp,
@@ -325,6 +327,8 @@ export function App() {
   const [confirmBaseIds, setConfirmBaseIds] = useState<string[]>([]);
   const [confirmExcludedIds, setConfirmExcludedIds] = useState<string[]>([]);
   const [confirmItemCache, setConfirmItemCache] = useState<Record<string, UpdatePlan["items"][number]>>({});
+  /** 관리자 권한 항목을 먼저 실행하느라 남겨 둔 항목 */
+  const [updateRestIds, setUpdateRestIds] = useState<string[]>([]);
   const qaPlanRevRef = useRef(1);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateRunResult, setUpdateRunResult] = useState<UpdateRunSummary | null>(null);
@@ -1262,12 +1266,14 @@ export function App() {
   const handleOpenUpdateConfirm = async (
     assetOverrides: Record<string, string> = {},
     appIds: string[] = selectedUpdateIds,
+    { forAdmin = false, restIds = [] }: { forAdmin?: boolean; restIds?: string[] } = {},
   ) => {
     if (appIds.length === 0) return;
     setBusy(true);
     setErrorMsg(null);
     try {
-      const plan = await prepareUpdatePlan(appIds, assetOverrides);
+      const plan = await (forAdmin ? prepareAdminPlan : prepareUpdatePlan)(appIds, assetOverrides);
+      setUpdateRestIds(restIds);
       setUpdatePlan(plan);
       setConfirmBaseIds(plan.items.map((i) => i.app_id));
       setConfirmExcludedIds([]);
@@ -1303,7 +1309,7 @@ export function App() {
     setErrorMsg(null);
     try {
       if (isTauriRuntime()) {
-        const plan = await prepareUpdatePlan(activeIds, assetOverrides);
+        const plan = await (updatePlan?.for_admin ? prepareAdminPlan : prepareUpdatePlan)(activeIds, assetOverrides);
         setUpdatePlan(plan);
         setConfirmItemCache((prev) => {
           const next = { ...prev };
@@ -1363,7 +1369,7 @@ export function App() {
     setUpdateProgress(null);
     setErrorMsg(null);
     try {
-      const res = await executeUpdatePlan(updatePlan.plan_id, options);
+      const res = await (updatePlan.for_admin ? executeAdminPlan : executeUpdatePlan)(updatePlan.plan_id, options);
       applyCheckResult(res);
       setUpdateRunResult(res.run);
       setUpdateStage("result");
@@ -2995,6 +3001,10 @@ export function App() {
         }}
         onRollback={handleRollback}
         onResume={(appIds) => handleOpenUpdateConfirm({}, appIds)}
+        restIds={updateRestIds}
+        onContinueAsAdmin={(appIds, assetOverrides, restIds) =>
+          handleOpenUpdateConfirm(assetOverrides, appIds, { forAdmin: true, restIds })
+        }
         reportsOpen={reportsOpen}
         onDiagnose={(appId) => setDiagnosticsTarget({ appId })}
       />

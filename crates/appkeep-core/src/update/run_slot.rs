@@ -12,10 +12,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 pub struct RunSlot(Mutex<Option<RunControl>>);
 
 /// 실행이 끝나거나 오류로 빠져나가면 자리를 비운다. 자리를 잡은 실행만 가지므로 다른 실행의 제어 값을 지우지 않는다.
-struct Seat<'a>(&'a RunSlot);
+pub struct Seat<'a>(&'a RunSlot);
 
 pub struct RunGuard<'a> {
-    _seat: Seat<'a>,
+    seat: Seat<'a>,
     lock: RunLock,
     interrupted: Option<Interruption>,
 }
@@ -32,7 +32,7 @@ impl RunSlot {
             Seat(self)
         };
         let (lock, interrupted) = RunLock::acquire(paths).await?;
-        Ok(RunGuard { _seat: seat, lock, interrupted })
+        Ok(RunGuard { seat, lock, interrupted })
     }
 
     /// 지금 실행 중인 작업의 제어 값
@@ -45,9 +45,14 @@ impl RunSlot {
     }
 }
 
-impl RunGuard<'_> {
+impl<'a> RunGuard<'a> {
     pub fn lock(&self) -> &RunLock {
         &self.lock
+    }
+
+    /// 관리자 권한의 다른 프로세스가 이어서 잠글 수 있게 파일 잠금만 놓는다. 이 앱의 자리와 멈춤 신호는 그대로 둔다.
+    pub fn hand_over(self) -> Seat<'a> {
+        self.seat
     }
 
     /// 이 실행을 시작하기 전에 확인한, 도중에 꺼진 실행. 이 실행이 실패해도 따로 알린다.

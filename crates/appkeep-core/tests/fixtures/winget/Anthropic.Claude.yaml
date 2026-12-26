@@ -1,0 +1,31 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: Anthropic.Claude
+PackageVersion: 19.39161.7
+ReleaseDate: '2026-12-21'
+Installers:
+- Architecture: x64
+  InstallerType: msix
+  RestrictedCapabilities:
+  - localSystemServices
+  - packagedServices
+  - runFullTrust
+  - unvirtualizedResources
+  InstallerSha256: E326EE83884570E70643DA1A87E19F128F3530CA4117310FAACA918605D2BF10
+- Architecture: arm64
+  InstallerType: msix
+  RestrictedCapabilities:
+  - localSystemServices
+  - packagedServices
+  - runFullTrust
+  - unvirtualizedResources
+  InstallerSha256: 06FA27581F9CDB86896B15C1384F43BC25034EE8C210C9279B0D5B22BCBB20DB
+- Architecture: x64
+  InstallerType: exe
+  Scope: user
+  UpgradeBehavior: install
+  InstallerSha256: 02B453A87187EF5A3EF0D542022804F584D848EF576F74C03C21F6DCF70A546E
+- Architecture: arm64
+  InstallerType: exe
+  Scope: user
+  UpgradeBehavior: install
+  InstallerSha256: 58DDD73D21C1A4B323D9C4613857217FCB9991895A10B480ABBF1716E3078799

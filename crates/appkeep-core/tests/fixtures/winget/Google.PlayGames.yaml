@@ -1,0 +1,11 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: Google.PlayGames
+PackageVersion: 160.0.8193.0
+ReleaseDate: '2026-11-13'
+InstallerType: exe
+Scope: machine
+ElevationRequirement: elevatesSelf
+UpgradeBehavior: install
+Installers:
+- Architecture: x64
+  InstallerSha256: C6555BE759C993E83B440D753A09EE8E62800F0BB0D4CCD65C9946EB9B5CF217

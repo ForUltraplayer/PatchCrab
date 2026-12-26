@@ -218,6 +218,23 @@ async function checkSize(lang, theme, size) {
   await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.scrollTop = 9000");
   await capture(name("risky-end"));
 
+  await go("admin", "&qaUpdate=confirm");
+  await capture(name("needs-admin"));
+  expect(name("needs-admin"), await evaluate(seen("[data-testid=continue-as-admin] button")), "관리자 권한으로 이어서 하는 단추가 보이지 않음");
+  const continued = await doubleClick("document.querySelector('[data-testid=continue-as-admin] button')");
+  expect(name("needs-admin"), continued.startsWith("prepare_admin_plan"), `관리자 권한 계획을 만들지 않음: ${continued}`);
+  await go("admin", "&qaUpdate=result");
+  await capture(name("result-admin"));
+  expect(name("result-admin"), await evaluate(seen("[data-testid=continue-as-admin] button")), "결과에 관리자 권한으로 이어서 하는 단추가 없음");
+  expect(name("result-admin"), !(await text("[data-testid=retry-failed]")), "관리자 권한이 필요한 항목을 그대로 다시 하게 함");
+  await go("elevated", "&qaUpdate=confirm");
+  await capture(name("elevated"));
+  expect(name("elevated"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 1, "드라이버 확인란 없음");
+  expect(name("elevated"), await evaluate("document.querySelectorAll('[data-testid=driver-warning]').length === 1 && document.querySelector('[data-testid=continue-as-admin]') === null"), "드라이버 경고가 없거나 관리자 권한 단추가 다시 나옴");
+  await click("[data-testid=start-checks] input");
+  const elevated = await doubleClick(`document.querySelector("${RUN}")`);
+  expect(name("elevated"), elevated === "execute_admin_plan", `관리자 권한 계획을 다른 명령으로 실행함: ${elevated}`);
+
   await go("closing", "&qaUpdate=confirm");
   await capture(name("closing"));
   const all = await text("[data-testid=close-all]");

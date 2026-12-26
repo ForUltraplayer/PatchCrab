@@ -13,7 +13,7 @@ use crate::detect::system::apt::Simulated;
 use crate::detect::winget_manifest::{self, WingetCheckSource};
 use crate::detect::zone;
 use crate::model::{
-    AppConfig, AppEntry, AppStatus, ElevationRequirement, InstallScope, InstallerFacts, ManagementChannel,
+    AppConfig, AppEntry, AppStatus, ElevationRequirement, InstallScope, InstallerFacts, InventorySnapshot, ManagementChannel,
     PackageManager, SCHEMA_VERSION, ScopeSupport, SourceKind, SystemManager, SystemPackage, UpgradeBehavior, WingetMatch, sentence,
 };
 use crate::security::{self, cache::SecurityCacheStore};
@@ -27,8 +27,10 @@ use crate::update::backup::{
 };
 use crate::update::close::{self, ClosePhase, CloseProgress};
 use crate::update::download::{self, DownloadEvent, DownloadPolicy, FailureKind};
+use crate::update::drivers::{self, DriverService, ReadDrivers};
 use crate::update::host::{self, KeepAwake};
 use crate::update::install_state::{self, InstallState, Probe, StateBasis};
+use crate::update::privilege::{self, InstallerProfile};
 use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::space::{self, DownloadEstimate};
@@ -112,6 +114,8 @@ pub enum BlockCode {
     AdminRequired,
     /// 기존 버전을 먼저 지우는 업데이트라 따로 확인해야 함
     UninstallsPrevious,
+    /// 드라이버를 바꾸는 업데이트라 따로 확인해야 함
+    DriverUpdate,
     /// 패키지 정보에 winget 업데이트를 하지 않도록 지정됨
     WingetUpgradeDenied,
     /// 목록에는 있으나 업데이트 명령과 같은 조회로는 설치본을 찾지 못함
@@ -139,6 +143,17 @@ pub enum BlockCode {
 }
 
 impl BlockCode {
+    /// 관리자 권한으로 실행해도 풀리지 않는 이유. 관리자 권한이 필요하다는 안내보다 먼저 알린다.
+    fn stays_with_admin(self) -> bool {
+        matches!(
+            self,
+            BlockCode::ScopeUnsupported
+                | BlockCode::ScopeAmbiguous
+                | BlockCode::WingetUpgradeDenied
+                | BlockCode::WingetPackageNotFound
+        )
+    }
+
     /// CLI 종료 코드 11(사용자 확인 또는 차단 해소 필요)에 해당하는지 판별한다.
     pub fn requires_user_confirmation(self) -> bool {
         matches!(
@@ -158,6 +173,7 @@ impl BlockCode {
                 | BlockCode::AdminContextProhibited
                 | BlockCode::AdminRequired
                 | BlockCode::UninstallsPrevious
+                | BlockCode::DriverUpdate
                 | BlockCode::WingetUpgradeDenied
                 | BlockCode::WingetPackageNotFound
                 | BlockCode::OtherAccount
@@ -246,6 +262,9 @@ pub struct UpdatePlanItem {
     pub blocked_reason_i18n: Option<Message>,
     pub verification: VerificationInfo,
     pub requires_admin: bool,
+    /// 드라이버를 설치하는 프로그램. 실패하면 드라이버가 없어질 수 있어 확인을 거친다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub driver: bool,
     #[serde(default)]
     pub install_scope: InstallScope,
     /// 다른 범위로도 설치되어 있음. winget에는 업데이트할 범위를 지정한다.
@@ -301,6 +320,9 @@ pub struct UpdatePlan {
     pub fullscreen_active: bool,
     #[serde(default)]
     pub running_as_admin: bool,
+    /// 관리자 권한으로 이어서 실행할 항목만 모은 계획. 권한 판정도 관리자 권한을 기준으로 했다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_admin: bool,
     /// 로그인한 사용자와 다른 계정으로 실행 중임
     #[serde(default)]
     pub other_account: bool,
@@ -309,6 +331,9 @@ pub struct UpdatePlan {
     /// 모의 실행에서 고르지 않았는데 함께 바뀌거나 지워지는 것으로 나온 apt 패키지
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_changed: Vec<Simulated>,
+    /// 관리자 권한이 필요한 항목만 관리자 터미널에서 다시 준비하는 명령(CLI)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_command: Option<String>,
     pub items: Vec<UpdatePlanItem>,
 }
 
@@ -330,6 +355,9 @@ pub struct UpdateExecuteOptions {
     /// 기존 버전을 먼저 지우는 업데이트를 허용함
     #[serde(default)]
     pub allow_uninstall_previous: bool,
+    /// 드라이버를 바꾸는 업데이트를 허용함
+    #[serde(default)]
+    pub allow_driver_update: bool,
     /// 고르지 않은 패키지가 함께 바뀌거나 지워지는 업데이트를 허용함
     #[serde(default)]
     pub allow_system_changes: bool,
@@ -532,6 +560,9 @@ pub struct UpdateRunSummary {
     pub removed: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_run: Vec<NotRunItem>,
+    /// 관리자 권한이 필요해 실행하지 않은 항목만 관리자 터미널에서 다시 준비하는 명령(CLI)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_command: Option<String>,
     /// 실행을 마친 뒤 프로그램 목록을 다시 읽지 못한 이유
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_error: Option<String>,
@@ -572,6 +603,8 @@ pub struct UpdateRuntime {
     pub zip_limits: Option<ZipLimits>,
     /// 실제 제거 목록 대신 읽을 값
     pub read_registry: Option<ReadRegistry>,
+    /// 등록된 드라이버 대신 읽을 값
+    pub read_drivers: Option<ReadDrivers>,
     /// winget 패키지 정보를 찾을 폴더
     pub manifest_dir: Option<PathBuf>,
     pub leftover_limit: Option<Duration>,
@@ -594,6 +627,10 @@ impl UpdateRuntime {
 
     pub(crate) fn registry(&self) -> Vec<RegistryRawEntry> {
         self.read_registry.as_ref().map_or_else(registry::scan_registry, |read| read())
+    }
+
+    fn drivers(&self) -> Vec<DriverService> {
+        self.read_drivers.as_ref().map_or_else(drivers::list, |read| read())
     }
 
     pub(crate) fn system(&self) -> SystemRunner {
@@ -751,6 +788,35 @@ pub async fn prepare_update_plan_with_client(
     github_client: Option<&GitHubClient>,
     runtime: Option<&UpdateRuntime>,
 ) -> Result<UpdatePlan> {
+    prepare_plan(paths, app_ids, asset_overrides, github_client, runtime, false).await
+}
+
+/// 관리자 권한으로 이어서 실행할 항목의 계획. 지금은 일반 권한이어도 관리자 권한으로 실행할 때의 조건으로 판정한다.
+/// 일반 권한으로 실행하면 실행 직전의 확인에서 다시 막힌다.
+pub async fn prepare_admin_plan(
+    paths: &AppPaths,
+    app_ids: &[String],
+    asset_overrides: &HashMap<String, String>,
+    runtime: Option<&UpdateRuntime>,
+) -> Result<UpdatePlan> {
+    if runtime.is_some() {
+        return prepare_plan(paths, app_ids, asset_overrides, None, runtime, true).await;
+    }
+    let cache_store = CacheStore::new(paths.cache_path());
+    let client = GitHubClient::new(cache_store.load().unwrap_or_default(), DEFAULT_CACHE_TTL_SECS)?;
+    let plan = prepare_plan(paths, app_ids, asset_overrides, Some(&client), None, true).await?;
+    let _ = cache_store.save(&client.export_cache().await);
+    Ok(plan)
+}
+
+async fn prepare_plan(
+    paths: &AppPaths,
+    app_ids: &[String],
+    asset_overrides: &HashMap<String, String>,
+    github_client: Option<&GitHubClient>,
+    runtime: Option<&UpdateRuntime>,
+    for_admin: bool,
+) -> Result<UpdatePlan> {
     if app_ids.is_empty() {
         return Err(AppKeepError::InvalidInput(
             msg!(SelectAtLeastOne),
@@ -761,8 +827,9 @@ pub async fn prepare_update_plan_with_client(
         .ok_or_else(|| AppKeepError::InvalidInput(msg!(UpdateScanRequired)))?;
 
     let config = load_config(paths).unwrap_or_default();
-    let running_as_admin = runtime.map_or_else(sys::is_process_elevated, UpdateRuntime::running_as_admin);
+    let running_as_admin = for_admin || runtime.map_or_else(sys::is_process_elevated, UpdateRuntime::running_as_admin);
     let other_account = runtime.map_or_else(sys::is_other_account, UpdateRuntime::other_account);
+    let driver_services = runtime.map_or_else(drivers::list, UpdateRuntime::drivers);
     let mut items = Vec::new();
     let mut seen_ids = HashSet::new();
     let mut targets = Vec::new();
@@ -975,6 +1042,7 @@ pub async fn prepare_update_plan_with_client(
         // 계정과 권한 때문에 실행할 수 없으면 다른 이유보다 먼저 알린다.
         if let Some((code, reason, _)) =
             privilege_block(app, method, facts, both_scopes, running_as_admin, other_account)
+                .filter(|(code, ..)| *code != BlockCode::AdminRequired || !block_code.is_some_and(BlockCode::stays_with_admin))
         {
             block_code = Some(code);
             blocked_reason = Some(match code {
@@ -1080,6 +1148,7 @@ pub async fn prepare_update_plan_with_client(
             blocked_reason_i18n,
             verification,
             requires_admin,
+            driver: drivers::is_driver(app, &driver_services),
             install_scope,
             both_scopes,
             scope_argument: scope_argument.map(Into::into),
@@ -1154,12 +1223,14 @@ pub async fn prepare_update_plan_with_client(
         created_at: now.to_rfc3339(),
         fullscreen_active: sys::is_fullscreen_app_active(),
         running_as_admin,
+        for_admin,
         other_account,
         download: space::estimate(&items, &paths.downloads_staging_dir(), &|path| match runtime {
             Some(runtime) => runtime.free_disk(path),
             None => host::free_disk_bytes(path),
         }),
         also_changed,
+        admin_command: admin_command(items.iter().map(|i| (i.app_id.as_str(), i.block_code))),
         items,
     };
     PlanStore::new(paths.plans_dir()).save(&plan)?;
@@ -1254,8 +1325,18 @@ pub async fn execute_update_plan(
     let runtime = UpdateRuntime::default();
     let mut summary =
         Box::pin(execute_update_plan_with_runtime(paths, plan_id, options, control, &runtime, on_progress)).await?;
+    refresh_after(paths, &mut summary, on_progress).await;
+    Ok(summary)
+}
+
+/// 시도한 항목이 있으면 프로그램 목록을 다시 읽는다.
+pub(crate) async fn refresh_after(
+    paths: &AppPaths,
+    summary: &mut UpdateRunSummary,
+    on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
+) {
     let Some(last) = summary.results.iter().rfind(|r| r.was_attempted()) else {
-        return Ok(summary);
+        return;
     };
     if let Some(cb) = on_progress {
         let message = msg!(ProgressRefresh);
@@ -1282,7 +1363,6 @@ pub async fn execute_update_plan(
     if let Err(e) = Box::pin(refresh::refresh_inventory(paths, &attempted)).await {
         (summary.refresh_error, summary.refresh_error_i18n) = sentence(Some(msg!(RefreshFailed, detail = e)));
     }
-    Ok(summary)
 }
 
 pub async fn execute_update_plan_with_runtime(
@@ -1293,13 +1373,26 @@ pub async fn execute_update_plan_with_runtime(
     runtime: &UpdateRuntime,
     on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
 ) -> Result<UpdateRunSummary> {
-    let RunControl { cancel, stop_after_current } = control.into();
     let plan = PlanStore::new(paths.plans_dir()).load(plan_id)?;
-    let config = load_config(paths).unwrap_or_default();
-    let inv_store = InventoryStore::new(paths.inventory_path());
-    let mut snapshot = inv_store
+    let snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| AppKeepError::InvalidInput(msg!(InventoryMissing)))?;
+    run_plan(paths, plan, snapshot, options, control, runtime, on_progress).await
+}
+
+/// 이미 읽은 계획과 목록으로 실행한다. 관리자 권한 쪽은 내용을 확인한 뒤 파일을 다시 읽지 않는다.
+pub(crate) async fn run_plan(
+    paths: &AppPaths,
+    plan: UpdatePlan,
+    mut snapshot: InventorySnapshot,
+    options: &UpdateExecuteOptions,
+    control: impl Into<RunControl>,
+    runtime: &UpdateRuntime,
+    on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
+) -> Result<UpdateRunSummary> {
+    let RunControl { cancel, stop_after_current } = control.into();
+    let config = load_config(paths).unwrap_or_default();
+    let inv_store = InventoryStore::new(paths.inventory_path());
     let history = HistoryStore::new(paths.history_path());
 
     let _awake = KeepAwake::start();
@@ -1575,12 +1668,18 @@ pub async fn execute_update_plan_with_runtime(
         failed: counts.failed,
         removed: counts.removed,
         not_run,
+        admin_command: admin_command(results.iter().map(|r| (r.app_id.as_str(), r.block_code))),
         refresh_error: None,
         refresh_error_i18n: None,
         history_warnings: history_warnings.iter().map(Message::to_string).collect(),
         history_warnings_i18n: history_warnings,
         results,
     })
+}
+
+fn admin_command<'a>(items: impl Iterator<Item = (&'a str, Option<BlockCode>)>) -> Option<String> {
+    let ids: Vec<&str> = items.filter(|(_, code)| *code == Some(BlockCode::AdminRequired)).map(|(id, _)| id).collect();
+    (cfg!(windows) && !ids.is_empty()).then(|| format!("appkeep update {}", ids.join(" ")))
 }
 
 /// winget 패키지 ID가 같은 프로그램이 다른 범위로도 설치되어 있는지 확인한다.
@@ -1664,13 +1763,12 @@ fn privilege_block(
     if running_as_admin && elevation == Some(ElevationRequirement::ElevationProhibited) {
         return Some((BlockCode::AdminContextProhibited, msg!(ElevationProhibitedBlocked), msg!(NextReopenOrExclude)));
     }
-    if !running_as_admin && facts.is_some_and(|f| f.packaged_service) {
-        let next = msg!(NextRunAsAdminOrOwnUpdater);
-        return Some((BlockCode::AdminRequired, msg!(WingetPackagedServiceNeedsAdmin), next));
+    if let Some(need) = facts.and_then(|f| privilege::admin_need(&InstallerProfile::new(&f, scope), running_as_admin)) {
+        return Some((BlockCode::AdminRequired, need.message(), msg!(NextContinueAsAdmin)));
     }
     // winget은 무설치와 MSIX에 `--scope machine`을 지정하면 관리자 권한을 요구한다.
     if !running_as_admin && both_scopes && scope == InstallScope::Machine && winget_sets_scope(app) {
-        return Some((BlockCode::AdminRequired, msg!(WingetAdminRequired), msg!(NextRunAsAdminOrOwnUpdater)));
+        return Some((BlockCode::AdminRequired, msg!(WingetAdminRequired), msg!(NextContinueAsAdmin)));
     }
     None
 }
@@ -1774,11 +1872,12 @@ fn check_safety_gates(
     // 1. 우회 불가 차단(--allow-unverified 등으로 절대 통과하지 않음)
     // 계획을 만든 창과 실행하는 창의 계정이나 권한이 다를 수 있어 다시 확인한다.
     let blocked =
-        privilege_block(app, item.method, item.installer, item.both_scopes, running_as_admin, runtime.other_account());
+        privilege_block(app, item.method, item.installer, item.both_scopes, running_as_admin, runtime.other_account())
+            .filter(|(code, ..)| *code != BlockCode::AdminRequired || !item.block_code.is_some_and(BlockCode::stays_with_admin));
     if blocked.is_some() {
         return blocked;
     }
-    if item.block_code == Some(BlockCode::AdminRequired) && item.method == UpdateMethod::GithubPortable {
+    if cfg!(not(windows)) && item.block_code == Some(BlockCode::AdminRequired) && item.method == UpdateMethod::GithubPortable {
         return Some((BlockCode::AdminRequired, msg!(PortableAdminRequired), msg!(NextOpenReleasePage)));
     }
     if item.block_code == Some(BlockCode::AdminRequired) && !running_as_admin {
@@ -1905,6 +2004,9 @@ fn check_safety_gates(
             msg!(ResultUninstallsPrevious),
             msg!(NextAllowUninstallPrevious),
         ));
+    }
+    if item.driver && !options.allow_driver_update {
+        return Some((BlockCode::DriverUpdate, msg!(ResultDriverUpdate), msg!(NextAllowDriverUpdate)));
     }
     let running = check_running(scope, Some(runtime)).names();
     if !running.is_empty() {
@@ -4399,6 +4501,7 @@ mod tests {
                 warning_i18n: None,
             },
             requires_admin: false,
+            driver: false,
             install_scope: InstallScope::Unknown,
             both_scopes: false,
             scope_argument: None,

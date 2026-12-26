@@ -1,0 +1,25 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: Tailscale.Tailscale
+PackageVersion: 1.106.6
+ReleaseDate: '2026-12-14'
+Scope: machine
+UpgradeBehavior: install
+Installers:
+- Architecture: x86
+  InstallerType: burn
+  InstallerSha256: AB034EFF1F5B85F0D0EF884DE7E9607178533E5D850207E77E2B4DBEDFCEB987
+- Architecture: x64
+  InstallerType: burn
+  InstallerSha256: AB034EFF1F5B85F0D0EF884DE7E9607178533E5D850207E77E2B4DBEDFCEB987
+- Architecture: arm64
+  InstallerType: burn
+  InstallerSha256: AB034EFF1F5B85F0D0EF884DE7E9607178533E5D850207E77E2B4DBEDFCEB987
+- Architecture: x86
+  InstallerType: wix
+  InstallerSha256: 3A0E9AC581A2E2E98B7CE4347BEB3F6D81D1E73FAB65C170C0E93FE8CCE0CE71
+- Architecture: x64
+  InstallerType: wix
+  InstallerSha256: 9B7BEF47BC3B6EB717118FC591413321EB0737C59B801C5347EC71DD25CAB38B
+- Architecture: arm64
+  InstallerType: wix
+  InstallerSha256: A1EEE062B29E7CB4464E212D29AA7F2C7DAD526BA2AC710D1D8070515E0B0E99

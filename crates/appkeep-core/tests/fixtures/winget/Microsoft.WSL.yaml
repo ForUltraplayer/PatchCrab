@@ -1,0 +1,19 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: Microsoft.WSL
+PackageVersion: 3.0.5
+ReleaseDate: '2026-11-03'
+Installers:
+- Architecture: x64
+  InstallerType: wix
+  InstallerSha256: 2313EFC5873E3F8552F42E77F950FABD913C0289078FA89D2100F3421A525EAA
+- Architecture: x64
+  InstallerType: msix
+  ElevationRequirement: elevationRequired
+  InstallerSha256: 98CB1219DE93CEB8EC59EE136F7019F6F2078F23D61D04540E6DB546A52B93A5
+- Architecture: arm64
+  InstallerType: wix
+  InstallerSha256: 0596D4E3F4DF1D7C78EED39AC83576863A9FD663C90FAC35F76BA7D2C8D79157
+- Architecture: arm64
+  InstallerType: msix
+  ElevationRequirement: elevationRequired
+  InstallerSha256: 98CB1219DE93CEB8EC59EE136F7019F6F2078F23D61D04540E6DB546A52B93A5

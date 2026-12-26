@@ -471,6 +471,15 @@
   "update.title_result": "Update results",
   "update.confirm_hint": "Before you start, check how each app is updated, which file is downloaded, how it's verified and whether you can roll back.",
   "update.admin_banner": "{app} is running as administrator. winget may refuse some apps installed only for this user, so close {app} and reopen it without administrator rights.",
+  "update.admin_plan_banner": "Only the items you confirm here run as administrator. {app} itself stays without administrator rights, and they end when this run finishes.",
+  "update.admin_continue_hint": {
+    "one": "{count} app needs administrator rights to update. You review just that app again before it runs as administrator.",
+    "other": "{count} apps need administrator rights to update. You review just those apps again before they run as administrator."
+  },
+  "update.admin_continue": {
+    "one": "Continue with {count} app as administrator",
+    "other": "Continue with {count} apps as administrator"
+  },
   "update.other_account_banner": "{app} is running as a different account from the signed-in user. Apps for the current user aren't updated. Close it and open it again as the signed-in user.",
   "update.fullscreen_banner": "A full-screen app (such as a game) is open. The installer may appear on top of it.",
   "update.blocked_banner": {
@@ -525,6 +534,7 @@
   "update.check.allow_unverified": "I understand there is no SHA-256 checksum for these files and want to continue ({apps}).",
   "update.check.allow_protected": "Allow overwriting \"Don't overwrite\" apps this one time ({apps}).",
   "update.check.allow_uninstall_previous": "I understand the current version is removed first, and the app may be gone if the update fails ({apps}).",
+  "update.check.allow_driver_update": "I understand this replaces a driver, and the driver may be gone if the update fails ({apps}).",
   "update.check.allow_system_changes": "I understand that packages I didn't select will also change or be removed ({apps}).",
   "update.affected": {
     "one": "{count} app: {names}",
@@ -576,6 +586,7 @@
   "update.behavior": "Current version",
   "update.removes_previous": "This removes the current version before installing the new one. If the new install fails, the app may be gone, and environments and settings you created may be deleted too. Back up what you need first.",
   "update.may_remove_previous": "Couldn't tell which method applies to the installed app, and it may remove the current version first. If the new install then fails, the app may be gone, and environments and settings you created may be deleted too. Back up what you need first.",
+  "update.driver_warning": "This update replaces a driver. If it fails, the driver may be gone and the device may stop working. Have the installer ready in case you need to reinstall it.",
   "update.running_unknown": "Couldn't check · its folder is unknown. Make sure it's closed.",
   "update.cancel_download": "Cancel download and stop",
   "update.cancel_pending": "Canceling the download... If the install has already started, this stops after it finishes.",
@@ -590,6 +601,10 @@
   "update.not_run_title": "{count} not started · not failures",
   "update.not_run_network": "The network was lost, so the rest weren't started. Reconnect to the internet, then continue.",
   "update.resume": "Continue with the remaining {count}",
+  "update.rest_title": {
+    "one": "{count} app is left because the administrator items ran first.",
+    "other": "{count} apps are left because the administrator items ran first."
+  },
   "update.failed_title": {
     "one": "You can retry only the {count} app that failed.",
     "other": "You can retry only the {count} apps that failed."
@@ -613,6 +628,10 @@
   "update.start": {
     "one": "Update {count} app",
     "other": "Update {count} apps"
+  },
+  "update.start_as_admin": {
+    "one": "Update {count} app as administrator",
+    "other": "Update {count} apps as administrator"
   },
   "history.title": "Update and uninstall history",
   "history.hint": "Portable apps can be rolled back from a backup, and npm and uv tools by reinstalling the previous version. Rolling back isn't guaranteed for installed apps and winget.",

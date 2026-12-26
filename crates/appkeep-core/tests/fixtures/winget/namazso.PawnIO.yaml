@@ -1,0 +1,16 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: namazso.PawnIO
+PackageVersion: 2.2.0
+ReleaseDate: '2026-03-15'
+InstallerType: exe
+Scope: machine
+ElevationRequirement: elevatesSelf
+UpgradeBehavior: install
+InstallerLocale: en-US
+InstallerSuccessCodes:
+- '3010'
+Installers:
+- Architecture: x64
+  InstallerSha256: 1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032
+- Architecture: arm64
+  InstallerSha256: 1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032

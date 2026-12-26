@@ -303,6 +303,25 @@ export async function prepareUpdatePlan(
   return invoke<UpdatePlan>("prepare_update_plan", { appIds, assetOverrides });
 }
 
+/** 관리자 권한으로 실행할 항목만 모아 그 권한을 기준으로 다시 판정한다. */
+export async function prepareAdminPlan(
+  appIds: string[],
+  assetOverrides: Record<string, string>,
+): Promise<UpdatePlan> {
+  if (!isTauriRuntime()) {
+    throw new Error(t("desktop_only.plan"));
+  }
+  return invoke<UpdatePlan>("prepare_admin_plan", { appIds, assetOverrides });
+}
+
+/** 방금 확인한 계획만 관리자 권한으로 실행한다. 앱은 일반 권한 그대로 둔다. */
+export async function executeAdminPlan(planId: string, options: UpdateExecuteOptions): Promise<UpdateRunPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error(t("desktop_only.execute"));
+  }
+  return invoke<UpdateRunPayload>("execute_admin_plan", { planId, options });
+}
+
 export async function executeUpdatePlan(
   planId: string,
   options: UpdateExecuteOptions,

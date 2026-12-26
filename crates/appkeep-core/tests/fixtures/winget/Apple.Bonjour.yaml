@@ -1,0 +1,14 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: Apple.Bonjour
+PackageVersion: 3.1.0.1
+ReleaseDate: '2021-04-22'
+InstallerType: wix
+Scope: machine
+ElevationRequirement: elevatesSelf
+UpgradeBehavior: install
+InstallerLocale: en-US
+Installers:
+- Architecture: x86
+  InstallerSha256: 7D7B2986D4FD35CC98AF3607B1A5E2E004D6AB1116A4A9DB37A66C17B63B6397
+- Architecture: x64
+  InstallerSha256: 46E31E284DA64D6C2D366352B8A8ABCF7DB28D3E2A870D8FCF15C4A6FE0A6DD1

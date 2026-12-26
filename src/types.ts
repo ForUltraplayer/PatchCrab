@@ -678,6 +678,7 @@ export type BlockCode =
   | "winget_installer_type_mismatch"
   | "admin_required"
   | "uninstalls_previous"
+  | "driver_update"
   | "winget_upgrade_denied"
   | "winget_package_not_found"
   | "system_changes"
@@ -786,6 +787,8 @@ export interface UpdatePlanItem {
   blocked_reason_i18n?: Message | null;
   verification: VerificationInfo;
   requires_admin: boolean;
+  /** 드라이버를 설치하는 프로그램이라 확인을 거친다. */
+  driver?: boolean;
   install_scope?: InstallScope;
   /** 다른 범위로도 설치되어 있어 이 범위만 업데이트함 */
   both_scopes?: boolean;
@@ -817,6 +820,8 @@ export interface UpdatePlan {
   created_at: string;
   fullscreen_active: boolean;
   running_as_admin?: boolean;
+  /** 관리자 권한으로 이어서 실행할 항목만 모은 계획 */
+  for_admin?: boolean;
   other_account?: boolean;
   download?: DownloadEstimate;
   /** 고르지 않았는데 함께 바뀌거나 지워지는 apt 패키지. 지워지면 `to`가 없다. */
@@ -847,6 +852,7 @@ export interface UpdateExecuteOptions {
   allow_version_mismatch: boolean;
   allow_scope_change: boolean;
   allow_uninstall_previous: boolean;
+  allow_driver_update: boolean;
   allow_system_changes: boolean;
 }
 

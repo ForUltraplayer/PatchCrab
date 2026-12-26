@@ -27,6 +27,7 @@ const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
   ],
   ["allow_protected", (i) => i.protected],
   ["allow_uninstall_previous", (i) => !i.blocked_reason && removesPrevious(i.upgrade_behavior)],
+  ["allow_driver_update", (i) => !i.blocked_reason && Boolean(i.driver)],
 ];
 
 /**
@@ -95,6 +96,12 @@ export function finishedCounts(completed: OutcomeCounts): [CountedOutcome, numbe
 
 export function finishedTotal(completed: OutcomeCounts): number {
   return finishedCounts(completed).reduce((sum, [, count]) => sum + count, 0);
+}
+
+/** 관리자 권한으로 이어서 실행할 수 있는 항목. 관리자 권한으로 판정한 계획에서 다시 막힌 것은 뺀다. */
+export function adminContinuable(plan: Pick<UpdatePlan, "for_admin" | "running_as_admin"> | null, items: readonly Pick<UpdatePlanItem, "app_id" | "block_code">[]): string[] {
+  if (plan?.for_admin || plan?.running_as_admin) return [];
+  return [...new Set(items.filter((i) => i.block_code === "admin_required").map((i) => i.app_id))];
 }
 
 /** 다시 할 수 있는 실패 항목. 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하므로 뺀다. */

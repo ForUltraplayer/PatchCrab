@@ -200,6 +200,8 @@ enum Commands {
         allow_scope_change: bool,
         #[arg(long)]
         allow_uninstall_previous: bool,
+        #[arg(long)]
+        allow_driver_update: bool,
         #[arg(long, hide = cfg!(windows))]
         allow_system_changes: bool,
         #[arg(long, requires = "yes")]
@@ -1576,6 +1578,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             allow_version_mismatch,
             allow_scope_change,
             allow_uninstall_previous,
+            allow_driver_update,
             allow_system_changes,
             close_running,
             force_close,
@@ -1707,6 +1710,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                                 println!("    {}", tr!(lang, "update.removes_previous"));
                             }
                         }
+                        if it.driver {
+                            println!("    {}", tr!(lang, "update.driver_warning"));
+                        }
                         if !it.running_processes.is_empty() {
                             let processes = it.running_processes.join(", ");
                             println!(
@@ -1723,6 +1729,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         } else if it.running_unknown {
                             println!("    {}", tr!(lang, "update.running_unknown"));
                         }
+                    }
+                    if let Some(command) = &created.admin_command {
+                        println!("{}", tr!(lang, "update.admin_command", command = command));
                     }
                     let command =
                         format!("appkeep update {} --plan {} --yes", ids.join(" "), created.plan_id);
@@ -1801,6 +1810,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     allow_version_mismatch,
                     allow_scope_change,
                     allow_uninstall_previous,
+                    allow_driver_update,
                     allow_system_changes,
                     close_running,
                     force_close,
@@ -1870,11 +1880,15 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         println!("  {} ({}): {}", item.app_name, item.app_id, label(lang, "not_run", &item.reason));
                     }
                 }
+                if let Some(command) = &run.admin_command {
+                    println!("{}", tr!(lang, "update.admin_command", command = command));
+                }
                 // 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하므로 뺀다.
                 let failed: Vec<&str> = run
                     .results
                     .iter()
                     .filter(|r| r.outcome == HistoryOutcome::Failed && r.install_state != Some(InstallState::Removed))
+                    .filter(|r| run.admin_command.is_none() || r.block_code != Some(BlockCode::AdminRequired))
                     .map(|r| r.app_id.as_str())
                     .collect();
                 if !failed.is_empty() {

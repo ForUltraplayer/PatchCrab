@@ -1,0 +1,11 @@
+# winget 공개 저장소의 패키지 정보에서 시험에 쓰는 값만 남긴 사본
+PackageIdentifier: Parsec.ParsecVUD
+PackageVersion: 0.3.10.0
+ReleaseDate: '2024-11-26'
+InstallerType: nullsoft
+Scope: machine
+UpgradeBehavior: install
+InstallerLocale: en-US
+Installers:
+- Architecture: x64
+  InstallerSha256: F8DB024B61C36E5D45CA5B485BF855DBFE1D0523333158E873D7DEB4D86EC0E4
