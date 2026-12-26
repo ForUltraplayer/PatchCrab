@@ -673,9 +673,12 @@ async function checkRest(lang, theme, size) {
     const code = document.querySelector("dialog[open] code");
     code.parentElement.querySelector("button").click();
     await new Promise((resolve) => setTimeout(resolve, 50));
-    return [code.textContent, ...copied];
+    getSelection().selectAllChildren(code);
+    const selected = getSelection().toString();
+    getSelection().removeAllRanges();
+    return [code.textContent, selected, ...copied];
   })()`);
-  expect(name("result-removed"), JSON.stringify(shownAndCopied) === JSON.stringify([reinstall, reinstall]), `명령이나 복사한 값이 한 줄 그대로가 아님: ${JSON.stringify(shownAndCopied)}`);
+  expect(name("result-removed"), JSON.stringify(shownAndCopied) === JSON.stringify([reinstall, reinstall, reinstall]), `명령이나 복사한 값이 한 줄 그대로가 아님: ${JSON.stringify(shownAndCopied)}`);
   expect(name("result-removed"), /(?=.*3)(?=.*1)(?=.*2)/.test(await text("[data-testid=retry-failed] .ak-banner-text")), "다시 할 수 없는 삭제된 항목의 수가 없음");
   await answer({ open_app_folder: null });
   await click("#update-result-snake3 .ak-btn");
