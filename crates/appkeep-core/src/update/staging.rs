@@ -233,7 +233,8 @@ mod tests {
     fn the_folder_is_closed_to_normal_programs_from_the_start() {
         let dir = tempfile::tempdir().unwrap();
         let folder = protected_in(dir.path()).unwrap();
-        let listed = std::process::Command::new(r"C:\Windows\System32\icacls.exe").arg(&folder).output().unwrap();
+        let icacls = || std::process::Command::new(r"C:\Windows\System32\icacls.exe");
+        let listed = icacls().arg(&folder).output().unwrap();
         let listed = String::from_utf8_lossy(&listed.stdout).replace(&*folder.to_string_lossy(), "");
         if sys::is_process_elevated() {
             // 두 계정의 항목만 있고 물려받은 항목이 없다.
@@ -243,6 +244,11 @@ mod tests {
             assert_eq!(fs::write(folder.join("setup.exe"), b"x").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
             assert_eq!(fs::read_dir(&folder).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         }
-        assert_ne!(protected_in(dir.path()).unwrap(), folder);
+        let other = protected_in(dir.path()).unwrap();
+        assert_ne!(other, folder);
+        // 만든 사람도 안을 볼 수 없어 임시 폴더와 함께 지워지지 않으므로 권한을 되돌려 둔다.
+        for closed in [folder, other] {
+            assert!(icacls().arg(closed).arg("/reset").output().unwrap().status.success());
+        }
     }
 }
