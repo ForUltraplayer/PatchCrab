@@ -315,6 +315,7 @@ fn spawn_as_shell(program: &Path, args: &str, folder: &Path) -> bool {
         }
         let startup = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
         let mut process = PROCESS_INFORMATION::default();
+        // 환경 블록이 NULL이면 이 프로세스가 아니라 토큰 사용자의 프로필로 만든 환경을 쓴다(공식 문서의 `lpEnvironment`).
         let started = CreateProcessWithTokenW(
             primary,
             0,

@@ -13,6 +13,8 @@ struct Fake {
     dependents: Vec<String>,
     revives: Mutex<usize>,
     refuses_start: bool,
+    /// 켜라는 요청을 받은 뒤 등록이 없어짐
+    vanishes: bool,
     calls: Mutex<Vec<String>>,
 }
 
@@ -65,6 +67,10 @@ impl ServiceControl for Fake {
 
     fn start(&self, name: &str) -> Result<(), u32> {
         self.calls.lock().unwrap().push(format!("start {name}"));
+        if self.vanishes {
+            self.services.lock().unwrap().retain(|s| s.name != name);
+            return Ok(());
+        }
         if self.refuses_start { Err(1058) } else { self.change(name, ServiceState::Running) }
     }
 }
@@ -182,6 +188,11 @@ fn follows_a_renamed_service_and_reports_what_it_cannot_restore() {
     let outcome = stopped.restore(&[PathBuf::from(DIR)], false).remove(0);
     assert_eq!(outcome.restore, ServiceRestore::NotStarted);
     assert!(outcome.warning.unwrap().contains("1058"));
+
+    // 켜기를 기다리는 동안 등록이 없어지면 켜진 것으로 보지 않는다.
+    let vanishing = Fake { vanishes: true, ..fresh() };
+    let stopped = stop(&vanishing).ok().unwrap();
+    assert_eq!(restored(&vanishing, stopped, true), (ServiceRestore::NotStarted, None, true));
 }
 
 #[test]

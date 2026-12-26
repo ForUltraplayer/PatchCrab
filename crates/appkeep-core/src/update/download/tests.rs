@@ -307,30 +307,3 @@ fn reads_both_forms_of_retry_after() {
     assert_eq!(read("Fri, 25 Dec 2026 00:00:00 GMT"), Some(Duration::ZERO));
     assert_eq!(read("soon"), None);
 }
-
-#[test]
-fn cleans_only_day_old_folders_that_appkeep_made() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = AppPaths::from_root(dir.path().join("data"));
-    let root = paths.downloads_staging_dir();
-    let make = |name: &str, hours: u64| {
-        let folder = root.join(name);
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("part.exe"), b"x").unwrap();
-        let at = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
-        // Windows에서 폴더의 시각을 바꾸려면 FILE_FLAG_BACKUP_SEMANTICS로 열어야 한다.
-        #[cfg(windows)]
-        let open = std::os::windows::fs::OpenOptionsExt::custom_flags(File::options().write(true), 0x0200_0000).open(&folder).unwrap();
-        #[cfg(not(windows))]
-        let open = File::open(&folder).unwrap();
-        open.set_modified(at).unwrap();
-        folder
-    };
-    let old = make("한글-앱-11111111-20260101010101123", 25);
-    let recent = make("sample-22222222-20260101010101123", 23);
-    let other = make("my-folder", 48);
-    let lock = RunLock::hold(&paths).unwrap();
-    clean_leftovers(&lock, &paths);
-    assert!(!old.exists());
-    assert!(recent.exists() && other.exists());
-}

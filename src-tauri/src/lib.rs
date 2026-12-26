@@ -15,9 +15,11 @@ use appkeep_core::update::{
     BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
     UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, UpdateRuntime, backup as update_backup, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen::{self, ReopenTarget}, execute_update_plan as core_execute_update_plan,
-    handoff::{self, Handoff}, prepare_admin_plan as core_prepare_admin_plan,
+    handoff::ConfirmedPlan,
     prepare_update_plan as core_prepare_update_plan, refresh_package_index as core_refresh_package_index, rollback_any, sys,
 };
+#[cfg(windows)]
+use appkeep_core::update::{handoff::{self, Handoff}, prepare_admin_plan as core_prepare_admin_plan};
 use appkeep_core::update::system::SystemRunner;
 use appkeep_core::uninstall::{
     UninstallPlan, UninstallResult, execute_uninstall as core_execute_uninstall,
@@ -63,10 +65,6 @@ struct CloseState {
     /// 닫은 프로그램을 다시 열 대상. 화면이 보낸 경로가 아니라 여기에 있는 것만 연다.
     reopen: Mutex<HashMap<String, ReopenTarget>>,
 }
-
-/// 화면에 보여 준 관리자 권한 계획. 저장된 파일이 바뀌어도 확인한 내용만 실행하도록 여기에 있는 것을 넘긴다.
-#[derive(Default)]
-struct AdminPlanState(Mutex<Option<UpdatePlan>>);
 
 #[derive(Default)]
 struct DiagnosticsState {
@@ -729,34 +727,30 @@ async fn execute_update_plan(
 }
 
 /// 관리자 권한으로 이어서 실행할 항목만 모은 계획을 만들고, 화면에 보여 준 그대로 기억해 둔다.
+#[cfg(windows)]
 #[tauri::command]
 async fn prepare_admin_plan(
-    state: tauri::State<'_, AdminPlanState>,
+    state: tauri::State<'_, ConfirmedPlan>,
     app_ids: Vec<String>,
     asset_overrides: HashMap<String, String>,
 ) -> Result<UpdatePlan, Message> {
     let plan = core_prepare_admin_plan(&AppPaths::resolve(), &app_ids, &asset_overrides, None).await?;
-    if let Ok(mut confirmed) = state.0.lock() {
-        *confirmed = Some(plan.clone());
-    }
+    state.set(plan.clone());
     Ok(plan)
 }
 
 /// 사용자가 단추를 눌렀을 때만 부른다. 이 앱을 관리자 권한으로 한 번 더 실행해 확인한 계획만 처리한다.
+#[cfg(windows)]
 #[tauri::command]
 async fn execute_admin_plan(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, RunSlot>,
-    confirmed: tauri::State<'_, AdminPlanState>,
+    confirmed: tauri::State<'_, ConfirmedPlan>,
     plan_id: String,
     options: UpdateExecuteOptions,
 ) -> Result<UpdateRunPayload, Message> {
-    let plan = confirmed
-        .0
-        .lock()
-        .ok()
-        .and_then(|mut plan| plan.take_if(|p| p.plan_id == plan_id))
-        .ok_or_else(|| msg!(AdminPlanChanged))?;
+    // 관리자 확인을 거절하거나 다른 실행과 겹쳐 시작하지 못하면 같은 계획으로 다시 누를 수 있게 남겨 둔다.
+    let plan = confirmed.get(&plan_id)?;
     let exe = std::env::current_exe().map_err(|e| msg!(AdminRunNotStarted, detail = e.to_string()))?;
     let control = RunControl::default();
     let paths = AppPaths::resolve();
@@ -768,12 +762,13 @@ async fn execute_admin_plan(
         let _ = handle.emit("update-progress", &ev);
     };
     let relay = progress.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let ended = tauri::async_runtime::spawn_blocking(move || {
         handoff.run(&control, &relay, |parameters, on_wait| sys::run_as_admin(&exe, parameters, on_wait))
     })
     .await
     .map_err(|e| msg!(AsyncTaskFailed, detail = e.to_string()))?;
-    let (result, interrupted) = handoff::finish(&paths, result, &progress).await;
+    confirmed.settle(&plan_id, &ended);
+    let (result, interrupted) = handoff::finish(&paths, ended.result, &progress).await;
     if let Some(found) = interrupted {
         let _ = app_handle.emit("run-interrupted", &interrupted_payload(&paths, found));
     }
@@ -1100,29 +1095,11 @@ fn shell_open(target: &OsStr, failed: Message) -> Result<(), Message> {
     Ok(())
 }
 
-/// 관리자 권한으로 실행할 계획을 받았으면 창을 띄우지 않고 그 계획만 처리한다.
-fn apply_handoff() -> Option<i32> {
-    let mut args = std::env::args_os().skip(1);
-    if args.next()? != handoff::APPLY_ARGUMENT {
-        return None;
-    }
-    let (Some(request), Some(sha256)) = (args.next().map(PathBuf::from), args.next().and_then(|v| v.into_string().ok()))
-    else {
-        return Some(2);
-    };
-    // 주 스레드의 스택은 Windows에서 1MB라 업데이트를 실행하기에 모자란다.
-    let applied = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
-        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().ok()?;
-        Some(runtime.block_on(handoff::apply(&request, &sha256, &UpdateRuntime::default())))
-    });
-    let done = applied.ok().and_then(|thread| thread.join().ok()).flatten().unwrap_or(false);
-    Some(if done { 0 } else { 1 })
-}
-
 pub fn run() {
     let paths = AppPaths::resolve();
     install_panic_hook(paths.clone());
-    if let Some(code) = apply_handoff() {
+    #[cfg(windows)]
+    if let Some(code) = handoff::serve(std::env::args_os().skip(1), UpdateRuntime::default()) {
         std::process::exit(code);
     }
     let log = Log::new(&paths);
@@ -1136,7 +1113,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(BatchSuggestState::default())
         .manage(RunSlot::default())
-        .manage(AdminPlanState::default())
+        .manage(ConfirmedPlan::default())
         .manage(UninstallState::default())
         .manage(CloseState::default())
         .manage(DiagnosticsState::default())
@@ -1213,7 +1190,9 @@ pub fn run() {
             update_settings,
             prepare_update_plan,
             execute_update_plan,
+            #[cfg(windows)]
             prepare_admin_plan,
+            #[cfg(windows)]
             execute_admin_plan,
             cancel_update_run,
             rollback_app,

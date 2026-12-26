@@ -101,9 +101,9 @@ export function finishedTotal(completed: OutcomeCounts): number {
   return finishedCounts(completed).reduce((sum, [, count]) => sum + count, 0);
 }
 
-/** 관리자 권한으로 이어서 실행할 수 있는 항목. 관리자 권한으로 판정한 계획에서 다시 막힌 것은 뺀다. */
-export function adminContinuable(plan: Pick<UpdatePlan, "for_admin" | "running_as_admin"> | null, items: readonly Pick<UpdatePlanItem, "app_id" | "block_code">[]): string[] {
-  if (plan?.for_admin || plan?.running_as_admin) return [];
+/** 관리자 권한으로 이어서 실행할 수 있는 항목. Linux에서는 앱을 관리자 권한으로 실행하지 않는다. 관리자 권한으로 판정한 계획에서 다시 막힌 것은 뺀다. */
+export function adminContinuable(linux: boolean, plan: Pick<UpdatePlan, "for_admin" | "running_as_admin"> | null, items: readonly Pick<UpdatePlanItem, "app_id" | "block_code">[]): string[] {
+  if (linux || plan?.for_admin || plan?.running_as_admin) return [];
   return [...new Set(items.filter((i) => i.block_code === "admin_required").map((i) => i.app_id))];
 }
 

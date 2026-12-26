@@ -116,8 +116,13 @@ pub fn open(paths: &AppPaths, app_id: &str, saved: &ReopenTarget) -> Result<()> 
     #[cfg(windows)]
     {
         // `explorer.exe`로 열면 일반 권한으로 실행되지만 인자를 넘길 수 없다.
-        if !args.is_empty() && sys::spawn_without_admin(&program, args) {
-            return Ok(());
+        if !args.is_empty() {
+            // `Update.exe --processStart 앱.exe`처럼 인자가 없으면 아무 일도 하지 않는 명령이 있어, 인자를 빼고 열지 않는다.
+            return if sys::spawn_without_admin(&program, args) {
+                Ok(())
+            } else {
+                Err(AppKeepError::InvalidInput(msg!(ReopenNotStarted, command = saved.command())))
+            };
         }
         explore(&program.to_string_lossy())
     }
@@ -162,8 +167,10 @@ fn store_app_id(folder: &Path, closed: &Path) -> Option<String> {
         Some(rest.split_once('"')?.0.to_string())
     };
     let apps: Vec<(String, String)> = manifest
-        .split("<Application ")
+        .split("<Application")
         .skip(1)
+        // `<Applications>`와 구분한다.
+        .filter(|part| part.starts_with(char::is_whitespace))
         .filter_map(|part| {
             let tag = format!(" {}", part.split_once('>')?.0.replace(['\r', '\n', '\t'], " "));
             Some((attribute(&tag, "Id")?, attribute(&tag, "Executable").unwrap_or_default()))
@@ -190,7 +197,7 @@ mod tests {
         let find = |exe: &str| store_app_id(&folder, Path::new(exe));
         let old = r"C:\Program Files\WindowsApps\Sample.App_1.0.0.0_x64__abcdefgh12345\app\Sample.exe";
         write("<Application\n Id=\"Main\" Executable=\"app\\Sample.exe\" EntryPoint=\"x\">");
-        assert_eq!(find(old), None, "줄이 바뀐 태그는 `<Application `으로 시작하지 않음");
+        assert_eq!(find(old).as_deref(), Some("Sample.App_abcdefgh12345!Main"));
         write("<Application Id=\"Main\"\r\n  Executable=\"app\\Sample.exe\">\n<Application Id=\"Tool\" Executable=\"app\\tool.exe\">");
         assert_eq!(find(old).as_deref(), Some("Sample.App_abcdefgh12345!Main"));
         assert_eq!(find(r"C:\x\tool.exe").as_deref(), Some("Sample.App_abcdefgh12345!Tool"));
@@ -198,6 +205,17 @@ mod tests {
         write("<Application Id=\"Only\" Executable=\"app\\renamed.exe\">");
         assert_eq!(find(old).as_deref(), Some("Sample.App_abcdefgh12345!Only"));
         assert_eq!(store_app_id(dir.path(), Path::new(old)), None);
+    }
+
+    /// `Update.exe --processStart 앱.exe`를 인자 없이 실행하면 아무 일도 하지 않는데 열었다고 알렸다.
+    #[test]
+    fn a_command_that_cannot_be_started_is_reported_with_its_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("Update.exe");
+        std::fs::write(&broken, "x").unwrap();
+        let saved = ReopenTarget { path: broken.to_string_lossy().into(), args: "--processStart app.exe".into() };
+        let error = open(&AppPaths::from_root(dir.path().join("data")), "sample", &saved).unwrap_err();
+        assert_eq!(error.message(), AppKeepError::InvalidInput(msg!(ReopenNotStarted, command = saved.command())).message());
     }
 
     #[test]

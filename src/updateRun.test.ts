@@ -120,10 +120,11 @@ test("only items stopped for administrator rights continue as administrator", ()
     { app_id: "portable", block_code: "admin_context_prohibited" as const },
     { app_id: "driver", block_code: "admin_required" as const },
   ];
-  assert.deepEqual(adminContinuable({}, items), ["driver"]);
+  assert.deepEqual(adminContinuable(false, {}, items), ["driver"]);
+  assert.deepEqual(adminContinuable(true, {}, items), []);
   // 이미 관리자 권한으로 판정했는데 막힌 항목에는 같은 단추를 다시 보이지 않는다.
-  assert.deepEqual(adminContinuable({ for_admin: true }, items), []);
-  assert.deepEqual(adminContinuable({ running_as_admin: true }, items), []);
+  assert.deepEqual(adminContinuable(false, { for_admin: true }, items), []);
+  assert.deepEqual(adminContinuable(false, { running_as_admin: true }, items), []);
 });
 
 test("a driver update needs its own check", () => {

@@ -62,6 +62,13 @@ fn fixed_runtime() -> UpdateRuntime {
     }
 }
 
+/// 시험은 일반 권한이라 관리자만 쓸 수 있는 폴더를 읽을 수 없으므로 보통 폴더로 대신한다.
+#[cfg(windows)]
+fn new_folder_in(root: &std::path::Path) -> appkeep_core::update::staging::MakeProtected {
+    let folder = root.join("protected");
+    Arc::new(move || fs::create_dir(&folder).map(|()| folder.clone()))
+}
+
 async fn spawn_asset_server(files: HashMap<String, Vec<u8>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2515,6 +2522,7 @@ Available Upgrades:
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("2.0.0".into()),
             mock_running_as_admin: Some(admin),
+            make_protected: Some(new_folder_in(tmp.path())),
             ..fixed_runtime()
         };
         async move {
@@ -2638,7 +2646,7 @@ async fn runs_the_only_installer_in_a_zip_and_tells_an_unread_release_apart() {
     let paths = AppPaths::from_root(tmp.path().join("data"));
     let ran = tmp.path().join("ran.txt");
     let installer = tmp.path().join("run.cmd");
-    fs::write(&installer, format!("@echo off\r\necho %~nx1>>\"{0}\"\r\nmore < \"%~1:Zone.Identifier\" >>\"{0}\"\r\nexit /b 0\r\n", ran.display())).unwrap();
+    fs::write(&installer, format!("@echo off\r\necho %~1>>\"{0}\"\r\nmore < \"%~1:Zone.Identifier\" >>\"{0}\"\r\nexit /b 0\r\n", ran.display())).unwrap();
     let good = make_zip_bytes(&[("CapFrameXBootstrapper.exe", b"installer".as_slice()), ("README.txt", b"x")]);
     let mixed = make_zip_bytes(&[("setup.exe", b"installer".as_slice()), ("tool.exe", b"x")]);
     let files = HashMap::from([("/good.zip".to_string(), good.clone()), ("/mixed.zip".to_string(), mixed.clone())]);
@@ -2677,8 +2685,28 @@ async fn runs_the_only_installer_in_a_zip_and_tells_an_unread_release_apart() {
     assert_eq!((done.artifact_name.as_deref(), done.sha256), (Some("release_2.0.0_installer.zip"), Some(sha256_hex(&good))));
     let log = fs::read_to_string(&ran).unwrap();
     assert!(log.contains("CapFrameXBootstrapper.exe") && log.contains("ZoneId=3"), "{log}");
-
+    assert!(log.starts_with(&*paths.downloads_staging_dir().to_string_lossy()), "{log}");
     fs::remove_file(&ran).unwrap();
+
+    // 관리자 권한이면 관리자만 쓸 수 있는 새 폴더에서 받아 실행하고 지운다. 만들 수 없으면 사용자 폴더로 대신하지 않는다.
+    let as_admin = |make| UpdateRuntime { mock_running_as_admin: Some(true), make_protected: Some(make), ..runtime.clone() };
+    let run_as_admin = async |runtime: UpdateRuntime| {
+        // 관리자 권한에서는 설치 범위를 따로 확인받는다. 여기서는 받은 파일의 위치만 본다.
+        let (options, stop) = (UpdateExecuteOptions { allow_scope_change: true, ..Default::default() }, Arc::new(AtomicBool::new(false)));
+        execute_update_plan_with_runtime(&paths, &ready.plan_id, &options, stop, &runtime, None).await.unwrap().results.remove(0)
+    };
+    let done = run_as_admin(as_admin(new_folder_in(tmp.path()))).await;
+    assert_eq!(done.outcome, HistoryOutcome::Succeeded, "{}", done.reason);
+    let (log, protected) = (fs::read_to_string(&ran).unwrap(), tmp.path().join("protected"));
+    assert!(log.starts_with(&*protected.to_string_lossy()) && !protected.exists(), "{log}");
+    fs::remove_file(&ran).unwrap();
+    // 누가 같은 이름의 폴더를 미리 만들어 두면 쓰지 않는다.
+    fs::create_dir(&protected).unwrap();
+    let refused = run_as_admin(as_admin(new_folder_in(tmp.path()))).await;
+    assert_eq!(refused.outcome, HistoryOutcome::Failed);
+    assert!(!ran.exists() && fs::read_dir(&protected).unwrap().next().is_none());
+    assert_eq!(fs::read_dir(paths.downloads_staging_dir()).map_or(0, Iterator::count), 0);
+
     let refused = run(&plan(app("mixed", &mixed)).await.plan_id).await;
     assert_eq!((refused.outcome, refused.block_code), (HistoryOutcome::Failed, Some(BlockCode::UnsupportedAssetFormat)));
     assert!(refused.reason.contains("setup.exe, tool.exe") && !ran.exists(), "{}", refused.reason);

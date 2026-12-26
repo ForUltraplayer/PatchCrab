@@ -77,6 +77,7 @@
   "update.removes_previous": "注意: 現在のバージョンを先に削除します。新しいインストールに失敗するとアプリがなくなる可能性があり、自分で作成した環境や設定も一緒に削除される可能性があります。確認したら --allow-uninstall-previous を指定してください。",
   "update.driver_warning": "注意: ドライバーを入れ替える更新です。失敗するとドライバーがなくなる可能性があります。実行するには --allow-driver-update を指定してください。",
   "update.modified_portable": "注意: インストール後に {file} が変更されています。上書きしてインストールするには --overwrite-modified を指定してください。",
+  "update.modified_portable_version": "現在のファイルのバージョン: {version}",
   "update.locale_change": "注意: 新しいバージョンには {installed} のインストーラーがないため、言語が {new} に変わります。実行するには --allow-locale-change を指定してください。",
   "update.services": "実行中のサービス: {services}。更新中に停止し、その後再開します。実行するには --stop-services を指定してください。",
   "update.running": "実行中: {processes}。閉じてから実行するか、--close-running を指定してください。",

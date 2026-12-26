@@ -10,15 +10,15 @@ use appkeep_core::diagnostics::run::recover_with;
 use appkeep_core::message::MessageCode;
 use appkeep_core::model::{AppEntry, AppStatus};
 use appkeep_core::status::evaluate_app;
-use appkeep_core::update::drivers::DriverService;
-use appkeep_core::update::handoff::{self, Handoff};
+use appkeep_core::update::drivers::{DriverService, pending_deletion};
+use appkeep_core::update::handoff::{self, ConfirmedPlan, Ended, Handoff};
 use appkeep_core::update::services::{ServiceControl, ServiceInfo, ServiceRestore, ServiceState};
 use appkeep_core::update::sys::ShellExecOutcome;
 use appkeep_core::update::runner::{LocaleChange, choose_update_method};
 use appkeep_core::update::verify::compute_file_sha256;
 use appkeep_core::update::{
-    BlockCode, HistoryOutcome, InstallState, RunControl, RunLock, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary,
-    UpdateRuntime, prepare_admin_plan,
+    BlockCode, HistoryOutcome, InstallState, RunControl, RunLock, UpdateExecuteOptions, UpdatePlan,
+    UpdateRuntime, execute_update_plan_with_runtime, prepare_admin_plan,
 };
 use common::{FAILED, Pc};
 use std::collections::HashMap;
@@ -161,7 +161,7 @@ fn hand_over(
     options: &UpdateExecuteOptions,
     elevated: &UpdateRuntime,
     before: impl FnOnce(&Path),
-) -> (appkeep_core::Result<UpdateRunSummary>, Vec<String>) {
+) -> (Ended, Vec<String>) {
     let lock = RunLock::hold(&pc.paths).unwrap();
     let handoff = Handoff::create(&lock, &pc.paths, plan, options).unwrap();
     let [flag, request, sha256] = handoff.arguments();
@@ -200,20 +200,39 @@ async fn runs_only_the_confirmed_plan_with_admin_rights() {
     let saved = fs::read(&inventory).unwrap();
     // 확인한 뒤에 요청이나 목록이 바뀌면 실행하지 않는다.
     let edit = |path: &Path| fs::write(path, fs::read_to_string(path).unwrap().replace("Parsec.ParsecVUD", "Other.Package")).unwrap();
-    let (result, _) = hand_over(&pc, &plan, &options, &admin.runtime, edit);
-    assert!(result.unwrap_err().to_string().contains("바뀌어"));
-    let (result, _) = hand_over(&pc, &plan, &options, &admin.runtime, |_| edit(&inventory));
-    assert!(result.unwrap_err().to_string().contains("바뀌어"));
+    let (ended, _) = hand_over(&pc, &plan, &options, &admin.runtime, edit);
+    assert!(!ended.started && ended.result.unwrap_err().to_string().contains("바뀌어"));
+    let (ended, _) = hand_over(&pc, &plan, &options, &admin.runtime, |_| edit(&inventory));
+    assert!(!ended.started && ended.result.unwrap_err().to_string().contains("바뀌어"));
     fs::write(&inventory, &saved).unwrap();
+    // 확인한 뒤에 설정이 생기거나 바뀌어도 실행하지 않는다.
+    let config = pc.paths.config_path();
+    let (ended, _) = hand_over(&pc, &plan, &options, &admin.runtime, |_| fs::write(&config, "{}").unwrap());
+    assert!(!ended.started && ended.result.unwrap_err().to_string().contains("바뀌어"));
+    fs::remove_file(&config).unwrap();
+    // 일반 권한으로 만든 보통 계획이나, 관리자 권한이 없는 실행은 거절한다.
+    let ordinary = UpdatePlan { for_admin: false, ..plan.clone() };
+    let (ended, _) = hand_over(&pc, &ordinary, &options, &admin.runtime, |_| {});
+    assert!(!ended.started && ended.result.is_err());
+    let (ended, _) = hand_over(&pc, &plan, &options, &normal.runtime, |_| {});
+    assert!(!ended.started && ended.result.unwrap_err().to_string().contains("관리자 권한이 없는"));
     // 다른 창이 먼저 실행을 시작했으면 겹쳐서 실행하지 않는다.
     let mut other = None;
-    let (result, _) = hand_over(&pc, &plan, &options, &admin.runtime, |_| other = Some(RunLock::hold(&pc.paths).unwrap()));
-    assert!(result.is_err());
+    let (ended, _) = hand_over(&pc, &plan, &options, &admin.runtime, |_| other = Some(RunLock::hold(&pc.paths).unwrap()));
+    assert!(!ended.started && ended.result.is_err());
+    // 시작하지 못한 계획은 다시 누를 수 있게 남는다.
+    let confirmed = ConfirmedPlan::default();
+    confirmed.set(plan.clone());
+    confirmed.settle(&plan.plan_id, &ended);
+    assert_eq!(confirmed.get(&plan.plan_id).unwrap(), plan);
+    assert!(confirmed.get("plan-other").is_err());
     drop(other);
     assert!(admin.commands().is_empty());
 
-    let (result, stages) = hand_over(&pc, &plan, &options, &admin.runtime, |_| {});
-    let summary = result.unwrap();
+    let (ended, stages) = hand_over(&pc, &plan, &options, &admin.runtime, |_| {});
+    confirmed.settle(&plan.plan_id, &ended);
+    assert!(confirmed.get(&plan.plan_id).is_err());
+    let summary = ended.result.unwrap();
     assert_eq!((summary.succeeded, summary.total), (1, 1), "{:?}", summary.results);
     assert!(stages.iter().any(|s| s == "apply"), "{stages:?}");
     assert!(admin.commands().contains("--id Parsec.ParsecVUD"));
@@ -243,9 +262,9 @@ async fn passes_the_stop_request_on_and_explains_a_missing_result() {
         assert!(!folder.join("stop").exists());
         ShellExecOutcome::Exited(-1)
     });
-    assert!(result.unwrap_err().to_string().contains("결과를 남기지 않고"));
+    assert!(result.started && result.result.unwrap_err().to_string().contains("결과를 남기지 않고"));
     let result = create().run(&control, &|_| {}, |_, _| ShellExecOutcome::UserCancelled);
-    assert!(result.unwrap_err().to_string().contains("거절해"));
+    assert!(!result.started && result.result.unwrap_err().to_string().contains("거절해"));
 }
 
 /// 임시 폴더에 복사한 `ping.exe`를 서비스의 프로세스로 삼는 가짜 서비스. 실행 중이면 `flag` 파일이 있다.
@@ -453,11 +472,21 @@ async fn a_self_updated_portable_file_is_overwritten_only_when_confirmed() {
     assert!(!watched.commands().is_empty() && !watched.commands().contains("--force"));
     fs::remove_file(&watched.ran).unwrap();
 
-    // 계획을 만든 뒤에 바뀐 때도 실행하기 전에 다시 묻는다.
-    fs::write(&target, "updated itself").unwrap();
-    let asked = pc.run(&plan, &UpdateExecuteOptions::default(), &watched.runtime).await.results.remove(0);
-    assert_eq!(asked.block_code, Some(BlockCode::PortableModified), "{}", asked.reason);
+    // 계획을 만든 뒤에 바뀐 파일은 확인받지 않은 것이므로 허용 옵션이 있어도 덮어쓰지 않고 계획부터 다시 만들게 한다.
+    for (content, again) in [("updated itself", None), ("updated once more", Some("updated itself"))] {
+        if let Some(before) = again {
+            fs::write(&target, before).unwrap();
+        }
+        let plan = if again.is_some() { pc.plan(vec![app.clone()], &watched.runtime).await } else { plan.clone() };
+        fs::write(&target, content).unwrap();
+        let asked = pc.run(&plan, &force, &watched.runtime).await.results.remove(0);
+        assert_eq!(asked.block_code, Some(BlockCode::PortableModified), "{}", asked.reason);
+        assert_eq!(asked.next_action_i18n.unwrap().code, MessageCode::NextRecreatePlan);
+        assert!(watched.commands().is_empty());
+    }
     let plan = pc.plan(vec![app], &watched.runtime).await;
+    let asked = pc.run(&plan, &UpdateExecuteOptions::default(), &watched.runtime).await.results.remove(0);
+    assert_eq!(asked.next_action_i18n.unwrap().code, MessageCode::NextAllowOverwriteModified);
     assert_eq!(plan.items[0].modified_portable.as_ref().unwrap().file, "yt-dlp.exe");
     assert!(watched.commands().is_empty());
     let result = pc.run(&plan, &force, &watched.runtime).await.results.remove(0);
@@ -559,4 +588,267 @@ async fn a_driver_waiting_to_be_deleted_needs_a_restart_first() {
     let result = pc.run(&plan, &options, &before).await.results.remove(0);
     assert_eq!(result.block_code, Some(BlockCode::RebootRequiredBeforeInstall));
     assert!(watched.commands().is_empty());
+}
+
+/// 일반 권한의 프로그램이 미리 만들어 둔 결과 파일에는 쓰지 않고, 그때는 아무것도 실행하지 않는다. 요청은 한 번만 쓸 수 있다.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_works_once_and_never_writes_over_a_planted_file() {
+    let pc = Pc::new();
+    let app = parsec(&pc);
+    let admin = watched(&pc, true, "exit /b 0");
+    pc.save(vec![app.clone()]);
+    let plan = prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), Some(&admin.runtime)).await.unwrap();
+    let options = UpdateExecuteOptions { allow_driver_update: true, ..Default::default() };
+    let create = || Handoff::create(&RunLock::hold(&pc.paths).unwrap(), &pc.paths, &plan, &options).unwrap().arguments();
+
+    let [_, request, sha256] = create();
+    let victim = pc.path("victim.txt");
+    fs::write(&victim, "keep").unwrap();
+    fs::hard_link(&victim, Path::new(&request).with_file_name("result.json")).unwrap();
+    assert!(!handoff::apply(Path::new(&request), &sha256, &admin.runtime).await);
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(admin.commands().is_empty());
+
+    let [_, request, sha256] = create();
+    let saved = fs::read(&request).unwrap();
+    assert!(handoff::apply(Path::new(&request), &sha256, &admin.runtime).await);
+    assert!(!Path::new(&request).exists() && !admin.commands().is_empty());
+    // 해시가 맞지 않는 파일은 지우지 않는다.
+    fs::write(&request, saved).unwrap();
+    fs::remove_file(Path::new(&request).with_file_name("result.json")).unwrap();
+    assert!(handoff::apply(Path::new(&request), "0000", &admin.runtime).await && Path::new(&request).exists());
+}
+
+/// 서비스 목록을 정해진 횟수만큼 읽은 뒤에 켜지는 가짜 서비스
+struct LateService {
+    inner: Arc<FakeService>,
+    starts_after: Mutex<usize>,
+    stops: std::sync::atomic::AtomicUsize,
+}
+
+impl ServiceControl for LateService {
+    fn list(&self) -> Option<Vec<ServiceInfo>> {
+        let mut left = self.starts_after.lock().unwrap();
+        if *left == 0 && !self.inner.flag.exists() {
+            self.inner.start("").unwrap();
+        }
+        *left = left.saturating_sub(1);
+        self.inner.list()
+    }
+
+    fn has_dependents(&self, name: &str) -> Option<bool> {
+        self.inner.has_dependents(name)
+    }
+
+    fn state(&self, name: &str) -> Option<ServiceState> {
+        self.inner.state(name)
+    }
+
+    fn stop(&self, name: &str) -> Result<(), u32> {
+        self.stops.fetch_add(1, Ordering::Relaxed);
+        self.inner.stop(name)
+    }
+
+    fn start(&self, name: &str) -> Result<(), u32> {
+        self.inner.start(name)
+    }
+}
+
+/// 확인을 거친 뒤 명령을 실행하기 전에 켜진 서비스도 사용자의 확인과 관리자 권한 없이는 멈추지 않는다.
+#[tokio::test]
+async fn a_service_that_starts_after_the_checks_is_not_stopped_without_consent() {
+    let pc = Pc::new();
+    let folder = pc.path("HWiNFO");
+    let inner = FakeService::new(&folder);
+    let mut app = real(&pc, "HWiNFO", "REALiX.HWiNFO", (Some("Machine"), "exe"), ("8.60", "8.70"));
+    app.install_location = Some(folder.to_string_lossy().into());
+    let mut seen_late = Vec::new();
+    for admin in [false, true] {
+        for reads in 0..4 {
+            inner.stop("").unwrap();
+            let late = Arc::new(LateService { inner: inner.clone(), starts_after: Mutex::new(usize::MAX), stops: 0.into() });
+            let watched = watched(&pc, admin, "exit /b 0");
+            let runtime = UpdateRuntime { mock_running_processes: None, services: Some(late.clone()), ..watched.runtime.clone() };
+            let plan = pc.plan(vec![app.clone()], &runtime).await;
+            assert_eq!(plan.items[0].block_code, None);
+            *late.starts_after.lock().unwrap() = reads;
+            let result = pc.run(&plan, &UpdateExecuteOptions::default(), &runtime).await.results.remove(0);
+            assert_eq!(late.stops.load(Ordering::Relaxed), 0, "admin {admin}, {reads}");
+            let wanted = if admin { BlockCode::ServiceRunning } else { BlockCode::AdminRequired };
+            if reads > 0 && result.block_code == Some(wanted) {
+                assert!(watched.commands().is_empty());
+                seen_late.push(admin);
+            }
+        }
+    }
+    assert!(seen_late.contains(&false) && seen_late.contains(&true), "확인한 뒤에 켜진 경우를 만들지 못함");
+}
+
+/// MSI와 Burn이 섞여 어느 쪽을 받을지 몰라도 둘 다 Windows Installer가 서비스를 다루므로, 일반 권한에서 멈추라고 하지 않는다.
+#[tokio::test]
+async fn a_mix_of_windows_installers_handles_its_own_services() {
+    let pc = Pc::new();
+    let folder = pc.path("Tailscale");
+    let service = FakeService::new(&folder);
+    let mut app = real(&pc, "Tailscale", "Tailscale.Tailscale", (Some("Machine"), ""), ("1.104.0", "1.106.6"));
+    app.install_location = Some(folder.to_string_lossy().into());
+    let watched = watched(&pc, false, "exit /b 0");
+    let runtime = UpdateRuntime { mock_running_processes: None, services: Some(service.clone()), ..watched.runtime.clone() };
+    let plan = pc.plan(vec![app], &runtime).await;
+    assert_eq!(plan.items[0].block_code, None, "{:?}", plan.items[0].blocked_reason);
+    let result = pc.run(&plan, &UpdateExecuteOptions::default(), &runtime).await.results.remove(0);
+    assert_eq!(result.block_code, None, "{}", result.reason);
+    assert!(watched.commands().contains("Tailscale.Tailscale") && service.flag.exists());
+}
+
+/// 서비스를 멈춘 뒤 실행이 패닉으로 끝나도 다음에 시작할 때 다시 켠다.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_after_stopping_a_service_is_recovered_at_the_next_start() {
+    let pc = Pc::new();
+    let folder = pc.path("HWiNFO");
+    let service = FakeService::new(&folder);
+    let mut app = real(&pc, "HWiNFO", "REALiX.HWiNFO", (Some("Machine"), "exe"), ("8.60", "8.70"));
+    app.install_location = Some(folder.to_string_lossy().into());
+    let watched = watched(&pc, true, "exit /b 0");
+    let runtime = UpdateRuntime { mock_running_processes: None, services: Some(service.clone()), ..watched.runtime };
+    let plan = pc.plan(vec![app], &runtime).await;
+    let (paths, run_with) = (pc.paths.clone(), runtime.clone());
+    let run = tokio::spawn(async move {
+        let options = UpdateExecuteOptions { allow_stop_services: true, ..Default::default() };
+        let on_progress = |event: appkeep_core::update::UpdateProgressEvent| assert_ne!(event.stage, "apply", "시험용 패닉");
+        execute_update_plan_with_runtime(&paths, &plan.plan_id, &options, RunControl::default(), &run_with, Some(&on_progress)).await
+    });
+    assert!(run.await.unwrap_err().is_panic());
+    assert!(!service.flag.exists());
+    let found = recover_with(&pc.paths, &runtime).await.unwrap();
+    assert!(service.flag.exists() && found.stopped_services.is_empty(), "{}", found.message);
+}
+
+/// 켜라는 요청은 받아들이지만 곧바로 멈추는 서비스와, 등록이 없어진 서비스
+#[tokio::test]
+async fn recovery_names_services_that_do_not_stay_up() {
+    struct Broken(Option<ServiceState>);
+    impl ServiceControl for Broken {
+        fn list(&self) -> Option<Vec<ServiceInfo>> {
+            Some(Vec::new())
+        }
+        fn has_dependents(&self, _name: &str) -> Option<bool> {
+            Some(false)
+        }
+        fn state(&self, _name: &str) -> Option<ServiceState> {
+            self.0
+        }
+        fn stop(&self, _name: &str) -> Result<(), u32> {
+            Ok(())
+        }
+        fn start(&self, _name: &str) -> Result<(), u32> {
+            Ok(())
+        }
+    }
+    let pc = Pc::new();
+    let app = pc.install_in("Machine", "Sample", None);
+    pc.save(vec![app.clone()]);
+    let marker = serde_json::json!({
+        "run_id": "run", "kind": "update", "started_at": "2026-12-26T00:00:00Z", "stage": "stop_services",
+        "app": { "id": app.id, "name": app.name, "method": "winget", "from_version": "1.0.0", "to_version": "2.0.0" },
+        "services": [{ "name": "SampleService", "display_name": "Sample Service", "process": "sample-svc.exe" }]
+    });
+    for (state, named) in [(Some(ServiceState::Stopped), true), (None, true), (Some(ServiceState::Running), false)] {
+        let runtime = UpdateRuntime { services: Some(Arc::new(Broken(state))), ..pc.runtime("exit /b 0") };
+        fs::write(pc.paths.data_dir.join("running.json"), marker.to_string()).unwrap();
+        let found = recover_with(&pc.paths, &runtime).await.unwrap();
+        assert_eq!(!found.stopped_services.is_empty(), named, "{state:?}");
+    }
+}
+
+/// 패키지 정보를 읽지 못해도(오프라인, 요청 한도) 모든 사용자용 드라이버는 일반 권한에서 실행하지 않는다.
+#[tokio::test]
+async fn an_unread_driver_package_is_not_started_without_admin_rights() {
+    let pc = Pc::new();
+    let mut app = parsec(&pc);
+    fs::remove_dir_all(pc.path("manifests-cache")).unwrap();
+    app.winget.as_mut().unwrap().upgrade_behavior = None;
+    let normal = watched(&pc, false, "exit /b 0");
+    let plan = pc.plan(vec![app.clone()], &normal.runtime).await;
+    assert_eq!(plan.items[0].block_code, Some(BlockCode::AdminRequired));
+    let options = UpdateExecuteOptions { allow_driver_update: true, ..Default::default() };
+    let result = pc.run(&plan, &options, &normal.runtime).await.results.remove(0);
+    assert_eq!(result.block_code, Some(BlockCode::AdminRequired));
+    assert!(normal.commands().is_empty());
+    // MSI로 설치된 드라이버와 드라이버가 아닌 프로그램은 막을 근거가 없다.
+    let mut msi = app.clone();
+    msi.winget.as_mut().unwrap().installer_category = Some("msi".into());
+    let ordinary = real(&pc, "HWiNFO", "REALiX.HWiNFO", (Some("Machine"), "exe"), ("8.60", "8.70"));
+    fs::remove_dir_all(pc.path("manifests-cache")).unwrap();
+    for app in [msi, ordinary] {
+        assert_eq!(pc.plan(vec![app], &normal.runtime).await.items[0].block_code, None);
+    }
+}
+
+/// 스스로 업데이트해 새 버전 이상이 된 무설치 파일은 낮은 버전으로 덮어쓰지 않는다.
+#[tokio::test]
+async fn a_portable_file_that_is_already_newer_is_not_an_update() {
+    let pc = Pc::new();
+    let app = real(&pc, "yt-dlp", "yt-dlp.yt-dlp", (Some("User"), "portable"), ("8.0.0", "2026.12.12"));
+    // 버전 정보가 든 실제 실행 파일. 버전은 10.0으로 시작한다.
+    let target = pc.path("yt-dlp.exe");
+    fs::copy(r"C:\Windows\System32\ping.exe", &target).unwrap();
+    let details = EntryDetails { portable: Some(PortableRecord { target, sha256: "0".repeat(64) }), language: None };
+    let current = details.modified().unwrap().version.unwrap();
+    let watched = watched(&pc, false, "exit /b 0");
+    let runtime = UpdateRuntime { read_details: Some(Arc::new(move |_| details.clone())), ..watched.runtime.clone() };
+    let force = UpdateExecuteOptions { allow_overwrite_modified: true, ..Default::default() };
+    for (latest, blocked) in [(current.as_str(), true), ("9.0.1", true), ("9999.1.1", false)] {
+        let mut app = app.clone();
+        app.latest_version_raw = Some(latest.into());
+        app.winget.as_mut().unwrap().available_version = Some(latest.into());
+        let plan = pc.plan(vec![app.clone()], &runtime).await;
+        assert_eq!(plan.items[0].block_code, blocked.then_some(BlockCode::AssetVersionNotNewer), "{latest}");
+        if blocked {
+            let result = pc.run(&plan, &force, &runtime).await.results.remove(0);
+            assert_eq!(result.block_code, Some(BlockCode::AssetVersionNotNewer));
+            assert!(watched.commands().is_empty());
+        }
+        // 목록에서도 업데이트로 표시하지 않는다.
+        app.winget.as_mut().unwrap().modified_version = Some(current.clone());
+        evaluate_app(&mut app, 3, "2026-12-26T00:00:00Z".parse().unwrap());
+        assert_eq!(app.status, if blocked { AppStatus::UpToDate } else { AppStatus::Outdated }, "{latest}: {}", app.status_reason);
+    }
+}
+
+/// 새 버전을 확인하지 못한 드라이버 업데이트에도 다시 시작 안내를 남긴다.
+#[tokio::test]
+async fn an_unconfirmed_driver_update_still_mentions_a_restart() {
+    let pc = Pc::new();
+    let driver = |delete_pending: bool| DriverService { name: "PawnIO".into(), delete_pending };
+    for (pending, outcome) in [(true, HistoryOutcome::RebootRequired), (false, HistoryOutcome::NeedsVerification)] {
+        let app = real(&pc, "PawnIO", "namazso.PawnIO", (Some("Machine"), "exe"), ("2.1.0.0", "2.2.0"));
+        let watched = watched(&pc, true, "exit /b 0");
+        let ran = watched.ran.clone();
+        let runtime = UpdateRuntime {
+            read_drivers: Some(Arc::new(move || vec![driver(pending && ran.exists())])),
+            ..watched.runtime
+        };
+        let plan = pc.plan(vec![app], &runtime).await;
+        let options = UpdateExecuteOptions { allow_driver_update: true, ..Default::default() };
+        let result = pc.run(&plan, &options, &runtime).await.results.remove(0);
+        assert_eq!(result.outcome, outcome, "{}", result.reason);
+        assert!(result.next_action.unwrap().contains("다시 시작"));
+    }
+}
+
+/// 큰 제조사의 다른 드라이버가 삭제 예약되어 있다고 그 회사의 모든 업데이트를 막지 않는다.
+#[test]
+fn a_maker_name_alone_does_not_tie_a_driver_to_a_program() {
+    let pc = Pc::new();
+    let pending = |name: &str| vec![DriverService { name: name.into(), delete_pending: true }];
+    let named = |name: &str| pc.install(name);
+    for (app, service, own) in [
+        ("Intel Driver & Support Assistant", "IntelTA", false),
+        ("NVIDIA Graphics Driver", "nvidiaBroadcast", false),
+        ("Logitech G HUB", "logitech_joy", false),
+        ("Parsec Virtual USB Adapter Driver", "parsecvusba", true),
+    ] {
+        assert_eq!(!pending_deletion(&named(app), &pending(service)).is_empty(), own, "{app}");
+    }
 }

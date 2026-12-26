@@ -39,6 +39,7 @@ pub async fn refresh_inventory(paths: &AppPaths, attempted: &[String]) -> Result
     let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
     let history = HistoryStore::new(paths.history_path()).load().unwrap_or_default();
     crate::status::mark_unchanged(&mut snapshot.apps, &history);
+    crate::detect::portable_entry::mark_modified(&mut snapshot.apps, &crate::detect::portable_entry::read);
     for app in &mut snapshot.apps {
         app.origin = origin::compute_origin_summary(app);
         security::refresh_app(app, &security_cache, config.min_release_age_days, now);

@@ -77,6 +77,7 @@
   "update.removes_previous": "주의: 기존 버전을 먼저 지웁니다. 새 설치가 실패하면 프로그램이 없어질 수 있고, 따로 만든 환경과 설정도 함께 지워질 수 있습니다. 확인했으면 --allow-uninstall-previous를 지정하세요.",
   "update.driver_warning": "주의: 드라이버를 바꾸는 업데이트입니다. 실패하면 드라이버가 없어질 수 있습니다. 실행하려면 --allow-driver-update를 지정하세요.",
   "update.modified_portable": "주의: 설치한 뒤 {file} 파일이 바뀌었습니다. 덮어쓰고 설치하려면 --overwrite-modified를 지정하세요.",
+  "update.modified_portable_version": "지금 파일의 버전: {version}",
   "update.locale_change": "주의: 새 버전에는 {installed} 설치 파일이 없어 언어가 {new} 버전으로 바뀝니다. 실행하려면 --allow-locale-change를 지정하세요.",
   "update.services": "실행 중인 서비스: {services}. 업데이트하는 동안 멈췄다가 다시 켭니다. 실행하려면 --stop-services를 지정하세요.",
   "update.running": "실행 중: {processes}. 닫은 뒤 실행하거나 --close-running을 지정하세요.",

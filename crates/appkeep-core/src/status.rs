@@ -1,7 +1,7 @@
 //! @file status.rs
 //! @brief 화면·CLI 공용 상태 판정 및 요약 집계(단일 진실 원천)
 
-use crate::detect::tool_command;
+use crate::detect::{portable_entry, tool_command};
 use crate::message::Message;
 use crate::model::{
     AppEntry, AppStatus, CommandUnavailable, ManagementChannel, PackageManager, RepoCandidate,
@@ -252,7 +252,9 @@ fn doubt_winget_version(app: &AppEntry, installed: &str, available: &str, now: D
     let digits = |version: &str| version.trim_start_matches(['v', 'V']).chars().take_while(char::is_ascii_digit).count();
     // 설치된 버전이 새 버전보다 나중에 나왔고 첫 숫자의 자릿수까지 다르면 서로 다른 것의 번호이다.
     // `26.1.0`에서 `27.0.0`으로 가는 일반 번호를 의심하지 않도록 둘을 함께 본다.
-    (digits(available) != digits(installed) && released < made).then(|| {
+    // 새 버전도 연도와 달로 시작하면(`26.12.0`에서 `2026.12.1`) 표기만 바뀐 같은 방식의 번호이다.
+    let same_style = version::calendar_month(available).is_some();
+    (!same_style && digits(available) != digits(installed) && released < made).then(|| {
         msg!(
             WingetNumberingDiffers,
             latest = version::display_version(available),
@@ -286,6 +288,13 @@ pub(crate) fn mark_unchanged(apps: &mut [AppEntry], history: &[HistoryRecord]) {
 pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
     evaluate_sources(app, min_release_age_days, now);
     apply_executable_version(app);
+    if matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
+        && let Some(reason) = portable_entry::updated_itself(app)
+    {
+        app.status = AppStatus::UpToDate;
+        app.status_code = None;
+        app.set_status_reason(reason);
+    }
     app.no_update_file = matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
         && matches!(
             runner::choose_update_method(app),
@@ -1374,6 +1383,7 @@ mod tests {
             ("26.1.0", "27.0.0", "2025-12-20", AppStatus::Outdated),
             ("29.1.3", "100.0.0", "2026-12-01", AppStatus::Outdated),
             ("26.13.1", "160.0.1", "2026-11-13", AppStatus::Outdated),
+            ("26.12.0", "2026.12.1", "2026-11-28", AppStatus::Outdated),
             ("26.12.154.2", "160.0.8193.0", "2026-12-05", AppStatus::Outdated),
             ("26.12.154.2", "160.0.8193.0", "2026-11-13", AppStatus::NeedsCheck),
         ] {

@@ -21,6 +21,7 @@ pub mod runner;
 pub mod running;
 pub mod services;
 pub mod space;
+pub mod staging;
 pub mod sys;
 pub mod system;
 pub mod tool;

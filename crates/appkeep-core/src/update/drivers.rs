@@ -100,12 +100,18 @@ fn own_names(app: &AppEntry) -> Vec<String> {
     [Some(app.name.as_str()), key].into_iter().flatten().map(normalize).filter(|n| n.len() >= 4).collect()
 }
 
+/// 드라이버 이름의 앞부분에 흔한 제조사 이름. 같은 회사의 다른 드라이버와 구분할 수 없어 첫 단어로 비교하지 않는다.
+const MAKERS: [&str; 17] = [
+    "microsoft", "windows", "intel", "nvidia", "realtek", "qualcomm", "logitech", "broadcom", "mediatek", "samsung",
+    "synaptics", "asus", "dell", "lenovo", "gigabyte", "razer", "corsair",
+];
+
 /// 이 프로그램의 드라이버 가운데 삭제가 예약된 것.
 /// 드라이버 파일은 Windows 폴더에 있어 위치로는 알 수 없으므로, 서비스 이름이 프로그램 이름의 첫 단어로 시작하는지 본다.
 pub fn pending_deletion(app: &AppEntry, services: &[DriverService]) -> Vec<String> {
     let names = own_names(app);
     let first = app.name.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).map(normalize);
-    let first = first.filter(|w| w.chars().count() >= 4);
+    let first = first.filter(|w| w.chars().count() >= 4 && !MAKERS.contains(&w.as_str()));
     services
         .iter()
         .filter(|s| s.delete_pending)

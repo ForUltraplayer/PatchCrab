@@ -599,6 +599,7 @@ async fn run_check(
     security_store.save(&mut security_cache)?;
 
     status::mark_unchanged(&mut snapshot.apps, &update::HistoryStore::new(paths.history_path()).load().unwrap_or_default());
+    detect::portable_entry::mark_modified(&mut snapshot.apps, &detect::portable_entry::read);
     for app in &mut snapshot.apps {
         security::refresh_app(app, &security_cache, config.min_release_age_days, now);
     }

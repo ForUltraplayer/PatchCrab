@@ -218,16 +218,24 @@ impl<'a> Stopped<'a> {
     fn wait(&self, name: &str, wanted: ServiceState) -> Result<(), u32> {
         /// 정해진 시간 안에 응답하지 않음
         const TIMEOUT: u32 = 1053;
+        /// 서비스가 등록되어 있지 않음
+        const MISSING: u32 = 1060;
         let started = Instant::now();
-        while self.control.state(name).is_some_and(|state| state != wanted) {
+        loop {
+            let state = match self.control.state(name) {
+                Some(state) if state == wanted => return Ok(()),
+                Some(state) => state,
+                // 멈추기를 기다릴 때는 없어진 것도 멈춘 것이다.
+                None if wanted == ServiceState::Stopped => return Ok(()),
+                None => return Err(MISSING),
+            };
             // 켜라고 한 서비스가 곧바로 멈추면 끝까지 기다리지 않는다.
-            let gave_up = wanted == ServiceState::Running && self.control.state(name) == Some(ServiceState::Stopped);
+            let gave_up = wanted == ServiceState::Running && state == ServiceState::Stopped;
             if started.elapsed() >= CHANGE_LIMIT || (gave_up && started.elapsed() >= RESTART_WATCH) {
                 return Err(TIMEOUT);
             }
             std::thread::sleep(POLL);
         }
-        Ok(())
     }
 
     /// 켜져 있던 서비스를 다시 켠다. `dirs`는 업데이트하기 전과 뒤의 프로그램 폴더이다.
@@ -305,11 +313,37 @@ impl<'a> Stopped<'a> {
 }
 
 /// 이미 켜져 있으면 성공으로 본다.
-pub(crate) fn start(control: &dyn ServiceControl, name: &str) -> Result<(), u32> {
+fn start(control: &dyn ServiceControl, name: &str) -> Result<(), u32> {
     const ALREADY_RUNNING: u32 = 1056;
     match control.start(name) {
         Ok(()) | Err(ALREADY_RUNNING) => Ok(()),
         Err(code) => Err(code),
+    }
+}
+
+/// 도중에 꺼진 실행이 멈춰 둔 서비스를 다시 켠다. 잠시 기다려도 켜져 있지 않거나 등록이 없으면 거짓이다.
+/// 켜라는 요청이 받아들여져도 곧바로 멈추는 서비스가 있어, 요청의 결과가 아니라 상태로 판단한다.
+pub(crate) fn revive(control: &dyn ServiceControl, name: &str) -> bool {
+    /// 멈추는 중이던 서비스가 멈춘 뒤 켜지기까지 기다리는 시간
+    const LIMIT: Duration = Duration::from_secs(10);
+    let began = Instant::now();
+    let mut tried = None;
+    loop {
+        match control.state(name) {
+            Some(ServiceState::Running) => return true,
+            None => return false,
+            Some(ServiceState::Stopped) => match tried {
+                None if start(control, name).is_err() => return false,
+                None => tried = Some(Instant::now()),
+                Some(at) if at.elapsed() >= RESTART_WATCH => return false,
+                Some(_) => {}
+            },
+            Some(ServiceState::Changing) => {}
+        }
+        if began.elapsed() >= LIMIT {
+            return false;
+        }
+        std::thread::sleep(POLL);
     }
 }
 

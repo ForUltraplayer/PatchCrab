@@ -86,6 +86,7 @@
   "update.removes_previous": "Warning: this removes the current version first. If the new install fails, the app may be gone, and environments and settings you created may be deleted too. Add --allow-uninstall-previous to confirm.",
   "update.driver_warning": "Warning: this update replaces a driver. If it fails, the driver may be gone. Add --allow-driver-update to run it.",
   "update.modified_portable": "Warning: {file} has changed since it was installed. Add --overwrite-modified to overwrite it.",
+  "update.modified_portable_version": "Version of the file now: {version}",
   "update.locale_change": "Warning: there's no {installed} installer for the new version, so the language changes to {new}. Add --allow-locale-change to run it.",
   "update.services": "Running services: {services}. They stop during the update and start again. Add --stop-services to run it.",
   "update.running": "Running: {processes}. Close it first, or add --close-running.",

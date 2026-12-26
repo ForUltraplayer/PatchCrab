@@ -1093,8 +1093,17 @@ pub enum InstallerFormat {
     Exe,
     Msix,
     Portable,
+    /// 형식이 서로 다르지만 모두 권한을 스스로 요청하는 형식(`msi` · `wix` · `burn` · `msix`)임
+    AskingMix,
     /// 이 설치본에 맞는 설치 파일의 형식이 서로 다르거나 모르는 형식임
     Mixed,
+}
+
+impl InstallerFormat {
+    /// 권한이 필요하면 Windows가 요청하고, 거절하면 설치 전 상태로 남는 형식
+    pub fn asks_for_rights(self) -> bool {
+        matches!(self, Self::WindowsInstaller | Self::Burn | Self::Msix | Self::AskingMix)
+    }
 }
 
 /// 새 버전의 설치 파일이 지금 설치된 범위를 지원하는지
@@ -1162,6 +1171,9 @@ pub struct WingetInfo {
     /// 설치가 정상으로 끝났는데도 설치된 버전이 바뀌지 않은 새 버전. 업데이트 기록에서 읽는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchanged_by: Option<String>,
+    /// 설치한 뒤 바뀐 무설치 실행 파일의 지금 버전. 스스로 업데이트하면 등록된 버전보다 높아진다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_version: Option<String>,
     /// 업데이트 명령과 같은 `--id --exact` 조회로 설치본을 찾았는지. 조회하지 않았거나 실패했으면 `None`이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found_by_id: Option<bool>,

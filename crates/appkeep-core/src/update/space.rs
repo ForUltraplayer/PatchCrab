@@ -1,6 +1,7 @@
 //! @file space.rs
 //! @brief 받을 파일의 크기 합계와 드라이브별 필요 공간
 
+use crate::update::asset::AssetKind;
 use crate::update::host;
 use crate::update::runner::{UpdateMethod, UpdatePlanItem};
 use serde::{Deserialize, Serialize};
@@ -33,8 +34,10 @@ fn needs(item: &UpdatePlanItem, staging: &Path) -> Option<[(PathBuf, u64, u64); 
     let size = item.selected_asset.as_ref()?.size;
     let root = |path: &Path| host::volume_root(path).unwrap_or_default();
     let installed = item.install_location.as_deref().map(Path::new);
-    // 무설치는 받은 파일과 푼 파일이 잠시 함께 있다. 받은 파일은 항목이 끝날 때마다 지운다.
-    let copies = if item.method == UpdateMethod::GithubPortable { 2 } else { 1 };
+    // 무설치와 설치 파일이 든 ZIP은 받은 파일과 푼 파일이 잠시 함께 있다. 받은 파일은 항목이 끝날 때마다 지운다.
+    let unpacked = item.method == UpdateMethod::GithubPortable
+        || item.selected_asset.as_ref().is_some_and(|a| a.kind == AssetKind::InstallerZip);
+    let copies = if unpacked { 2 } else { 1 };
     Some([
         (root(staging), size * copies, 0),
         (installed.map_or_else(|| root(staging), root), size, size),

@@ -3002,6 +3002,7 @@ export function App() {
         onRollback={handleRollback}
         onResume={(appIds) => handleOpenUpdateConfirm({}, appIds)}
         restIds={updateRestIds}
+        linux={linux}
         onContinueAsAdmin={(appIds, assetOverrides, restIds) =>
           handleOpenUpdateConfirm(assetOverrides, appIds, { forAdmin: true, restIds })
         }

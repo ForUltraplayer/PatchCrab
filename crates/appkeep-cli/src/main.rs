@@ -1724,6 +1724,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         }
                         if let Some(modified) = &it.modified_portable {
                             println!("    {}", tr!(lang, "update.modified_portable", file = &modified.file));
+                            if let Some(version) = &modified.version {
+                                println!("    {}", tr!(lang, "update.modified_portable_version", version = version));
+                            }
                         }
                         if let Some(change) = &it.locale_change {
                             println!("    {}", tr!(lang, "update.locale_change", installed = &change.installed, new = &change.new));

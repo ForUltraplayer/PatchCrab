@@ -212,15 +212,21 @@ fn judge(manifest: &str, info: &WingetInfo, os_arch: &str) -> Judged {
     // 설치 파일의 종류나 범위가 바뀌어 맞는 항목이 없으면 이 PC에서 쓸 수 있는 항목 전체로 정한다.
     let usable = if installers.is_empty() { candidates.iter().collect() } else { installers.clone() };
     let facts = (!candidates.is_empty()).then(|| InstallerFacts {
-        elevation: common(&usable, |i| i.elevation),
-        format: Some(common(&usable, |i| Some(i.format)).unwrap_or(InstallerFormat::Mixed)),
+        // 어느 것을 고를지 모르면 하나라도 관리자 권한이 있어야 하는 쪽으로 본다.
+        elevation: usable
+            .iter()
+            .find_map(|i| i.elevation.filter(|e| *e == ElevationRequirement::ElevationRequired))
+            .or_else(|| common(&usable, |i| i.elevation)),
+        format: Some(common(&usable, |i| Some(i.format)).unwrap_or_else(|| {
+            if usable.iter().all(|i| i.format.asks_for_rights()) { InstallerFormat::AskingMix } else { InstallerFormat::Mixed }
+        })),
         listed_scope: common(&usable, |i| match i.scope.as_deref()? {
             "machine" => Some(InstallScope::Machine),
             "user" => Some(InstallScope::User),
             _ => None,
         }),
         scope_support: scope_support(&candidates, &installers, info),
-        packaged_service: installers.iter().any(|i| i.packaged_service),
+        packaged_service: usable.iter().any(|i| i.packaged_service),
         released: common(&usable, |i| i.released),
     });
     let mut locales: Vec<String> = usable.iter().map(|i| i.locale.clone()).collect();
@@ -440,8 +446,8 @@ Installers:
         assert_eq!(machine.scope_support, ScopeSupport::Listed);
         assert_eq!(machine.elevation, Some(ElevationRequirement::ElevationRequired));
         assert_eq!(facts(BY_SCOPE, Some("User"), "exe").elevation, None);
-        // 범위를 모르면 두 항목의 값이 갈려 정하지 않는다.
-        assert_eq!(facts(BY_SCOPE, None, "exe").elevation, None);
+        // 범위를 몰라 두 항목이 다 될 수 있으면, 하나라도 관리자 권한이 필요한 것을 따른다.
+        assert_eq!(facts(BY_SCOPE, None, "exe").elevation, Some(ElevationRequirement::ElevationRequired));
 
         let machine_only = "Scope: machine\nInstallerType: wix\nInstallers:\n- Architecture: x64\n";
         assert_eq!(facts(machine_only, Some("User"), "msi").scope_support, ScopeSupport::OtherOnly);
@@ -458,6 +464,11 @@ Installers:
         let msix = facts(service, Some("User"), "msix");
         assert_eq!((msix.scope_support, msix.packaged_service), (ScopeSupport::Listed, true));
         assert!(!facts(&service.replace("packagedServices", "allowElevation"), Some("User"), "msix").packaged_service);
+        // 설치된 종류와 맞는 항목이 없어 MSIX로 바뀌는 경우
+        assert!(facts(service, Some("Machine"), "exe").packaged_service);
+        // 서비스가 든 항목이 이 설치본에 쓸 수 없는 구조이면 세지 않는다.
+        let elsewhere = "InstallerType: msix\nInstallers:\n- Architecture: x64\n- Architecture: arm64\n  RestrictedCapabilities:\n  - packagedServices\n";
+        assert!(!facts(elsewhere, Some("User"), "msix").packaged_service);
         assert_eq!(judge("a: [", &installed(None, "exe", None), "x86_64").1, None);
     }
 
@@ -489,7 +500,7 @@ Installers:
         assert_eq!(read(real!("Parsec.ParsecVUD"), Some("Machine"), "exe"), (Exe, machine, None));
         assert_eq!(read(real!("Tailscale.Tailscale"), Some("Machine"), "msi"), (WindowsInstaller, machine, None));
         assert_eq!(read(real!("Tailscale.Tailscale"), Some("Machine"), "exe"), (Burn, machine, None));
-        assert_eq!(read(real!("Tailscale.Tailscale"), Some("Machine"), ""), (Mixed, machine, None));
+        assert_eq!(read(real!("Tailscale.Tailscale"), Some("Machine"), ""), (AskingMix, machine, None));
         assert_eq!(read(real!("REALiX.HWiNFO"), Some("Machine"), "exe"), (Exe, machine, Some(ElevatesSelf)));
         assert_eq!(read(real!("Microsoft.WSL"), None, "msix"), (Msix, None, Some(ElevationRequired)));
         assert_eq!(read(real!("Microsoft.GameInput"), Some("Machine"), "msi"), (WindowsInstaller, machine, Some(ElevatesSelf)));

@@ -539,11 +539,17 @@ fn classify_asset(lower: &str) -> Option<AssetKind> {
     }
 }
 
+/// 설치하지 않고 쓰는 프로그램(`noinstall` · `no-install`)과 제거 도구. `piano-installer`처럼 앞에 글자가 이어지면 해당하지 않는다.
+static NOT_INSTALLER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"uninstall|noinstall|(?:^|[^a-z])no[-_. ]install").expect("valid installer word regex")
+});
+
 /// 이름에 설치 파일이라고 적힌 ZIP. 그 밖의 ZIP은 대부분 무설치 프로그램이라 받지 않는다.
-fn installer_zips(assets: &[ReleaseAsset]) -> Vec<(&ReleaseAsset, String, AssetKind, Option<FileArch>)> {
+fn installer_zips(assets: &[ReleaseAsset]) -> Vec<Candidate<'_>> {
     let named = |lower: &str| {
         ["setup", "install", "bootstrap"].iter().any(|word| lower.contains(word))
             && !["portable", "source", "src"].iter().any(|word| lower.contains(word))
+            && !NOT_INSTALLER_RE.is_match(lower)
             && !is_debug_file(lower)
     };
     assets
@@ -555,6 +561,25 @@ fn installer_zips(assets: &[ReleaseAsset]) -> Vec<(&ReleaseAsset, String, AssetK
             (a, lower, AssetKind::InstallerZip, arch)
         })
         .collect()
+}
+
+type Candidate<'a> = (&'a ReleaseAsset, String, AssetKind, Option<FileArch>);
+
+/// 이 PC에서 실행할 수 있는 구조의 파일만 남긴다.
+fn for_this_pc(files: Vec<Candidate<'_>>, arm64_host: bool, is_portable_install: bool) -> Vec<Candidate<'_>> {
+    // 디버그용이거나 설치형 프로그램의 무설치 실행 파일은 정식 배포 파일로 보지 않는다.
+    let has_proper = |wanted: FileArch| {
+        files.iter().any(|(_, lower, kind, arch)| {
+            *arch == Some(wanted)
+                && !is_debug_file(lower)
+                && (is_portable_install || *kind != AssetKind::PortableExe)
+        })
+    };
+    let use_arm64 = arm64_host
+        && files.iter().any(|(.., arch)| *arch == Some(FileArch::Arm64))
+        && (has_proper(FileArch::Arm64) || !has_proper(FileArch::X64));
+    let other_arch = if use_arm64 { FileArch::X64 } else { FileArch::Arm64 };
+    files.into_iter().filter(|(.., arch)| *arch != Some(FileArch::Arm32) && *arch != Some(other_arch)).collect()
 }
 
 /// OS·아키텍처·설치 방식·설치 형식에 맞는 Windows 자산을 점수화해 고른다.
@@ -591,36 +616,21 @@ pub fn select_for_windows(
             kind,
             AssetKind::InstallerExe | AssetKind::InstallerMsi | AssetKind::PortableExe
         ) {
-            // 설치형 프로그램은 직접 실행 가능한 .exe/.msi만 허용한다.
+            // 설치형 프로그램에는 바로 실행할 수 있는 .exe와 .msi를 먼저 찾는다. 없으면 아래에서 설치 파일이 든 ZIP을 찾는다.
             continue;
         }
 
         let arch = file_arch(&lower);
         usable.push((a, lower, kind, arch));
     }
-    if usable.is_empty() && !is_portable_install {
-        usable = installer_zips(assets);
-    }
 
     let arm64_host = is_arm64_host(host_arch);
-    // 디버그용이거나 설치형 프로그램의 무설치 실행 파일은 정식 배포 파일로 보지 않는다.
-    let has_proper = |wanted: FileArch| {
-        usable.iter().any(|(_, lower, kind, arch)| {
-            *arch == Some(wanted)
-                && !is_debug_file(lower)
-                && (is_portable_install || *kind != AssetKind::PortableExe)
-        })
-    };
-    let use_arm64 = arm64_host
-        && usable.iter().any(|(.., arch)| *arch == Some(FileArch::Arm64))
-        && (has_proper(FileArch::Arm64) || !has_proper(FileArch::X64));
+    let mut usable = for_this_pc(usable, arm64_host, is_portable_install);
+    if usable.is_empty() && !is_portable_install {
+        usable = for_this_pc(installer_zips(assets), arm64_host, is_portable_install);
+    }
     let mut choices = Vec::new();
     for (a, lower, kind, arch) in usable {
-        let other_arch = if use_arm64 { FileArch::X64 } else { FileArch::Arm64 };
-        if arch == Some(FileArch::Arm32) || arch == Some(other_arch) {
-            continue;
-        }
-
         let mut score = 100i32;
         let mut reasons = Vec::new();
 
@@ -854,6 +864,19 @@ mod tests {
         let release = ["release_1.9.3_installer.zip", "release_1.9.3_portable.zip", "SHA256SUMS.txt"];
         assert_eq!(picked(&installed, &release), [("release_1.9.3_installer.zip".to_string(), AssetKind::InstallerZip)]);
         assert_eq!(picked(&installed, &["zizmor-x86_64-pc-windows-msvc.zip", "sample-installer-src.zip", "sample-installer-macos.zip"]), []);
+        for name in ["sample-noinstall-x64.zip", "sample-no-install.zip", "sample_no_install.zip", "sample-uninstall.zip"] {
+            assert_eq!(picked(&installed, &[name]), [], "{name}");
+        }
+        assert_eq!(picked(&installed, &["piano-installer.zip"]).len(), 1);
+        // 다른 구조의 설치 파일만 있으면 이 PC용 ZIP을 찾는다.
+        let mixed = ["App-arm64-setup.exe", "App-x64-installer.zip", "App-arm64-installer.zip"];
+        assert_eq!(picked(&installed, &mixed), [("App-x64-installer.zip".to_string(), AssetKind::InstallerZip)]);
+        let on_arm64 = |names: &[&str]| {
+            let files: Vec<_> = names.iter().map(|n| asset(n)).collect();
+            select_assets_for_app(&installed, &files, "aarch64").0.map(|c| c.name)
+        };
+        assert_eq!(on_arm64(&mixed).as_deref(), Some("App-arm64-setup.exe"));
+        assert_eq!(on_arm64(&mixed[1..2]).as_deref(), Some("App-x64-installer.zip"));
         // 바로 실행할 수 있는 설치 파일이 있으면 ZIP은 후보가 아니다.
         assert_eq!(picked(&installed, &["sample-setup.exe", "sample-setup.zip"]), [("sample-setup.exe".to_string(), AssetKind::InstallerExe)]);
         assert_eq!(picked(&dummy_app(vec![SourceKind::Portable]), &release[1..2]), [("release_1.9.3_portable.zip".to_string(), AssetKind::PortableZip)]);

@@ -70,9 +70,9 @@ pub fn admin_need(profile: &InstallerProfile, running_as_admin: bool) -> Option<
     }
     match profile.format? {
         _ if profile.scope != InstallScope::Machine => None,
-        InstallerFormat::WindowsInstaller | InstallerFormat::Burn | InstallerFormat::Msix => None,
+        format if format.asks_for_rights() => None,
         InstallerFormat::Portable => Some(AdminNeed::Required),
-        InstallerFormat::Exe | InstallerFormat::Mixed => Some(AdminNeed::Undeclared),
+        _ => Some(AdminNeed::Undeclared),
     }
 }
 
@@ -92,10 +92,10 @@ mod tests {
         assert_eq!(need(Machine, Exe, None, false), Some(AdminNeed::Undeclared));
         assert_eq!(need(Machine, Mixed, None, false), Some(AdminNeed::Undeclared));
         assert_eq!(need(Machine, Portable, None, false), Some(AdminNeed::Required));
-        for format in [WindowsInstaller, Burn, Msix] {
+        for format in [WindowsInstaller, Burn, Msix, AskingMix] {
             assert_eq!(need(Machine, format, None, false), None, "{format:?}");
         }
-        for format in [WindowsInstaller, Burn, Exe, Msix, Portable, Mixed] {
+        for format in [WindowsInstaller, Burn, Exe, Msix, Portable, Mixed, AskingMix] {
             assert_eq!(need(Machine, format, Some(ElevationRequired), false), Some(AdminNeed::Required), "{format:?}");
             assert_eq!(need(Machine, format, Some(ElevatesSelf), false), None, "{format:?}");
             for scope in [User, Unknown] {

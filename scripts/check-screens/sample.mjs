@@ -470,6 +470,7 @@ export const SAMPLES = {
     qaRun: run([
       result("sample-editor", "Sample Editor", "failed", message("result_apt_locked"), { method: "apt", install_state: "kept", verified_version: "1.4.0", ...next("next_wait_apt") }),
       result("org.example.Viewer", "Sample Viewer", "succeeded", message("result_version_confirmed"), { method: "flatpak", verified_version: "1.5.0" }),
+      result("sample-portable", "Sample Portable", "failed", message("portable_admin_required"), { method: "github_portable", block_code: "admin_required", ...next("next_open_release_page") }),
     ]),
     qaUninstall: {
       "sample-editor": {

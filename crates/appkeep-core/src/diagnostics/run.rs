@@ -13,8 +13,8 @@ use crate::update::backup::{self, HistoryOutcome, HistoryRecord, HistoryStore};
 use crate::update::install_state::{self, InstallState, StateBasis};
 use crate::update::run_lock::RunLock;
 use crate::update::runner::{OutcomeCounts, UpdateRuntime, winget_reinstall_command};
-use crate::update::services::{self, ProgramService, ServiceOutcome, ServiceState};
-use crate::update::{download, sys};
+use crate::update::services::{self, ProgramService, ServiceOutcome};
+use crate::update::{staging, sys};
 use crate::version::{self, VersionCompare};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -221,8 +221,9 @@ impl Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        // 오류로 끝난 실행은 결과를 이미 알렸다. 패닉으로 끝난 것만 다음에 시작할 때 확인한다.
-        if !std::thread::panicking() {
+        // 오류로 끝난 실행은 결과를 이미 알렸다. 패닉으로 끝난 것과 서비스를 되돌리지 못한 것만 다음에 시작할 때 확인한다.
+        // 패닉이 난 뒤 다른 스레드가 이 값을 마지막으로 놓을 수 있어, 패닉인지만으로는 정할 수 없다.
+        if !std::thread::panicking() && self.marker().services.is_empty() {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -266,13 +267,12 @@ pub async fn recover_with(paths: &AppPaths, runtime: &UpdateRuntime) -> Option<I
     inspect(&RunLock::hold(paths).ok()?, paths, runtime).await
 }
 
-async fn inspect(lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> Option<Interruption> {
+async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> Option<Interruption> {
     let path = marker_path(paths);
-    let has_leftovers = fs::read_dir(paths.downloads_staging_dir()).is_ok_and(|mut d| d.next().is_some());
-    if !path.is_file() && !has_leftovers {
+    if !path.is_file() && !staging::has_leftovers(paths) {
         return None;
     }
-    download::clean_leftovers(lock, paths);
+    staging::clean_leftovers(paths);
     let Some((marker, marked)) = read_marker(paths).and_then(|m| Some((m.clone(), m.app?))) else {
         // 항목을 시작하기 전에 꺼졌거나 쓰는 도중에 끊긴 파일이다.
         let _ = fs::remove_file(&path);
@@ -308,9 +308,7 @@ async fn inspect(lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> O
         .services()
         .into_iter()
         .flat_map(|control| {
-            marker.services.iter().filter(move |s| {
-                control.state(&s.name) == Some(ServiceState::Stopped) && services::start(control, &s.name).is_err()
-            })
+            marker.services.iter().filter(move |s| !services::revive(control, &s.name))
         })
         .map(|s| s.name.clone())
         .collect();
@@ -447,3 +445,30 @@ async fn probe(
     (probe.state(marked.from_version.as_deref()), Some(basis), version)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// 설치 프로세스를 지켜보는 스레드가 기록을 마지막으로 놓으면, 패닉이 난 실행의 표시까지 지워졌다.
+    #[test]
+    fn keeps_the_marker_while_a_service_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().join("data"));
+        let service = || ProgramService { name: "Sample".into(), display_name: "Sample".into(), process: "sample.exe".into() };
+        for (restored, kept) in [(false, true), (true, false)] {
+            let rec = Arc::new(Recorder::start(&paths, RunKind::Update, 1, None));
+            let (watcher, service) = (rec.clone(), service());
+            let run = std::thread::spawn(move || {
+                rec.services(&[service]);
+                if restored {
+                    rec.services_restored(&[]);
+                }
+                panic!("시험용 패닉");
+            });
+            assert!(run.join().is_err());
+            drop(watcher);
+            assert_eq!(marker_path(&paths).exists(), kept);
+        }
+    }
+}

@@ -14,7 +14,7 @@ use crate::detect::system::apt::Simulated;
 use crate::detect::winget_manifest::{self, WingetCheckSource};
 use crate::detect::zone;
 use crate::model::{
-    AppConfig, AppEntry, AppStatus, ElevationRequirement, InstallScope, InstallerFacts, InstallerFormat, InventorySnapshot, ManagementChannel,
+    AppConfig, AppEntry, AppStatus, ElevationRequirement, InstallScope, InstallerFacts, InstallerFormat, InstallerKind, InventorySnapshot, ManagementChannel,
     PackageManager, SCHEMA_VERSION, ScopeSupport, SourceKind, SystemManager, SystemPackage, UpgradeBehavior, WingetMatch, sentence,
 };
 use crate::security::{self, cache::SecurityCacheStore};
@@ -40,6 +40,7 @@ use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::services::{self, ProgramService, ServiceControl, ServiceOutcome, Stopped};
 use crate::update::space::{self, DownloadEstimate};
+use crate::update::staging::{self, MakeProtected, Staging};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
 use crate::update::system::{self, NoRoot, SystemRevert, SystemRunner};
 use crate::update::winget_code;
@@ -672,6 +673,8 @@ pub struct UpdateRuntime {
     pub mock_internet_lost: Option<bool>,
     /// 드라이브의 여유 공간 대신 읽을 값
     pub free_disk: Option<ReadFreeDisk>,
+    /// 관리자만 쓸 수 있는 임시 폴더를 만드는 방법 대신 쓸 것
+    pub make_protected: Option<MakeProtected>,
     /// 배포판의 명령 대신 쓸 가짜 명령
     pub system: Option<SystemRunner>,
 }
@@ -710,7 +713,7 @@ impl UpdateRuntime {
         self.system.clone().unwrap_or_default()
     }
 
-    fn running_as_admin(&self) -> bool {
+    pub(crate) fn running_as_admin(&self) -> bool {
         self.mock_running_as_admin.unwrap_or_else(sys::is_process_elevated)
     }
 
@@ -1131,6 +1134,13 @@ async fn prepare_plan(
         let locale_change = portable_entry::other_language(details.language.as_deref(), &winget_check.installer_locales)
             .zip(details.language.clone())
             .map(|(new, installed)| LocaleChange { installed, new });
+        let modified_portable = details.modified();
+        if block_code.is_none()
+            && let Some(reason) = modified_portable.as_ref().and_then(|m| m.already_newest(app, to_version.as_deref()))
+        {
+            block_code = Some(BlockCode::AssetVersionNotNewer);
+            blocked_reason = Some(reason);
+        }
         let pending_drivers = drivers::pending_deletion(app, &driver_services);
         let driver = drivers::is_driver(app, &driver_services);
         if block_code.is_none() && driver && !pending_drivers.is_empty() {
@@ -1140,7 +1150,7 @@ async fn prepare_plan(
 
         // 계정과 권한 때문에 실행할 수 없으면 다른 이유보다 먼저 알린다.
         if let Some((code, reason, _)) =
-            privilege_block(app, method, facts, both_scopes, running_as_admin, other_account)
+            privilege_block(app, method, facts, both_scopes, driver, running_as_admin, other_account)
                 .filter(|(code, ..)| *code != BlockCode::AdminRequired || !block_code.is_some_and(BlockCode::stays_with_admin))
         {
             block_code = Some(code);
@@ -1252,7 +1262,7 @@ async fn prepare_plan(
             blocked_reason_i18n,
             verification,
             requires_admin,
-            modified_portable: details.modified(),
+            modified_portable,
             locale_change,
             driver,
             install_scope,
@@ -1332,7 +1342,7 @@ async fn prepare_plan(
         running_as_admin,
         for_admin,
         other_account,
-        download: space::estimate(&items, &paths.downloads_staging_dir(), &|path| match runtime {
+        download: space::estimate(&items, &staging::parent(paths, running_as_admin), &|path| match runtime {
             Some(runtime) => runtime.free_disk(path),
             None => host::free_disk_bytes(path),
         }),
@@ -1421,14 +1431,14 @@ pub async fn detect_local_modification(app: &AppEntry, client: &GitHubClient) ->
 
 /// 저장된 업데이트 계획을 검증하고 실행한다. 다른 창이나 CLI의 실행과 겹치지 않도록 잠금을 쥐고 부른다.
 pub async fn execute_update_plan(
-    lock: &RunLock,
+    _lock: &RunLock,
     paths: &AppPaths,
     plan_id: &str,
     options: &UpdateExecuteOptions,
     control: impl Into<RunControl>,
     on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
 ) -> Result<UpdateRunSummary> {
-    download::clean_leftovers(lock, paths);
+    staging::clean_leftovers(paths);
     let runtime = UpdateRuntime::default();
     let mut summary =
         Box::pin(execute_update_plan_with_runtime(paths, plan_id, options, control, &runtime, on_progress)).await?;
@@ -1484,21 +1494,23 @@ pub async fn execute_update_plan_with_runtime(
     let snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| AppKeepError::InvalidInput(msg!(InventoryMissing)))?;
-    run_plan(paths, plan, snapshot, options, control, runtime, on_progress).await
+    let config = load_config(paths).unwrap_or_default();
+    run_plan(paths, plan, snapshot, config, options, control, runtime, on_progress).await
 }
 
-/// 이미 읽은 계획과 목록으로 실행한다. 관리자 권한 쪽은 내용을 확인한 뒤 파일을 다시 읽지 않는다.
+/// 이미 읽은 계획과 목록, 설정으로 실행한다. 관리자 권한 쪽은 내용을 확인한 뒤 파일을 다시 읽지 않는다.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_plan(
     paths: &AppPaths,
     plan: UpdatePlan,
     mut snapshot: InventorySnapshot,
+    config: AppConfig,
     options: &UpdateExecuteOptions,
     control: impl Into<RunControl>,
     runtime: &UpdateRuntime,
     on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
 ) -> Result<UpdateRunSummary> {
     let RunControl { cancel, stop_after_current } = control.into();
-    let config = load_config(paths).unwrap_or_default();
     let inv_store = InventoryStore::new(paths.inventory_path());
     let history = HistoryStore::new(paths.history_path());
 
@@ -1701,6 +1713,14 @@ pub(crate) async fn run_plan(
             reopen_command = closed.reopen.as_ref().filter(|_| closed.closed).map(ReopenTarget::command);
             gate = check_safety_gates(item, &scope, options, runtime);
         }
+        // 멈출 서비스는 여기서 한 번만 읽는다. 위의 확인을 거친 뒤에 켜진 서비스도 같은 조건으로 다시 본다.
+        let own_handling =
+            installer_stops_services(&app, item.method, item.installer, item.selected_asset.as_ref(), running_as_admin);
+        let services = match gate {
+            Some(_) => Vec::new(),
+            None => check_running(&scope, Some(runtime), own_handling).services,
+        };
+        let gate = gate.or_else(|| service_gate(&services, options, running_as_admin));
         if let Some((code, msg, next)) = gate {
             let blocked = make_result(
                 item,
@@ -1723,9 +1743,6 @@ pub(crate) async fn run_plan(
 
         let driver_before = item.driver.then(|| runtime.driver_state());
         // 멈춘 서비스는 아래에서 결과와 관계없이 되돌린다. 그 전에 꺼지면 다음에 시작할 때 알 수 있도록 먼저 적어 둔다.
-        let own_handling =
-            installer_stops_services(&app, item.method, item.installer, item.selected_asset.as_ref(), running_as_admin);
-        let services = check_running(&scope, Some(runtime), own_handling).services;
         // 실행한 뒤에는 등록이 바뀌어 알 수 없으므로 폴더도 미리 구한다.
         let service_dir = scope.program_dir().filter(|_| !services.is_empty());
         let stopped = match service_control.filter(|_| !services.is_empty()) {
@@ -1912,6 +1929,7 @@ fn privilege_block(
     method: UpdateMethod,
     facts: Option<InstallerFacts>,
     both_scopes: bool,
+    driver: bool,
     running_as_admin: bool,
     other_account: bool,
 ) -> Option<(BlockCode, Message, Message)> {
@@ -1932,6 +1950,14 @@ fn privilege_block(
     }
     if let Some(need) = facts.and_then(|f| privilege::admin_need(&InstallerProfile::new(&f, scope), running_as_admin)) {
         return Some((BlockCode::AdminRequired, need.message(), msg!(NextContinueAsAdmin)));
+    }
+    // 드라이버는 이전 버전만 지워지면 장치를 쓸 수 없게 되므로, 권한이 필요한지 모를 때도 막는다.
+    // 지금 MSI로 설치되어 있으면 새 버전도 스스로 권한을 요청하는 것으로 본다.
+    let unread = facts.is_none_or(|f| f.format.is_none() && f.elevation.is_none());
+    let is_msi = asset::infer_installer_kind(app) == InstallerKind::Msi
+        || app.winget.as_ref().and_then(|w| w.installer_category.as_deref()).is_some_and(|c| c.eq_ignore_ascii_case("msi"));
+    if !running_as_admin && driver && unread && scope == InstallScope::Machine && !is_msi {
+        return Some((BlockCode::AdminRequired, msg!(AdminUnreadDriver), msg!(NextContinueAsAdmin)));
     }
     // winget은 무설치와 MSIX에 `--scope machine`을 지정하면 관리자 권한을 요구한다.
     if !running_as_admin && both_scopes && scope == InstallScope::Machine && winget_sets_scope(app) {
@@ -2044,7 +2070,10 @@ fn installer_stops_services(
     running_as_admin: bool,
 ) -> bool {
     let windows_installer = match (method, facts.and_then(|f| f.format)) {
-        (UpdateMethod::Winget, Some(format)) => matches!(format, InstallerFormat::WindowsInstaller | InstallerFormat::Burn),
+        (UpdateMethod::Winget, Some(format)) => {
+            matches!(format, InstallerFormat::WindowsInstaller | InstallerFormat::Burn | InstallerFormat::AskingMix)
+                && !facts.is_some_and(|f| f.packaged_service)
+        }
         (UpdateMethod::Winget, None) => {
             app.winget.as_ref().and_then(|w| w.installer_category.as_deref()).is_some_and(|c| c.eq_ignore_ascii_case("msi"))
         }
@@ -2064,7 +2093,7 @@ fn check_safety_gates(
     // 1. 우회 불가 차단(--allow-unverified 등으로 절대 통과하지 않음)
     // 계획을 만든 창과 실행하는 창의 계정이나 권한이 다를 수 있어 다시 확인한다.
     let blocked =
-        privilege_block(app, item.method, item.installer, item.both_scopes, running_as_admin, runtime.other_account())
+        privilege_block(app, item.method, item.installer, item.both_scopes, item.driver, running_as_admin, runtime.other_account())
             .filter(|(code, ..)| *code != BlockCode::AdminRequired || !item.block_code.is_some_and(BlockCode::stays_with_admin));
     if blocked.is_some() {
         return blocked;
@@ -2108,7 +2137,11 @@ fn check_safety_gates(
             code,
             stored(&item.blocked_reason, &item.blocked_reason_i18n)
                 .unwrap_or_else(|| msg!(AssetStateNotRunnable)),
-            if code == BlockCode::ReleaseUnread { msg!(NextRefreshList) } else { msg!(NextOpenReleasePage) },
+            match code {
+                BlockCode::ReleaseUnread => msg!(NextRefreshList),
+                BlockCode::AssetVersionNotNewer if item.method == UpdateMethod::Winget => msg!(NextRefreshList),
+                _ => msg!(NextOpenReleasePage),
+            },
         ));
     }
     if matches!(
@@ -2212,12 +2245,17 @@ fn check_safety_gates(
         let reason = msg!(ResultLocaleDiffers, installed = &change.installed, new = &change.new);
         return Some((BlockCode::LocaleDiffers, reason, msg!(NextAllowLocaleChange)));
     }
-    // 계획을 만든 뒤에 스스로 업데이트했을 수 있어 다시 확인한다.
+    // 계획을 만든 뒤에 스스로 업데이트했을 수 있다. 그 파일은 사용자가 확인한 것이 아니므로 허용 옵션으로도 덮어쓰지 않는다.
     if item.method == UpdateMethod::Winget
-        && !options.allow_overwrite_modified
         && let Some(modified) = runtime.details(app).modified()
     {
-        return Some((BlockCode::PortableModified, modified_reason(&modified), msg!(NextAllowOverwriteModified)));
+        let reason = modified_reason(&modified);
+        if item.modified_portable.as_ref() != Some(&modified) {
+            return Some((BlockCode::PortableModified, reason, msg!(NextRecreatePlan)));
+        }
+        if !options.allow_overwrite_modified {
+            return Some((BlockCode::PortableModified, reason, msg!(NextAllowOverwriteModified)));
+        }
     }
     if item.driver && !options.allow_driver_update {
         return Some((BlockCode::DriverUpdate, msg!(ResultDriverUpdate), msg!(NextAllowDriverUpdate)));
@@ -2233,17 +2271,25 @@ fn check_safety_gates(
             msg!(NextCloseApp),
         ));
     }
-    if !check.services.is_empty() && !running_as_admin {
-        return Some((BlockCode::AdminRequired, service_needs_admin(&check.services), msg!(NextContinueAsAdmin)));
+    service_gate(&check.services, options, running_as_admin)
+}
+
+/// 서비스는 관리자 권한이 있고 사용자가 확인한 때만 멈춘다.
+fn service_gate(
+    services: &[ProgramService],
+    options: &UpdateExecuteOptions,
+    running_as_admin: bool,
+) -> Option<(BlockCode, Message, Message)> {
+    if services.is_empty() {
+        None
+    } else if !running_as_admin {
+        Some((BlockCode::AdminRequired, service_needs_admin(services), msg!(NextContinueAsAdmin)))
+    } else if !options.allow_stop_services {
+        let reason = msg!(ResultServiceRunning, services = service_names(services));
+        Some((BlockCode::ServiceRunning, reason, msg!(NextAllowStopServices)))
+    } else {
+        None
     }
-    if !check.services.is_empty() && !options.allow_stop_services {
-        return Some((
-            BlockCode::ServiceRunning,
-            msg!(ResultServiceRunning, services = service_names(&check.services)),
-            msg!(NextAllowStopServices),
-        ));
-    }
-    None
 }
 
 fn modified_reason(modified: &ModifiedPortable) -> Message {
@@ -2825,8 +2871,8 @@ where
     if let Some(change) = item.locale_change.as_ref().filter(|_| options.allow_locale_change) {
         cmd.args(["--locale", &change.new]);
     }
-    // 바뀐 파일이 있을 때만 붙인다. 이 옵션은 winget의 다른 확인도 건너뛴다.
-    if options.allow_overwrite_modified && runtime.details(scope.app).modified().is_some() {
+    // 계획에서 바뀐 파일로 표시해 확인받은 항목에만 붙인다. 이 옵션은 winget의 다른 확인도 건너뛴다.
+    if options.allow_overwrite_modified && item.modified_portable.is_some() {
         cmd.arg("--force");
     }
     cmd.args([
@@ -3061,12 +3107,10 @@ where
         );
     };
 
-    let staging_root = paths
-        .downloads_staging_dir()
-        .join(format!("{}-{}", item.app_id, Utc::now().format("%Y%m%d%H%M%S%3f")));
-    let download_path = staging_root.join(&sel.name);
-
-    if let Some(short) = space::shortage(item, &staging_root, &[], &|path| runtime.free_disk(path)) {
+    let running_as_admin = runtime.running_as_admin();
+    if let Some(short) =
+        space::shortage(item, &staging::parent(paths, running_as_admin), &[], &|path| runtime.free_disk(path))
+    {
         let mb = |bytes: u64| (bytes / (1024 * 1024)) as usize;
         return make_result(
             item,
@@ -3087,6 +3131,27 @@ where
             Vec::new(),
         );
     }
+
+    let staging = match Staging::create(paths, &item.app_id, running_as_admin, runtime.make_protected.as_ref()) {
+        Ok(staging) => staging,
+        Err(e) => {
+            return make_result(
+                item,
+                HistoryOutcome::Failed,
+                None,
+                None,
+                msg!(TempFolderFailed, detail = e),
+                Some(msg!(NextCheckDisk)),
+                Some(sel.name.clone()),
+                None,
+                SignerComparison::Skipped,
+                None,
+                Vec::new(),
+            );
+        }
+    };
+    let staging_root = staging.path().to_path_buf();
+    let download_path = staging_root.join(&sel.name);
 
     emit(
         "download",
@@ -4113,12 +4178,19 @@ fn judge_driver(res: UpdateItemResult, app: &AppEntry, before: &DriverState, aft
         UpdateItemResult { reason, reason_i18n, next_action, next_action_i18n, ..res }
     };
     match res.outcome {
-        HistoryOutcome::Succeeded if before.needs_restart(app, after) => {
+        HistoryOutcome::Succeeded | HistoryOutcome::NeedsVerification if before.needs_restart(app, after) => {
             let res = UpdateItemResult { outcome: HistoryOutcome::RebootRequired, ..res };
             with(res, Some(msg!(ResultDriverNeedsRestart)), msg!(NextRestartPc))
         }
         // 다시 시작해야 하는지 확실하지 않아 성공으로 두고 권하기만 한다.
         HistoryOutcome::Succeeded => with(res, None, msg!(NextRestartAdvised)),
+        HistoryOutcome::NeedsVerification => {
+            let next = match res.next_action_i18n.clone() {
+                Some(check) => msg!(NextWithWarning, action = check, warning = msg!(NextRestartAdvised)),
+                None => msg!(NextRestartAdvised),
+            };
+            with(res, None, next)
+        }
         HistoryOutcome::Failed if res.was_attempted() => {
             let pending = drivers::pending_deletion(app, &after.services);
             if pending.is_empty() {

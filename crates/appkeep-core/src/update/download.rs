@@ -4,8 +4,6 @@
 //! 전체 시간은 제한하지 않는다. 느린 회선에서도 계속 받고 있으면 기다리고, 받지 못한 채 지난 시간으로만 멈춘다.
 
 use crate::message::Message;
-use crate::state::AppPaths;
-use crate::update::run_lock::RunLock;
 use crate::update::verify::compute_file_sha256;
 use chrono::{DateTime, Utc};
 use reqwest::header::{CONTENT_RANGE, ETAG, HeaderMap, IF_RANGE, LOCATION, RANGE, RETRY_AFTER, USER_AGENT};
@@ -387,23 +385,6 @@ fn without_url(e: reqwest::Error) -> String {
         cause = inner;
     }
     cause.to_string()
-}
-
-/// 비정상 종료로 남은 임시 폴더를 지운다. AppKeep이 만드는 `<프로그램 ID>-<17자리 시각>` 이름만 대상이다.
-/// 잠금을 쥔 동안에는 받는 중인 폴더가 없다. 이전 버전이 받고 있을 수 있어 하루가 지난 것만 지운다.
-pub fn clean_leftovers(_lock: &RunLock, paths: &AppPaths) {
-    const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
-    let ours = |name: &str| {
-        name.rsplit_once('-').is_some_and(|(id, time)| {
-            !id.is_empty() && time.len() == 17 && time.bytes().all(|b| b.is_ascii_digit())
-        })
-    };
-    let Ok(entries) = fs::read_dir(paths.downloads_staging_dir()) else { return };
-    entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_str().is_some_and(ours))
-        .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)))
-        .for_each(|e| drop(fs::remove_dir_all(e.path())));
 }
 
 #[cfg(test)]

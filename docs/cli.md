@@ -229,7 +229,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 |---|---|---|---|
 | `driver`: `true` | 드라이버를 바꾸는 업데이트임. 실패하면 드라이버가 없어질 수 있으므로 다시 설치할 파일을 먼저 준비함 | `--allow-driver-update` | `driver_update` |
 | `services` | 업데이트하는 동안 멈출 서비스가 있음. 관리자 권한 터미널에서 실행해야 하며, 업데이트가 실패해도 서비스를 다시 켬 | `--stop-services` | `service_running` |
-| `modified_portable` | winget 무설치 프로그램의 실행 파일(`file`)이 설치한 뒤 바뀜. `version`이 새 버전보다 높으면 업데이트하지 않아도 됨 | `--overwrite-modified` | `portable_modified` |
+| `modified_portable` | winget 무설치 프로그램의 실행 파일(`file`)이 설치한 뒤 바뀜. `version`은 지금 파일의 버전임. 새 버전과 같거나 더 높으면 `block_code`가 `asset_version_not_newer`가 되며 옵션으로도 실행하지 않음 | `--overwrite-modified` | `portable_modified` |
 | `locale_change` | 새 버전에 지금 언어(`installed`)의 설치 파일이 없어 다른 언어(`new`)로 바뀜 | `--allow-locale-change` | `locale_differs` |
 
 ```powershell
@@ -239,6 +239,7 @@ appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --overwrite-mo
 appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-change --json
 ```
 
+- `--overwrite-modified`는 계획에 `modified_portable`이 있는 항목에만 적용함. 계획을 만든 뒤에 파일이 바뀌면 옵션이 있어도 `portable_modified`로 끝나므로 `appkeep update <id>... --json`으로 계획을 다시 만들어 확인함
 - 결과의 `services[].restore`가 `not_started`이면 서비스가 다시 켜지지 않은 것임. `warning`에 적힌 이름을 확인하고 PC를 다시 시작하거나, 관리자 권한 터미널에서 `sc start <서비스 이름>`을 실행함
 - 드라이버를 업데이트한 뒤 `outcome`이 `reboot_required`이면 PC를 다시 시작해야 새 드라이버가 적용됨. `succeeded`여도 `next_action`에서 다시 시작을 권하면 작업을 저장한 뒤 다시 시작함
 - 결과의 `leftover_files`는 이전 업데이트에서 넣었으나 새 버전에는 없는 파일임. AppKeep은 지우지 않으므로 필요 없는 파일인지 확인한 뒤 직접 지움. 직접 바꾼 파일은 여기에 나오지 않음
@@ -261,7 +262,7 @@ appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale
 | `scope_differs` | 범위가 바뀌거나 하나 더 설치될 수 있고 `--allow-scope-change`가 없음 | 관리자 권한이면 일반 권한 터미널에서 다시 실행함. 아니면 다른 파일을 고르거나 옵션을 더함 |
 | `other_account` | 로그인한 사용자와 다른 계정으로 실행 중임 | 로그인한 계정의 일반 권한 터미널에서 다시 실행함 |
 | `admin_context_prohibited` | 관리자 권한에서 설치할 수 없는 프로그램임 | 일반 권한 터미널에서 다시 실행함 |
-| `admin_required` | 관리자 권한이 필요함. 모든 사용자용인데 필요한 권한이 패키지 정보에 적혀 있지 않은 설치 파일도 해당함 | 관리자 권한 터미널을 열어 계획이나 결과의 `admin_command`를 실행함. 이 명령은 그 항목만 모은 새 계획을 만들므로 `업데이트 절차` 1번부터 다시 함 |
+| `admin_required` | 관리자 권한이 필요함. 모든 사용자용인데 필요한 권한이 패키지 정보에 적혀 있지 않은 설치 파일과, 패키지 정보를 읽지 못한 모든 사용자용 드라이버도 해당함 | 관리자 권한 터미널을 열어 계획이나 결과의 `admin_command`를 실행함. 이 명령은 그 항목만 모은 새 계획을 만들므로 `업데이트 절차` 1번부터 다시 함 |
 | `elevation_declined` | 관리자 권한 확인을 거절함 | 다시 실행하고 확인 창에서 허용함 |
 | `elevation_missing` | 권한이 없어 설치 파일이 끝까지 실행되지 못함 | 관리자 권한 터미널에서 다시 실행함 |
 | `service_not_stopped` | 서비스를 멈추지 못했거나 스스로 다시 켜져 업데이트하지 않음 | `reason`의 서비스를 쓰는 프로그램을 끝낸 뒤 다시 실행함 |
@@ -492,7 +493,7 @@ appkeep show missing-00000000 --json
 | `2.0` 내 11차 추가 필드 | 프로그램: `winget.installed_architecture` · `winget.upgrade_behavior` · `winget.found_by_id`<br>계획: `needs_attention` · `upgrade_behavior` · `running`(`pid` · `started_at` · `name` · `path` · `started_by` · `close_block`) · `running_unknown` · `close_block`, `block_code`의 `uninstalls_previous` · `winget_upgrade_denied` · `winget_package_not_found` 값<br>결과 · 기록: `install_state` · `state_basis` · `exit_code` · `installer_exit_code` · `reinstall_command`<br>실행 요약: `removed` · `not_run` · `refresh_error`<br>진행 상황: `stage`의 `close` · `wait_finish` · `refresh` 값, `waiting_for`의 `leftover_process` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 12차 추가 필드 | 프로그램: `install_scope`(`scope` · `evidence`) · `winget.installer`(`elevation` · `scope_support` · `packaged_service`)<br>계획: `install_scope` · `both_scopes` · `scope_argument` · `installer` · `scope_warning` · `other_account` · `download`(`known_bytes` · `unknown_items` · `shortages`), `block_code`의 `disk_space_low` · `other_account` · `scope_unsupported` · `scope_ambiguous` · `scope_differs` · `elevation_declined` · `elevation_missing` 값<br>결과 · 기록: `scope_change` · `winget_log` · `run_id` · `version_after`(기록만)<br>실행 요약: `run_id` · `not_run[].reason`의 `network_lost` 값<br>진행 상황: `run_downloaded_bytes` · `run_total_bytes` | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 13차 추가 필드(Linux) | 프로그램: `system_package`(`manager` · `name` · `branch` · `arch` · `user_install` · `origin` · `available_version` · `revision` · `available_revision` · `held` · `phased` · `auto_update` · `waiting_for_close` · `essential` · `local` · `index_time` · `checked_at` · `lookup_error` · `unfinished` · `runtimes`), `management` · `sources` · `origin.kind`의 `apt` · `flatpak` · `snap` 값<br>목록 전체: `system_scan_errors`(`manager` · `code`)<br>계획: `also_changed`(`name` · `from` · `to`), `method`의 `apt` · `flatpak` · `snap` · `github_deb` 값, `block_code`의 `system_changes` · `system_conflict` · `system_locked` 값<br>결과: `state_basis`의 `system_package_list` 값<br>삭제 계획: `also_removed`, `method`의 `apt` · `flatpak` · `snap` 값 | 버전 번호 · 기존 필드 의미 유지 · Windows에서는 값이 없음 |
-| `2.0` 내 14차 추가 필드 | 프로그램: `winget.installer`의 `format` · `listed_scope` · `released`, `winget.installer_locales` · `winget.unchanged_by`<br>계획: `driver` · `services` · `modified_portable`(`file` · `version`) · `locale_change`(`installed` · `new`) · `for_admin` · `admin_command`, 배포 파일 `kind`의 `installer_zip` 값, `block_code`의 `driver_update` · `service_running` · `service_not_stopped` · `portable_modified` · `locale_differs` · `release_unread` 값<br>결과: `services` · `reopen_command` · `leftover_files`<br>기록: `target_version`<br>실행 요약: `admin_command`<br>진행 상황: `stage`의 `stop_services` · `start_services` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
+| `2.0` 내 14차 추가 필드 | 프로그램: `winget.installer`의 `format` · `listed_scope` · `released`, `winget.installer_locales` · `winget.unchanged_by` · `winget.modified_version`<br>계획: `driver` · `services` · `modified_portable`(`file` · `version` · `sha256`) · `locale_change`(`installed` · `new`) · `for_admin` · `admin_command`, 배포 파일 `kind`의 `installer_zip` 값, `block_code`의 `driver_update` · `service_running` · `service_not_stopped` · `portable_modified` · `locale_differs` · `release_unread` 값<br>결과: `services` · `reopen_command` · `leftover_files`<br>기록: `target_version`<br>실행 요약: `admin_command`<br>진행 상황: `stage`의 `stop_services` · `start_services` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 
 ## Linux에서 사용
 

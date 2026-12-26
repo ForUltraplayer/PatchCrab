@@ -34,6 +34,7 @@ windows-sys = { version = "0.60", features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Security_Cryptography_Catalog",
     "Win32_Security_WinTrust",
@@ -63,3 +64,7 @@ tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
+
+[[test]]
+name = "handoff_child"
+harness = false

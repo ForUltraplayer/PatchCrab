@@ -378,6 +378,7 @@ async function checkLinux(lang, size) {
   expect(name("confirm"), await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "false"`), "확인란을 골라도 실행할 수 없음");
   await go("&qaUpdate=result");
   await shot("result");
+  expect(name("result"), await evaluate("document.querySelector('[data-testid=continue-as-admin]') === null"), "Linux에서 관리자 권한으로 이어서 하는 단추가 나옴");
 
   await go("&select=sample-editor&qaUninstall=1");
   await shot("uninstall");

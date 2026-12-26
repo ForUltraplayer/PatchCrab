@@ -75,6 +75,7 @@ interface UpdateModalProps {
   onResume: (appIds: string[]) => Promise<void>;
   /** 관리자 권한 항목을 먼저 실행하느라 남겨 둔 항목 */
   restIds: string[];
+  linux: boolean;
   onContinueAsAdmin: (appIds: string[], assetOverrides: Record<string, string>, restIds: string[]) => Promise<void>;
   reportsOpen: boolean;
   onDiagnose: (appId: string) => void;
@@ -176,6 +177,7 @@ export function UpdateModal({
   onResume,
   restIds,
   onContinueAsAdmin,
+  linux,
   reportsOpen,
   onDiagnose,
 }: UpdateModalProps) {
@@ -245,7 +247,7 @@ export function UpdateModal({
   const closable = items.filter((i) => i.running_processes.length > 0 && !i.close_block && !closer.views[i.app_id]);
   const removed = (runResult?.results ?? []).filter((r) => r.install_state === "removed");
   const notRun = runResult?.not_run ?? [];
-  const adminIds = adminContinuable(plan, stage === "result" ? [...excludedItems, ...(runResult?.results ?? [])] : items);
+  const adminIds = adminContinuable(linux, plan, stage === "result" ? [...excludedItems, ...(runResult?.results ?? [])] : items);
   const retryIds = runResult ? retryable(runResult).filter((id) => !adminIds.includes(id)) : [];
   const runBytes = { done: progress?.run_downloaded_bytes ?? 0, total: progress?.run_total_bytes ?? 0 };
   const isLastItem = progress !== null && progress.item_index >= progress.item_total;
