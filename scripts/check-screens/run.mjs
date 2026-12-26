@@ -148,7 +148,16 @@ const seen = (selector) => `(() => {
 })()`;
 const text = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ""`);
 const click = async (selector) => {
-  await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  // 바로 앞에서 누른 결과가 아직 그려지지 않았을 수 있어, 단추가 나올 때까지 3초까지 기다린다.
+  const found = await evaluate(`(async () => {
+    for (let i = 0; i < 60; i++) {
+      const button = document.querySelector(${JSON.stringify(selector)});
+      if (button) return button.click(), true;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return false;
+  })()`);
+  if (!found) throw new Error(`${selector}: 누를 단추가 없음`);
   await sleep(120);
 };
 const RUN = "dialog[open] .ak-run-btn";
@@ -214,7 +223,14 @@ async function open(sample, lang, theme, [width, height], query = "") {
   // 새 화면으로 바뀌기 전의 화면을 다 열린 것으로 잘못 보지 않게 표시해 둔다.
   await evaluate("window.previousPage = true");
   await call("Page.navigate", { url: `${origin}/?qaData=/sample-${sample}.json&lang=${lang}&theme=${theme}${query}` });
-  const ready = query.includes("qaState=loading") ? "main progress" : /qaUpdate|qaSettings|qaHistory|qaUninstall|qaRegister|openReview/.test(query) ? "dialog[open] button" : ".ak-workspace";
+  // 창은 자료를 읽기 전에도 열려 있으므로, 업데이트 창은 내용이 채워질 때까지 기다린다.
+  const ready = query.includes("qaState=loading")
+    ? "main progress"
+    : query.includes("qaUpdate")
+      ? "body:has(.ak-workspace) dialog[open] [data-testid=update-body] > *"
+      : /qaSettings|qaHistory|qaUninstall|qaRegister|openReview/.test(query)
+        ? "body:has(.ak-workspace) dialog[open]"
+        : ".ak-workspace";
   let opened = false;
   for (let i = 0; i < 300 && !opened; i++) {
     await sleep(50);
@@ -523,7 +539,7 @@ async function checkRest(lang, theme, size) {
   expect(name("diagnostics"), (await text("[data-testid=diagnostics-redacted]")).includes("37"), "가린 곳의 수가 없음");
   const sentErrors = await evaluate(`(async () => {
     const sent = [];
-    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => (sent.push([command, args]), "C:\\\\진단\\\\appkeep.zip") };
+    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => (sent.push([command, args]), "C:\\\\Diagnostics\\\\appkeep.zip") };
     [...document.querySelectorAll("dialog[open]")].at(-1).querySelector(".ak-run-btn").click();
     setTimeout(() => { throw new TypeError("sample uncaught"); });
     Promise.reject({ code: "sample_rejected" });

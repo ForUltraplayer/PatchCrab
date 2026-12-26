@@ -504,7 +504,7 @@ dialog::backdrop {
   background-color: var(--a-surface-subtle);
   color: var(--a-ink-muted);
   font-size: 11px;
-  white-space: nowrap;
+  max-inline-size: 100%;
 }
 
 .ak-blocked-badge {

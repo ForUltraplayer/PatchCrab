@@ -177,6 +177,45 @@ fn korean_texts_do_not_use_retired_terms_or_varying_particles() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// 언어별로 쓰지 않는 말. 제품 이름은 `{app}`으로만 쓴다.
+#[test]
+fn texts_use_the_app_placeholder_and_glossary_terms() {
+    let banned = [
+        ("ko", &["AppKeep", "단추"][..]),
+        ("en", &["AppKeep", "’", "cancelled", "digest"]),
+        ("ja", &["AppKeep", "Downloads", "受信ファイル", "連携", "ユーザー単位", "インストール済みのバージョン", "digest"]),
+    ];
+    let problems = banned
+        .iter()
+        .flat_map(|(lang, words)| {
+            ["shared", "cli", "ui", "linux"].into_iter().flat_map(move |file| {
+                load(lang, &[file])
+                    .into_iter()
+                    // 자리표시의 이름은 화면에 나오지 않는다.
+                    .filter(move |(key, entry)| key != "app_name" && texts(entry).iter().any(|t| words.iter().any(|w| t.replace("{cancelled}", "").contains(w))))
+                    .map(move |(key, _)| format!("{lang}/{file}: {key}"))
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// 화면에는 옵션을 넣을 곳이 없으므로 다음 조치에 CLI 옵션을 적지 않는다.
+#[test]
+fn screen_next_steps_do_not_mention_cli_options() {
+    // `sudo dpkg --configure -a`처럼 직접 실행할 명령은 화면에도 나온다.
+    let options = ["--allow", "--asset", "--stop-services", "--overwrite-modified"];
+    for lang in LANGS {
+        let problems = load(lang, &["shared", "ui"])
+            .into_iter()
+            .chain(load(lang, &["linux"]))
+            .filter(|(key, entry)| key.starts_with("core.next_") && texts(entry).iter().any(|t| options.iter().any(|option| t.contains(option))))
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        assert!(problems.is_empty(), "{lang}: {problems:?}");
+    }
+}
+
 /// 변형을 빠뜨리면 컴파일되지 않는 목록.
 macro_rules! all {
     ($ty:ident { $($name:ident),+ $(,)? }) => {{
