@@ -86,6 +86,7 @@ No prebuilt release binaries are published yet. Follow [Building from Source](#b
 |---|---|
 | Scan and check updates | Click `Check for updates` in the top bar on first launch |
 | Selective update | Check `Update available` or `Just released` items (or `Select all`) → bottom bar `Review updates` → verify method, file, checks, and rollback before running |
+| Update a single app | Select an app → `Update this app` at the top right of the details → review, then run (apps checked in the list stay checked) |
 | Filter by impact | Turn on `Low`, `Medium`, `High`, or `Unknown` next to the source tabs (more than one is fine) |
 | Update a running app | `Close and include in update` in the review window → answer if the app asks about unsaved work → run the update once it's closed |
 | Stop updating | `Stop after this one` in the progress window → `Continue with the remaining n` in the results |

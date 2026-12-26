@@ -314,6 +314,8 @@ appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale
 
 - 실행이 끝나면 시도한 항목의 설치 상태를 다시 읽어 프로그램 목록을 고침. 실패하면 `refresh_error`에 이유가 있으며, `check`를 실행해 목록을 갱신함
 - 성공과 실패는 `outcome`, 지금 설치되어 있는지는 `install_state`로 판단함
+- `--json` 없이 실행한 결과에서는 관리자 권한이 없어 시작하지 않은 항목을 `실패`에서 빼고 `관리자 권한 필요`로 표시하고 따로 셈. JSON의 `outcome`은 `failed`이고 `block_code`는 `admin_required`이며, 종료 코드는 바뀌지 않음
+- `--json` 없이 실행한 결과에서 멈춘 서비스가 다시 켜지지 않은 항목에는 `서비스 확인 필요`를 덧붙이고 따로 셈. 업데이트 자체의 `outcome`은 바뀌지 않음
 
 | `install_state` | 뜻 |
 |---|---|
