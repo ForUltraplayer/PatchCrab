@@ -233,7 +233,8 @@ export function UninstallDialog({
     plan && !plan.block_code && method && method !== "tool_command" ? t(`uninstall.start.${method}`) : null;
   // 배포판의 관리자가 지우는 동안에는 기다리기를 멈춰도 바뀌는 것이 없다.
   const canStopWaiting = !isSystemManager(method);
-  const isOpenNow = (plan?.running_processes.length ?? 0) > 0;
+  // 여기에서 지울 수 없는 프로그램은 닫아도 지울 수 없어 다시 확인할 것이 없다.
+  const isOpenNow = !plan?.block_code && (plan?.running_processes.length ?? 0) > 0;
   return (
     <dialog
       ref={ref}
