@@ -4,6 +4,7 @@
 
 use appkeep_core::detect::merge::add_system_packages;
 use appkeep_core::detect::system::{self, Tools};
+use appkeep_core::message::MessageCode;
 use appkeep_core::model::{AppConfig, AppEntry, AppStatus, InventorySnapshot, SCHEMA_VERSION};
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::status::evaluate_app;
@@ -56,9 +57,10 @@ for p in "$@"; do
   else printf '     %s 500\n        500 http://archive.example.org/demo noble/main ARCH Packages\n' "$(cat "$D/new/$p")"; fi
 done
 "#;
+/// `upgrade`의 모의 실행은 단계적으로 배포 중인 패키지를 알려 주는 `phased`를 출력한다.
 /// 모의 실행은 `simsh`가 있으면 실행하고 `sim`을 그대로 출력하며, 실제 실행은 인자를 적은 뒤 `act`를 실행한다.
 const APT_GET: &str = r#"
-case " $* " in *" upgrade "*) exit 0;; esac
+case " $* " in *" upgrade "*) cat "$D/phased" 2>/dev/null; exit 0;; esac
 if [ "$1" = "-s" ]; then [ -e "$D/simsh" ] && . "$D/simsh"; cat "$D/sim" 2>/dev/null; exit 0; fi
 printf '%s\n' "$*" >> "$D/log"
 echo "Reading package lists..."
@@ -212,6 +214,7 @@ async fn chosen_apt_packages_are_updated_by_one_command_with_pinned_versions() {
     // 한 명령으로 묶은 항목은 모두 새 버전으로 목록에 남는다.
     let saved = InventoryStore::new(distro.paths.inventory_path()).load().unwrap().unwrap().apps;
     assert_eq!(named(&saved, "alpha").installed_version_raw.as_deref(), Some("2.0"));
+    assert!(["alpha", "beta"].iter().all(|name| named(&saved, name).system_package.as_ref().unwrap().available_version.is_none()));
     assert_eq!(named(&saved, "beta").installed_version_raw.as_deref(), Some("1.1-1"));
 }
 
@@ -235,6 +238,25 @@ async fn changes_to_other_packages_need_approval_and_must_match_the_plan() {
     distro.write("sim", known);
     assert_eq!(distro.execute(&plan, &allow()).await.succeeded, 1);
     assert!(!distro.log()[0].contains("--no-remove"));
+}
+
+#[tokio::test]
+async fn an_update_in_phased_rollout_waits_unless_allowed() {
+    let distro = Distro::new(&[("alpha", "1.0", "2.0"), ("beta", "1.0", "2.0")]);
+    distro.write("phased", "Calculating upgrade...\nThe following upgrades have been deferred due to phasing:\n  alpha\nThe following packages will be upgraded:\n  beta\n");
+    distro.write("sim", "Inst alpha [1.0] (2.0 Demo:1 [amd64])\n");
+    let apps = distro.scan().await;
+    let alpha = named(&apps, "alpha");
+    assert_eq!((alpha.status, named(&apps, "beta").status), (AppStatus::Recent, AppStatus::Outdated));
+    assert_eq!(alpha.status_reason_i18n.as_ref().unwrap().code, MessageCode::SystemPackagePhased);
+    let plan = distro.plan(std::slice::from_ref(alpha)).await;
+    let run = distro.execute(&plan, &UpdateExecuteOptions::default()).await;
+    assert_eq!(run.results[0].block_code, Some(BlockCode::RecentRelease));
+    assert!(distro.log().is_empty());
+    let plan = distro.plan(std::slice::from_ref(alpha)).await;
+    let run = distro.execute(&plan, &UpdateExecuteOptions { allow_recent: true, ..UpdateExecuteOptions::default() }).await;
+    assert_eq!(run.succeeded, 1, "{:?}", run.results);
+    assert!(distro.log()[0].ends_with("alpha=2.0"));
 }
 
 #[tokio::test]

@@ -189,7 +189,7 @@ pub async fn check_updates(tools: &Tools, apps: &mut [AppEntry], only_ids: Optio
                 package.lookup_error = None;
             }
             Ok(updates) => {
-                let update = updates.iter().find(|u| u.name == package.name && u.branch == package.branch);
+                let update = updates.iter().find(|u| u.runtime.is_none() && u.name == package.name && u.branch == package.branch);
                 package.available_version = update.and_then(|u| u.version.clone());
                 package.available_revision = update.and_then(|u| u.revision.clone());
                 package.checked_at = Some(now.to_rfc3339());

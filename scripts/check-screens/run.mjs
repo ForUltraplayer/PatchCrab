@@ -336,6 +336,9 @@ async function checkLinux(lang, size) {
   await shot("snap");
   await go("&select=org.example.Viewer");
   await shot("flatpak");
+  await go("&select=runtimes");
+  await shot("runtimes");
+  expect(name("runtimes"), !(await evaluate("document.body.innerText.includes('org.example.Platform')")), "런타임의 커밋을 줄이지 않고 모두 보여 줌");
   await go("&tab=system");
   await shot("tab");
   expect(name("tab"), (await evaluate("document.querySelectorAll('.ak-row').length")) >= 3 && !(await evaluate("document.querySelector('[data-app-id=sample-tool]')")), "배포판 패키지만 거르지 않음");

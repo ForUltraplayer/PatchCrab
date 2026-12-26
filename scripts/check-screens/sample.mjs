@@ -387,6 +387,7 @@ const LINUX_APPS = [
   packaged("apt", "sample-archive", "Sample Archive", "3.0-13", "3.0-14", { held: true }, { status: "ignored", status_reason_i18n: message("system_package_held", { manager: "apt" }) }),
   packaged("apt", "sample-agent", "Sample Agent", "1.8.1", "1.8.2", { phased: true }, { status: "recent", status_reason_i18n: message("system_package_phased") }),
   packaged("flatpak", "org.example.Viewer", "Sample Viewer", "0.40.0", "0.41.0", { revision: "0f".repeat(32), available_revision: "1f".repeat(32) }),
+  packaged("flatpak", "runtimes", "Flatpak Runtime", null, null, { revision: Array.from({ length: 12 }, (_, i) => `org.example.Platform/x86_64/${i} 0f0f0f0f0f0f`).join(", ") }, { status: "up_to_date", status_reason_i18n: message("system_up_to_date", { manager: "flatpak" }) }),
   packaged("snap", "sample-player", "Sample Player", "20.1", "22.0", { revision: "101", available_revision: "120", waiting_for_close: true }, { status_reason_i18n: message("snap_waiting_for_close") }),
   app("sample-tool", "Sample Tool", "1.4.0", "1.5.0", {
     management: "github",

@@ -33,14 +33,16 @@ pub fn phase(_processes: &[RunningProcess], _before: &[Window]) -> ClosePhase {
     ClosePhase::Waiting
 }
 
-/// 시작 시각과 경로를 다시 대조한 뒤 신호를 보낸다. 그사이 ID가 다시 쓰였으면 다른 프로그램이므로 보내지 않는다.
+/// 소유자, 시작 시각, 실행 파일을 다시 대조한 뒤 신호를 보낸다. 그사이 ID가 다시 쓰였으면 다른 프로그램이므로 보내지 않는다.
 /// 보냈으면 시작 시각을 돌려준다.
 fn signal(process: &RunningProcess, signal: i32) -> Option<u64> {
     // 대조하기 전에 프로세스를 붙잡아 두면, 대조한 뒤 끝나고 ID가 다시 쓰여도 다른 프로그램에 가지 않는다.
     let target = sys::SignalTarget::open(process.pid)?;
     let started_at = sys::process_started_at(process.pid)?;
     let same = process.started_at.as_deref() == Some(started_at.to_string().as_str())
-        && sys::process_image_path(process.pid).is_some_and(|p| paths::key(&p) == paths::key(&process.path));
+        && sys::process_image_path(process.pid).is_some_and(|p| paths::key(&p) == paths::key(&process.path))
+        && sys::is_installed_file(process.pid) == Some(true)
+        && sys::is_own_process(process.pid);
     (same && target.send(signal)).then_some(started_at)
 }
 

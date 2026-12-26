@@ -11,6 +11,7 @@
   "close_block.windows_component": "システムの構成要素のため終了しません。直接閉じてください。",
   "close_block.service": "サービスとして実行中のため終了しません。アプリの設定から停止してください。",
   "close_block.elevated": "別のユーザーまたは管理者として実行中のため終了を要求できません。直接閉じてください。",
+  "close_block.unchecked": "このアプリのプロセスかどうか、アンチチートがあるかどうかを確認できないため終了しません。直接閉じてください。",
   "close_phase.no_window": "終了の要求に応答しません。アプリから直接終了してください。",
   "autostart.startup_folder": "自動起動の項目",
   "autostart.service": "systemd サービス",

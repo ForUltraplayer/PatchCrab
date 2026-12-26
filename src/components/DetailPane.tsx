@@ -65,6 +65,7 @@ interface DetailPaneProps {
   minReleaseAgeDays: number;
   expandWeakCandidates?: boolean;
   busy: boolean;
+  checking: boolean;
   suggestLoading: boolean;
   hasBackup?: boolean;
   focusNoteSignal?: number;
@@ -206,6 +207,7 @@ export function DetailPane({
   minReleaseAgeDays,
   expandWeakCandidates = false,
   busy,
+  checking,
   suggestLoading,
   hasBackup = false,
   focusNoteSignal = 0,
@@ -1035,7 +1037,10 @@ export function DetailPane({
                 <>
                   <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.revision")}</dt>
                   <dd className="m-0 break-all tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
-                    {systemPackage.revision}
+                    {/* 런타임을 묶은 항목은 모든 런타임의 이름과 커밋이 들어 있어 수백 글자가 된다. */}
+                    {systemPackage.manager === "flatpak" && systemPackage.name === "runtimes"
+                      ? t("detail.runtime_count", { count: systemPackage.revision.split(", ").length })
+                      : systemPackage.revision}
                   </dd>
                 </>
               )}
@@ -1056,7 +1061,7 @@ export function DetailPane({
                     </div>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || checking}
                       onClick={onRefreshIndex}
                       className="mt-1 h-7 cursor-pointer rounded-md px-2 disabled:opacity-50"
                       style={{

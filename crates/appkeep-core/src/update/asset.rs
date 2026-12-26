@@ -403,11 +403,15 @@ fn linux_host(app: &AppEntry) -> linux::LinuxHost<'static> {
     }
 }
 
+/// 기호와 빈칸을 뺀 이름
+fn plain(text: &str) -> Vec<char> {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
 /// 배포 파일 이름에 프로그램이나 실행 파일의 이름이 낱말로 들어 있는지 확인한다.
 /// 한 릴리스에 함께 올린 다른 도구를 고르지 않게 한다. `rg`는 `target`에, `go`는 `cargo`에 들어 있어도 같은 이름이 아니다.
 /// `Subtitle Edit`과 `SubtitleEdit`처럼 띄어 쓴 것과 붙여 쓴 것은 같은 이름으로 본다.
 fn names_the_program(names: &[String], file: &str) -> bool {
-    let plain = |text: &str| -> Vec<char> { text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
     // 기호를 뺀 이름과, 그 이름에서 낱말이 시작하는 자리
     let (mut letters, mut starts) = (Vec::new(), Vec::new());
     let mut before = None;
@@ -424,9 +428,11 @@ fn names_the_program(names: &[String], file: &str) -> bool {
     starts.push(letters.len());
     // `samplex64.exe`나 `samplesetup.exe`처럼 뒤에 표시를 붙여 쓰거나 `samplev2.zip`처럼 버전을 붙여 쓰는 이름도 많다.
     let ends = |at: usize| {
-        let rest: String = letters[at..].iter().take(6).collect();
+        let rest: String = letters[at..].iter().take(9).collect();
         starts.contains(&at)
-            || ["x64", "x86", "arm64", "amd64", "win32", "win64", "linux", "setup"].iter().any(|mark| rest.starts_with(mark))
+            || ["x64", "x86", "arm64", "amd64", "linux", "setup", "portable", "installer"].iter().any(|mark| rest.starts_with(mark))
+            // `win`은 `window`의 앞부분이기도 하므로 낱말이 끝날 때만 표시로 본다.
+            || (rest.starts_with("win") && starts.contains(&(at + 3)))
             || rest.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
     };
     names.iter().map(|name| plain(name)).filter(|name| name.len() >= 2).any(|name| {
@@ -447,8 +453,8 @@ fn own_names(app: &AppEntry) -> Vec<String> {
 /// 점수가 높은 순서로 놓고, 가까운 점수의 다른 파일이 있으면 사용자가 고르게 한다.
 fn finish_choices(names: &[String], mut choices: Vec<AssetChoice>) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
     let exact = |choice: &AssetChoice| {
-        let lower = choice.name.to_lowercase();
-        names.iter().any(|name| lower.starts_with(&name.to_lowercase()))
+        let file = plain(&choice.name);
+        names.iter().map(|name| plain(name)).any(|name| !name.is_empty() && file.starts_with(&name))
     };
     choices.sort_by(|a, b| {
         b.score.cmp(&a.score).then_with(|| exact(b).cmp(&exact(a))).then_with(|| a.name.cmp(&b.name))
@@ -788,7 +794,8 @@ mod tests {
             ("rg", "rg-14.1.0-x86_64.zip"), ("go", "go1.25.1.windows-amd64.zip"), ("fd", "fd-v10.2.0-x86_64-pc-windows-msvc.zip"),
             ("uv", "uv-x86_64-unknown-linux-gnu.tar.gz"), ("bat", "bat_0.26.0_amd64.deb"), ("Subtitle Edit", "SubtitleEdit-Windows-x64.zip"),
             ("SubtitleEdit", "Subtitle.Edit-5.5.0.zip"), ("OBS Studio", "OBS-Studio-31.0-Windows-x64.zip"), ("Sample", "SampleSetup-1.2.exe"),
-            ("sample", "samplex64.exe"), ("sample", "samplesetup.exe"), ("sample", "samplev12.zip"), ("jq", "jq-linux64"), ("Files", "myFiles-1.0.zip"),
+            ("sample", "samplex64.exe"), ("sample", "samplesetup.exe"), ("sample", "samplev12.zip"),
+            ("myapp", "myappinstaller.exe"), ("myapp", "myappportable.zip"), ("myapp", "myappwin.exe"), ("myapp", "myappwin64.exe"), ("jq", "jq-linux64"), ("Files", "myFiles-1.0.zip"),
         ] {
             assert!(matches(name, file), "{name} {file}");
         }
@@ -798,6 +805,26 @@ mod tests {
         ] {
             assert!(!matches(name, file), "{name} {file}");
         }
+    }
+
+    #[test]
+    fn names_joined_with_a_mark_are_not_pushed_behind_other_tools() {
+        let mut app = dummy_app(vec![SourceKind::Registry]);
+        app.name = "myapp".into();
+        let files = [asset("myapp-helper.exe"), asset("myappinstaller.exe")];
+        assert_eq!(select_assets_for_app(&app, &files, "x86_64").0.unwrap().name, "myappinstaller.exe");
+    }
+
+    #[test]
+    fn equal_scores_put_the_file_that_starts_with_the_name_first() {
+        let choice = |name: &str| AssetChoice {
+            name: name.into(),
+            ..select_assets_for_app(&dummy_app(vec![SourceKind::Registry]), &[asset("Demo-setup.exe")], "x86_64").0.unwrap()
+        };
+        let first = |name: &str| finish_choices(&[name.to_string()], vec![choice("A-Tool.exe"), choice("SubtitleEdit-Setup.exe")]).1[0].name.clone();
+        assert_eq!(first("Subtitle Edit"), "SubtitleEdit-Setup.exe");
+        // 이름이 비었거나 기호뿐이면 어느 파일도 앞세우지 않는다.
+        assert_eq!((first(""), first("-")), ("A-Tool.exe".into(), "A-Tool.exe".into()));
     }
 
     /// SubtitleEdit v5.5.0에서 점수가 같은 별도 변환 도구를 먼저 고른 결함(2026-12)

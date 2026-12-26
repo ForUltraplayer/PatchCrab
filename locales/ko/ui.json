@@ -309,6 +309,7 @@
   "detail.system_origin": "받는 곳",
   "detail.system_local": "받은 .deb 파일로 설치함 (저장소 없음)",
   "detail.revision": "리비전",
+  "detail.runtime_count": "런타임 {count}개",
   "detail.auto_update": "자동 업데이트",
   "detail.auto_update_on": "snap이 스스로 업데이트함",
   "detail.held": "{manager} 설정에서 보류됨",

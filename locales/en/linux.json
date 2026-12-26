@@ -17,6 +17,7 @@
   "close_block.windows_component": "It's part of the system, so it isn't closed for you. Close it yourself.",
   "close_block.service": "It's running as a service, so it isn't closed for you. Stop it from the app's own settings.",
   "close_block.elevated": "It's running as another user or as administrator, so it can't be asked to close. Close it yourself.",
+  "close_block.unchecked": "Couldn't confirm that this process belongs to the app or whether it has anti-cheat, so it isn't closed for you. Close it yourself.",
   "close_phase.no_window": "It didn't respond to the request to close. Quit it from the app itself.",
   "autostart.startup_folder": "Autostart entry",
   "autostart.service": "systemd service",

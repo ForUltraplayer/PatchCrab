@@ -1698,6 +1698,13 @@ fn apply_verified_version(app: &mut AppEntry, res: &UpdateItemResult, paths: &Ap
         return false;
     };
     app.installed_version_raw = Some(new_ver.clone());
+    // 목록을 다시 읽지 못해도 방금 설치한 버전이 새 버전으로 남지 않게 한다.
+    if let Some(package) = app.system_package.as_mut()
+        && matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired)
+    {
+        (package.available_version, package.available_revision) = (None, None);
+        package.runtimes.clear();
+    }
     if app.sources.contains(&SourceKind::Portable) {
         let folder_name =
             app.install_location.as_deref().and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));

@@ -19,7 +19,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 use tokio::process::Command;
 
 /// 결과 안내에 붙이는 오류 원문의 최대 글자 수
@@ -375,12 +375,15 @@ pub fn remove_command_text(package: &SystemPackage) -> Option<String> {
 
 /// 권한을 얻지 못해 명령이 시작되지 않았는지 확인한다. 명령이 시작되면 apt · flatpak · snap은 표준 출력에 무엇이든 적는다.
 fn root_refused(elevation: Elevation, code: Option<i32>, stdout: &str, stderr: &str) -> Option<NoRoot> {
+    if !stdout.trim().is_empty() {
+        return None;
+    }
     match (elevation, code) {
         (Elevation::Pkexec, Some(126)) => Some(NoRoot::Declined),
         // 취소를 126이 아니라 거절로 돌려주는 인증 창도 있다. 인증 창이 없으면 다른 문장이 나온다.
         (Elevation::Pkexec, Some(127)) if stderr.contains("Not authorized") => Some(NoRoot::Declined),
         (Elevation::Pkexec, Some(127)) => Some(NoRoot::Unavailable),
-        (Elevation::Sudo, Some(1)) if stdout.trim().is_empty() => {
+        (Elevation::Sudo, Some(1)) => {
             let has = |text: &str| stderr.contains(text);
             if ["a terminal is required", "not in the sudoers", "is not allowed to", "may not run sudo"].iter().any(|t| has(t)) {
                 Some(NoRoot::Unavailable)
@@ -489,7 +492,7 @@ pub fn owns_config(tools: &Tools, package: &SystemPackage, path: &str) -> bool {
 /// 다시 시작해야 업데이트가 끝난다는 배포판의 표시
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebootMark {
-    /// 표시를 남긴 패키지. 다른 CPU용도 `:CPU` 없이 적힌다.
+    /// 표시를 남긴 패키지. 다른 CPU용은 `:CPU`가 붙어 있을 수 있다.
     pub packages: Vec<String>,
     /// 이미 표시가 있을 때 다시 업데이트하면 내용은 그대로이고 시각만 바뀐다.
     pub changed_at: Option<SystemTime>,
@@ -498,7 +501,7 @@ pub struct RebootMark {
 impl RebootMark {
     /// 이 패키지 때문에 남은 표시인지 확인한다. 함께 업데이트한 패키지 중에 없으면 모두에 알린다.
     pub fn is_for(&self, package: &SystemPackage, updated: &[&SystemPackage]) -> bool {
-        let listed = |package: &SystemPackage| self.packages.iter().any(|name| name == package.bare_name());
+        let listed = |package: &SystemPackage| self.packages.iter().any(|name| name.split(':').next() == Some(package.bare_name()));
         listed(package) || !updated.iter().any(|p| listed(p))
     }
 }
@@ -543,18 +546,22 @@ pub fn deb_mismatch(deb: &DebFile, package: &SystemPackage, installed: &str, nat
 /// 끝까지 풀리지 않으면 그대로 실행하여 apt가 그 사실을 알리게 한다.
 #[cfg(not(windows))]
 async fn wait_for_index_lock(tools: &Tools) {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(lock) = fs::metadata(tools.file("/var/lib/apt/lists/lock")) else { return };
-    // `1: POSIX ADVISORY WRITE 프로세스 장치:장치:파일 번호 0 EOF`
-    let inode = format!(":{}", lock.ino());
-    let is_held = || {
-        let locks = fs::read_to_string(tools.file("/proc/locks")).unwrap_or_default();
-        locks.lines().any(|line| line.split_whitespace().nth(5).is_some_and(|file| file.ends_with(&inode)))
-    };
     let started = Instant::now();
-    while is_held() && started.elapsed() < Duration::from_secs(APT_LOCK_WAIT_SECS) {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    while is_index_locked(tools) && started.elapsed() < std::time::Duration::from_secs(APT_LOCK_WAIT_SECS) {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
+}
+
+/// 잠금 파일은 그사이 새로 만들어질 수 있어 볼 때마다 정보를 다시 읽는다.
+/// btrfs처럼 파일 정보의 장치 번호가 커널이 적는 것과 다른 곳에서는 잠기지 않은 것으로 보여 기다리지 않는다.
+#[cfg(not(windows))]
+fn is_index_locked(tools: &Tools) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(lock) = fs::metadata(tools.file("/var/lib/apt/lists/lock")) else { return false };
+    // `1: POSIX ADVISORY WRITE 프로세스 장치:장치:파일 번호 0 EOF`. 장치 번호만 16진수이다.
+    let file = format!("{:02x}:{:02x}:{}", libc::major(lock.dev()), libc::minor(lock.dev()), lock.ino());
+    let locks = fs::read_to_string(tools.file("/proc/locks")).unwrap_or_default();
+    locks.lines().any(|line| line.split_whitespace().nth(5) == Some(file.as_str()))
 }
 
 /// apt가 저장소의 패키지 목록을 새로 받게 한다. 관리자 권한이 필요하므로 사용자가 요청했을 때만 실행한다.
@@ -565,9 +572,10 @@ pub async fn refresh_package_index(paths: &AppPaths) -> crate::Result<()> {
     if !runner.tools.has("apt-get") {
         return Err(AppKeepError::Command(msg!(AptMissing)));
     }
-    let rec = Recorder::start(paths, RunKind::Update, 0, None);
     #[cfg(not(windows))]
     wait_for_index_lock(&runner.tools).await;
+    // 기다리는 동안 앱이 꺼져도 업데이트가 중단된 것으로 남지 않게 기다린 뒤에 기록을 시작한다.
+    let rec = Recorder::start(paths, RunKind::Update, 0, None);
     // 한 저장소라도 받지 못하면 실패로 알린다. 기본값은 경고만 하고 0으로 끝난다.
     let args = ["-o", "APT::Update::Error-Mode=any", "update"].map(String::from);
     let done = runner.run("apt-get", &args, true, "apt", &rec).await;
@@ -622,7 +630,34 @@ mod tests {
         assert_eq!(root_refused(Sudo, Some(1), "", "sudo: a terminal is required to read the password\n"), Some(NoRoot::Unavailable));
         assert_eq!(root_refused(Sudo, Some(1), "Reading package lists...", wrong), None);
         assert_eq!(root_refused(Sudo, Some(1), "", "error: snap \"x\" not found\n"), None);
+        // 명령이 시작된 뒤의 126과 127은 그 명령의 종료 코드이다.
+        assert_eq!([126, 127].map(|code| root_refused(Pkexec, Some(code), "Reading package lists...", "")), [None, None]);
         assert_eq!(root_refused(AlreadyRoot, Some(126), "", ""), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_index_lock_is_matched_by_device_and_file() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = Tools { bin: tmp.path().join("bin"), root: tmp.path().to_path_buf() };
+        let lock = tmp.path().join("var/lib/apt/lists/lock");
+        fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        fs::create_dir(tmp.path().join("proc")).unwrap();
+        fs::write(&lock, "").unwrap();
+        let file = fs::metadata(&lock).unwrap();
+        let (major, minor, inode) = (libc::major(file.dev()), libc::minor(file.dev()), file.ino());
+        let locked = |major: u32, minor: u32, inode: u64| {
+            let line = format!("1: POSIX  ADVISORY  WRITE 812 {major:02x}:{minor:02x}:{inode} 0 EOF\n");
+            fs::write(tmp.path().join("proc/locks"), line).unwrap();
+            is_index_locked(&tools)
+        };
+        assert!(locked(major, minor, inode));
+        assert!(!locked(major, minor + 1, inode), "다른 장치");
+        assert!(!locked(major, minor, inode + 1), "다른 파일");
+        assert!(locked(major, minor, inode));
+        fs::remove_file(&lock).unwrap();
+        assert!(!is_index_locked(&tools), "잠금 파일이 없어짐");
     }
 
     #[test]
@@ -662,6 +697,8 @@ mod tests {
         let (mine, other) = (package(SystemManager::Apt, "libdemo:i386"), package(SystemManager::Apt, "tool"));
         assert!(mark.is_for(&mine, &[&mine, &other]) && !mark.is_for(&other, &[&mine, &other]));
         assert!(mark.is_for(&other, &[&other]), "고르지 않은 패키지 때문이면 모두에 알린다");
+        let foreign = RebootMark { packages: vec!["libdemo:i386".into()], changed_at: None };
+        assert!(foreign.is_for(&mine, &[&mine, &other]) && !foreign.is_for(&other, &[&mine, &other]));
     }
 
     #[test]

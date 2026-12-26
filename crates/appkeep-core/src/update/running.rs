@@ -58,7 +58,7 @@ pub enum CloseBlock {
     OtherProgram,
     /// 관리자 권한으로 실행 중이라 요청을 보낼 수 없음
     Elevated,
-    /// 서비스나 안티치트인지 확인하지 못함
+    /// 서비스나 안티치트인지, 또는 이 프로그램의 파일을 실행한 것인지 확인하지 못함
     Unchecked,
 }
 
@@ -232,7 +232,7 @@ impl RunningScope<'_> {
                 Some(CloseBlock::OtherProgram)
             } else if process.started_at.is_none() || !sys::can_terminate(process.pid) {
                 Some(CloseBlock::Elevated)
-            } else if services.is_none() {
+            } else if services.is_none() || sys::is_installed_file(process.pid).is_none() {
                 Some(CloseBlock::Unchecked)
             } else {
                 None

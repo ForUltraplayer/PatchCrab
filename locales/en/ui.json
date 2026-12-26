@@ -357,6 +357,10 @@
   "detail.system_origin": "Comes from",
   "detail.system_local": "Installed from a downloaded .deb file (no repository)",
   "detail.revision": "Revision",
+  "detail.runtime_count": {
+    "one": "{count} runtime",
+    "other": "{count} runtimes"
+  },
   "detail.auto_update": "Automatic updates",
   "detail.auto_update_on": "Updated by snap itself",
   "detail.held": "On hold in {manager}",

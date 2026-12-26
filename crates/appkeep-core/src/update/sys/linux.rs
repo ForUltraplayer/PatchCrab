@@ -50,9 +50,10 @@ pub fn outside_app_image(command: &mut std::process::Command) {
 }
 
 /// 앱 안을 가리키는 경로를 뺀 값. 남는 것이 없으면 그 변수를 없앤다.
+/// 경로가 아니어도 AppImage의 시작 스크립트가 앱의 화면에만 맞게 정한 값은 함께 없앤다. 그 전의 값은 알 수 없다.
 fn without_app_image(dir: &str, vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Option<String>)> {
     vars.filter_map(|(name, value)| {
-        if ["APPDIR", "APPIMAGE", "ARGV0", "OWD"].contains(&name.as_str()) {
+        if ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GDK_BACKEND", "GTK_THEME"].contains(&name.as_str()) {
             return Some((name, None));
         }
         let kept: Vec<&str> = value.split(':').filter(|part| !Path::new(part).starts_with(dir)).collect();
@@ -142,18 +143,24 @@ fn is_in_app_image(path: &str) -> bool {
 
 /// 경로가 같아도 컨테이너 안의 파일은 이 PC에 설치된 파일이 아니다. 장치와 파일 번호로 구분한다.
 /// snap과 bubblewrap은 따로 만든 마운트 공간에서 같은 파일을 실행하므로, 마운트 공간이 다르다는 것만으로는 빼지 않는다.
-pub fn is_installed_file(image: &ProcessImage) -> bool {
+/// 실행 파일의 정보를 읽지 못하면 `None`이다.
+pub fn is_installed_file(pid: u32) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
-    let exe = format!("/proc/{}/exe", image.pid);
-    let (Ok(link), Ok(running)) = (fs::read_link(&exe), fs::metadata(&exe)) else { return true };
-    let link = link.to_string_lossy();
-    if is_in_app_image(&link) {
+    let exe = format!("/proc/{pid}/exe");
+    let (link, running) = (fs::read_link(&exe).ok()?, fs::metadata(&exe).ok()?);
+    Some(is_same_file(&link.to_string_lossy(), (running.dev(), running.ino())))
+}
+
+/// 커널이 알려 준 경로에 있는 파일이 실행 중인 파일(`장치, 파일 번호`)과 같은지 확인한다.
+fn is_same_file(link: &str, running: (u64, u64)) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if is_in_app_image(link) {
         return true;
     }
     match link.strip_suffix(" (deleted)") {
         // 바뀌기 전의 파일은 번호를 비교할 것이 없어, 설치된 폴더와 같은 장치에 있었는지만 본다.
-        Some(old) => Path::new(old).ancestors().skip(1).find_map(|dir| fs::metadata(dir).ok()).is_some_and(|dir| dir.dev() == running.dev()),
-        None => fs::metadata(&*link).is_ok_and(|file| (file.dev(), file.ino()) == (running.dev(), running.ino())),
+        Some(old) => Path::new(old).ancestors().skip(1).find_map(|dir| fs::metadata(dir).ok()).is_some_and(|dir| dir.dev() == running.0),
+        None => fs::metadata(link).is_ok_and(|file| (file.dev(), file.ino()) == running),
     }
 }
 
@@ -200,7 +207,11 @@ pub fn service_process_ids() -> Option<HashSet<u32>> {
 /// 이 사용자의 프로세스이고 신호를 보낼 권한이 있는지 확인한다. 신호 0은 아무것도 보내지 않는다.
 /// root로 실행하면 다른 사용자의 프로세스에도 보낼 수 있어 소유자를 따로 확인한다.
 pub fn can_terminate(pid: u32) -> bool {
-    process_owner(pid) == Some(unsafe { libc::geteuid() }) && SignalTarget::open(pid).is_some_and(|target| target.send(0))
+    is_own_process(pid) && SignalTarget::open(pid).is_some_and(|target| target.send(0))
+}
+
+pub fn is_own_process(pid: u32) -> bool {
+    process_owner(pid) == Some(unsafe { libc::geteuid() })
 }
 
 fn process_owner(pid: u32) -> Option<u32> {
@@ -216,12 +227,14 @@ pub struct SignalTarget {
 
 impl SignalTarget {
     /// 0이나 음수는 프로세스 묶음 전체를 뜻하므로 받지 않는다.
+    /// 프로세스가 끝났거나 권한이 없거나 열 수 있는 파일 수를 넘겼으면 ID로 보내지 않고 `None`을 돌려준다.
     pub fn open(pid: u32) -> Option<Self> {
         let pid = i32::try_from(pid).ok().filter(|pid| *pid > 1)?;
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
         // 돌려받은 파일 번호는 여기서만 쓴다.
         let handle = i32::try_from(fd).ok().filter(|fd| *fd >= 0).map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-        Some(Self { pid, handle })
+        let unsupported = handle.is_none() && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS);
+        (handle.is_some() || unsupported).then_some(Self { pid, handle })
     }
 
     pub fn send(&self, signal: i32) -> bool {
@@ -244,10 +257,10 @@ mod tests {
     fn commands_do_not_inherit_paths_inside_the_app_image() {
         let vars = [
             ("APPDIR", "/tmp/.mount_AppKeeX"), ("LD_LIBRARY_PATH", "/tmp/.mount_AppKeeX/usr/lib:"), ("GTK_PATH", "/tmp/.mount_AppKeeX/usr/lib/gtk-3.0"),
-            ("XDG_DATA_DIRS", "/tmp/.mount_AppKeeX/usr/share:/usr/share"), ("PATH", "/usr/bin:/bin"), ("LANG", "ko_KR.UTF-8"),
+            ("XDG_DATA_DIRS", "/tmp/.mount_AppKeeX/usr/share:/usr/share"), ("PATH", "/usr/bin:/bin"), ("LANG", "ko_KR.UTF-8"), ("GDK_BACKEND", "x11"),
         ];
         let changed = without_app_image("/tmp/.mount_AppKeeX", vars.map(|(n, v)| (n.to_string(), v.to_string())).into_iter());
-        let expected = [("APPDIR", None), ("LD_LIBRARY_PATH", None), ("GTK_PATH", None), ("XDG_DATA_DIRS", Some("/usr/share"))];
+        let expected = [("APPDIR", None), ("LD_LIBRARY_PATH", None), ("GTK_PATH", None), ("XDG_DATA_DIRS", Some("/usr/share")), ("GDK_BACKEND", None)];
         assert_eq!(changed, expected.map(|(n, v)| (n.to_string(), v.map(str::to_string))));
     }
 
@@ -292,7 +305,31 @@ mod tests {
 
     #[test]
     fn a_file_with_the_same_path_elsewhere_is_not_the_installed_one() {
-        let own = |pid| ProcessImage { pid, image_path: process_image_path(pid).unwrap() };
-        assert!(is_installed_file(&own(std::process::id())));
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(is_installed_file(std::process::id()), Some(true));
+        assert_eq!(is_installed_file(u32::MAX), None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sample").to_string_lossy().into_owned();
+        fs::write(&path, "").unwrap();
+        let file = fs::metadata(&path).unwrap();
+        let (dev, ino) = (file.dev(), file.ino());
+        assert!(is_same_file(&path, (dev, ino)));
+        assert!(!is_same_file(&path, (dev, ino + 1)));
+        assert!(!is_same_file(&path, (dev + 1, ino)));
+        // 바뀌기 전의 파일은 파일 번호가 달라도 같은 장치에 있었으면 이 프로그램이다.
+        let replaced = format!("{path} (deleted)");
+        assert!(is_same_file(&replaced, (dev, ino + 1)));
+        assert!(!is_same_file(&replaced, (dev + 1, ino)));
+    }
+
+    #[test]
+    fn signals_only_processes_that_can_be_held() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(SignalTarget::open(pid).is_none(), "끝난 프로세스");
+        assert!(SignalTarget::open(0).is_none());
+        assert!(SignalTarget::open(std::process::id()).is_some_and(|own| own.send(0)));
     }
 }

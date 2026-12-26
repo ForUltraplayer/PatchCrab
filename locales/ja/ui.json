@@ -309,6 +309,7 @@
   "detail.system_origin": "取得元",
   "detail.system_local": "ダウンロードした .deb ファイルからインストール (リポジトリなし)",
   "detail.revision": "リビジョン",
+  "detail.runtime_count": "ランタイム {count} 個",
   "detail.auto_update": "自動更新",
   "detail.auto_update_on": "snap が自動で更新",
   "detail.held": "{manager} の設定で保留中",

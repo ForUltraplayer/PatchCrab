@@ -2838,6 +2838,7 @@ export function App() {
               minReleaseAgeDays={snapshot.min_release_age_days ?? config.min_release_age_days}
               expandWeakCandidates={expandWeakParam}
               busy={busy}
+              checking={checking}
               suggestLoading={suggestLoading}
               hasBackup={(backupsByApp[selected.id]?.length ?? 0) > 0}
               focusNoteSignal={focusNoteSignal}

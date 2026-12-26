@@ -11,6 +11,7 @@
   "close_block.windows_component": "시스템 구성 요소라 닫지 않습니다. 직접 닫으세요.",
   "close_block.service": "서비스로 실행 중이라 닫지 않습니다. 프로그램의 설정에서 멈추세요.",
   "close_block.elevated": "다른 사용자나 관리자 권한으로 실행 중이라 닫기를 요청할 수 없습니다. 직접 닫으세요.",
+  "close_block.unchecked": "이 프로그램의 프로세스인지, 안티치트가 있는지 확인하지 못해 닫지 않습니다. 직접 닫으세요.",
   "close_phase.no_window": "종료 요청에 응답하지 않습니다. 프로그램에서 직접 끝내세요.",
   "autostart.startup_folder": "자동 시작 항목",
   "autostart.service": "systemd 서비스",

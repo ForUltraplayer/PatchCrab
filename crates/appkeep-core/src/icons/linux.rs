@@ -40,8 +40,11 @@ pub fn load(app: &AppEntry) -> Option<(&'static str, Vec<u8>)> {
     Some(("png", out.into_inner()))
 }
 
-/// desktop 파일의 `Icon`은 이름이거나 파일의 전체 경로이다.
+/// desktop 파일의 `Icon`은 이름이거나 파일의 전체 경로이다. 상위 폴더로 나가는 값은 읽지 않는다.
 fn theme_files(share: &Path, icon: &str) -> Vec<PathBuf> {
+    if icon.contains("..") {
+        return Vec::new();
+    }
     if icon.starts_with('/') {
         return vec![icon.into()];
     }
@@ -68,6 +71,9 @@ mod tests {
         assert_eq!(files[0], Path::new("/var/lib/flatpak/exports/share/icons/hicolor/48x48/apps/io.mpv.Mpv.png"));
         assert!(files.contains(&"/var/lib/flatpak/exports/share/icons/hicolor/scalable/apps/io.mpv.Mpv.svg".into()));
         assert_eq!(theme_files(Path::new("/usr/share"), "/opt/sample/icon.png"), [PathBuf::from("/opt/sample/icon.png")]);
+        for icon in ["../../../home/user/photo", "/opt/sample/../../home/user/photo.png"] {
+            assert!(theme_files(Path::new("/usr/share"), icon).is_empty(), "{icon}");
+        }
     }
 
     #[test]
