@@ -249,12 +249,19 @@ async fn an_update_in_phased_rollout_waits_unless_allowed() {
     let alpha = named(&apps, "alpha");
     assert_eq!((alpha.status, named(&apps, "beta").status), (AppStatus::Recent, AppStatus::Outdated));
     assert_eq!(alpha.status_reason_i18n.as_ref().unwrap().code, MessageCode::SystemPackagePhased);
+    // 다른 항목 때문에 보낸 최근 출시 동의로는 설치하지 않는다.
+    for allow_recent in [false, true] {
+        let plan = distro.plan(&apps).await;
+        let phased = |name: &str| plan.items.iter().find(|i| i.app_name == name).unwrap().phased;
+        assert_eq!((phased("alpha"), phased("beta")), (true, false));
+        let plan = distro.plan(std::slice::from_ref(alpha)).await;
+        let run = distro.execute(&plan, &UpdateExecuteOptions { allow_recent, ..UpdateExecuteOptions::default() }).await;
+        assert_eq!(run.results[0].block_code, Some(BlockCode::RecentRelease));
+        assert_eq!(run.results[0].reason_i18n.as_ref().unwrap().code, MessageCode::SystemPackagePhased);
+        assert!(distro.log().is_empty());
+    }
     let plan = distro.plan(std::slice::from_ref(alpha)).await;
-    let run = distro.execute(&plan, &UpdateExecuteOptions::default()).await;
-    assert_eq!(run.results[0].block_code, Some(BlockCode::RecentRelease));
-    assert!(distro.log().is_empty());
-    let plan = distro.plan(std::slice::from_ref(alpha)).await;
-    let run = distro.execute(&plan, &UpdateExecuteOptions { allow_recent: true, ..UpdateExecuteOptions::default() }).await;
+    let run = distro.execute(&plan, &UpdateExecuteOptions { allow_phased: true, ..UpdateExecuteOptions::default() }).await;
     assert_eq!(run.succeeded, 1, "{:?}", run.results);
     assert!(distro.log()[0].ends_with("alpha=2.0"));
 }

@@ -942,6 +942,18 @@ async function checkLinux(lang, size) {
   expect(name("confirm"), await evaluate("document.activeElement?.type === 'checkbox'"), "꺼진 단추를 눌러도 확인란으로 이동하지 않음");
   await click("[data-testid=start-checks] input");
   expect(name("confirm"), await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "false"`), "확인란을 골라도 실행할 수 없음");
+  await open("linux_phased", lang, "light", size, "&qaUpdate=confirm");
+  await shot("phased");
+  const [phased, recent] = await evaluate("[...document.querySelectorAll('[id^=\"update-item-\"][id$=\"-body\"]')].map((e) => e.innerText)");
+  const recentText = (n) => (TEXTS[lang]["update.recent"][n === 1 ? "one" : "other"] ?? TEXTS[lang]["update.recent"]).replace("{count}", n);
+  expect(name("phased"), phased.includes(SHARED[lang]["core.system_package_phased"]) && !phased.includes(recentText(0)) && recent.includes(recentText(1)), `나누어 배포하는 패키지를 최근 출시로 표시함: ${phased}`);
+  expect(name("phased"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 1 && (await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "true"`)), "차례가 오기 전에 설치한다는 확인란 없이 실행할 수 있음");
+  await click("[data-testid=start-checks] input");
+  await answer({ execute_update_plan: { held: {} } });
+  await click(RUN);
+  await sleep(120);
+  const options = (await sent("execute_update_plan"))[0]?.options;
+  expect(name("phased"), options?.allow_phased === true && options.allow_recent === true, `확인란을 골라도 동의를 보내지 않음: ${JSON.stringify(options)}`);
   await go("&qaUpdate=result");
   await shot("result");
   expect(name("result"), await evaluate("document.querySelector('[data-testid=continue-as-admin]') === null"), "Linux에서 관리자 권한으로 이어서 하는 단추가 나옴");

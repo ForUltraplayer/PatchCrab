@@ -552,6 +552,7 @@
   "update.check.allow_scope_change": "Update even though the install scope may change or add a second copy",
   "update.check.allow_unverified": "Update with a file that can't be verified (no SHA-256)",
   "update.check.allow_protected": "Overwrite \"Don't overwrite\" apps this time",
+  "update.check.allow_phased": "Update before this PC's turn in the staged rollout",
   "update.check.allow_uninstall_previous": "Remove current version first and update (app and settings may be lost if it fails; back up first)",
   "update.check.allow_driver_update": "Replace driver (device may stop working if it fails; keep installer ready)",
   "update.check.allow_overwrite_modified": "Overwrite files changed by you or the app's own updater",

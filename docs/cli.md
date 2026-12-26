@@ -300,7 +300,7 @@ pcrab backups remove bk-20260101120000-123 --yes --json
 | 계획의 값 | 뜻 | 옵션 | 옵션이 없을 때 `block_code` |
 |---|---|---|---|
 | `driver`: `true` | 드라이버를 바꾸는 업데이트임. 실패하면 드라이버가 없어질 수 있으므로 다시 설치할 파일을 먼저 준비함 | `--allow-driver-update` | `driver_update` |
-| `services` | 업데이트하는 동안 멈출 서비스가 있음. 관리자 권한 터미널에서 실행해야 하며, 업데이트가 실패해도 서비스를 다시 켬 | `--stop-services` | `service_running` |
+| `services` | 업데이트하는 동안 멈출 서비스가 있음. 관리자 권한 터미널에서 실행해야 하며, 업데이트가 실패해도 서비스를 다시 켬<br>`--stop-services`는 계획의 그 항목에 적힌 서비스만 멈춤. 계획을 만든 뒤에 켜진 다른 서비스가 있으면 이 옵션을 넣어도 그 항목을 실행하지 않으므로, 계획을 다시 만들어 `services`를 확인한 뒤 실행함 | `--stop-services` | `service_running` |
 | `modified_portable` | winget 무설치 프로그램의 실행 파일(`file`)이 설치한 뒤 바뀜. `version`은 지금 파일의 버전임. 새 버전과 같거나 더 높으면 `block_code`가 `asset_version_not_newer`가 되며 옵션으로도 실행하지 않음 | `--overwrite-modified` | `portable_modified` |
 | `locale_change` | 새 버전에 지금 언어(`installed`)의 설치 파일이 없어 다른 언어(`new`)로 바뀜 | `--allow-locale-change` | `locale_differs` |
 
@@ -575,7 +575,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 16차 추가 필드 | 프로그램: `itself`(PatchCrab 자신인지 여부)<br>계획 · 결과: `block_code`의 `own_app` | 버전 번호 · 기존 필드 유지 |
 | `2.0` 내 18차 추가 필드 | 프로그램: `earlier_result_at`(이번 조회에 실패해 이전 결과로 `status`를 정했을 때 그 결과를 확인한 시각) · `winget.checked_at`(winget에서 새 버전을 읽은 시각) · `winget.lookup_failed`(마지막 winget 조회 실패) | 값이 없거나 거짓이면 필드 생략 |
 | `2.0` 내 19차 추가 필드 | 프로그램: `installed_release`(이전 버전을 등록하는 설치 파일로 설치한 릴리스: `repo` · `tag` · `version` · `file_name` · `sha256` · `registered_version` · `installed_at`) · `own_version`(그 릴리스의 버전을 설치 버전으로 쓸 때 프로그램이 등록한 버전. 이때 `installed_version_display`는 릴리스 버전)<br>진행 상황: `stage`의 `wait_prompt` 값, `waiting_for`의 `windows_prompt` 값<br>백업: `backups` · `backups remove`의 출력, 백업 폴더의 `meta.json`에 있는 `delete_after`(보관하지 않는 설정에서 만든 백업이며, 이 버전 이상이 설치되면 지움)<br>설정: `keep_backups`(기본값 `true`). `false`이면 `update`의 `can_rollback`이 항상 `false`임<br>기록: 백업이 지워졌거나 이미 쓴 항목은 `history`의 `can_rollback`이 `false`임 | 버전 번호 · 기존 필드 의미 유지 |
-| `2.0` 내 20차 추가 필드 | 결과 · 기록 · 프로그램의 `installed_release`: `install_sign`(이전 버전을 등록하는 설치 파일이 실제로 설치되었는지 확인한 결과). `registry_written`은 제거 목록의 등록을 다시 씀, `file_changed`는 실행 파일이 바뀜, `not_found`는 설치된 흔적이 없어 `needs_verification`으로 남긴다는 뜻임<br>결과: Windows 확인 창에서 취소하면 `block_code`가 `user_cancelled`임 | 확인하지 않은 결과와 이전 기록에는 값이 없음 |
+| `2.0` 내 20차 추가 필드 | 결과 · 기록 · 프로그램의 `installed_release`: `install_sign`(이전 버전을 등록하는 설치 파일이 실제로 설치되었는지 확인한 결과). `registry_written`은 제거 목록의 등록을 다시 씀, `file_changed`는 실행 파일이 바뀜, `not_found`는 설치된 흔적이 없어 `needs_verification`으로 남긴다는 뜻임<br>결과: Windows 확인 창에서 취소하면 `block_code`가 `user_cancelled`임<br>계획: `phased`(배포판이 일부 PC부터 나누어 배포하고 있고 이 PC의 차례가 아닌 apt 패키지이면 `true`) | 확인하지 않은 결과와 이전 기록에는 `install_sign`이 없음 · `phased`는 `false`이면 생략 |
 
 ## Linux에서 사용
 
@@ -597,6 +597,7 @@ pcrab list --source apt --outdated --json
 - 목록에는 사용자가 직접 설치한 apt 패키지, flatpak 앱, 실행할 앱이 있는 snap만 있음. 배포판 기본 패키지와 라이브러리, 커널은 없음
 - flatpak 런타임은 설치 범위마다 `Flatpak Runtime` 항목 하나로 묶음
 - apt나 snap에서 보류한 패키지는 `ignored`, 배포판이 단계적으로 배포 중이라 이 PC의 차례가 아닌 apt 패키지는 `recent`로 분류함
+- 단계적으로 배포 중인 apt 패키지는 계획의 `phased`가 `true`이고 `release_age_days`가 `null`임. 차례가 오기 전에 설치하려면 `--allow-recent`를 넣음. 넣지 않으면 `recent_release`로 막음
 - 설치나 삭제가 중간에 멈춘 apt 패키지는 `needs_check`이고 `system_package.unfinished`가 `true`임. `sudo dpkg --configure -a`를 실행한 뒤 다시 확인함
 
 ### 업데이트

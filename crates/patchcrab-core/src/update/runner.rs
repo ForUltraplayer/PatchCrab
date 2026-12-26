@@ -341,6 +341,9 @@ pub struct UpdatePlanItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_change_detail_i18n: Option<Message>,
     pub is_recent: bool,
+    /// 배포판이 일부 PC부터 나누어 배포하고 있고 이 PC의 차례가 아님
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phased: bool,
     pub release_age_days: Option<i64>,
     pub protected: bool,
     pub modified_warning: Option<String>,
@@ -393,12 +396,15 @@ pub struct UpdateExecuteOptions {
     pub allow_protected: bool,
     #[serde(default)]
     pub allow_recent: bool,
+    /// 배포판이 나누어 배포하는 버전을 이 PC의 차례가 오기 전에 설치하는 것을 허용함
+    #[serde(default)]
+    pub allow_phased: bool,
     #[serde(default)]
     pub allow_version_mismatch: bool,
     /// 설치 범위가 지금 프로그램과 다른 파일을 허용함
     #[serde(default)]
     pub allow_scope_change: bool,
-    /// 업데이트하는 동안 프로그램의 서비스를 멈추는 것을 허용함
+    /// 업데이트하는 동안 프로그램의 서비스를 멈추는 것을 허용함. 계획의 그 항목에 적힌 서비스에만 적용한다.
     #[serde(default)]
     pub allow_stop_services: bool,
     /// 설치한 뒤 바뀐 무설치 파일을 덮어쓰는 것을 허용함
@@ -1340,6 +1346,7 @@ async fn prepare_plan(
             owner_change_detail,
             owner_change_detail_i18n,
             is_recent: app.status == AppStatus::Recent,
+            phased: app.system_package.as_ref().is_some_and(|p| p.phased),
             release_age_days: app
                 .release
                 .as_ref()
@@ -1788,7 +1795,7 @@ pub(crate) async fn run_plan(
             Some(_) => Vec::new(),
             None => check_running(&scope, Some(runtime), own_handling).services,
         };
-        let gate = gate.or_else(|| service_gate(&services, options, running_as_admin));
+        let gate = gate.or_else(|| service_gate(&services, item, options, running_as_admin));
         if let Some((code, msg, next)) = gate {
             let blocked = make_result(
                 item,
@@ -2263,12 +2270,11 @@ fn check_safety_gates(
             msg!(NextAllowOwnerChange),
         ));
     }
-    if item.is_recent && !options.allow_recent {
-        return Some((
-            BlockCode::RecentRelease,
-            if app.system_package.as_ref().is_some_and(|p| p.phased) { msg!(SystemPackagePhased) } else { msg!(ResultRecentRelease) },
-            msg!(NextAllowRecent),
-        ));
+    if item.phased && !options.allow_phased {
+        return Some((BlockCode::RecentRelease, msg!(SystemPackagePhased), msg!(NextAllowRecent)));
+    }
+    if item.is_recent && !item.phased && !options.allow_recent {
+        return Some((BlockCode::RecentRelease, msg!(ResultRecentRelease), msg!(NextAllowRecent)));
     }
     if item.needs_asset_selection {
         return Some((
@@ -2342,25 +2348,30 @@ fn check_safety_gates(
             msg!(NextCloseApp),
         ));
     }
-    service_gate(&check.services, options, running_as_admin)
+    service_gate(&check.services, item, options, running_as_admin)
 }
 
-/// 서비스는 관리자 권한이 있고 사용자가 확인한 때만 멈춘다.
+/// 서비스는 관리자 권한이 있고 사용자가 확인한 때만 멈춘다. 계획의 이 항목에 없던 서비스는 확인받은 것이 아니므로 허용 옵션으로도 멈추지 않는다.
 fn service_gate(
     services: &[ProgramService],
+    item: &UpdatePlanItem,
     options: &UpdateExecuteOptions,
     running_as_admin: bool,
 ) -> Option<(BlockCode, Message, Message)> {
     if services.is_empty() {
-        None
-    } else if !running_as_admin {
-        Some((BlockCode::AdminRequired, service_needs_admin(services), msg!(NextContinueAsAdmin)))
-    } else if !options.allow_stop_services {
-        let reason = msg!(ResultServiceRunning, services = service_names(services));
-        Some((BlockCode::ServiceRunning, reason, msg!(NextAllowStopServices)))
-    } else {
-        None
+        return None;
     }
+    if !running_as_admin {
+        return Some((BlockCode::AdminRequired, service_needs_admin(services), msg!(NextContinueAsAdmin)));
+    }
+    let blocked = |services: &[ProgramService], next| {
+        Some((BlockCode::ServiceRunning, msg!(ResultServiceRunning, services = service_names(services)), next))
+    };
+    if !options.allow_stop_services {
+        return blocked(services, msg!(NextAllowStopServices));
+    }
+    let unseen: Vec<_> = services.iter().filter(|s| !item.services.iter().any(|shown| shown.name.eq_ignore_ascii_case(&s.name))).cloned().collect();
+    if unseen.is_empty() { None } else { blocked(&unseen, msg!(NextRecreatePlan)) }
 }
 
 fn modified_reason(modified: &ModifiedPortable) -> Message {
@@ -5050,6 +5061,7 @@ mod tests {
             owner_change_detail: None,
             owner_change_detail_i18n: None,
             is_recent: false,
+            phased: false,
             release_age_days: Some(20),
             protected: false,
             modified_warning: None,

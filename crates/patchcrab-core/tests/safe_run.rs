@@ -451,41 +451,47 @@ async fn reports_a_second_copy_or_a_move_to_the_other_scope() {
     }
 }
 
-/// 켜져 있는지를 시험이 바꾸는 가짜 서비스
-struct SwitchedService {
-    folder: std::path::PathBuf,
-    on: std::sync::atomic::AtomicBool,
+/// 켜져 있는지를 시험이 바꾸는 가짜 서비스. 하나마다 폴더와 켜짐을 적는다.
+struct SwitchedServices(Vec<(std::path::PathBuf, std::sync::atomic::AtomicBool)>);
+
+impl SwitchedServices {
+    fn on(&self, name: &str) -> &std::sync::atomic::AtomicBool {
+        &self.0[name.strip_prefix("Service").unwrap().parse::<usize>().unwrap()].1
+    }
 }
 
-impl ServiceControl for SwitchedService {
+impl ServiceControl for SwitchedServices {
     fn list(&self) -> Option<Vec<ServiceInfo>> {
-        let on = self.on.load(Ordering::Relaxed);
-        Some(vec![ServiceInfo {
-            name: "SampleService".into(),
-            display_name: "Sample Service".into(),
-            image: Some(self.folder.join("sample-svc.exe")),
-            state: if on { ServiceState::Running } else { ServiceState::Stopped },
-            // 이 번호의 프로세스는 없다. 프로세스는 번호가 4의 배수이다.
-            pid: if on { 999_999_999 } else { 0 },
-            accepts_stop: true,
-        }])
+        let info = |(index, (folder, on)): (usize, &(std::path::PathBuf, std::sync::atomic::AtomicBool))| {
+            let on = on.load(Ordering::Relaxed);
+            ServiceInfo {
+                name: format!("Service{index}"),
+                display_name: format!("Sample Service {index}"),
+                image: Some(folder.join(format!("svc{index}.exe"))),
+                state: if on { ServiceState::Running } else { ServiceState::Stopped },
+                // 이 번호의 프로세스는 없다. 프로세스는 번호가 4의 배수이다.
+                pid: if on { 999_999_999 - 4 * index as u32 } else { 0 },
+                accepts_stop: true,
+            }
+        };
+        Some(self.0.iter().enumerate().map(info).collect())
     }
 
     fn has_dependents(&self, _name: &str) -> Option<bool> {
         Some(false)
     }
 
-    fn state(&self, _name: &str) -> Option<ServiceState> {
-        self.list().map(|all| all[0].state)
+    fn state(&self, name: &str) -> Option<ServiceState> {
+        self.list()?.into_iter().find(|s| s.name == name).map(|s| s.state)
     }
 
-    fn stop(&self, _name: &str) -> Result<(), u32> {
-        self.on.store(false, Ordering::Relaxed);
+    fn stop(&self, name: &str) -> Result<(), u32> {
+        self.on(name).store(false, Ordering::Relaxed);
         Ok(())
     }
 
-    fn start(&self, _name: &str) -> Result<(), u32> {
-        self.on.store(true, Ordering::Relaxed);
+    fn start(&self, name: &str) -> Result<(), u32> {
+        self.on(name).store(true, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -497,7 +503,7 @@ async fn a_service_started_after_the_plan_is_shown_by_the_next_one() {
     let ran = pc.path("ran.txt");
     let mut app = pc.install_in("Machine", "Sample", None);
     app.install_location = Some(pc.path("Sample").to_string_lossy().into());
-    let service = Arc::new(SwitchedService { folder: pc.path("Sample"), on: Default::default() });
+    let service = Arc::new(SwitchedServices(vec![(pc.path("Sample"), Default::default())]));
     let runtime = UpdateRuntime {
         mock_running_as_admin: Some(true),
         mock_running_processes: None,
@@ -507,11 +513,56 @@ async fn a_service_started_after_the_plan_is_shown_by_the_next_one() {
     let plan = pc.plan(vec![app.clone()], &runtime).await;
     assert_eq!((plan.items[0].block_code, plan.items[0].services.len()), (None, 0), "{:?}", plan.items[0]);
 
-    service.on.store(true, Ordering::Relaxed);
+    service.on("Service0").store(true, Ordering::Relaxed);
     let result = pc.run(&plan, &UpdateExecuteOptions::default(), &runtime).await.results.remove(0);
     assert_eq!(result.block_code, Some(BlockCode::ServiceRunning), "{}", result.reason);
     assert_eq!(result.next_action_i18n.map(|next| next.code), Some(MessageCode::NextAllowStopServices));
     assert!(!ran.exists());
 
     assert_eq!(pc.plan(vec![app], &runtime).await.items[0].services.len(), 1);
+}
+
+/// 서비스를 멈추는 동의는 계획 전체에 하나이지만, 그 항목의 카드에 적힌 서비스에만 쓴다.
+#[tokio::test]
+async fn consent_covers_only_the_services_listed_for_that_app() {
+    let pc = Pc::new();
+    let ran = pc.path("ran.txt");
+    let apps = ["Alpha", "Beta"].map(|name| {
+        let mut app = pc.install_in("Machine", name, None);
+        app.install_location = Some(pc.path(name).to_string_lossy().into());
+        app
+    });
+    // 0번과 1번은 Alpha, 2번은 Beta의 서비스이다. 계획을 만들 때는 0번만 켜져 있다.
+    let services = Arc::new(SwitchedServices(["Alpha", "Alpha", "Beta"].map(|name| (pc.path(name), Default::default())).into()));
+    services.on("Service0").store(true, Ordering::Relaxed);
+    let runtime = UpdateRuntime {
+        mock_running_as_admin: Some(true),
+        mock_running_processes: None,
+        services: Some(services.clone()),
+        ..pc.runtime(&format!("echo ran>>\"{}\"", ran.display()))
+    };
+    let allow = UpdateExecuteOptions { allow_stop_services: true, ..Default::default() };
+    let running = || [0, 1, 2].map(|i| services.on(&format!("Service{i}")).load(Ordering::Relaxed));
+
+    let plan = pc.plan(apps.to_vec(), &runtime).await;
+    services.on("Service1").store(true, Ordering::Relaxed);
+    services.on("Service2").store(true, Ordering::Relaxed);
+    let blocked = pc.run(&plan, &allow, &runtime).await.results;
+    for (app, unseen) in [("Alpha", "Sample Service 1"), ("Beta", "Sample Service 2")] {
+        let result = blocked.iter().find(|r| r.app_name == app).unwrap();
+        assert_eq!(result.block_code, Some(BlockCode::ServiceRunning), "{app}: {}", result.reason);
+        assert_eq!(result.reason_i18n.as_ref().unwrap().params["services"], unseen.into(), "카드에 없던 서비스만 알린다");
+        // 이미 붙인 옵션을 다시 붙이라고 하지 않는다.
+        assert_eq!(result.next_action_i18n.as_ref().map(|next| next.code), Some(MessageCode::NextRecreatePlan));
+    }
+    assert!(!ran.exists());
+    assert_eq!(running(), [true; 3], "아무 서비스도 멈추지 않는다");
+
+    // 다시 만든 계획에는 모두 적혀 있으므로 멈췄다가 다시 켠다. 하나가 그사이 꺼져도 막지 않는다.
+    let plan = pc.plan(apps.to_vec(), &runtime).await;
+    services.on("Service1").store(false, Ordering::Relaxed);
+    let done = pc.run(&plan, &allow, &runtime).await.results;
+    assert!(done.iter().all(|r| r.block_code.is_none()), "{done:?}");
+    assert!(ran.exists());
+    assert_eq!(running(), [true, false, true]);
 }

@@ -1878,6 +1878,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                     allow_owner_change,
                     allow_protected,
                     allow_recent,
+                    allow_phased: allow_recent,
                     allow_version_mismatch,
                     allow_scope_change,
                     allow_uninstall_previous,

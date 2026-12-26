@@ -27,6 +27,7 @@ import {
   splitForReview,
   startBlock,
   stoppedServices,
+  type StartCheck,
 } from "./updateRun.ts";
 
 test("deleting backups names only the apps left without one", () => {
@@ -220,6 +221,21 @@ test("facts the card states need no box and are sent as accepted only for the it
   assert.deepEqual(sent(facts.slice(1).map((extra, i) => calm(`blocked-${i}`, { ...extra, blocked_reason: "x" }))), [false, false, false]);
   assert.equal(executeOptions(items, ["allow_driver_update"]).allow_driver_update, true);
   assert.equal(executeOptions(items, []).allow_driver_update, false);
+});
+
+test("a staged rollout needs its own box and is never accepted as a recent release", () => {
+  const phased = calm("phased", { method: "apt", is_recent: true, phased: true });
+  const recent = calm("recent", { is_recent: true });
+  assert.deepEqual(requiredChecks([phased, recent]).map((c) => [c.check, c.items.map((i) => i.app_id)]), [["allow_phased", ["phased"]]]);
+  assert.deepEqual(startBlock([phased], false, []), { kind: "unchecked", count: 1 });
+  assert.equal(needsReview(phased, [], []), true);
+  const sent = (items: UpdatePlanItem[], checked: StartCheck[]) => {
+    const options = executeOptions(items, checked);
+    return [options.allow_recent, options.allow_phased];
+  };
+  assert.deepEqual(sent([phased], ["allow_phased"]), [false, true]);
+  assert.deepEqual(sent([phased, recent], []), [true, false]);
+  assert.deepEqual(requiredChecks([calm("blocked", { is_recent: true, phased: true, blocked_reason: "x" })]), []);
 });
 
 test("every case that showed a warning now merged into a box still has that box", () => {

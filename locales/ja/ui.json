@@ -450,6 +450,7 @@
   "update.check.allow_scope_change": "インストール範囲の変更や重複インストールの可能性があっても更新",
   "update.check.allow_unverified": "検証できないファイルで更新 (SHA-256 なし)",
   "update.check.allow_protected": "「上書きしない」のアプリを今回だけ上書き",
+  "update.check.allow_phased": "段階的な配布の順番を待たずに更新",
   "update.check.allow_uninstall_previous": "現在のバージョンを先に削除して更新 (失敗するとアプリや設定が消える可能性あり、先にバックアップ)",
   "update.check.allow_driver_update": "ドライバーを入れ替えて更新 (失敗するとデバイスが動作しなくなる可能性あり、再インストール用を用意)",
   "update.check.allow_overwrite_modified": "自分で変更したファイルや自動更新後のファイルを上書き",

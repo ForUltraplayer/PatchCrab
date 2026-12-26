@@ -825,6 +825,8 @@ export interface UpdatePlanItem {
   owner_change_detail: string | null;
   owner_change_detail_i18n?: Message | null;
   is_recent: boolean;
+  /** 배포판이 일부 PC부터 나누어 배포하고 있고 이 PC의 차례가 아님 */
+  phased?: boolean;
   release_age_days: number | null;
   protected: boolean;
   modified_warning: string | null;
@@ -868,6 +870,7 @@ export interface UpdateExecuteOptions {
   allow_owner_change: boolean;
   allow_protected: boolean;
   allow_recent: boolean;
+  allow_phased: boolean;
   allow_version_mismatch: boolean;
   allow_scope_change: boolean;
   allow_uninstall_previous: boolean;
