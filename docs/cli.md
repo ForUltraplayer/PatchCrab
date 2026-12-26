@@ -26,7 +26,7 @@
 - `list --security`는 보안 정보가 있는 항목만 실제 공격에 악용됨, 취약함, 제작자가 적음, 확인 필요 순서로 표시하며 `security.fixed_by_update`가 있으면 받을 수 있는 업데이트로 해결되는 취약점임
 - 업데이트 영향(`update_risk`)은 `easy`(영향 작음) · `one_by_one`(영향 보통) · `when_needed`(영향 큼) 3단계, 판정 이유, 주체(`auto` · `user`)를 `list` · `show` JSON에 포함함
 - 기존 버전을 먼저 지우는 winget 업데이트가 있으면 프로그램의 종류와 관계없이 `when_needed`로 자동 판정하고 이유에 적음. 직접 지정한 값은 바꾸지 않음
-- 미분류 프로그램은 JSON에서 `tier`가 `one_by_one`이고 `unclassified`가 `true`이며, 화면과 CLI에 `영향 모름`으로 표시함
+- 미분류 프로그램은 JSON에서 `tier`가 `one_by_one`이고 `unclassified`가 `true`이며, 화면과 CLI에 `영향 미분류`로 표시함
 - 드라이브 루트(예: `C:\`)를 탐색 폴더에 추가하면 실제 시스템 경로(`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Users`, `$Recycle.Bin`, `System Volume Information`)를 제외하며, 해당 경로 안의 하위 폴더를 직접 추가한 경우에는 탐색함
 
 ## AI 에이전트가 따를 순서
@@ -86,7 +86,7 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `scan` | 없음 | 레지스트리 · winget · 무설치 폴더 · npm/uv 전역 도구 탐색 및 프로그램 목록 저장(확정한 winget ID는 winget으로 조회)<br>Linux: apt · flatpak · snap 패키지 · 무설치 폴더 · npm/uv 전역 도구 탐색 |
 | `check` | `--id <ID>` · `--force` · `--no-rescan` | GitHub 릴리스 · winget 업데이트 · 보안 자료 확인(`--force` 시 1시간 동안 보관한 이전 확인 결과를 쓰지 않고 ETag 조건부 재확인, `--no-rescan` 시 프로그램 탐색 생략)<br>Linux: apt는 이 PC의 패키지 목록과 비교, flatpak · snap은 저장소에 조회 |
 | `refresh-index` | 없음 | Linux 전용. `sudo apt-get update`로 apt의 패키지 목록을 새로 받음(프로그램은 업데이트하지 않음)<br>아래 `Linux에서 사용` 참조 |
-| `list` | `--outdated` · `--recent` · `--needs-check` · `--up-to-date` · `--untracked` · `--ignored` · `--unlinked` · `--unknown-origin` · `--status <값>` · `--security` · `--source <값>` · `--risk <값>` · `--received` · `--query <검색어>` · `--limit <N>` | 저장된 프로그램 목록 필터링 출력(`--received`는 받은 파일만 표시, `--query`는 이름 · 게시자 · 저장소 · 패키지 ID · 메모 검색, `--unknown-origin`은 서명 없음 우선 정렬) |
+| `list` | `--outdated` · `--recent` · `--needs-check` · `--up-to-date` · `--untracked` · `--ignored` · `--unlinked` · `--unknown-origin` · `--status <값>` · `--security` · `--source <값>` · `--risk <값>` · `--received` · `--query <검색어>` · `--limit <N>` | 저장된 프로그램 목록 필터링 출력(`--received`는 다운로드 파일만 표시, `--query`는 이름 · 게시자 · 저장소 · 패키지 ID · 메모 검색, `--unknown-origin`은 서명 없음 우선 정렬) |
 | `show` | `<id>` | 상세 정보(버전 · 업데이트 영향 · 출처 근거 · 소유자 변경 · 서명 · 메모 · 소개 · 릴리스 노트 원문) 조회 |
 | `suggest` | `<id>` 또는 `--all` · `--winget` · `--limit <N>` · `--force` · `--no-wait` | 미연결 프로그램 이름으로 GitHub 저장소 후보 검색(자동 연결 없음 · `--all`은 게임/드라이버/런타임/Windows 구성 요소 제외, 부분 저장 · 재개 지원, `--no-wait` 시 한도 도달 즉시 부분 저장 후 중단)<br>`<id> --winget`은 같은 이름의 winget 패키지를 최대 12개까지 설치된 프로그램과 대조하여 표시 |
 | `link` | `<id> [owner/repo]` · `--package <이름>` · `--winget <ID>` · `--dry-run` | GitHub 저장소 수동 연결<br>`--package`는 한 저장소에 패키지가 여럿일 때 비교할 패키지 선택(저장소 생략 시 패키지만 변경)<br>`--winget`은 설치된 프로그램과 일치할 때만 ID 확정(저장소 · `--package`와 함께 사용 불가) |
@@ -102,7 +102,7 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `dirs` | `list`(기본) · `add <path> [--dry-run]` · `remove <path> [--dry-run]` | 무설치 프로그램 탐색 폴더 조회 · 추가 · 제거 |
 | `note` | `<id> [<text> \| --clear]` · `--dry-run` | 한 줄 메모(200자 이하) 저장 또는 삭제(`--clear`) |
 | `origin-hide` | `<id>` · `--undo` · `--dry-run` | 출처 모름 묶음에서만 숨김 또는 해제(`--undo` · 기존 `ignore`와 분리) |
-| `received-show` | `<id>` · `--undo` · `--dry-run` | 받은 파일을 프로그램 목록에 표시하거나 되돌림(`--undo` · 파일 미이동) |
+| `received-show` | `<id>` · `--undo` · `--dry-run` | 다운로드 파일을 프로그램 목록에 표시하거나 되돌림(`--undo` · 파일 미이동) |
 | `uninstall` | `<id>` · `--plan <plan_id>` · `--yes` · `--close-running` · `--force-close` | 기본은 실행하지 않고 삭제 계획 발급 · `--plan`과 `--yes` 지정 시 계획이 현재 상태와 같을 때만 실행하고 실제로 없어졌는지 확인 |
 | `register` | `<path>` · `--name <이름>` · `--repo <owner/repo>` · `--dry-run` | 실행 파일(Windows는 `.exe`, Linux는 실행 권한이 있는 파일) 또는 폴더를 무설치 프로그램으로 직접 등록(파일 미이동 · 미실행 · 미삭제, 중복 시 기존 항목 반환) |
 | `unregister` | `<id>` · `--dry-run` | 직접 등록한 무설치 프로그램을 PatchCrab 목록에서만 해제(파일 삭제 없음) |
@@ -114,7 +114,7 @@ pcrab check --id sample-app-1a2b3c4d --json
 |---|---|---|
 | `--status` | `outdated` · `recent` · `needs-check` · `up-to-date` · `untracked` · `ignored` | `list` 상태 필터 |
 | `--source` | `github` · `winget` · `both` · `unmanaged` · `npm` · `uv` · `apt` · `flatpak` · `snap` | `github` · `winget`은 `both` 포함<br>`apt` · `flatpak` · `snap`은 Linux 전용. GitHub에 연결한 `.deb` 프로그램은 `github` |
-| `--risk` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통 · 모름) · `when-needed` 또는 `when_needed`(영향 큼) · `unknown`(영향 모름만) | 밑줄 형식 별칭 허용 |
+| `--risk` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통 · 미분류) · `when-needed` 또는 `when_needed`(영향 큼) · `unknown`(영향 미분류만) | 밑줄 형식 별칭 허용 |
 | `risk <tier>` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통) · `when-needed` 또는 `when_needed`(영향 큼) | 밑줄 형식 별칭 허용 |
 
 ## 실행 예시
@@ -135,7 +135,7 @@ pcrab check --id sample-app-1a2b3c4d --force --no-rescan --json
 # 업데이트 있음 항목만 필터링 (전체 목록 미출력)
 pcrab list --outdated --json
 
-# 추적하지 않음(게임·출처 없는 항목) 필터링
+# 업데이트 출처 없음(게임·출처 없는 항목) 필터링
 pcrab list --untracked --json
 
 # 출처 모름 묶음(게임·드라이버·시스템 구성 요소·숨김 제외, 서명 없음 우선 정렬) 필터링
@@ -198,7 +198,7 @@ pcrab link sample-app-1a2b3c4d --winget Publisher.SampleApp --dry-run --json
 pcrab link sample-app-1a2b3c4d --winget Publisher.SampleApp --json
 pcrab unlink sample-app-1a2b3c4d --winget --json
 
-# 받은 파일(다운로드 폴더에 남은 설치 파일 · 이전 파일) 확인 · 목록에 표시 · 되돌리기
+# 다운로드 파일(다운로드 폴더에 남은 설치 파일 · 이전 파일) 확인 · 목록에 표시 · 되돌리기
 pcrab list --received --json
 pcrab received-show sample-app-1a2b3c4d --json
 pcrab received-show sample-app-1a2b3c4d --undo --json
@@ -281,7 +281,7 @@ pcrab backups remove bk-20260101120000-123 --yes --json
 2. 항목마다 `block_code`, `upgrade_behavior`, `install_scope`, `scope_warning`, `running`, `running_unknown`을 확인하고, 계획의 `download`에서 받을 크기와 모자란 공간을 확인함
 3. `block_code`가 `own_app`이면 PatchCrab 자신임. 옵션으로도 실행하지 않으며, [릴리스 페이지](https://github.com/ForUltraplayer/PatchCrab/releases/latest)에서 새 버전을 받아 앱과 `pcrab` 명령을 모두 끝낸 뒤 설치함. `winget_upgrade_denied`나 `winget_package_not_found`이면 winget으로 업데이트할 수 없음. 프로그램 안의 업데이트 기능이나 공식 설치 파일을 사용함
 4. `upgrade_behavior`가 `uninstall_previous`나 `may_uninstall_previous`이면 새 설치가 실패했을 때 프로그램이 없어질 수 있음. 따로 만든 환경과 설정을 먼저 백업하고, 5번 명령에 `--allow-uninstall-previous`를 더함
-5. `pcrab update <id>... --plan <plan_id> --yes --json`을 실행함. 1번과 같은 ID와 `--asset`을 넣음. `driver`, `services`, `modified_portable`, `locale_change`가 있는 항목은 아래 `추가 확인이 필요한 업데이트`의 옵션을 더함
+5. `pcrab update <id>... --plan <plan_id> --yes --json`을 실행함. 1번과 같은 ID와 `--asset`을 넣음. `driver`, `services`, `modified_portable`, `locale_change`가 있는 항목은 아래 `업데이트 전 확인이 필요한 항목`의 옵션을 더함
 6. 결과의 `removed`가 `0`이 아니면 없어진 프로그램이 있음. 해당 항목의 `next_action`과 `reinstall_command`에 따라 다시 설치함
 7. `needs_verification` 항목은 설치 창을 마친 뒤 `check`를 실행해 설치된 버전을 확인함
 
@@ -293,7 +293,7 @@ pcrab backups remove bk-20260101120000-123 --yes --json
 | `deny` | 패키지 정보에 winget으로 업데이트하지 않도록 지정됨 | 실행할 수 없음 |
 | `unknown` | 확인하지 못함. 먼저 지우는 방식일 수도 있음 | 없음. 필요한 파일을 먼저 백업함 |
 
-### 추가 확인이 필요한 업데이트
+### 업데이트 전 확인이 필요한 항목
 
 - 아래 값이 계획에 있으면 해당 옵션을 더해야 실행함. 옵션이 없으면 그 항목은 아무것도 바꾸지 않고 `block_code`와 종료 코드 `11`로 끝남
 
@@ -462,7 +462,7 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 | `failed` | 실행하지 못했거나 실패함 | `20` |
 
 - 제거 프로그램이 먼저 끝나고 하위 프로세스가 남으면 최대 10분까지 기다린 뒤 `needs_verification`으로 끝남
-- 받은 파일, 드라이버, 런타임, Windows 구성 요소, 제거 금지로 등록된 프로그램, PatchCrab 자신은 삭제할 수 없음
+- 다운로드 파일, 드라이버, 런타임, Windows 구성 요소, 제거 금지로 등록된 프로그램, PatchCrab 자신은 삭제할 수 없음
 - 설정과 저장 파일은 남을 수 있음. 삭제한 뒤 남은 자동 시작 항목은 `remaining_autostart`에 표시하고 지우지 않음
 
 ```powershell
@@ -563,7 +563,7 @@ pcrab show missing-00000000 --json
 | `1.2 → 2.0` | 자산 · 보호 · 보관함 메타(`release.assets`, `protected`, `modified_warning`, `download_archives`), 설정(`protected`, `show_download_archives`, `backup_max_*`) | 기존 1.x JSON 하위 호환 유지 |
 | `2.0` 내 추가 필드 | 도구 정보(`package`), 보안 정보(`security`), 상태 사유 코드(`status_code`), 도구 목록 조회 실패(`tool_scan_errors`), `summary.known_exploited`, `summary.vulnerable`, `management` · `sources` · `origin.kind`의 `npm` · `uv` 값 | 버전 번호 · 기존 필드 의미 유지 · npm/uv 도구는 `status_reason` 빈 문자열, `status_code`로 사유 전달 |
 | `2.0` 내 다국어 · 영향 추가 필드 | 문장 필드 옆 `<필드>_i18n`(코드 · 값), `update_risk.unclassified`, 설정 `language`(`system` · `ko` · `en` · `ja`) | 버전 번호 · 기존 한국어 문장 필드 유지 |
-| `2.0` 내 7차 추가 필드 | 프로그램: `version_evidence`(버전 확인 근거) · `downloads_file` · `received_file` · `received_copies` · `no_update_file`<br>저장소 · 릴리스: `github.package` · `github.packages` · `release.file_version`<br>winget: `winget.confirmed_match`(`matched` · `not_matched` · `check_failed`)<br>요약: `summary.received_files`(받은 파일은 `summary.total` 등 다른 개수에서 제외)<br>계획: `method`의 `npm` · `uv` 값, `command` · `install_location`, `block_code`의 `admin_required` 값<br>백업 · 기록: `backup.reinstall`, `outcome`의 `uninstalled` 값<br>설정: `winget_ids` · `link_packages` · `received_shown` | 버전 번호 · 기존 필드 의미 유지 |
+| `2.0` 내 7차 추가 필드 | 프로그램: `version_evidence`(버전 확인 근거) · `downloads_file` · `received_file` · `received_copies` · `no_update_file`<br>저장소 · 릴리스: `github.package` · `github.packages` · `release.file_version`<br>winget: `winget.confirmed_match`(`matched` · `not_matched` · `check_failed`)<br>요약: `summary.received_files`(다운로드 파일은 `summary.total` 등 다른 개수에서 제외)<br>계획: `method`의 `npm` · `uv` 값, `command` · `install_location`, `block_code`의 `admin_required` 값<br>백업 · 기록: `backup.reinstall`, `outcome`의 `uninstalled` 값<br>설정: `winget_ids` · `link_packages` · `received_shown` | 버전 번호 · 기존 필드 의미 유지 |
 | `2.0` 내 10차 추가 필드 | 프로그램: `executable_version.version`(실행 파일 버전) · `executable_version.same_product`(실행 파일의 제품 이름과 프로그램 이름 일치 여부)<br>상태 사유 코드: `executable_up_to_date` · `executable_version_unclear`<br>진행 상황: `item_index` · `item_total` · `completed` · `waiting_for` | 버전 번호 · 기존 필드 의미 유지 · `installed_version_raw`는 설치 정보의 값 유지 |
 | `2.0` 내 11차 추가 필드 | 프로그램: `winget.installed_architecture` · `winget.upgrade_behavior` · `winget.found_by_id`<br>계획: `needs_attention` · `upgrade_behavior` · `running`(`pid` · `started_at` · `name` · `path` · `started_by` · `close_block`) · `running_unknown` · `close_block`, `block_code`의 `uninstalls_previous` · `winget_upgrade_denied` · `winget_package_not_found` 값<br>결과 · 기록: `install_state` · `state_basis` · `exit_code` · `installer_exit_code` · `reinstall_command`<br>실행 요약: `removed` · `not_run` · `refresh_error`<br>진행 상황: `stage`의 `close` · `wait_finish` · `refresh` 값, `waiting_for`의 `leftover_process` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 12차 추가 필드 | 프로그램: `install_scope`(`scope` · `evidence`) · `winget.installer`(`elevation` · `scope_support` · `packaged_service`)<br>계획: `install_scope` · `both_scopes` · `scope_argument` · `installer` · `scope_warning` · `other_account` · `download`(`known_bytes` · `unknown_items` · `shortages`), `block_code`의 `disk_space_low` · `other_account` · `scope_unsupported` · `scope_ambiguous` · `scope_differs` · `elevation_declined` · `elevation_missing` 값<br>결과 · 기록: `scope_change` · `winget_log` · `run_id` · `version_after`(기록만)<br>실행 요약: `run_id` · `not_run[].reason`의 `network_lost` 값<br>진행 상황: `run_downloaded_bytes` · `run_total_bytes` | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |

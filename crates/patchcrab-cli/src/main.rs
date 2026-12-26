@@ -1724,7 +1724,6 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                             println!("    {}", tr!(lang, "update.tool_command", command = command));
                             let path = it.install_location.as_deref().unwrap_or("-");
                             println!("    {}", tr!(lang, "package.location", path = path));
-                            println!("    {}", tr!(lang, "update.tool_scripts"));
                         }
                         if let Some(reason) = &it.blocked_reason {
                             let reason = message_or(lang, it.blocked_reason_i18n.as_ref(), reason);

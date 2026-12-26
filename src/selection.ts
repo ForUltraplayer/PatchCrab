@@ -2,7 +2,7 @@
  * @file selection.ts
  * @brief 영향별 필터와 업데이트 선택 규칙(화면과 시험이 함께 쓰는 순수 함수)
  */
-import type { AppEntry, SystemManager, UpdateRiskInfo, UpgradeBehavior } from "./types.ts";
+import type { AppEntry, SystemManager, SystemPackage, UpdateMethod, UpdateRiskInfo, UpgradeBehavior } from "./types.ts";
 
 /** 필터와 단추에 쓰는 네 가지 영향. `unknown`은 JSON의 `one_by_one`과 `unclassified`를 합친 값이다. */
 export const IMPACTS = ["low", "medium", "high", "unknown"] as const;
@@ -54,6 +54,14 @@ export function selectBlock(app: AppEntry): SelectBlock | null {
 /** 새 버전을 설치하기 전에 기존 버전을 지우는 업데이트. 실패하면 프로그램이 없어질 수 있다. */
 export function removesPrevious(behavior: UpgradeBehavior | null | undefined): boolean {
   return behavior === "uninstall_previous" || behavior === "may_uninstall_previous";
+}
+
+/** 백업을 보관했다면 되돌릴 수 있는 항목인지. 코어가 `can_rollback`을 정할 때 보관 설정을 뺀 조건과 같다. */
+export function rollbackCapable(method: UpdateMethod, system: SystemPackage | null | undefined): boolean {
+  if (method === "github_portable" || method === "npm" || method === "uv") return true;
+  // apt는 이전 버전으로 되돌리지 않는다. snap은 리비전을, flatpak은 64자리 커밋을 알아야 한다.
+  if (system?.manager === "snap") return system.revision != null;
+  return system?.manager === "flatpak" && /^[0-9a-f]{64}$/i.test(system.revision ?? "");
 }
 
 export function isUpdateRow(app: AppEntry): boolean {

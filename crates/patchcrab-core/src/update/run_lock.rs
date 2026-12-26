@@ -35,8 +35,8 @@ impl RunLock {
         let file = File::options().create(true).truncate(false).write(true).open(path)?;
         let mut locked = file.try_lock();
         // Linux에서는 다른 명령을 시작하는 짧은 동안 그 프로세스도 방금 닫은 잠금을 함께 갖는다.
-        for _ in 0..if cfg!(windows) { 0 } else { 10 } {
-            if matches!(locked, Err(TryLockError::WouldBlock)) {
+        for _ in 0..10 {
+            if cfg!(not(windows)) && matches!(locked, Err(TryLockError::WouldBlock)) {
                 std::thread::sleep(Duration::from_millis(20));
                 locked = file.try_lock();
             }

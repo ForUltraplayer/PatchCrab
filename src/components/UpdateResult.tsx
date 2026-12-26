@@ -331,7 +331,6 @@ function ResultDetails({ result: r, reportsOpen, onDiagnose }: Pick<UpdateResult
         <FileNote
           testId="leftover-files"
           title={t("update.leftover_files", { count: r.leftover_files!.length })}
-          hint={t("update.leftover_files_hint")}
           action={<OpenFolderButton appId={r.app_id} leftover={false} />}
         >
           {r.leftover_files!.map((file) => (
@@ -345,7 +344,7 @@ function ResultDetails({ result: r, reportsOpen, onDiagnose }: Pick<UpdateResult
   );
 }
 
-function FileNote({ title, hint, action, children, testId }: { title: string; hint?: string; action?: ReactNode; children: ReactNode[]; testId?: string }) {
+function FileNote({ title, action, children, testId }: { title: string; action?: ReactNode; children: ReactNode[]; testId?: string }) {
   return (
     <div
       data-testid={testId}
@@ -353,7 +352,6 @@ function FileNote({ title, hint, action, children, testId }: { title: string; hi
       style={{ fontSize: 12, backgroundColor: "var(--a-surface-subtle)", border: "1px solid var(--a-border)" }}
     >
       <div className="font-medium">{title}</div>
-      {hint && <div>{hint}</div>}
       <MoreList aria-label={title} style={{ color: "var(--a-ink-muted)" }}>
         {children}
       </MoreList>

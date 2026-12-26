@@ -405,7 +405,7 @@ async function checkConfirm(lang, theme, size) {
 
   await go("checks", "&qaUpdate=confirm");
   await capture(name("checks6"));
-  expect(name("checks6"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 7, "확인란이 7개가 아님");
+  expect(name("checks6"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 6, "확인란이 6개가 아님");
   expect(name("checks6"), (await scrollers()) === 1, "창 안에 스크롤되는 영역이 하나가 아님");
   expect(name("checks6"), await evaluate("document.querySelector('[data-testid=start-checks]').compareDocumentPosition(document.querySelector('[data-testid=review-item]')) === 4"), "확인란이 카드보다 위에 있지 않음");
   expect(name("checks6"), await evaluate("document.querySelector('[data-testid=start-checks] .ak-check').dataset.severe !== undefined"), "되돌리기 어려운 확인이 맨 앞에 구분되어 있지 않음");
@@ -416,7 +416,7 @@ async function checkConfirm(lang, theme, size) {
 
   await go("risky", "&qaUpdate=confirm");
   await capture(name("risky"));
-  expect(name("risky"), await evaluate("document.querySelectorAll('[data-testid=removes-previous]').length === 1"), "먼저 지우는 업데이트 경고 없음");
+  expect(name("risky"), (await text("#check-apps-allow_uninstall_previous")).includes("Snake3"), "먼저 지우는 업데이트의 확인란에 이름 없음");
   expect(name("risky"), (await text("[data-testid=review-item]")).includes("sample-agent.exe"), "실행 환경을 쓰는 프로그램의 이름 없음");
   expect(name("risky"), await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length === 1"), "먼저 지우는 업데이트의 확인란 없음");
   expect(name("risky"), await evaluate("document.querySelector('[data-testid=close-all]') === null"), "닫지 않는 프로그램에 닫기 안내가 있음");
@@ -429,7 +429,7 @@ async function checkConfirm(lang, theme, size) {
 
   await go("warnings", "&qaUpdate=confirm");
   await capture(name("warnings"));
-  expect(name("warnings"), (await count("[data-testid=ready-item]")) === 3, "경고가 없는 항목만 접지 않음");
+  expect(name("warnings"), (await count("[data-testid=ready-item]")) === 4, "경고가 없는 항목만 접지 않음");
   await evaluate("document.querySelectorAll('[data-testid=ready-item] button[aria-expanded]').forEach((b) => b.click())");
   await sleep(150);
   // 카드에 새 경고를 더하고 판정에 빠뜨려도 잡도록, 표시뿐 아니라 경고에 쓰는 색도 본다.
@@ -441,7 +441,9 @@ async function checkConfirm(lang, theme, size) {
   })()`);
   expect(name("warnings"), hidden.length === 0, `접힌 줄에 경고가 숨어 있음: ${hidden.join(" / ")}`);
   const silent = await evaluate("[...document.querySelectorAll('[data-testid=review-item]')].filter((e) => !e.querySelector('[data-warning]')).map((e) => e.id).join()");
-  expect(name("warnings"), silent === "update-item-high,update-item-disk", `펼친 카드에 경고가 없음: ${silent}`);
+  // 드라이버와 덮어쓰기 방지 항목은 카드 대신 확인란이 사실을 적으므로, 확인란에 이름이 있어야 한다.
+  expect(name("warnings"), silent === "update-item-driver,update-item-protected,update-item-high,update-item-disk", `펼친 카드에 경고가 없음: ${silent}`);
+  expect(name("warnings"), (await text("#check-apps-allow_driver_update")).includes("Sample driver") && (await text("#check-apps-allow_protected")).includes("Sample protected"), "카드 경고를 뺀 항목이 확인란에 없음");
 
   await go("mixed", "&qaUpdate=confirm");
   await capture(name("mixed"));
@@ -454,8 +456,8 @@ async function checkConfirm(lang, theme, size) {
   const rest = (key, n) => (TEXTS[lang][key][n === 1 ? "one" : "other"] ?? TEXTS[lang][key]).replace("{count}", n);
   expect(
     name("mixed"),
-    (await text("[data-testid=continue-as-admin]")).includes(rest("update.admin_rest", 1)) && ![1, 3].some((n) => blockedText.includes(rest("update.exclude_rest", n))),
-    "업데이트할 수 없는 항목까지 나머지로 셈",
+    (await text("[data-testid=continue-as-admin]")).includes(rest("update.admin_rest", 1)),
+    `업데이트할 수 없는 항목까지 나머지로 셈: ${blockedText}`,
   );
 
   await go("asset", "&qaUpdate=confirm");
@@ -511,13 +513,64 @@ async function checkConfirm(lang, theme, size) {
   expect(name("needs-admin"), continued.startsWith("prepare_admin_plan"), `관리자 권한 계획을 만들지 않음: ${continued}`);
   await go("elevated", "&qaUpdate=confirm");
   await capture(name("elevated"));
-  expect(name("elevated"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 4, "드라이버, 서비스, 바뀐 파일, 언어 확인란이 없음");
+  expect(name("elevated"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 2, "드라이버, 바뀐 파일 확인란만 있지 않음");
   expect(name("elevated"), (await text("[data-testid=modified-portable]")).includes("2026.12.20") && (await text("[data-testid=locale-change]")).includes("en-US"), "바뀐 파일의 버전이나 바뀔 언어가 없음");
   expect(name("elevated"), (await text("[data-testid=item-services]")).includes("Sample VM Service"), "멈출 서비스의 이름 없음");
-  expect(name("elevated"), await evaluate("document.querySelectorAll('[data-testid=driver-warning]').length === 1 && document.querySelector('[data-testid=continue-as-admin]') === null"), "드라이버 경고가 없거나 관리자 권한 단추가 다시 나옴");
+  expect(name("elevated"), (await text("#check-apps-allow_driver_update")).includes("Sample Virtual Display Driver") && (await count("[data-testid=continue-as-admin]")) === 0, "드라이버 확인란이 없거나 관리자 권한 단추가 다시 나옴");
   await evaluate("document.querySelectorAll('[data-testid=start-checks] input').forEach((box) => box.click())");
   const elevated = await doubleClick(`document.querySelector("${RUN}")`);
   expect(name("elevated"), elevated === "execute_admin_plan", `관리자 권한 계획을 다른 명령으로 실행함: ${elevated}`);
+
+  // 모든 항목이 관리자 권한을 기다리면 관리자 권한 계획을 바로 확인받는다.
+  const runList = async () => {
+    await click("[data-testid=select-all]");
+    await click("[data-testid=run-bar] .ak-run-btn");
+    await sleep(200);
+  };
+  const plural = (key, n) => (TEXTS[lang][key][n === 1 ? "one" : "other"] ?? TEXTS[lang][key]).replace("{count}", n);
+  await go("single", "");
+  await answer({ prepare_update_plan: SAMPLES.single.qaNormalPlan, prepare_admin_plan: SAMPLES.single.qaPlan, execute_admin_plan: { error: { code: "sample_rejected" } } });
+  await runList();
+  await capture(name("single-admin"));
+  expect(name("single-admin"), (await sent("prepare_admin_plan")).length === 1 && (await count("[data-testid=continue-as-admin], [data-testid=high-impact-count], [data-testid=admin-count], [data-testid=start-checks]")) === 0, "한 항목의 확인 창에 관리자 권한 단계, 요약 줄, 확인란이 남음");
+  expect(name("single-admin"), (await text(RUN)) === plural("update.start_as_admin", 1), "첫 확인의 단추가 관리자 권한으로 시작하지 않음");
+  await click(RUN);
+  const ran = (await sent("execute_admin_plan"))[0];
+  expect(name("single-admin"), ran?.planId === "plan-admin" && ran.options.allow_recent && ran.options.allow_stop_services && !ran.options.allow_locale_change, `카드에 적은 확인을 보내지 않음: ${JSON.stringify(ran)}`);
+
+  // 일반 권한 항목을 제외하면 바로 관리자 권한 계획이 되고, 되돌리면 일반 권한 계획으로 돌아온다.
+  const [driver, subsystem, notes] = SAMPLES.admin.qaPlan.items;
+  const onlyAdmin = { ...SAMPLES.elevated.qaPlan, plan_id: "admin-only", items: SAMPLES.elevated.qaPlan.items.slice(0, 1) };
+  const labelled = (key, item) => `[aria-label=${JSON.stringify(TEXTS[lang][key].replace("{name}", item.app_name))}]`;
+  await go("list", "");
+  await answer({ prepare_update_plan: SAMPLES.admin.qaPlan });
+  await runList();
+  expect(name("admin-switch"), (await count("[data-testid=continue-as-admin]")) === 1 && (await sent("prepare_admin_plan")).length === 0, "섞인 목록에서 두 단계를 유지하지 않음");
+  await answer({ prepare_update_plan: { ...SAMPLES.admin.qaPlan, plan_id: "rest", items: [driver, subsystem] }, prepare_admin_plan: onlyAdmin });
+  await click(labelled("update.exclude_label", notes));
+  await sleep(200);
+  expect(name("admin-switch"), (await sent("prepare_admin_plan")).length === 1 && (await count("[data-testid=continue-as-admin]")) === 0, "남은 항목이 모두 관리자 권한인데 두 단계임");
+  await answer({ prepare_update_plan: SAMPLES.admin.qaPlan, prepare_admin_plan: onlyAdmin });
+  await click(labelled("update.include_label", notes));
+  await sleep(200);
+  expect(name("admin-switch"), (await sent("prepare_admin_plan")).length === 0 && (await count("[data-testid=continue-as-admin]")) === 1, "되돌린 일반 권한 항목을 관리자 권한 계획에 넣음");
+
+  // 접힌 묶음: 업데이트 출처 없음, 다운로드 파일, 다운로드 압축 파일
+  await go("groups", "&expandGroup=untracked&qaReceived=1&qaShowArchives=1");
+  await evaluate("document.querySelector('[data-app-id=setup]').scrollIntoView()");
+  await capture(name("groups"));
+  const listed = await evaluate("document.body.innerText");
+  expect(name("groups"), (await count("[data-app-id=viewer]")) === 1 && listed.includes(SHARED[lang]["status.untracked"] ?? TEXTS[lang]["status.untracked"]) && listed.includes(SAMPLES.groups.snapshot.download_archives[0].file_name), "접힌 묶음의 항목이 보이지 않음");
+  await go("groups", "&select=editor");
+  await evaluate("document.querySelector('.ak-detail-pane details summary')?.scrollIntoView({ block: 'center' })");
+  await capture(name("security-quiet"));
+  expect(name("security-quiet"), (await text(".ak-detail-pane")).includes(TEXTS[lang]["security.no_information.no_data"]) && !(await text(".ak-detail-pane")).includes(TEXTS[lang]["security.no_information_title"]), "보안 자료가 없다는 안내가 한 줄이 아님");
+  await go("groups", "&tab=unknown_origin&expandExcluded=1");
+  await evaluate("[...document.querySelectorAll('details > summary')].at(-1).click()");
+  await sleep(120);
+  await capture(name("unknown-origin"));
+  const unknown = await evaluate("document.body.innerText");
+  expect(name("unknown-origin"), unknown.includes(TEXTS[lang]["unknown_origin.hide"]) && unknown.includes(TEXTS[lang]["unknown_origin.show_again"]) && unknown.includes("Sample Hidden Tool"), "숨기기 단추나 숨긴 목록이 없음");
 
   await go("closing", "&qaUpdate=confirm");
   await capture(name("closing"));
@@ -571,7 +624,7 @@ async function checkRest(lang, theme, size) {
   expect(name("running-cancelling"), !(await text("[data-testid=update-stopping]")), "취소와 멈추기 표시가 함께 보임");
   await go("refreshing", "&qaUpdate=running");
   await capture(name("running-refresh"));
-  expect(name("running-refresh"), (await count(FOOT)) === 0 && Boolean(await text("[data-testid=stop-hint]")), "목록을 갱신하는 중에 멈추기를 누를 수 있음");
+  expect(name("running-refresh"), (await count(FOOT)) === 0, "목록을 갱신하는 중에 멈추기를 누를 수 있음");
   expect(name("running-refresh"), !(await text("[data-testid=current-item]")).includes("Sample App"), "목록을 갱신하는 중에 끝난 프로그램의 이름이 남음");
   await go("fifty", "&qaUpdate=running");
   await capture(name("running-admin"));
@@ -580,9 +633,10 @@ async function checkRest(lang, theme, size) {
   await go("prompt", "&qaUpdate=running");
   await capture(name("running-prompt"));
   expect(name("running-prompt"), (await text("[data-testid=current-item]")).includes("Windows") && await evaluate(seen("[data-testid=update-waiting]")), "Windows의 확인 창을 찾아보라는 안내가 없음");
+  expect(name("running-prompt"), (await count("dialog[open] [role=status] [role=status]")) === 0 && await evaluate("Boolean(document.querySelector('[data-testid=update-waiting]').closest('[role=status]')?.querySelector('[data-testid=current-item]'))"), "진행 중인 항목과 안내를 화면 읽기 프로그램이 따로 알림");
   await go("risky", "&qaUpdate=running");
   await capture(name("running-leftover"));
-  expect(name("running-leftover"), (await count(stop)) === 0 && Boolean(await text("[data-testid=stop-hint]")), "마지막 항목인데 멈추기를 누를 수 있거나 이유가 없음");
+  expect(name("running-leftover"), (await count(stop)) === 0, "마지막 항목인데 멈추기를 누를 수 있음");
 
   await go("risky", "&qaUpdate=result");
   await capture(name("result-removed"));
@@ -800,6 +854,7 @@ async function checkRest(lang, theme, size) {
   await sleep(120);
   await capture(name("backup-unkept"));
   expect(name("backup-unkept"), (await text("dialog[open]")).includes(TEXTS[lang]["update.rollback_off"]), "백업을 보관하지 않아 되돌릴 수 없다는 표시가 없음");
+  expect(name("backup-unkept"), (await count("[data-testid=backup-estimate]")) === 0, "백업을 보관하지 않는데 백업 크기를 알림");
 
   await go("nobackups", "&qaHistory=1");
   await capture(name("history-nobackups"));

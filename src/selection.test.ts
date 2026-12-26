@@ -15,6 +15,7 @@ import {
   keepSelectable,
   matchesImpact,
   pickDetail,
+  rollbackCapable,
   runBarHint,
   selectAllState,
   selectAllTargets,
@@ -158,6 +159,17 @@ test("detail follows the list when the selected row disappears", () => {
   assert.equal(pickDetail("winget-app", [], []), null);
   // 접은 묶음에 있는 항목은 목록에 남아 있으므로 상세도 그대로 둔다.
   assert.equal(pickDetail("low-1", APPS, [])?.id, "low-1");
+});
+
+test("only items that could be undone with kept backups blame the setting", () => {
+  const system = (manager: "apt" | "flatpak" | "snap", revision: string | null) => ({ manager, revision }) as AppEntry["system_package"];
+  assert.deepEqual((["github_portable", "npm", "uv", "winget", "github_installer"] as const).map((m) => rollbackCapable(m, null)), [true, true, true, false, false]);
+  assert.equal(rollbackCapable("snap", system("snap", "42")), true);
+  assert.equal(rollbackCapable("snap", system("snap", null)), false);
+  assert.equal(rollbackCapable("flatpak", system("flatpak", "a".repeat(64))), true);
+  assert.equal(rollbackCapable("flatpak", system("flatpak", "26.0")), false);
+  assert.equal(rollbackCapable("flatpak", system("flatpak", null)), false);
+  assert.equal(rollbackCapable("apt", system("apt", "1.4.0-1")), false);
 });
 
 test("only apt, flatpak and snap are system package managers", () => {

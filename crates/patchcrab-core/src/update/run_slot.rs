@@ -26,7 +26,7 @@ impl RunSlot {
         let seat = {
             let mut running = self.lock();
             if running.is_some() {
-                return Err(PatchCrabError::Busy(msg!(DesktopChangeRunning)));
+                return Err(PatchCrabError::Busy(msg!(AnotherRunActive)));
             }
             *running = Some(control);
             Seat(self)

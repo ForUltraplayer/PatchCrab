@@ -942,7 +942,7 @@ async fn prepare_plan(
     }
     let snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
-        .ok_or_else(|| PatchCrabError::InvalidInput(msg!(UpdateScanRequired)))?;
+        .ok_or_else(|| PatchCrabError::InvalidInput(msg!(ScanRequired)))?;
 
     let config = load_config(paths).unwrap_or_default();
     let running_as_admin = for_admin || runtime.map_or_else(sys::is_process_elevated, UpdateRuntime::running_as_admin);
@@ -1650,7 +1650,7 @@ pub(crate) async fn run_plan(
                 None,
                 None,
                 msg!(ResultAppMissing),
-                Some(msg!(NextReplan)),
+                Some(msg!(NextRecreatePlan)),
                 None,
                 None,
                 SignerComparison::Skipped,

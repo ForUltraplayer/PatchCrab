@@ -345,10 +345,11 @@ export function UninstallDialog({
                     <AutostartList entries={plan.autostart} />
                   </Notice>
                 )}
-                <p className="m-0" style={{ color: "var(--a-ink-muted)" }}>
-                  {t("uninstall.leftovers")}
-                  {plan.requires_admin && ` ${t("uninstall.admin")}`}
-                </p>
+                {plan.requires_admin && (
+                  <p className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                    {t("uninstall.admin")}
+                  </p>
+                )}
               </>
             )}
           </>

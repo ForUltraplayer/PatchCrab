@@ -107,9 +107,6 @@ export function BatchReviewDialog({
         >
           {t("review.title")}
         </h1>
-        <p className="m-0 mt-1" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-          {t("review.hint", { count: rows.length })}
-        </p>
         {remainingCount > 0 && (
           <p
             className="m-0 mt-2 rounded-md px-3 py-1.5"

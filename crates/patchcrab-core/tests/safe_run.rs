@@ -12,9 +12,12 @@ use patchcrab_core::update::{
     UpdateExecuteOptions, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime, execute_update_plan_with_runtime,
     prepare_update_plan_with_client,
 };
+use patchcrab_core::message::MessageCode;
+use patchcrab_core::update::services::{ServiceControl, ServiceInfo, ServiceState};
 use common::{FAILED, Pc};
 use std::collections::HashMap;
 use std::fs;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -446,4 +449,69 @@ async fn reports_a_second_copy_or_a_move_to_the_other_scope() {
         let change = result.scope_change.expect("설치 범위의 변화");
         assert_eq!((change.kind, change.from, change.to), (kind, InstallScope::Machine, InstallScope::User));
     }
+}
+
+/// 켜져 있는지를 시험이 바꾸는 가짜 서비스
+struct SwitchedService {
+    folder: std::path::PathBuf,
+    on: std::sync::atomic::AtomicBool,
+}
+
+impl ServiceControl for SwitchedService {
+    fn list(&self) -> Option<Vec<ServiceInfo>> {
+        let on = self.on.load(Ordering::Relaxed);
+        Some(vec![ServiceInfo {
+            name: "SampleService".into(),
+            display_name: "Sample Service".into(),
+            image: Some(self.folder.join("sample-svc.exe")),
+            state: if on { ServiceState::Running } else { ServiceState::Stopped },
+            // 이 번호의 프로세스는 없다. 프로세스는 번호가 4의 배수이다.
+            pid: if on { 999_999_999 } else { 0 },
+            accepts_stop: true,
+        }])
+    }
+
+    fn has_dependents(&self, _name: &str) -> Option<bool> {
+        Some(false)
+    }
+
+    fn state(&self, _name: &str) -> Option<ServiceState> {
+        self.list().map(|all| all[0].state)
+    }
+
+    fn stop(&self, _name: &str) -> Result<(), u32> {
+        self.on.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn start(&self, _name: &str) -> Result<(), u32> {
+        self.on.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// 데스크톱은 카드에 보인 서비스만 동의한 것으로 보낸다. 계획을 만든 뒤에 켜진 서비스는 멈추지 않고, 다시 만든 계획의 카드에 나타난다.
+#[tokio::test]
+async fn a_service_started_after_the_plan_is_shown_by_the_next_one() {
+    let pc = Pc::new();
+    let ran = pc.path("ran.txt");
+    let mut app = pc.install_in("Machine", "Sample", None);
+    app.install_location = Some(pc.path("Sample").to_string_lossy().into());
+    let service = Arc::new(SwitchedService { folder: pc.path("Sample"), on: Default::default() });
+    let runtime = UpdateRuntime {
+        mock_running_as_admin: Some(true),
+        mock_running_processes: None,
+        services: Some(service.clone()),
+        ..pc.runtime(&format!("echo ran>>\"{}\"", ran.display()))
+    };
+    let plan = pc.plan(vec![app.clone()], &runtime).await;
+    assert_eq!((plan.items[0].block_code, plan.items[0].services.len()), (None, 0), "{:?}", plan.items[0]);
+
+    service.on.store(true, Ordering::Relaxed);
+    let result = pc.run(&plan, &UpdateExecuteOptions::default(), &runtime).await.results.remove(0);
+    assert_eq!(result.block_code, Some(BlockCode::ServiceRunning), "{}", result.reason);
+    assert_eq!(result.next_action_i18n.map(|next| next.code), Some(MessageCode::NextAllowStopServices));
+    assert!(!ran.exists());
+
+    assert_eq!(pc.plan(vec![app], &runtime).await.items[0].services.len(), 1);
 }

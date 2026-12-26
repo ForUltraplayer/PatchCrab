@@ -213,8 +213,9 @@ message_codes! {
     MatchNameNoRelease => "저장소 이름은 일치하지만 릴리스 없음",
     MatchArchived => "보관 처리된 저장소",
     // 목록 · 확인 · 등록
+    #[serde(alias = "update_scan_required")]
+    #[serde(alias = "desktop_check_required")]
     ScanRequired => "먼저 scan 또는 check를 실행하세요.",
-    UpdateScanRequired => "먼저 scan 또는 check를 실행하세요.",
     InventoryMissing => "저장된 프로그램 목록이 없습니다.",
     InventoryUpdateFailed => "프로그램 목록을 갱신하지 못했습니다.",
     NothingToLink => "연결할 항목이 없습니다.",
@@ -394,6 +395,7 @@ message_codes! {
     ReopenNotStarted => "프로그램을 다시 열지 못했습니다. 시작 메뉴에서 직접 여세요. (명령: {command})",
     DiagnosticsWriteFailed => "진단 파일을 저장하지 못했습니다: {detail}",
     DiagnosticsNeedZip => "진단 파일의 이름은 .zip으로 끝나야 합니다.",
+    #[serde(alias = "desktop_change_running")]
     AnotherRunActive => "다른 {app} 창이나 명령에서 업데이트, 삭제, 되돌리기를 실행 중입니다. 끝난 뒤 다시 시도하세요.",
     AdminPlanChanged => "확인한 뒤 업데이트 계획이나 프로그램 목록이 바뀌어 관리자 권한으로 실행하지 않았습니다. 업데이트를 다시 준비하세요.",
     AdminRunDeclined => "관리자 권한 요청을 거절해 실행하지 않았습니다. 바뀐 것은 없습니다.",
@@ -618,8 +620,8 @@ message_codes! {
     NextInstallOwnRelease => "릴리스 페이지에서 새 버전을 받은 뒤 {app} 앱과 명령을 모두 끝내고 설치하세요.",
     NextOpenReleasePage => "릴리스 페이지를 직접 열어 확인하세요.",
     NextReopenOrExclude => "앱을 닫고 일반 권한으로 다시 열거나, 이 항목을 제외하고 진행하세요.",
+    #[serde(alias = "next_replan")]
     NextRecreatePlan => "업데이트 확인을 다시 실행한 뒤 업데이트 계획을 다시 만드세요.",
-    NextReplan => "업데이트 확인을 다시 실행한 뒤 업데이트 계획을 다시 만드세요.",
     NextWithWarning => "{action} ({warning})",
     // 다운로드 · 압축 검증
     ZipTotalTooLarge => "보안 차단: 압축을 풀었을 때 총 크기가 허용 한도를 초과했습니다.",
@@ -690,7 +692,6 @@ message_codes! {
     CliPlanMismatch => "지정한 프로그램 ID가 계획({plan_id})의 대상 목록과 일치하지 않습니다.",
     CliSuggestPrivacy => "검색할 프로그램 이름이 GitHub 검색 API로 전송됩니다. 자동으로 연결하지 않으며, 직접 검토한 뒤 연결해야 합니다.",
     // 데스크톱
-    DesktopCheckRequired => "먼저 업데이트 확인을 실행하세요.",
     DesktopInventoryMissing => "프로그램 목록을 불러오지 못했습니다.",
     DesktopInventoryUpdateFailed => "프로그램 목록을 갱신하지 못했습니다.",
     DesktopRepoFormat => "저장소 형식은 owner/repo 또는 https://github.com/owner/repo여야 합니다.",
@@ -700,7 +701,6 @@ message_codes! {
     DesktopFolderFailed => "폴더를 열지 못했습니다.",
     DesktopWindowsOnly => "Windows에서만 지원하는 기능입니다.",
     DesktopSearchStateLocked => "검색 상태 잠금에 실패했습니다.",
-    DesktopChangeRunning => "다른 업데이트, 삭제, 되돌리기가 실행 중입니다. 끝난 뒤 다시 시도하세요.",
     DesktopIconFailed => "아이콘을 불러오지 못했습니다: {detail}",
 }
 

@@ -153,37 +153,37 @@ export function reportUiError(error: UiError): void {
 }
 
 export async function getProblemText(appId: string): Promise<string> {
-  if (!isTauriRuntime()) throw new Error(t("desktop_only.diagnostics"));
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.check"));
   return invoke<string>("problem_text", { appId });
 }
 
 export async function previewDiagnostics(appId?: string): Promise<DiagnosticsPreview> {
   if (!isTauriRuntime()) {
     if (cachedQaExtras.qaDiagnostics) return cachedQaExtras.qaDiagnostics;
-    throw new Error(t("desktop_only.diagnostics"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<DiagnosticsPreview>("preview_diagnostics", { appId: appId ?? null });
 }
 
 /** 저장 창을 띄우고 저장한 경로를 돌려준다. 취소하면 `null`이다. */
 export async function saveDiagnostics(): Promise<string | null> {
-  if (!isTauriRuntime()) throw new Error(t("desktop_only.diagnostics"));
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.check"));
   return invoke<string | null>("save_diagnostics");
 }
 
 export async function openDiagnosticsFolder(): Promise<void> {
-  if (!isTauriRuntime()) throw new Error(t("desktop_only.diagnostics"));
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.check"));
   await invoke("open_diagnostics_folder");
 }
 
 /** 열 폴더의 경로는 화면이 넘기지 않고 앱이 기록과 목록에서 찾는다. */
 export async function openAppFolder(appId: string, leftover: boolean): Promise<void> {
-  if (!isTauriRuntime()) throw new Error(t("desktop_only.folder"));
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.check"));
   await invoke("open_app_folder", { appId, leftover });
 }
 
 export async function openReportPage(code?: string): Promise<void> {
-  if (!isTauriRuntime()) throw new Error(t("desktop_only.diagnostics"));
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.check"));
   await invoke("open_report_page", { code: code ?? null });
 }
 
@@ -219,14 +219,14 @@ export async function getAppIcons(appIds: string[]): Promise<Record<string, stri
 
 export async function suggestRepos(appId: string): Promise<SuggestPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.suggest"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<SuggestPayload>("suggest_repos", { appId });
 }
 
 export async function runBatchSuggest(force: boolean): Promise<BatchSuggestPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.batch_suggest"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<BatchSuggestPayload>("run_batch_suggest", { force });
 }
@@ -247,28 +247,28 @@ export async function listenBatchSuggestProgress(
 
 export async function linkReposBatch(links: BatchLinkInput[]): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.batch_link"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("link_repos_batch", { links });
 }
 
 export async function linkRepo(appId: string, repo: string): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.link"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("link_repo", { appId, repo });
 }
 
 export async function unlinkRepo(appId: string): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.unlink"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("unlink_repo", { appId });
 }
 
 export async function setIgnored(appId: string, ignored: boolean): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.ignore"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_ignored", { appId, ignored });
 }
@@ -278,7 +278,7 @@ export async function setSkippedVersion(
   skipVersion: string | null,
 ): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.skip"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_skipped_version", { appId, skipVersion });
 }
@@ -294,7 +294,7 @@ export async function updateSettings(
   language?: LanguageSetting,
 ): Promise<InitialPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.settings"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<InitialPayload>("update_settings", {
     minReleaseAgeDays,
@@ -313,7 +313,7 @@ export async function prepareUpdatePlan(
   assetOverrides: Record<string, string>,
 ): Promise<UpdatePlan> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.plan"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<UpdatePlan>("prepare_update_plan", { appIds, assetOverrides });
 }
@@ -324,7 +324,7 @@ export async function prepareAdminPlan(
   assetOverrides: Record<string, string>,
 ): Promise<UpdatePlan> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.plan"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<UpdatePlan>("prepare_admin_plan", { appIds, assetOverrides });
 }
@@ -332,7 +332,7 @@ export async function prepareAdminPlan(
 /** 방금 확인한 계획만 관리자 권한으로 실행한다. 앱은 일반 권한 그대로 둔다. */
 export async function executeAdminPlan(planId: string, options: UpdateExecuteOptions): Promise<UpdateRunPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.execute"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<UpdateRunPayload>("execute_admin_plan", { planId, options });
 }
@@ -342,7 +342,7 @@ export async function executeUpdatePlan(
   options: UpdateExecuteOptions,
 ): Promise<UpdateRunPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.execute"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<UpdateRunPayload>("execute_update_plan", { planId, options });
 }
@@ -360,7 +360,7 @@ export async function stopAfterCurrent(stop: boolean): Promise<boolean> {
 
 /** `forUpdate`이면 업데이트할 때 따로 멈추는 서비스는 두고 나머지만 닫는다. */
 export async function closeRunningApp(appId: string, forUpdate: boolean): Promise<CloseOutcome> {
-  if (!isTauriRuntime()) throw new Error(t("desktop_only.close"));
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.check"));
   return invoke<CloseOutcome>("close_running_app", { appId, forUpdate });
 }
 
@@ -374,12 +374,12 @@ export async function forceCloseApp(
   forUpdate: boolean,
   confirmed: RunningProcess[],
 ): Promise<CloseOutcome> {
-  if (!isTauriRuntime()) throw new Error(t("desktop_only.close"));
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.check"));
   return invoke<CloseOutcome>("force_close_app", { appId, forUpdate, confirmed });
 }
 
 export async function reopenApp(appId: string): Promise<void> {
-  if (!isTauriRuntime()) throw new Error(t("desktop_only.close"));
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.check"));
   await invoke("reopen_app", { appId });
 }
 
@@ -401,7 +401,7 @@ export async function listenUpdateProgress(
 
 export async function rollbackApp(appId: string, backupId?: string): Promise<RollbackPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.rollback"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<RollbackPayload>("rollback_app", {
     appId,
@@ -411,7 +411,7 @@ export async function rollbackApp(appId: string, backupId?: string): Promise<Rol
 
 export async function setLinkPackage(appId: string, packageName: string | null): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.link"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_link_package", { appId, package: packageName });
 }
@@ -420,21 +420,21 @@ export async function findWingetCandidates(appId: string): Promise<WingetCandida
   if (!isTauriRuntime()) {
     const sample = cachedQaExtras.qaWinget;
     if (sample) return sample;
-    throw new Error(t("desktop_only.winget"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<WingetCandidateReport>("find_winget_candidates", { appId });
 }
 
 export async function setWingetId(appId: string, packageId: string | null): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.winget"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_winget_id", { appId, packageId });
 }
 
 export async function setReceivedShown(appId: string, shown: boolean): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.received"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_received_shown", { appId, shown });
 }
@@ -444,14 +444,14 @@ export async function loadUninstallPlan(appId: string, save: boolean): Promise<U
   if (!isTauriRuntime()) {
     const sample = cachedQaExtras.qaUninstall?.[appId];
     if (sample) return sample;
-    throw new Error(t("desktop_only.uninstall"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<UninstallPlan>(save ? "prepare_uninstall" : "preview_uninstall", { appId });
 }
 
 export async function executeUninstall(appId: string, planId: string): Promise<UninstallPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.uninstall"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<UninstallPayload>("execute_uninstall", { appId, planId });
 }
@@ -462,7 +462,7 @@ export async function stopUninstallWait(): Promise<void> {
 
 export async function setProtected(appId: string, isProtected: boolean): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.protect"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_protected", { appId, protected: isProtected });
 }
@@ -472,7 +472,7 @@ export async function setRiskOverride(
   tier: UpdateRiskTier | null,
 ): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.risk"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_risk_override", { appId, tier });
 }
@@ -503,7 +503,7 @@ export async function previewBackupLimits(maxCount: number, maxMb: number): Prom
 
 export async function removeBackups(backupIds: string[]): Promise<RemovedBackups> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.settings"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<RemovedBackups>("remove_backups", { backupIds });
 }
@@ -541,14 +541,14 @@ export async function pickExecutableFile(linux: boolean): Promise<string | null>
 
 export async function setAppNote(appId: string, note: string | null): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.note"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_app_note", { appId, note });
 }
 
 export async function setOriginHidden(appId: string, hidden: boolean): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.origin"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_origin_hidden", { appId, hidden });
 }
@@ -559,14 +559,14 @@ export async function registerManualApp(
   repo: string | null,
 ): Promise<RegisterAppPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.register"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<RegisterAppPayload>("register_manual_app", { path, name, repo });
 }
 
 export async function unregisterManualApp(appId: string): Promise<CheckPayload> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.unregister"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("unregister_manual_app", { appId });
 }
@@ -583,7 +583,7 @@ export async function fetchWingetDescription(
   appId: string,
 ): Promise<WingetDescriptionUpdate | null> {
   if (!isTauriRuntime()) {
-    throw new Error(t("desktop_only.description"));
+    throw new Error(t("desktop_only.check"));
   }
   return invoke<WingetDescriptionUpdate | null>("fetch_winget_description", { appId });
 }

@@ -4,13 +4,16 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { removesPrevious } from "./selection.ts";
 import type { UpdatePlanItem, UpdateRunSummary } from "./types.ts";
 import {
   adminContinuable,
+  adminOnly,
   blockGroups,
   changesOthers,
   countAdmin,
   countAttention,
+  executeOptions,
   finishedCounts,
   finishedTotal,
   lastBackups,
@@ -53,19 +56,19 @@ function item(id: string, extra: Partial<UpdatePlanItem> = {}): UpdatePlanItem {
 }
 
 const fifty = Array.from({ length: 50 }, (_, i) =>
-  item(`app-${i}`, { is_recent: i >= 47, requires_admin: i < 31 }),
+  item(`app-${i}`, { owner_changed: i >= 47, requires_admin: i < 31 }),
 );
 
-test("fifty apps with three just-released ones report one unchecked box", () => {
+test("fifty apps with three changed owners report one unchecked box", () => {
   assert.deepEqual(startBlock(fifty, false, []), { kind: "unchecked", count: 1 });
-  assert.deepEqual(requiredChecks(fifty).map((c) => [c.check, c.items.length]), [["allow_recent", 3]]);
-  assert.equal(startBlock(fifty, false, ["allow_recent"]), null);
+  assert.deepEqual(requiredChecks(fifty).map((c) => [c.check, c.items.length]), [["allow_owner_change", 3]]);
+  assert.equal(startBlock(fifty, false, ["allow_owner_change"]), null);
   // 다른 확인란을 선택해도 풀리지 않는다.
   assert.deepEqual(startBlock(fifty, false, ["allow_protected"]), { kind: "unchecked", count: 1 });
 });
 
 test("every state that blocks the run has a reason", () => {
-  assert.deepEqual(startBlock(fifty, true, ["allow_recent"]), { kind: "busy" });
+  assert.deepEqual(startBlock(fifty, true, ["allow_owner_change"]), { kind: "busy" });
   assert.deepEqual(startBlock([], false, []), { kind: "empty" });
   const blocked = [
     item("running", { running_processes: ["demo.exe"] }),
@@ -74,15 +77,14 @@ test("every state that blocks the run has a reason", () => {
   ];
   assert.deepEqual(startBlock([...fifty, ...blocked], false, []), { kind: "blocked_items", count: 3 });
   const all = item("all", {
-    is_recent: true,
     owner_changed: true,
     protected: true,
     asset_version_mismatch: true,
     selected_asset: { name: "demo.exe" } as UpdatePlanItem["selected_asset"],
     verification: { kind: "none" } as UpdatePlanItem["verification"],
   });
-  assert.deepEqual(startBlock([all], false, []), { kind: "unchecked", count: 5 });
-  assert.deepEqual(startBlock([all], false, ["allow_recent", "allow_unverified"]), { kind: "unchecked", count: 3 });
+  assert.deepEqual(startBlock([all], false, []), { kind: "unchecked", count: 4 });
+  assert.deepEqual(startBlock([all], false, ["allow_owner_change", "allow_unverified"]), { kind: "unchecked", count: 2 });
 });
 
 test("removing the current version first needs its own check", () => {
@@ -187,15 +189,75 @@ test("every warning a card can show keeps the card out of the folded list", () =
     recent: { is_recent: true },
     protected: { protected: true },
     modified: { modified_warning: "x" } as Partial<UpdatePlanItem>,
-    npm_scripts: { method: "npm" },
     high: { update_risk: { tier: "when_needed", reason: "", source: "auto" } },
   };
   Object.entries(warnings).forEach(([name, extra]) => assert.equal(needsReview(calm(name, extra), [], []), true, name));
+  // npm과 uv 도구라는 것만으로는 펼치지 않는다.
+  assert.equal(needsReview(calm("npm", { method: "npm", verification: { kind: "none" } } as Partial<UpdatePlanItem>), [], []), false);
   assert.equal(needsReview(calm("short"), ["short"], []), true);
   assert.equal(needsReview(calm("apt"), [], ["apt"]), true);
   // 추가 확인란이 걸린 항목은 모두 위 묶음에 있다.
   Object.entries(warnings).forEach(([name, extra]) =>
     requiredChecks([calm(name, extra)], ["apt"]).forEach((c) => assert.ok(c.items.every((i) => needsReview(i, [], ["apt"])), c.check)));
+});
+
+test("facts the card states need no box and are sent as accepted only for the items that state them", () => {
+  const facts: Partial<UpdatePlanItem>[] = [
+    { is_recent: true },
+    { services: [{ name: "demo" }] } as unknown as Partial<UpdatePlanItem>,
+    { locale_change: { installed: "ko-KR", new: "en-US" } },
+  ];
+  const sent = (items: UpdatePlanItem[]) => {
+    const options = executeOptions(items, []);
+    return [options.allow_recent, options.allow_stop_services, options.allow_locale_change];
+  };
+  const items = facts.map((extra, i) => calm(`fact-${i}`, extra));
+  assert.deepEqual(requiredChecks(items), []);
+  assert.equal(startBlock(items, false, []), null);
+  assert.deepEqual(sent(items), [true, true, true]);
+  assert.deepEqual(sent([calm("calm")]), [false, false, false]);
+  // 막힌 항목은 실행하지 않으므로 그 서비스와 언어는 동의로 보내지 않는다.
+  assert.deepEqual(sent(facts.slice(1).map((extra, i) => calm(`blocked-${i}`, { ...extra, blocked_reason: "x" }))), [false, false, false]);
+  assert.equal(executeOptions(items, ["allow_driver_update"]).allow_driver_update, true);
+  assert.equal(executeOptions(items, []).allow_driver_update, false);
+});
+
+test("every case that showed a warning now merged into a box still has that box", () => {
+  const behaviors = ["install", "uninstall_previous", "may_uninstall_previous", "deny", "unknown"] as const;
+  const cases = [null, "x"].flatMap((blocked_reason) =>
+    behaviors.flatMap((upgrade_behavior) =>
+      [false, true].flatMap((driver) =>
+        [false, true].map((isProtected) => calm("one", { blocked_reason, upgrade_behavior, driver, protected: isProtected })))));
+  cases.forEach((one) => {
+    const boxes = requiredChecks([one]).map((c) => c.check);
+    // 왼쪽은 카드가 경고를 보이던 조건이다.
+    const warnings = [
+      [!one.blocked_reason && removesPrevious(one.upgrade_behavior), "allow_uninstall_previous"],
+      [!one.blocked_reason && one.driver, "allow_driver_update"],
+      [one.protected, "allow_protected"],
+    ] as const;
+    warnings.filter(([shown]) => shown).forEach(([, check]) => {
+      assert.ok(boxes.includes(check), `${check} ${JSON.stringify(one)}`);
+      // 접힌 항목만 있으면 확인란 묶음을 그리지 않으므로 위 묶음에 있어야 한다.
+      assert.ok(needsReview(one, [], []), check);
+    });
+  });
+});
+
+test("the administrator plan is confirmed directly only when every item waits for administrator rights", () => {
+  const plan = (codes: UpdatePlanItem["block_code"][], extra: { for_admin?: boolean; running_as_admin?: boolean } = {}) => ({
+    for_admin: false,
+    running_as_admin: false,
+    items: codes.map((block_code, i) => item(`app-${i}`, { block_code })),
+    ...extra,
+  });
+  assert.equal(adminOnly(false, plan(["admin_required"])), true);
+  assert.equal(adminOnly(false, plan(["admin_required", "admin_required"])), true);
+  assert.equal(adminOnly(false, plan(["admin_required", null])), false);
+  assert.equal(adminOnly(false, plan([])), false);
+  assert.equal(adminOnly(true, plan(["admin_required"])), false);
+  assert.equal(adminOnly(false, plan(["admin_required"], { for_admin: true })), false);
+  assert.equal(adminOnly(false, plan(["admin_required"], { running_as_admin: true })), false);
 });
 
 test("one or two apps stay open, three or more fold what needs no review", () => {

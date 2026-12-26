@@ -7,7 +7,7 @@ import { AlertTriangle, ChevronDown, ChevronRight, ExternalLink, Shield, ShieldA
 import { openExternalUrl } from "../api.ts";
 import { formatDisplayVersionForUi, getAppRisk, riskReasonText, riskTierColors, riskTierLabel, safeHttpsUrl } from "../format.ts";
 import { messageText, t } from "../i18n.ts";
-import { isSystemManager, removesPrevious } from "../selection.ts";
+import { isSystemManager } from "../selection.ts";
 import type { UpdatePlanItem } from "../types.ts";
 import { isToolItem } from "../updateRun.ts";
 import { CloseControl, type Closer } from "./CloseRunning.tsx";
@@ -130,7 +130,8 @@ export const cardId = (appId: string) => `update-item-${appId}`;
 
 interface UpdateItemCardProps {
   item: UpdatePlanItem;
-  keepBackups: boolean;
+  /** 백업을 보관하면 되돌릴 수 있는데 보관하지 않는 설정이다. */
+  rollbackOff: boolean;
   /** 만들 백업의 예상 크기. 창을 연 뒤에 알게 된다. */
   backupBytes: number | undefined;
   /** 막힌 이유를 짧게 적은 표시 */
@@ -144,7 +145,7 @@ interface UpdateItemCardProps {
   onProtect: () => void;
 }
 
-export function UpdateItemCard({ item, keepBackups, backupBytes, badge, fold, busy, closer, onPickAsset, onExclude, onProtect }: UpdateItemCardProps) {
+export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, fold, busy, closer, onPickAsset, onExclude, onProtect }: UpdateItemCardProps) {
   const id = cardId(item.app_id);
   const folded = fold !== undefined && !fold.open;
   const exclude = (
@@ -187,7 +188,7 @@ export function UpdateItemCard({ item, keepBackups, backupBytes, badge, fold, bu
       </div>
       {!folded && (
         <div id={`${id}-body`} className="flex flex-col gap-2.5">
-          <ItemFacts item={item} keepBackups={keepBackups} backupBytes={backupBytes} busy={busy} closer={closer} />
+          <ItemFacts item={item} rollbackOff={rollbackOff} backupBytes={backupBytes} busy={busy} closer={closer} />
           <ItemWarnings item={item} busy={busy} onPickAsset={onPickAsset} onProtect={onProtect} />
         </div>
       )}
@@ -195,7 +196,7 @@ export function UpdateItemCard({ item, keepBackups, backupBytes, badge, fold, bu
   );
 }
 
-function ItemFacts({ item, keepBackups, backupBytes, busy, closer }: Pick<UpdateItemCardProps, "item" | "keepBackups" | "backupBytes" | "busy" | "closer">) {
+function ItemFacts({ item, rollbackOff, backupBytes, busy, closer }: Pick<UpdateItemCardProps, "item" | "rollbackOff" | "backupBytes" | "busy" | "closer">) {
   const risk = getAppRisk(item);
   const muted = { color: "var(--a-ink-muted)" };
   const behavior = item.upgrade_behavior && t(`upgrade_behavior.${item.upgrade_behavior}`);
@@ -265,7 +266,7 @@ function ItemFacts({ item, keepBackups, backupBytes, busy, closer }: Pick<Update
       t("common.roll_back"),
       <span style={muted}>
         {!item.can_rollback
-          ? t(!keepBackups && ["github_portable", "npm", "uv", "flatpak", "snap"].includes(item.method) ? "update.rollback_off" : "update.rollback_no")
+          ? t(rollbackOff ? "update.rollback_off" : "update.rollback_no")
           : isToolItem(item)
             ? t("update.tool_rollback")
             : isSystemManager(item.method)
@@ -297,8 +298,6 @@ function ItemWarnings({
   const selectId = `asset-select-${item.app_id}`;
   return (
     <>
-      {isToolItem(item) && <Warning>{t("update.tool_scripts")}</Warning>}
-
       {item.asset_candidates.length > 1 && (
         <div
           data-warning={item.needs_asset_selection ? "" : undefined}
@@ -353,18 +352,6 @@ function ItemWarnings({
         </Warning>
       )}
 
-      {open && removesPrevious(item.upgrade_behavior) && (
-        <Warning severe testId="removes-previous">
-          {item.upgrade_behavior === "uninstall_previous" ? t("update.removes_previous") : t("update.may_remove_previous")}
-        </Warning>
-      )}
-
-      {open && item.driver && (
-        <Warning severe testId="driver-warning">
-          {t("update.driver_warning")}
-        </Warning>
-      )}
-
       {open && item.modified_portable && (
         <Warning severe testId="modified-portable">
           {[
@@ -399,8 +386,6 @@ function ItemWarnings({
       )}
 
       {item.is_recent && <Warning>{t("update.recent", { count: item.release_age_days ?? 0 })}</Warning>}
-
-      {item.protected && <Warning>{t("update.protected")}</Warning>}
 
       {item.modified_warning && (
         <Warning

@@ -113,6 +113,9 @@ const fifty = Array.from({ length: 50 }, (_, i) =>
     requires_admin: i < 31,
     needs_attention: i < 31,
     is_recent: [12, 30, 44].includes(i),
+    // 새 버전 대기 기간은 확인란이 없으므로, 확인란이 필요한 항목이 섞인 목록으로 점검한다.
+    owner_changed: [12, 30, 44].includes(i),
+    owner_change_detail: [12, 30, 44].includes(i) ? "old-org → new-org" : null,
     release_age_days: [12, 30, 44].includes(i) ? 1 : 20,
   }),
 );
@@ -554,6 +557,64 @@ const LINUX_PLAN = {
   ],
 };
 
+/** 관리자 권한이 필요하고 영향이 크며 방금 출시된 원격 접속 프로그램 하나 */
+const remote = (extra) =>
+  item("remote", "Sample Remote Access", {
+    management: "github",
+    method: "github_installer",
+    winget_id: null,
+    winget_source: null,
+    is_recent: true,
+    release_age_days: 1,
+    requires_admin: true,
+    needs_attention: true,
+    update_risk: risk("when_needed", "risk_remote_access"),
+    selected_asset: { name: "sample-remote-setup-1.5.0.exe", size: 45120000, download_url: "", digest: null, kind: "installer_exe", score: 1, reason: "" },
+    verification: { kind: "github_digest", expected_sha256: null, checksum_asset_name: null, warning: null },
+    ...extra,
+  });
+
+/** 업데이트 출처가 없는 프로그램 */
+const unmanaged = (id, name, extra = {}) =>
+  app(id, name, "2.0", null, {
+    status: "untracked",
+    status_reason_i18n: message("no_update_source"),
+    management: "unmanaged",
+    sources: ["registry"],
+    winget: null,
+    signature: { status: "unsigned" },
+    ...extra,
+  });
+const GROUPED_APPS = [
+  app("notes", "Sample Notes", "1.4.0", "1.5.0"),
+  app("editor", "Sample Editor", "3.0", "3.0", {
+    status: "up_to_date",
+    status_reason_i18n: message("winget_up_to_date"),
+    security: { level: "no_information", severity: "unknown", no_information_reason: "no_data", findings: [], lookups: [{ source: "nvd", status: "no_data", checked_at: "2026-12-26T03:00:00Z" }] },
+  }),
+  unmanaged("viewer", "Sample Viewer"),
+  unmanaged("board", "Sample Board", { signature: { status: "valid", signer: "Example" } }),
+  unmanaged("hidden-tool", "Sample Hidden Tool", { origin_hidden: true, unknown_origin_exclusion: "hidden_by_user" }),
+  unmanaged("chess", "Sample Chess", { unknown_origin_exclusion: "game" }),
+  unmanaged("setup", "Sample Notes Setup", {
+    sources: ["portable"],
+    executable_path: "C:\\Users\\sample\\Downloads\\sample-notes-setup-1.5.0.exe",
+    received_file: { reason: "installer", program_id: "notes" },
+  }),
+];
+const ARCHIVE = {
+  id: "archive-1",
+  file_name: "sample-tool-1.4.0-win-x64.zip",
+  archive_path: "C:\\Users\\sample\\Downloads\\sample-tool-1.4.0-win-x64.zip",
+  size_bytes: 23400000,
+  extracted_version: "1.4.0",
+  github_full_name: "sample-org/tool",
+  source_url: "https://github.com/sample-org/tool",
+  latest_version: "1.5.0",
+  latest_release_url: "https://github.com/sample-org/tool/releases/tag/v1.5.0",
+  has_update: true,
+};
+
 /** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
 export const SAMPLES = {
   preview: { ...base, snapshot: { ...base.snapshot, apps: PREVIEW_APPS }, summary: { ...base.summary, ...counted(PREVIEW_APPS) } },
@@ -718,6 +779,25 @@ export const SAMPLES = {
     },
     qaPlan: plan([item("flute", "Sample Flute")]),
     qaRun: run([result("flute", "Sample Flute", "succeeded", message("result_installed_own_version", { own_version: "1.2" }), { method: "github_installer", from_version: "1.2", to_version: "1.3", verified_version: "1.3" })]),
+  },
+  // 접힌 묶음과 출처 탭
+  groups: {
+    ...base,
+    config: { ...base.config, show_download_archives: true },
+    snapshot: { ...base.snapshot, apps: GROUPED_APPS, download_archives: [ARCHIVE] },
+    summary: { ...base.summary, ...counted(GROUPED_APPS) },
+  },
+  // 관리자 권한 계획을 바로 확인받는 항목 하나. `qaNormalPlan`은 점검이 앱의 답으로 쓴다.
+  single: {
+    ...base,
+    qaNormalPlan: plan([remote({ block_code: "admin_required", blocked_reason: "x", blocked_reason_i18n: message("admin_required_by_package") })]),
+    qaPlan: {
+      ...plan([remote({ services: [{ name: "SampleRemoteService", display_name: "Sample Remote Service", process: "sample-remote-svc.exe" }] })]),
+      plan_id: "plan-admin",
+      for_admin: true,
+      running_as_admin: true,
+      download: { known_bytes: 45120000, unknown_items: 0, shortages: [] },
+    },
   },
   removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },

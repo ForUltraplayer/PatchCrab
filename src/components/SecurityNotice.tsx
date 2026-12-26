@@ -85,6 +85,39 @@ export function SecurityNotice({ app }: { app: AppEntry }) {
   const { title, reasons } = describeSecurity(app);
   const confirmed = isConfirmedVulnerable(info);
   const risk = getAppRisk(app);
+  const evidence = (info.findings.length > 0 || info.lookups.length > 0) && (
+    <>
+      <ul className="m-0 mt-2 list-none p-0">
+        {info.findings.map((f) => (
+          <FindingRow key={`${f.source}-${f.id}`} finding={f} />
+        ))}
+      </ul>
+      <ul
+        className="m-0 list-none space-y-0.5 p-0 pt-2"
+        style={{ borderTop: "1px solid var(--a-border)", fontSize: 12, color: "var(--a-ink-subtle)" }}
+      >
+        {info.lookups.map((l) => (
+          <li key={l.source}>{formatSecurityLookup(l)}</li>
+        ))}
+      </ul>
+    </>
+  );
+  // 알려 줄 것이 없는 두 경우는 다른 경고를 가리지 않게 흐린 한 줄로 둔다. 조회 기록은 그 줄을 눌러 본다.
+  const reason = info.no_information_reason ?? "not_covered";
+  if (info.level === "no_information" && (reason === "not_covered" || reason === "no_data")) {
+    return (
+      <section aria-label={t("security.section")} className="mt-4" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
+        {evidence ? (
+          <details key={app.id}>
+            <summary className="cursor-pointer">{reasons[0]}</summary>
+            {evidence}
+          </details>
+        ) : (
+          <p className="m-0">{reasons[0]}</p>
+        )}
+      </section>
+    );
+  }
   return (
     <section
       aria-label={t("security.section")}
@@ -119,24 +152,12 @@ export function SecurityNotice({ app }: { app: AppEntry }) {
           })}
         </p>
       )}
-      {(info.findings.length > 0 || info.lookups.length > 0) && (
+      {evidence && (
         <details key={app.id} className="mt-2">
           <summary className="cursor-pointer" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
             {info.findings.length > 0 ? t("security.evidence_count", { count: info.findings.length }) : t("security.lookups")}
           </summary>
-          <ul className="m-0 mt-2 list-none p-0">
-            {info.findings.map((f) => (
-              <FindingRow key={`${f.source}-${f.id}`} finding={f} />
-            ))}
-          </ul>
-          <ul
-            className="m-0 list-none space-y-0.5 p-0 pt-2"
-            style={{ borderTop: "1px solid var(--a-border)", fontSize: 12, color: "var(--a-ink-subtle)" }}
-          >
-            {info.lookups.map((l) => (
-              <li key={l.source}>{formatSecurityLookup(l)}</li>
-            ))}
-          </ul>
+          {evidence}
         </details>
       )}
     </section>

@@ -95,7 +95,7 @@ export function LinkRepoDialog({
             autoFocus
             value={value}
             aria-invalid={error ? "true" : undefined}
-            aria-describedby={error ? "repo-input-error" : "repo-input-hint"}
+            aria-describedby={error ? "repo-input-error" : undefined}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
@@ -111,13 +111,6 @@ export function LinkRepoDialog({
               color: "var(--a-ink)",
             }}
           />
-          <p
-            id="repo-input-hint"
-            className="m-0 mt-1"
-            style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
-          >
-            {t("link.address_hint")}
-          </p>
           {error && (
             <p
               id="repo-input-error"

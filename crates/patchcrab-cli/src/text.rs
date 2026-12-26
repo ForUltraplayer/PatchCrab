@@ -295,7 +295,6 @@ pub fn print_uninstall_plan(lang: Lang, plan: &UninstallPlan) {
     }
     let restore = if plan.can_restore { "uninstall.can_restore_cli" } else { "uninstall.cannot_restore" };
     println!("  {}", tr!(lang, restore));
-    println!("  {}", tr!(lang, "uninstall.leftovers"));
     print_autostart(lang, "uninstall.autostart", &plan.autostart);
     if !plan.running_processes.is_empty() {
         println!("  {}", tr!(lang, "uninstall.close_first", processes = plan.running_processes.join(", ")));
