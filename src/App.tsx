@@ -3126,6 +3126,7 @@ export function App() {
       <UpdateModal
         open={updateModalOpen}
         keepBackups={config.keep_backups ?? true}
+        apps={apps}
         stage={updateStage}
         plan={updatePlan}
         excludedItems={confirmExcludedIds

@@ -117,7 +117,7 @@
   "update.not_run": "{count} not started:",
   "update.retry_failed": "To retry only the failed apps: {command}",
   "update.admin_command": "For items that need administrator rights, prepare them again in an administrator terminal: {command}",
-  "backups.off": "Backups aren't kept after an update.",
+  "backups.off": "Backups aren't kept after updating.",
   "backups.removed": {
     "one": "Deleted {count} backup · {size}",
     "other": "Deleted {count} backups · {size}"
@@ -302,7 +302,7 @@
   "help.backups.list": "Show backups and their size",
   "help.backups.remove": "Delete backups",
   "help.backups.remove.ids": "Backup IDs to delete",
-  "help.backups.remove.yes": "Delete the backups. Without it, only show what would be deleted",
+  "help.backups.remove.yes": "Delete backups (without --yes, preview only)",
   "help.history": "Show update and rollback history",
   "help.history.id": "Filter by app ID",
   "help.dirs": "Manage folders searched for portable apps",

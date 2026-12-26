@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Download, FolderSync, Hourglass, RefreshCw, Shield } from "lucide-react";
 import { estimateBackupSizes, stopAfterCurrent } from "../api.ts";
 import { messageText, t } from "../i18n.ts";
-import { impactOf } from "../selection.ts";
+import { impactOf, rollbackCapable } from "../selection.ts";
 import {
   SEVERE_CHECKS,
   adminContinuable,
@@ -26,6 +26,7 @@ import {
   type StartCheck,
 } from "../updateRun.ts";
 import type {
+  AppEntry,
   UpdateExecuteOptions,
   UpdatePlan,
   UpdatePlanItem,
@@ -42,6 +43,8 @@ export type UpdateModalStage = "confirm" | "running" | "result";
 interface UpdateModalProps {
   open: boolean;
   keepBackups: boolean;
+  /** 배포판 패키지를 되돌릴 수 있는지 알려면 목록의 정보가 필요하다. */
+  apps: AppEntry[];
   stage: UpdateModalStage;
   plan: UpdatePlan | null;
   excludedItems: UpdatePlanItem[];
@@ -110,6 +113,7 @@ function stageLabel(stage: string): string {
 export function UpdateModal({
   open,
   keepBackups,
+  apps,
   stage,
   plan,
   excludedItems,
@@ -178,13 +182,15 @@ export function UpdateModal({
   const portableIds = items.filter((i) => i.method === "github_portable" && !i.blocked_reason).map((i) => i.app_id).join("\n");
   const [backupSizes, setBackupSizes] = useState<Record<string, number>>({});
   useEffect(() => {
-    if (!open || stage !== "confirm" || !portableIds) return;
+    // 창을 다시 열거나 항목이 막히면 앞에서 잰 크기를 버린다.
+    setBackupSizes({});
+    if (!open || stage !== "confirm" || !keepBackups || !portableIds) return;
     let current = true;
     estimateBackupSizes(portableIds.split("\n")).then((sizes) => current && setBackupSizes(sizes), () => {});
     return () => {
       current = false;
     };
-  }, [open, stage, portableIds]);
+  }, [open, stage, portableIds, keepBackups]);
   const backupBytes = portableIds.split("\n").reduce((sum, id) => sum + (backupSizes[id] ?? 0), 0);
 
   const planSignature = `${plan?.plan_id ?? ""}|${items.map((i) => i.fingerprint).join(",")}`;
@@ -327,7 +333,7 @@ export function UpdateModal({
     <UpdateItemCard
       key={item.app_id}
       item={item}
-      keepBackups={keepBackups}
+      rollbackOff={!keepBackups && rollbackCapable(item.method, apps.find((a) => a.id === item.app_id)?.system_package)}
       backupBytes={backupSizes[item.app_id]}
       badge={badgeOf(item)}
       fold={
@@ -660,34 +666,34 @@ export function UpdateModal({
               )}
             </div>
             <div className="flex flex-col gap-3 rounded-md p-3.5" style={{ backgroundColor: "var(--a-bg)", border: "1px solid var(--a-border)" }}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div role="status" data-testid="current-item" className="min-w-0 flex-1">
-                  <div className="font-semibold break-words" style={{ fontSize: 15 }}>
-                    {refreshing ? t("update.finishing") : progress?.app_name ?? t("update.preparing")}
+              <div role="status" className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div data-testid="current-item" className="min-w-0 flex-1">
+                    <div className="font-semibold break-words" style={{ fontSize: 15 }}>
+                      {refreshing ? t("update.finishing") : progress?.app_name ?? t("update.preparing")}
+                    </div>
+                    <div className="break-words" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
+                      {!progress
+                        ? t("update.starting")
+                        : refreshing
+                          ? messageText(progress.message_i18n, progress.message)
+                          : `${stageLabel(progress.stage)} · ${messageText(progress.message_i18n, progress.message)}`}
+                    </div>
                   </div>
-                  <div className="break-words" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-                    {!progress
-                      ? t("update.starting")
-                      : refreshing
-                        ? messageText(progress.message_i18n, progress.message)
-                        : `${stageLabel(progress.stage)} · ${messageText(progress.message_i18n, progress.message)}`}
-                  </div>
-                </div>
-                {!cancelling && !refreshing && !progress?.cancellable && (
-                  <span
-                    className="shrink-0 rounded-md px-2.5 py-1 font-medium"
-                    style={{ fontSize: 12, backgroundColor: "var(--a-surface-subtle)", color: "var(--a-ink-muted)" }}
-                  >
-                    {t("update.not_cancellable")}
-                  </span>
-                )}
+                  {!cancelling && !refreshing && !progress?.cancellable && (
+                    <span
+                      className="shrink-0 rounded-md px-2.5 py-1 font-medium"
+                      style={{ fontSize: 12, backgroundColor: "var(--a-surface-subtle)", color: "var(--a-ink-muted)" }}
+                    >
+                      {t("update.not_cancellable")}
+                    </span>
+                  )}
               </div>
-              <div role="status">
-                {progress?.waiting_for && (
-                  <Banner data-testid="update-waiting" icon={<Hourglass aria-hidden="true" size={15} />}>
-                    {t(`update.waiting.${progress.waiting_for}`)}
-                  </Banner>
-                )}
+              {progress?.waiting_for && (
+                <Banner data-testid="update-waiting" icon={<Hourglass aria-hidden="true" size={15} />}>
+                  {t(`update.waiting.${progress.waiting_for}`)}
+                </Banner>
+              )}
               </div>
               <progress
                 aria-label={progress ? stageLabel(progress.stage) : t("update.preparing")}

@@ -620,6 +620,7 @@ async function checkRest(lang, theme, size) {
   await go("prompt", "&qaUpdate=running");
   await capture(name("running-prompt"));
   expect(name("running-prompt"), (await text("[data-testid=current-item]")).includes("Windows") && await evaluate(seen("[data-testid=update-waiting]")), "Windows의 확인 창을 찾아보라는 안내가 없음");
+  expect(name("running-prompt"), (await count("dialog[open] [role=status] [role=status]")) === 0 && await evaluate("Boolean(document.querySelector('[data-testid=update-waiting]').closest('[role=status]')?.querySelector('[data-testid=current-item]'))"), "진행 중인 항목과 안내를 화면 읽기 프로그램이 따로 알림");
   await go("risky", "&qaUpdate=running");
   await capture(name("running-leftover"));
   expect(name("running-leftover"), (await count(stop)) === 0, "마지막 항목인데 멈추기를 누를 수 있음");
@@ -762,6 +763,7 @@ async function checkRest(lang, theme, size) {
   await sleep(120);
   await capture(name("backup-unkept"));
   expect(name("backup-unkept"), (await text("dialog[open]")).includes(TEXTS[lang]["update.rollback_off"]), "백업을 보관하지 않아 되돌릴 수 없다는 표시가 없음");
+  expect(name("backup-unkept"), (await count("[data-testid=backup-estimate]")) === 0, "백업을 보관하지 않는데 백업 크기를 알림");
 
   await go("nobackups", "&qaHistory=1");
   await capture(name("history-nobackups"));

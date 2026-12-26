@@ -336,7 +336,7 @@
   "core.progress_post_verify": "설치된 버전을 다시 확인하는 중...",
   "core.progress_winget_run": "winget으로 {package_id} 업데이트를 실행하는 중... (취소 불가)",
   "core.progress_wait_leftover": "제거 프로그램이나 설치 프로그램이 끝나기를 기다리는 중...",
-  "core.progress_wait_prompt": "응답을 기다리는 중... Windows 확인 창이 있는지 확인하세요.",
+  "core.progress_wait_prompt": "응답을 기다리는 중...",
   "core.progress_closing": "{name} 닫기를 요청하고 기다리는 중...",
   "core.progress_stop_services": "서비스를 멈추는 중: {services}",
   "core.progress_start_services": "서비스를 다시 켜는 중: {services}",
@@ -440,8 +440,8 @@
   "core.backup_already_used": "이미 되돌리기를 완료한 백업입니다: {backup_id}",
   "core.no_backup_for": "되돌릴 백업이 없습니다: {app_id}",
   "core.backup_order_required": "파일이 섞이지 않도록 가장 최근 백업({backup_id})부터 차례대로 되돌려야 합니다.",
-  "core.stored_backup_not_found": "백업이 없습니다: {backup_id}",
-  "core.backup_not_found": "되돌릴 백업을 찾지 못했습니다: {backup_id}",
+  "core.stored_backup_not_found": "백업을 찾지 못했습니다: {backup_id}",
+  "core.backup_not_found": "백업을 찾지 못했습니다: {backup_id}",
   "core.rollback_history_failed": "되돌리기는 완료되었지만 기록 저장에 실패했습니다: {detail}",
   "core.rolled_back": "백업을 사용해 이전 버전으로 되돌렸습니다.",
   "core.rollback_restore_failed": "되돌리기에 실패했고 직전 상태로도 복원하지 못했습니다: {detail} / 복원 오류: {guard_detail} / 백업 위치: {backup_path} / 직전 상태 위치: {guard_path}",
@@ -558,7 +558,7 @@
   "core.result_reboot_before_install": "이전 작업 때문에 PC를 다시 시작해야 설치를 시작할 수 있습니다 (종료 코드 0x8A15010A).",
   "core.result_cancelled_permission": "업데이트 또는 권한 요청이 취소되었습니다.",
   "core.result_elevation_declined": "관리자 권한 요청이나 Windows의 실행 확인을 거절해 설치하지 않았습니다.",
-  "core.result_prompt_cancelled": "Windows의 실행 확인에서 취소해 설치하지 않았습니다.",
+  "core.result_prompt_cancelled": "Windows 확인 창에서 취소했습니다.",
   "core.result_elevation_missing": "관리자 권한이 없어 설치하지 못했습니다 (종료 코드 {exit_code}).",
   "core.result_root_unavailable": "관리자 권한을 얻지 못했습니다. {detail}",
   "core.result_apt_locked": "다른 프로그램이 apt를 사용 중이라 60초 기다린 뒤 멈췄습니다.",
@@ -834,6 +834,6 @@
   "backups.title": "백업 · {size}",
   "backups.over_limit": "한도를 넘었습니다. 프로그램마다 최신 백업은 남깁니다.",
   "backups.leftover": "남은 파일",
-  "backups.last": "더는 되돌릴 수 없는 프로그램: {names}",
-  "backups.remove_failed": "{name}의 백업을 지우지 못했습니다: {message}"
+  "backups.last": "되돌릴 수 없게 되는 프로그램: {names}",
+  "backups.remove_failed": "{name} 백업을 지우지 못했습니다: {message}"
 }

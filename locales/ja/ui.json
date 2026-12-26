@@ -611,6 +611,6 @@
   "backups.delete_selected": "選択した {count} 件を削除 · {size}",
   "backups.delete_confirm": "バックアップ {count} 件 ({size}) を削除しますか?",
   "backups.limit_confirm": "新しい上限ではバックアップ {count} 件 ({size}) を削除します。",
-  "update.backup_estimate": "バックアップのサイズ: 約 {size}",
+  "update.backup_estimate": "バックアップ容量: 約 {size}",
   "update.rollback_off": "不可 (バックアップを残さない設定)"
 }

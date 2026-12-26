@@ -602,7 +602,7 @@
   "language.ko": "한국어",
   "language.en": "English",
   "language.ja": "日本語",
-  "backups.keep": "업데이트한 뒤에도 백업 보관",
+  "backups.keep": "업데이트 후 백업 보관",
   "backups.no_rollback": "업데이트한 프로그램을 되돌릴 수 없습니다.",
   "backups.select": "백업 선택: {name}",
   "backups.delete_one": "백업 지우기: {name}",
@@ -612,5 +612,5 @@
   "backups.delete_confirm": "백업 {count}개({size})를 지울까요?",
   "backups.limit_confirm": "한도를 바꾸면 백업 {count}개({size})를 지웁니다.",
   "update.backup_estimate": "백업 크기: 약 {size}",
-  "update.rollback_off": "불가능 (백업을 보관하지 않음)"
+  "update.rollback_off": "불가능 (백업 보관 안 함)"
 }

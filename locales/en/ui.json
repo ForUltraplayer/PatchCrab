@@ -603,7 +603,7 @@
   "update.waiting.installer_window": "Waiting for the installer to close... Check the taskbar if you don't see a window or permission prompt.",
   "update.waiting.admin_approval": "Waiting for winget... Respond to any permission prompt (check the taskbar if hidden).",
   "update.waiting.leftover_process": "Waiting for a leftover installer or uninstaller window to finish...",
-  "update.waiting.windows_prompt": "The installer hasn't started yet. If you don't see the prompt, check the taskbar.",
+  "update.waiting.windows_prompt": "Installer hasn't started. Check the taskbar if you don't see the prompt.",
   "update.attention_first": {
     "one": "{count} of {total} runs first (may need clicks or admin approval). The rest run silently.",
     "other": "{count} of {total} run first (may need clicks or admin approval). The rest run silently."
