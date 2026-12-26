@@ -6,7 +6,7 @@
 
 use crate::detect::merge::apply_config_overrides;
 use crate::detect::registry::{self, RegistryRawEntry};
-use crate::message::Message;
+use crate::message::{Message, MessageCode};
 use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, PackageOrigin, SourceKind, SystemManager, WingetInfo, WingetMatch};
 use crate::origin::{self, OriginRecordStore};
 use crate::security::cache::SecurityCacheStore;
@@ -201,7 +201,8 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
         .into_iter()
         .map(|a| (new_key.get(a.canonical_key.as_str()).map_or(a.canonical_key.clone(), |k| k.to_string()), a))
         .collect();
-    let winget_failed = snapshot.winget_error.is_some();
+    // 새 버전 목록만 읽지 못했으면 설치 목록은 이번 것이 맞으므로, 거기에 없는 프로그램은 제거된 것이다.
+    let winget_list_failed = snapshot.winget_error_i18n.as_ref().is_some_and(|e| e.code != MessageCode::WingetUpgradeListFailed);
     // 이전 형식의 목록에는 프로그램마다 winget을 읽은 시각이 없다. winget을 정상으로 읽었으면 목록을 만든 시각이 그 시각이다.
     let listed_at = previous.winget_error.is_none().then(|| previous.scanned_at.clone());
     let failed_tools: Vec<PackageManager> = snapshot.tool_scan_errors.iter().map(|e| e.manager).collect();
@@ -279,7 +280,7 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
                 curr.found_by_id = curr.found_by_id.or(old_winget.found_by_id);
             }
         }
-        if winget_failed
+        if winget_list_failed
             && app.winget.is_none()
             && let Some(before) = old.winget.as_ref().filter(|w| w.confirmed_match.is_none())
         {
@@ -296,7 +297,7 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
         // 제거 목록은 다시 읽었으므로, winget에만 나오는 프로그램만 유지한다.
         // 스토어 프로그램에는 winget이 알려 준 `MSIX\...` 식별자가 있으므로 식별자가 있는지로 가리지 않는다.
         let in_registry = old.sources.contains(&SourceKind::Registry);
-        let winget_only = old.winget.as_ref().filter(|w| winget_failed && !in_registry && w.confirmed_match.is_none());
+        let winget_only = old.winget.as_ref().filter(|w| winget_list_failed && !in_registry && w.confirmed_match.is_none());
         if let Some(before) = winget_only {
             let version = &old.installed_version_raw;
             old.winget = Some(earlier_winget(before, before, version, version, &listed_at));
@@ -504,8 +505,13 @@ mod tests {
         }
         let good = after(&read, read.clone());
         let mut current = failed(vec![entry("Desktop", "Desktop", "1.0")]);
+        // 새 버전 목록만 읽지 못했다. 설치 목록에 없는 `Store`는 제거된 것이다.
+        assert_eq!(states(&after(&good, current.clone())), [("Desktop", Outdated, Some(NOW))]);
         current.apps[0].winget = None;
-        assert_eq!(states(&after(&good, current)), [("Desktop", Outdated, Some(NOW)), ("Store", Outdated, Some(NOW))]);
+        for error in [msg!(WingetListFailed, detail = "0x8A150001"), msg!(WingetNotInstalled)] {
+            (current.winget_error, current.winget_error_i18n) = crate::model::sentence(Some(error));
+            assert_eq!(states(&after(&good, current.clone())), [("Desktop", Outdated, Some(NOW)), ("Store", Outdated, Some(NOW))]);
+        }
     }
 
     #[test]
