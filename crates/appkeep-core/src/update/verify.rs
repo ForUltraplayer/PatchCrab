@@ -67,7 +67,7 @@ pub fn verify_sha256_or_delete(
     Ok(())
 }
 
-/// 다운로드한 설치 파일에 NTFS `Zone.Identifier` (Mark of the Web)를 기록한다.
+/// 다운로드한 설치 파일에 NTFS `Zone.Identifier` (Mark of the Web)를 기록한다. Linux에서는 확장 속성을 쓴다.
 pub fn write_zone_identifier(file_path: &Path, referrer_url: &str, host_url: &str) -> Result<()> {
     #[cfg(windows)]
     {
@@ -80,7 +80,8 @@ pub fn write_zone_identifier(file_path: &Path, referrer_url: &str, host_url: &st
     }
     #[cfg(not(windows))]
     {
-        let _ = (file_path, referrer_url, host_url);
+        // 확장 속성을 지원하지 않는 디스크에는 적지 못한다. 출처를 적지 못해도 업데이트에는 문제가 없다.
+        crate::detect::zone::write_attributes(file_path, referrer_url, host_url);
         Ok(())
     }
 }
@@ -848,6 +849,11 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) 
                 return Err(AppKeepError::Io(e));
             }
         }
+        #[cfg(not(windows))]
+        crate::update::archive::set_zip_mode(&out_path, entry.unix_mode())?;
+    }
+    if cfg!(not(windows)) {
+        return program_root(dest_dir);
     }
 
     // 단일 최상위 래퍼 폴더만 있으면 해당 폴더를 유효 루트로 반환한다.
@@ -860,6 +866,14 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, limits: &ZipLimits) 
     } else {
         Ok(dest_dir.to_path_buf())
     }
+}
+
+#[cfg(not(windows))]
+use crate::update::archive::program_root;
+
+#[cfg(windows)]
+fn program_root(dest_dir: &Path) -> Result<PathBuf> {
+    Ok(dest_dir.to_path_buf())
 }
 
 fn has_unsafe_zip_path(raw: &str) -> bool {

@@ -202,10 +202,31 @@ pub fn read_zone_identifier(path: &Path) -> Option<ZoneInfo> {
             None
         }
     }
+    // 일부 브라우저와 wget은 받은 주소를 파일의 확장 속성에 적는다.
     #[cfg(not(windows))]
     {
-        let _ = path;
-        None
+        let read = |name| read_attribute(path, name).filter(|v| !v.is_empty());
+        let info = ZoneInfo { referrer_url: read(c"user.xdg.referrer.url"), host_url: read(c"user.xdg.origin.url") };
+        (info.referrer_url.is_some() || info.host_url.is_some()).then_some(info)
+    }
+}
+
+#[cfg(not(windows))]
+fn read_attribute(path: &Path, name: &std::ffi::CStr) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut value = vec![0u8; 8192];
+    let len = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+    value.truncate(usize::try_from(len).ok()?);
+    String::from_utf8(value).ok().map(|v| v.trim().to_string())
+}
+
+#[cfg(not(windows))]
+pub fn write_attributes(path: &Path, referrer_url: &str, host_url: &str) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
+    for (name, value) in [(c"user.xdg.referrer.url", referrer_url), (c"user.xdg.origin.url", host_url)] {
+        unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
     }
 }
 
@@ -233,9 +254,42 @@ pub fn scan_downloads_zone_map() -> HashMap<String, DownloadsOrigin> {
     downloads_dir().map_or_else(HashMap::new, |dir| scan_downloads_zone_map_in(&dir))
 }
 
-/// `%USERPROFILE%\Downloads`
+/// `%USERPROFILE%\Downloads`. Linux에서는 사용자가 정한 다운로드 폴더이다.
 pub fn downloads_dir() -> Option<PathBuf> {
-    std::env::var("USERPROFILE").ok().map(|profile| Path::new(&profile).join("Downloads"))
+    #[cfg(windows)]
+    return std::env::var("USERPROFILE").ok().map(|profile| Path::new(&profile).join("Downloads"));
+    #[cfg(not(windows))]
+    {
+        let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+        Some(user_dir(&user_dirs_file(), "XDG_DOWNLOAD_DIR", &home).unwrap_or_else(|| home.join("Downloads")))
+    }
+}
+
+/// 바탕 화면, 문서처럼 사용자가 정한 표준 폴더
+#[cfg(not(windows))]
+pub fn user_dirs() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+    let text = user_dirs_file();
+    text.lines().filter_map(|l| l.trim().split_once('=')).filter_map(|(name, _)| user_dir(&text, name, &home)).collect()
+}
+
+#[cfg(not(windows))]
+fn user_dirs_file() -> String {
+    crate::state::xdg_dir("XDG_CONFIG_HOME", ".config")
+        .and_then(|dir| fs::read_to_string(dir.join("user-dirs.dirs")).ok())
+        .unwrap_or_default()
+}
+
+/// `XDG_DOWNLOAD_DIR="$HOME/다운로드"` 형식
+#[cfg(not(windows))]
+fn user_dir(text: &str, name: &str, home: &Path) -> Option<PathBuf> {
+    let value = text.lines().find_map(|l| l.trim().strip_prefix(name)?.strip_prefix('='))?.trim().trim_matches('"');
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    // 폴더를 정하지 않으면 홈 폴더 자체가 적힌다.
+    (path.is_absolute() && path != home).then_some(path)
 }
 
 pub fn scan_downloads_zone_map_in(dir: &Path) -> HashMap<String, DownloadsOrigin> {
@@ -243,7 +297,11 @@ pub fn scan_downloads_zone_map_in(dir: &Path) -> HashMap<String, DownloadsOrigin
     let Ok(entries) = fs::read_dir(dir) else {
         return map;
     };
-    let exts = ["zip", "7z", "rar", "exe", "msi"];
+    let exts: &[&str] = if cfg!(windows) {
+        &["zip", "7z", "rar", "exe", "msi"]
+    } else {
+        &["zip", "gz", "tgz", "xz", "txz", "appimage", "deb"]
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -263,9 +321,7 @@ pub fn scan_downloads_zone_map_in(dir: &Path) -> HashMap<String, DownloadsOrigin
         let Some((owner, repo, source_url)) = github_repo_from_zone(&zone) else {
             continue;
         };
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
+        let stem = &crate::detect::program::stem(&path);
         let normalized_stem = normalize_match_key(stem);
         if normalized_stem.is_empty() {
             continue;

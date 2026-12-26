@@ -1,5 +1,5 @@
 //! @file asset.rs
-//! @brief Windows 릴리스 자산 선택 및 SHA-256 체크섬 파일 탐색·파싱
+//! @brief 릴리스에서 이 PC에 맞는 배포 파일 선택 및 SHA-256 체크섬 파일 탐색·파싱
 
 use crate::detect::registry::is_pure_guid_subkey;
 use crate::message::Message;
@@ -8,6 +8,9 @@ use crate::version::{self, VersionCompare};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
+
+/// Windows에서도 시험하도록 늘 컴파일한다.
+pub mod linux;
 
 static ASSET_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[-_\s.])v?(\d+\.\d+(?:\.\d+){0,2})(?:$|[-_\s.])")
@@ -22,7 +25,13 @@ pub enum AssetKind {
     PortableZip,
     PortableExe,
     UnsupportedArchive,
+    AppImage,
+    PortableTar,
+    Deb,
 }
+
+/// 점수 차이가 이 값 이하이면 사용자가 고르게 한다.
+const TIE_MARGIN: i32 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetChoice {
@@ -239,16 +248,16 @@ pub struct AssetVersionCheck {
 pub fn extract_version_from_asset_name(asset_name: &str) -> Option<String> {
     let trimmed = asset_name.trim();
     let lower = trimmed.to_ascii_lowercase();
-    let stem = [".exe", ".msi", ".zip", ".7z", ".rar"]
+    let stem = [".exe", ".msi", ".zip", ".7z", ".rar", ".appimage", ".deb", ".tar.gz", ".tgz", ".tar.xz", ".txz"]
         .iter()
         .find_map(|ext| lower.ends_with(ext).then(|| &trimmed[..trimmed.len() - ext.len()]))
         .unwrap_or(trimmed);
     ASSET_VERSION_RE.captures(stem).map(|c| c[1].to_string())
 }
 
-/// 이 프로그램이 받을 수 있는 Windows 배포 파일의 이름이 모두 같은 버전을 가리키면 그 버전을 돌려준다.
-pub fn windows_file_version(app: &AppEntry, assets: &[ReleaseAsset]) -> Option<String> {
-    let (_, choices, _) = select_assets_for_app(app, assets, std::env::consts::ARCH);
+/// 이 프로그램이 받을 수 있는 배포 파일의 이름이 모두 같은 버전을 가리키면 그 버전을 돌려준다.
+pub fn usable_file_version(app: &AppEntry, assets: &[ReleaseAsset]) -> Option<String> {
+    let (_, choices, _) = select_for_host(app, assets);
     let mut versions = choices.iter().filter_map(|c| extract_version_from_asset_name(&c.name));
     let first = versions.next()?;
     versions.all(|v| v == first).then_some(first)
@@ -352,6 +361,78 @@ pub fn asset_scope(name: &str, app_name: &str) -> Option<InstallScope> {
         return None;
     }
     Some(if found.get(1).or(found.get(3)).is_some() { InstallScope::User } else { InstallScope::Machine })
+}
+
+/// 이 PC의 운영체제, CPU, 설치 형태에 맞는 배포 파일을 고른다.
+/// 반환: `(추천 파일, 전체 후보 목록, 사용자 선택 필요 여부)`
+pub fn select_for_host(app: &AppEntry, assets: &[ReleaseAsset]) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
+    #[cfg(windows)]
+    return select_assets_for_app(app, assets, std::env::consts::ARCH);
+    #[cfg(not(windows))]
+    linux::select(app, assets, linux_host(app))
+}
+
+/// 받을 수 있는 파일은 없지만 이 PC용으로 나온 다른 형식의 파일이 있는지 확인한다.
+pub fn has_only_other_formats(assets: &[ReleaseAsset], is_portable_install: bool) -> bool {
+    if cfg!(windows) {
+        has_only_non_executable_windows_archives(assets, is_portable_install, std::env::consts::ARCH)
+    } else {
+        linux::has_only_unsupported(assets, std::env::consts::ARCH)
+    }
+}
+
+#[cfg(not(windows))]
+fn linux_host(app: &AppEntry) -> linux::LinuxHost<'static> {
+    use crate::detect::program::{self, Binary};
+    use linux::InstalledForm;
+    let exe = app.executable_path.as_deref().map(std::path::Path::new);
+    let form = if app.system_package.is_some() {
+        InstalledForm::Deb
+    } else if exe.and_then(program::read_binary) == Some(Binary::AppImage) {
+        InstalledForm::AppImage
+    } else if app.install_location.is_some() {
+        InstalledForm::Folder
+    } else {
+        InstalledForm::SingleFile
+    };
+    linux::LinuxHost {
+        arch: std::env::consts::ARCH,
+        form,
+        musl_only: !std::path::Path::new("/lib64/ld-linux-x86-64.so.2").exists()
+            && !std::path::Path::new("/lib/ld-linux-aarch64.so.1").exists(),
+        is_static: exe.is_some_and(program::is_static),
+    }
+}
+
+/// 배포 파일 이름에 프로그램이나 실행 파일의 이름이 들어 있는지 확인한다.
+/// 한 릴리스에 함께 올린 다른 도구를 고르지 않게 한다.
+fn names_the_program(app: &AppEntry, file: &str) -> bool {
+    let plain = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase() };
+    let file = plain(file);
+    own_names(app).iter().map(|name| plain(name)).any(|name| name.chars().count() >= 2 && file.contains(&name))
+}
+
+/// 버전과 플랫폼 표시를 뺀 프로그램 이름과 실행 파일 이름
+fn own_names(app: &AppEntry) -> Vec<String> {
+    use crate::detect::{pe_version, program};
+    let exe = app.executable_path.as_deref().map(|p| program::stem(std::path::Path::new(p)));
+    std::iter::once(app.name.clone())
+        .chain(exe.filter(|name| !pe_version::is_helper_exe(std::path::Path::new(&format!("{name}.exe")))))
+        .map(|name| program::without_platform(&pe_version::strip_version_from_name(&name)))
+        .collect()
+}
+
+/// 점수가 높은 순서로 놓고, 가까운 점수의 다른 파일이 있으면 사용자가 고르게 한다.
+fn finish_choices(app: &AppEntry, mut choices: Vec<AssetChoice>) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
+    let exact = |choice: &AssetChoice| {
+        let lower = choice.name.to_lowercase();
+        own_names(app).iter().any(|name| lower.starts_with(&name.to_lowercase()))
+    };
+    choices.sort_by(|a, b| {
+        b.score.cmp(&a.score).then_with(|| exact(b).cmp(&exact(a))).then_with(|| a.name.cmp(&b.name))
+    });
+    let needs_selection = choices.len() >= 2 && choices[0].score - choices[1].score <= TIE_MARGIN;
+    (choices.first().cloned(), choices, needs_selection)
 }
 
 /// 설치형 프로그램에 실행 가능한 파일은 없고 Windows 압축 파일(.zip/.7z/.rar)만 있는지 확인한다.
@@ -486,6 +567,9 @@ pub fn select_assets_for_app(
         if is_debug_file(&lower) {
             score -= 60;
         }
+        if names_the_program(app, &a.name) {
+            score += 20;
+        }
 
         if is_portable_install {
             match kind {
@@ -497,7 +581,7 @@ pub fn select_assets_for_app(
                     score += 25;
                     reasons.push(msg!(AssetSingleExe));
                 }
-                AssetKind::InstallerExe | AssetKind::InstallerMsi | AssetKind::UnsupportedArchive => {}
+                _ => {}
             }
         } else {
             match (current_kind, kind) {
@@ -537,7 +621,7 @@ pub fn select_assets_for_app(
                     score += 15;
                     reasons.push(msg!(AssetExecutable));
                 }
-                (_, AssetKind::PortableZip | AssetKind::UnsupportedArchive) => {}
+                _ => {}
             }
         }
 
@@ -560,17 +644,7 @@ pub fn select_assets_for_app(
         });
     }
 
-    choices.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.cmp(&b.name)));
-
-    if choices.is_empty() {
-        return (None, choices, false);
-    }
-
-    let top = choices[0].clone();
-    let ambiguous_tie = choices.len() >= 2 && (top.score - choices[1].score) <= 10;
-    let needs_selection = ambiguous_tie;
-
-    (Some(top), choices, needs_selection)
+    finish_choices(app, choices)
 }
 
 #[cfg(test)]
@@ -578,7 +652,7 @@ mod tests {
     use super::*;
     use crate::model::{AppStatus, CheckMeta, ManagementChannel};
 
-    fn dummy_app(sources: Vec<SourceKind>) -> AppEntry {
+    pub(super) fn dummy_app(sources: Vec<SourceKind>) -> AppEntry {
         AppEntry {
             id: "demo-11111111".into(),
             canonical_key: "reg:demo".into(),
@@ -631,6 +705,7 @@ mod tests {
             downloads_file: None,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -638,7 +713,7 @@ mod tests {
         }
     }
 
-    fn asset(name: &str) -> ReleaseAsset {
+    pub(super) fn asset(name: &str) -> ReleaseAsset {
         ReleaseAsset {
             name: name.into(),
             size: 1024,
@@ -681,6 +756,29 @@ mod tests {
             select_assets_for_app(&dummy_app(vec![SourceKind::Registry]), &tied, "x86_64");
         assert_eq!(list.len(), 2);
         assert!(needs_sel);
+    }
+
+    /// SubtitleEdit v5.5.0에서 점수가 같은 별도 변환 도구를 먼저 고른 결함(2026-12)
+    #[test]
+    fn prefers_files_named_after_the_program_and_asks_when_still_tied() {
+        let files = [asset("SeConv-Windows-x64.zip"), asset("SubtitleEdit-Windows-x64.zip")];
+        let mut app = dummy_app(vec![SourceKind::Portable]);
+        for (name, exe) in [("Subtitle Edit", None), ("자막 편집기", Some(r"C:\Tools\SubtitleEdit.exe"))] {
+            app.name = name.into();
+            app.executable_path = exe.map(crate::paths::sample);
+            if cfg!(not(windows)) {
+                app.executable_path = app.executable_path.map(|p| p.replace(".exe", ""));
+            }
+            let (best, list, needs) = select_assets_for_app(&app, &files, "x86_64");
+            assert_eq!((best.unwrap().name.as_str(), list.len(), needs), ("SubtitleEdit-Windows-x64.zip", 2, false), "{name}");
+        }
+        // 어느 쪽 이름도 맞지 않거나 양쪽 모두 맞으면 사용자가 고른다.
+        app.name = "Other".into();
+        app.executable_path = None;
+        assert!(select_assets_for_app(&app, &files, "x86_64").2);
+        app.name = "SubtitleEdit".into();
+        let both = [asset("SubtitleEdit-CLI-Windows-x64.zip"), asset("SubtitleEdit-Windows-x64.zip")];
+        assert!(select_assets_for_app(&app, &both, "x86_64").2);
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::model::{
     stable_app_id,
 };
 use crate::origin;
+use crate::paths::{HOST, PathStyle, folder_key, key as normalize_path_key};
 use crate::split_full_name;
 use crate::version;
 use std::collections::{HashMap, HashSet};
@@ -133,6 +134,7 @@ pub fn merge_sources(
             downloads_file: None,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -275,6 +277,7 @@ pub fn merge_sources(
                 downloads_file: None,
                 received_file: None,
                 received_copies: Vec::new(),
+                system_package: None,
                 no_update_file: false,
                 executable_version: None,
                 install_scope: Default::default(),
@@ -328,7 +331,7 @@ pub fn merge_sources(
                         let norm_loc = normalize_path_key(loc);
                         !norm_loc.is_empty()
                             && !is_generic_parent_dir(&norm_loc)
-                            && (dk == norm_loc || dk.starts_with(&format!("{norm_loc}\\")))
+                            && (dk == norm_loc || dk.starts_with(&folder_key(&norm_loc)))
                     })
                 })
             })
@@ -439,6 +442,7 @@ pub fn merge_sources(
             downloads_file: p.downloads_file,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -531,6 +535,7 @@ pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, con
             downloads_file: None,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -543,6 +548,9 @@ pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, con
 }
 
 fn is_generic_parent_dir(norm_path: &str) -> bool {
+    if HOST == PathStyle::Unix {
+        return is_generic_unix_dir(norm_path, &std::env::var("HOME").unwrap_or_default());
+    }
     let trimmed = norm_path.trim_end_matches('\\');
     if trimmed.len() <= 2 || trimmed.ends_with(':') {
         return true;
@@ -568,6 +576,14 @@ fn is_generic_parent_dir(norm_path: &str) -> bool {
     // `c:\users\<name>` 형태는 공용 사용자 루트이므로 부모 컨테이너로 쓰지 않는다.
     let segs: Vec<&str> = trimmed.split('\\').collect();
     segs.len() == 3 && segs[1] == "users"
+}
+
+/// 여러 프로그램이 함께 있는 폴더. 여기에 있다는 것만으로 같은 프로그램으로 보지 않는다.
+fn is_generic_unix_dir(path: &str, home: &str) -> bool {
+    let shared = ["", "/bin", "/sbin", "/lib", "/opt", "/usr", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/share", "/usr/games", "/usr/local", "/usr/local/bin", "/home", "/root", "/snap/bin"];
+    let in_home = ["", "/bin", "/.local", "/.local/bin", "/.local/share", "/.config", "/Applications", "/Desktop", "/Downloads"];
+    shared.contains(&path)
+        || (!home.is_empty() && path.strip_prefix(home.trim_end_matches('/')).is_some_and(|rest| in_home.contains(&rest)))
 }
 
 /// 동일한 표시 이름을 가진 별도 설치 항목에 구분용 짧은 한국어 보조 표시를 부여한다.
@@ -630,7 +646,7 @@ fn build_disambiguator_base(app: &AppEntry) -> Message {
                 if app.install_location.is_some()
                     && (app.downloads_file.is_some() || own.eq_ignore_ascii_case(&app.name)) =>
             {
-                format!("{parent}\\{own}")
+                format!("{parent}{}{own}", HOST.separator())
             }
             _ => own,
         });
@@ -770,6 +786,13 @@ fn build_portable_repo_link(p: &PortableRawEntry) -> Option<RepoLink> {
             },
         ));
     }
+    if let Some((owner, repo)) = &p.update_repo {
+        let evidence = LinkEvidence::AppImageUpdate {
+            file_path: p.executable_path.clone(),
+            url: format!("https://github.com/{owner}/{repo}"),
+        };
+        return Some(make_link(owner, repo, evidence));
+    }
     None
 }
 
@@ -805,17 +828,10 @@ fn extract_exe_from_icon(display_icon: &str) -> Option<String> {
     }
 }
 
-fn normalize_path_key(raw: &str) -> String {
-    raw.trim()
-        .trim_matches('"')
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::sample;
 
     /// winget은 ARM64 PC에서 64비트 등록 항목을 `ARP\Machine\Arm64\...`로 적는다. AppKeep의 ID는 `X64`이다.
     #[test]
@@ -926,6 +942,7 @@ mod tests {
                 r"C:\Apps\SampleApp\sample.exe".into(),
                 "https://github.com/acme/sample-app".into(),
             )),
+            update_repo: None,
             downloads_origin: None,
             site_origin: None,
             manual_registered: false,
@@ -989,6 +1006,7 @@ mod tests {
                 install_location: None,
                 executable_path: r"C:\Portable\RootTool.exe".into(),
                 github_zone: None,
+                update_repo: None,
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
@@ -1007,6 +1025,7 @@ mod tests {
                     r"C:\Portable\ChildFolderApp-v1.0.1\ChildFolderApp.exe".into(),
                     "https://github.com/acme/child-app".into(),
                 )),
+                update_repo: None,
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
@@ -1035,7 +1054,7 @@ mod tests {
             publisher: Some("Acme".into()),
             install_location: None,
             install_date: None,
-            executable_path: Some(r"C:\Apps\SampleViewer\viewer.exe".into()),
+            executable_path: Some(sample(r"C:\Apps\SampleViewer\viewer.exe")),
             display_icon: None,
             installer_kind: InstallerKind::Exe,
             github_repo: None,
@@ -1049,9 +1068,10 @@ mod tests {
                 id_seed_name: None,
                 version: Some("1.5.0".into()),
                 publisher: Some("Acme".into()),
-                install_location: Some(r"C:\Apps\SampleViewer".into()),
-                executable_path: r"C:\Apps\SampleViewer\sub\helper_viewer.exe".into(),
+                install_location: Some(sample(r"C:\Apps\SampleViewer")),
+                executable_path: sample(r"C:\Apps\SampleViewer\sub\helper_viewer.exe"),
                 github_zone: None,
+                update_repo: None,
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
@@ -1062,9 +1082,10 @@ mod tests {
                 id_seed_name: None,
                 version: Some("2.0.0".into()),
                 publisher: Some("Acme".into()),
-                install_location: Some(r"C:\Portable\SampleViewer-v2".into()),
-                executable_path: r"C:\Portable\SampleViewer-v2\viewer.exe".into(),
+                install_location: Some(sample(r"C:\Portable\SampleViewer-v2")),
+                executable_path: sample(r"C:\Portable\SampleViewer-v2\viewer.exe"),
                 github_zone: None,
+                update_repo: None,
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
@@ -1098,6 +1119,7 @@ mod tests {
             install_location: Some(r"C:\Portable\mirror-win64-v5.1".into()),
             executable_path: exe_path.into(),
             github_zone: None,
+            update_repo: None,
             downloads_origin: None,
             site_origin: None,
             manual_registered: false,
@@ -1111,6 +1133,7 @@ mod tests {
             install_location: Some(r"C:\Portable\mirror-win64-v5.1".into()),
             executable_path: exe_path.into(),
             github_zone: None,
+            update_repo: None,
             downloads_origin: None,
             site_origin: None,
             manual_registered: false,
@@ -1140,7 +1163,7 @@ mod tests {
             install_location: None,
             install_date: None,
             executable_path: None,
-            display_icon: Some(r#""C:\CustomApps\IconApp\iconapp.exe",0"#.into()),
+            display_icon: Some(format!("\"{}\",0", sample(r"C:\CustomApps\IconApp\iconapp.exe"))),
             installer_kind: InstallerKind::Exe,
             github_repo: None,
             github_owner: None,
@@ -1154,8 +1177,9 @@ mod tests {
                 version: Some("1.0.0".into()),
                 publisher: None,
                 install_location: None,
-                executable_path: r"C:\CustomApps\IconApp\iconapp.exe".into(),
+                executable_path: sample(r"C:\CustomApps\IconApp\iconapp.exe"),
                 github_zone: None,
+                update_repo: None,
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
@@ -1167,8 +1191,9 @@ mod tests {
                 version: Some("1.0.0".into()),
                 publisher: None,
                 install_location: None,
-                executable_path: r"C:\CustomApps\IconApp\sub\helper.exe".into(),
+                executable_path: sample(r"C:\CustomApps\IconApp\sub\helper.exe"),
                 github_zone: None,
+                update_repo: None,
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,
@@ -1220,6 +1245,7 @@ mod tests {
             install_location: Some(r"C:\Portable\DownloadedPortable-v1.0.0".into()),
             executable_path: r"C:\Portable\DownloadedPortable-v1.0.0\dp.exe".into(),
             github_zone: None,
+            update_repo: None,
             downloads_origin: dl_map.values().next().cloned(),
             site_origin: None,
             manual_registered: false,
@@ -1278,6 +1304,7 @@ mod tests {
                 install_location: None,
                 executable_path: r"D:\Tools\SampleBlocker.exe".into(),
                 github_zone: None,
+                update_repo: None,
                 downloads_origin: None,
                 site_origin: None,
                 manual_registered: false,

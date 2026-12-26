@@ -1625,6 +1625,10 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         if let Some(reason) = &it.blocked_reason {
                             let reason = message_or(lang, it.blocked_reason_i18n.as_ref(), reason);
                             println!("    {}", tr!(lang, "update.blocked", reason = reason));
+                        } else if it.needs_asset_selection {
+                            println!("    {}", tr!(lang, "update.blocked", reason = tr!(lang, "core.result_asset_ambiguous")));
+                            it.asset_candidates.iter().for_each(|a| println!("      {}", a.name));
+                            println!("    {}", tr!(lang, "core.next_select_asset"));
                         }
                         if let Some(w) = &it.asset_version_warning {
                             let w = message_or(lang, it.asset_version_warning_i18n.as_ref(), w);

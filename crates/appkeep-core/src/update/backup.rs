@@ -233,6 +233,63 @@ impl HistoryStore {
     }
 }
 
+/// 백업이나 새 파일을 `dst` 자리에 놓는다.
+#[cfg(windows)]
+fn place_file(src: &Path, dst: &Path) -> std::io::Result<u64> {
+    fs::copy(src, dst)
+}
+
+/// 같은 폴더에 다 쓴 뒤 이름을 바꿔 놓는다. 중간에 끊겨도 이전 파일이 남고, 실행 중인 파일도 내용이 섞이지 않는다.
+/// `dst`에 이미 있던 파일의 권한을 유지하고, 새 파일에 실행 권한이 있으면 더한다.
+#[cfg(not(windows))]
+fn place_file(src: &Path, dst: &Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let name = dst.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let tmp = dst.with_file_name(format!(".{name}.appkeep-new"));
+    if tmp.symlink_metadata().is_ok() {
+        fs::remove_file(&tmp)?;
+    }
+    let placed = (|| {
+        if src.is_symlink() {
+            symlink(fs::read_link(src)?, &tmp)?;
+            return fs::rename(&tmp, dst).map(|()| 0);
+        }
+        let bytes = fs::copy(src, &tmp)?;
+        let mode = |path: &Path| fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.permissions().mode() & 0o777);
+        let new = mode(src).unwrap_or(0o644);
+        let kept = mode(dst).map_or(new, |old| old | (new & 0o111));
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(kept))?;
+        fs::File::open(&tmp)?.sync_all()?;
+        fs::rename(&tmp, dst)?;
+        Ok(bytes)
+    })();
+    if placed.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    placed
+}
+
+/// 실행 파일 하나를 바꿀 때 쓰는 실제 위치. `~/.local/bin/이름`이 다른 곳의 파일을 가리키는 링크이면 링크는 두고 그 파일을 바꾼다.
+fn real_file(path: &Path) -> PathBuf {
+    if cfg!(windows) || !path.is_symlink() {
+        return path.to_path_buf();
+    }
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// 대상이 없는 링크도 있는 것으로 본다.
+fn is_present(path: &Path) -> bool {
+    path.exists() || (cfg!(not(windows)) && path.is_symlink())
+}
+
+/// Linux의 압축과 프로그램 폴더에는 링크가 함께 들어 있어, 링크도 파일처럼 백업하고 교체한다.
+const KEEPS_LINKS: bool = cfg!(not(windows));
+
+/// 프로그램 폴더 안의 폴더가 다른 곳을 가리키는 링크이면 그 안의 파일은 백업에 없으므로 바꾸지 않는다.
+fn crosses_link(root: &Path, relative: &Path) -> bool {
+    KEEPS_LINKS && relative.ancestors().skip(1).any(|dir| !dir.as_os_str().is_empty() && root.join(dir).is_symlink())
+}
+
 /// 기존 무설치 폴더 또는 단일 실행 파일을 백업 폴더로 복사하고 메타데이터를 저장한다.
 pub fn create_portable_backup(
     app_id: &str,
@@ -422,6 +479,9 @@ pub fn find_replacement_exe_in_dir(dir: &Path, expected_exe_name: &str) -> Resul
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     collect_relative_files_strict(dir, dir, &mut files, &mut skipped)?;
+    if cfg!(not(windows)) {
+        return find_replacement_program(dir, &files, expected);
+    }
     let matches: Vec<PathBuf> = files
         .into_iter()
         .filter(|rel| {
@@ -440,6 +500,28 @@ pub fn find_replacement_exe_in_dir(dir: &Path, expected_exe_name: &str) -> Resul
         1 => Ok(matches.into_iter().next().unwrap()),
         0 => Err(AppKeepError::InvalidInput(msg!(ReplaceExeNotFound, file = expected))),
         n => Err(AppKeepError::InvalidInput(msg!(ReplaceExeAmbiguous, file = expected, count = n))),
+    }
+}
+
+/// 이름이 같은 실행 파일을 찾고, 없으면 버전과 CPU 표시를 뺀 이름이 같은 것을 찾는다.
+/// Linux에서는 `tool-1.2-linux-x86_64`를 `tool`로 바꿔 두고 쓰는 사람이 많다.
+fn find_replacement_program(dir: &Path, files: &[PathBuf], expected: &str) -> Result<PathBuf> {
+    use crate::detect::{pe_version, program};
+    let programs: Vec<&PathBuf> = files.iter().filter(|rel| program::read_binary(&dir.join(rel)).is_some()).collect();
+    let plain = |path: &Path| {
+        let name = pe_version::strip_version_from_name(&program::stem(path));
+        pe_version::strip_version_from_name(&program::without_platform(&name)).to_lowercase()
+    };
+    let named: Vec<&&PathBuf> = programs.iter().filter(|rel| rel.file_name().is_some_and(|n| n == expected)).collect();
+    let found = if named.is_empty() {
+        programs.iter().filter(|rel| plain(rel) == plain(Path::new(expected))).collect()
+    } else {
+        named
+    };
+    match found.as_slice() {
+        [only] => Ok(dir.join(only)),
+        [] => Err(AppKeepError::InvalidInput(msg!(ReplaceExeNotFound, file = expected))),
+        many => Err(AppKeepError::InvalidInput(msg!(ReplaceExeAmbiguous, file = expected, count = many.len()))),
     }
 }
 
@@ -474,6 +556,7 @@ pub fn apply_portable_overlay_with_hooks(
                 cause: e.message(),
             }
         })?;
+        space_for(&real_file(target_path), fs::metadata(&replacement).map_or(0, |m| m.len()))?;
         backup.overwritten_files = vec![file_name.to_string()];
         backup.added_files.clear();
         backup.preserved_config_files.clear();
@@ -486,7 +569,7 @@ pub fn apply_portable_overlay_with_hooks(
                 cause: msg!(InjectedFailure, path = file_name),
             });
         }
-        if let Err(err) = fs::copy(&replacement, target_path) {
+        if let Err(err) = place_file(&replacement, &real_file(target_path)) {
             return match restore_portable_backup_subset(
                 backup,
                 &backup.overwritten_files,
@@ -524,9 +607,14 @@ pub fn apply_portable_overlay_with_hooks(
     let new_defaults_root = Path::new(&backup.backup_dir).join("new-defaults");
 
     for rel in &staged_files {
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let rel_str = entry_name(rel);
         let dst = target_path.join(rel);
-        if dst.exists() {
+        if crosses_link(target_path, rel) {
+            return Err(OverlayError::PrecheckFailed {
+                cause: msg!(ReplaceThroughLink, path = rel_str),
+            });
+        }
+        if is_present(&dst) {
             if is_user_config_file(rel) {
                 let default_dst = new_defaults_root.join(rel);
                 preserved_configs.push(PreservedConfigFile {
@@ -542,6 +630,11 @@ pub fn apply_portable_overlay_with_hooks(
         }
     }
 
+    // 새 파일을 옆에 다 쓴 뒤 바꾸므로 대상 디스크에도 자리가 있어야 한다.
+    let staged_bytes: u64 =
+        staged_files.iter().filter_map(|rel| fs::symlink_metadata(staging_dir.join(rel)).ok()).map(|m| m.len()).sum();
+    space_for(target_path, staged_bytes)?;
+
     backup.overwritten_files = planned_overwrite;
     backup.added_files = planned_add;
     backup.preserved_config_files = preserved_configs.clone();
@@ -551,7 +644,7 @@ pub fn apply_portable_overlay_with_hooks(
 
     // 보존할 설정 파일의 새 기본본은 대상 폴더 밖(백업 폴더/new-defaults)에 복사해 안내한다.
     for rel in &staged_files {
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let rel_str = entry_name(rel);
         if preserved_set.contains(&rel_str) {
             let src = staging_dir.join(rel);
             let default_dst = new_defaults_root.join(rel);
@@ -572,13 +665,13 @@ pub fn apply_portable_overlay_with_hooks(
     let mut created_dirs: Vec<PathBuf> = Vec::new();
 
     for rel in &staged_files {
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let rel_str = entry_name(rel);
         if preserved_set.contains(&rel_str) {
             continue;
         }
         let src = staging_dir.join(rel);
         let dst = target_path.join(rel);
-        let existed = dst.exists();
+        let existed = is_present(&dst);
         if let Some(parent) = dst.parent()
             && !parent.exists()
         {
@@ -610,7 +703,7 @@ pub fn apply_portable_overlay_with_hooks(
                 fail_rollback_on_rel,
             );
         }
-        if let Err(err) = fs::copy(&src, &dst) {
+        if let Err(err) = place_file(&src, &dst) {
             return handle_overlay_failure(
                 backup,
                 &applied_overwrite,
@@ -625,6 +718,27 @@ pub fn apply_portable_overlay_with_hooks(
     Ok(OverlayOutcome {
         preserved_config_files: preserved_configs,
     })
+}
+
+#[cfg(windows)]
+fn space_for(_target: &Path, _bytes: u64) -> std::result::Result<(), OverlayError> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn space_for(target: &Path, bytes: u64) -> std::result::Result<(), OverlayError> {
+    let mb = |bytes: u64| (bytes / (1024 * 1024)) as usize;
+    match host::free_disk_bytes(target) {
+        Some(free) if free < bytes => Err(OverlayError::PrecheckFailed {
+            cause: msg!(
+                ReplaceDiskSpaceLow,
+                drive = host::volume_root(target).unwrap_or_default().display(),
+                required_mb = mb(bytes) + 1,
+                free_mb = mb(free)
+            ),
+        }),
+        _ => Ok(()),
+    }
 }
 
 fn handle_overlay_failure(
@@ -679,6 +793,18 @@ pub fn restore_portable_backup_with_hook(
 }
 
 fn files_match_size_and_sha256(a: &Path, b: &Path) -> Result<bool> {
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (link_a, link_b) = (fs::read_link(a).ok(), fs::read_link(b).ok());
+        if link_a.is_some() || link_b.is_some() {
+            return Ok(link_a == link_b);
+        }
+        let mode = |p: &Path| fs::metadata(p).map(|m| m.permissions().mode() & 0o777);
+        if mode(a)? != mode(b)? {
+            return Ok(false);
+        }
+    }
     let meta_a = fs::metadata(a)?;
     let meta_b = fs::metadata(b)?;
     if meta_a.len() != meta_b.len() {
@@ -687,6 +813,15 @@ fn files_match_size_and_sha256(a: &Path, b: &Path) -> Result<bool> {
     let ha = crate::update::verify::compute_file_sha256(a)?;
     let hb = crate::update::verify::compute_file_sha256(b)?;
     Ok(ha.eq_ignore_ascii_case(&hb))
+}
+
+/// 백업의 권한까지 되돌린다. 새 파일이 더한 실행 권한은 남기지 않는다.
+fn restore_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    place_file(src, dst)?;
+    if cfg!(not(windows)) && !src.is_symlink() {
+        fs::set_permissions(dst, fs::metadata(src)?.permissions())?;
+    }
+    Ok(())
 }
 
 fn restore_portable_backup_subset(
@@ -711,10 +846,11 @@ fn restore_portable_backup_subset(
         if !src.exists() {
             return Err(AppKeepError::NotFound(msg!(BackupSourceMissing)));
         }
+        let target = &real_file(target);
         if target.exists() && files_match_size_and_sha256(&src, target).unwrap_or(false) {
             return Ok(());
         }
-        fs::copy(&src, target)?;
+        restore_file(&src, target)?;
         if !files_match_size_and_sha256(&src, target)? {
             return Err(AppKeepError::Io(std::io::Error::other(
                 msg!(RestoreVerifyFailed),
@@ -735,9 +871,12 @@ fn restore_portable_backup_subset(
             return Err(AppKeepError::Io(std::io::Error::other(msg!(InjectedFailure, path = added))));
         }
         let p = target.join(&rel);
-        if p.exists() && p.is_file() {
+        if crosses_link(target, &rel) {
+            return Err(AppKeepError::InvalidInput(msg!(ReplaceThroughLink, path = added)));
+        }
+        if p.is_file() || (KEEPS_LINKS && p.is_symlink()) {
             fs::remove_file(&p)?;
-            if p.exists() {
+            if is_present(&p) {
                 return Err(AppKeepError::Io(std::io::Error::other(msg!(AddedFileDeleteFailed, path = added))));
             }
         }
@@ -749,18 +888,21 @@ fn restore_portable_backup_subset(
             return Err(AppKeepError::Io(std::io::Error::other(msg!(InjectedFailure, path = rel_str))));
         }
         let src = payload.join(&rel);
-        if !src.exists() {
+        if !is_present(&src) {
             return Err(AppKeepError::NotFound(msg!(BackupSourceFileMissing, path = rel_str)));
         }
         let dst = target.join(&rel);
         // 대상이 백업과 크기·해시가 이미 같으면 쓰지 않고 성공 처리해 잠긴 파일 오탐을 막는다.
-        if dst.exists() && files_match_size_and_sha256(&src, &dst).unwrap_or(false) {
+        if is_present(&dst) && files_match_size_and_sha256(&src, &dst).unwrap_or(false) {
             continue;
+        }
+        if crosses_link(target, &rel) {
+            return Err(AppKeepError::InvalidInput(msg!(ReplaceThroughLink, path = rel_str)));
         }
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(&src, &dst)?;
+        restore_file(&src, &dst)?;
         if !files_match_size_and_sha256(&src, &dst)? {
             return Err(AppKeepError::Io(std::io::Error::other(msg!(RestoreVerifyFileFailed, path = rel_str))));
         }
@@ -792,12 +934,12 @@ pub fn snapshot_pre_rollback_state(backup: &BackupRecord, guard_dir: &Path) -> R
         for rel_str in backup.overwritten_files.iter().chain(backup.added_files.iter()) {
             let rel = validate_relative_entry(rel_str)?;
             let src = target.join(&rel);
-            if src.exists() && src.is_file() {
+            if src.is_file() || (KEEPS_LINKS && src.is_symlink()) {
                 let dst = payload_dir.join(&rel);
                 if let Some(parent) = dst.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                fs::copy(&src, &dst)?;
+                place_file(&src, &dst)?;
                 guard_overwrite.push(rel_str.clone());
             } else {
                 guard_add.push(rel_str.clone());
@@ -979,11 +1121,17 @@ fn remove_dir_inside_root(dir: &Path, canon_root: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// 백업 기록에 적는 상대 경로. Linux에서 `\\`는 파일 이름에 쓸 수 있는 글자이다.
+fn entry_name(relative: &Path) -> String {
+    let text = relative.to_string_lossy();
+    if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+}
+
 fn validate_relative_entry(raw: &str) -> Result<PathBuf> {
-    if raw.is_empty() || raw.contains('\0') || raw.contains(':') {
+    if raw.is_empty() || raw.contains('\0') || (cfg!(windows) && raw.contains(':')) {
         return Err(AppKeepError::InvalidInput(msg!(BackupPathInvalid, path = raw)));
     }
-    let norm = raw.replace('\\', "/");
+    let norm = if cfg!(windows) { raw.replace('\\', "/") } else { raw.to_string() };
     if norm.starts_with('/') {
         return Err(AppKeepError::InvalidInput(msg!(BackupPathAbsolute, path = raw)));
     }
@@ -1010,8 +1158,10 @@ fn measure_dir_size_strict(root: &Path, dir: &Path, skipped: &mut Vec<String>) -
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
-            if let Ok(rel) = path.strip_prefix(root) {
-                skipped.push(rel.to_string_lossy().replace('\\', "/"));
+            if let Ok(rel) = path.strip_prefix(root).map(entry_name)
+                && !KEEPS_LINKS
+            {
+                skipped.push(rel);
             }
             continue;
         }
@@ -1036,13 +1186,15 @@ fn copy_dir_recursive_strict(
         let entry = entry_res?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
+        let target = dst.join(entry.file_name());
         if meta.file_type().is_symlink() {
-            if let Ok(rel) = path.strip_prefix(root) {
-                skipped.push(rel.to_string_lossy().replace('\\', "/"));
+            if KEEPS_LINKS {
+                place_file(&path, &target)?;
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                skipped.push(entry_name(rel));
             }
             continue;
         }
-        let target = dst.join(entry.file_name());
         if meta.is_dir() {
             bytes = bytes.saturating_add(copy_dir_recursive_strict(root, &path, &target, skipped)?);
         } else if meta.is_file() {
@@ -1062,15 +1214,15 @@ fn collect_relative_files_strict(
         let entry = entry_res?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() && !KEEPS_LINKS {
             if let Ok(rel) = path.strip_prefix(root) {
-                skipped.push(rel.to_string_lossy().replace('\\', "/"));
+                skipped.push(entry_name(rel));
             }
             continue;
         }
         if meta.is_dir() {
             collect_relative_files_strict(root, &path, out, skipped)?;
-        } else if meta.is_file() {
+        } else if meta.is_file() || meta.file_type().is_symlink() {
             let rel = path
                 .strip_prefix(root)
                 .map_err(|e| AppKeepError::InvalidInput(msg!(BackupRelativePathFailed, detail = e)))?;
@@ -1096,6 +1248,7 @@ fn sanitize_path_segment(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::program;
 
     #[test]
     fn overlay_preserves_user_data_and_rolls_back_on_failure() {
@@ -1360,16 +1513,16 @@ mod tests {
     fn replacement_exe_must_match_existing_name_uniquely() {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir_all(tmp.path().join("sub")).unwrap();
-        fs::write(tmp.path().join("other.exe"), b"wrong").unwrap();
+        fs::write(tmp.path().join("other.exe"), program(b"wrong")).unwrap();
         assert!(find_replacement_exe_in_dir(tmp.path(), "tool.exe").is_err());
 
-        fs::write(tmp.path().join("tool.exe"), b"one").unwrap();
+        fs::write(tmp.path().join("tool.exe"), program(b"one")).unwrap();
         assert_eq!(
             find_replacement_exe_in_dir(tmp.path(), "tool.exe").unwrap(),
             tmp.path().join("tool.exe")
         );
 
-        fs::write(tmp.path().join("sub").join("tool.exe"), b"two").unwrap();
+        fs::write(tmp.path().join("sub").join("tool.exe"), program(b"two")).unwrap();
         assert!(find_replacement_exe_in_dir(tmp.path(), "tool.exe").is_err());
     }
 
@@ -1468,6 +1621,8 @@ mod tests {
         );
     }
 
+    // Linux에서는 파일이 읽기 전용이어도 폴더에 쓸 수 있으면 바꿀 수 있다.
+    #[cfg(windows)]
     #[test]
     fn restore_skips_write_for_identical_readonly_file() {
         let tmp = tempfile::tempdir().unwrap();

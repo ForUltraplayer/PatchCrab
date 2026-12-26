@@ -1,7 +1,7 @@
 //! @file portable.rs
 //! @brief 무설치(포터블) 프로그램 폴더 탐색 · PE 버전 · Zone.Identifier 출처 결합
 
-use crate::detect::{pe_version, received};
+use crate::detect::{pe_version, program, received};
 use crate::detect::zone::{self, DownloadsOrigin};
 use crate::model::{DownloadsFileKind, ManualAppRegistration, SiteOrigin, SiteOriginEvidence};
 use crate::state::{AppliedPortableVersion, normalize_exe_path_key};
@@ -19,6 +19,8 @@ pub struct PortableRawEntry {
     pub install_location: Option<String>,
     pub executable_path: String,
     pub github_zone: Option<(String, String, String, String)>, // (owner, repo, file_path, url)
+    /// 파일 안에 제작자가 적은 업데이트 위치(소유자, 저장소)
+    pub update_repo: Option<(String, String)>,
     pub downloads_origin: Option<DownloadsOrigin>,
     pub site_origin: Option<SiteOrigin>,
     pub manual_registered: bool,
@@ -66,9 +68,16 @@ pub fn effective_portable_dirs(user_dirs: &[String]) -> Vec<(PathBuf, usize)> {
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
 
+    #[cfg(not(windows))]
+    for (path, depth) in default_dirs() {
+        if path.is_dir() && seen.insert(path.to_string_lossy().into_owned()) {
+            dirs.push((path, depth));
+        }
+    }
+    #[cfg(windows)]
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let p = PathBuf::from(local).join("Programs");
-        if p.is_dir() && seen.insert(p.to_string_lossy().to_ascii_lowercase()) {
+        if p.is_dir() && seen.insert(normalize_dir_key(&p)) {
             dirs.push((p, 3usize));
         }
     }
@@ -83,11 +92,28 @@ pub fn effective_portable_dirs(user_dirs: &[String]) -> Vec<(PathBuf, usize)> {
             trimmed.to_string()
         };
         let p = PathBuf::from(&normalized);
-        if p.is_dir() && seen.insert(p.to_string_lossy().to_ascii_lowercase()) {
+        if p.is_dir() && seen.insert(normalize_dir_key(&p)) {
             dirs.push((p, 2usize));
         }
     }
     dirs
+}
+
+/// 폴더째 설치하는 곳을 먼저 본다. `bin` 폴더의 링크가 가리키는 프로그램은 폴더 전체로 다루어야 한다.
+#[cfg(not(windows))]
+fn default_dirs() -> Vec<(PathBuf, usize)> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
+    let in_home = |name: &str, depth| home.as_ref().map(|h| (h.join(name), depth));
+    [
+        Some((PathBuf::from("/opt"), 3)),
+        in_home("Applications", 2),
+        in_home(".local/bin", 0),
+        in_home("bin", 0),
+        Some((PathBuf::from("/usr/local/bin"), 0)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn normalize_dir_key(path: &Path) -> String {
@@ -234,21 +260,22 @@ fn scan_dir_recursive(
                 subdirs.push(path);
             }
         } else if path.is_file() {
-            let is_exe = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-            if is_exe && !is_excluded_exe(&file_name) {
+            if program::is_program_file(&path) && !is_excluded_exe(&file_name) && !is_managed_link(&path) {
                 let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 exes.push((path, size));
             }
         }
     }
 
+    // Linux에서는 `이름-1.2.3/bin/이름`처럼 푸는 압축이 많다. 이때 프로그램 폴더는 `bin`의 위쪽이다.
+    if cfg!(not(windows)) && dir != root && exes.is_empty() {
+        exes = programs_in(&dir.join("bin"));
+    }
+
     if dir == root {
         // 루트에 직접 놓인 단일 실행 파일은 각각 별도 프로그램으로 취급한다.
         for (exe_path, _) in exes {
-            let key = exe_path.to_string_lossy().to_ascii_lowercase();
+            let key = file_key(&exe_path);
             if seen_exe.insert(key) {
                 results.push(build_entry(
                     &exe_path,
@@ -265,7 +292,7 @@ fn scan_dir_recursive(
             .and_then(|n| n.to_str())
             .unwrap_or_default();
         let chosen = pick_primary_exe(&exes, folder_name);
-        let key = chosen.to_string_lossy().to_ascii_lowercase();
+        let key = file_key(&chosen);
         if seen_exe.insert(key) {
             results.push(build_entry(
                 &chosen,
@@ -294,6 +321,34 @@ fn scan_dir_recursive(
     }
 }
 
+/// 같은 파일을 가리키는 링크를 두 번 세지 않게 한다.
+fn file_key(path: &Path) -> String {
+    let real = if cfg!(windows) { None } else { fs::canonicalize(path).ok() };
+    normalize_exe_path_key(&real.as_deref().unwrap_or(path).to_string_lossy())
+}
+
+fn programs_in(dir: &Path) -> Vec<(PathBuf, u64)> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| program::is_program_file(path) && !is_managed_link(path))
+        .filter(|path| !is_excluded_exe(&path.file_name().unwrap_or_default().to_string_lossy()))
+        .map(|path| (path.clone(), fs::metadata(&path).map_or(0, |m| m.len())))
+        .collect()
+}
+
+/// npm, uv, snap처럼 따로 조회하는 도구가 만든 링크. 이 도구들이 관리하는 파일은 바꾸지 않는다.
+fn is_managed_link(path: &Path) -> bool {
+    if cfg!(windows) || !path.is_symlink() {
+        return false;
+    }
+    let real = fs::canonicalize(path).unwrap_or_default().to_string_lossy().into_owned();
+    ["/node_modules/", "/uv/tools/", "/uv/python/", "/pipx/venvs/", "/flatpak/"].iter().any(|part| real.contains(part))
+        || ["/snap/", "/usr/bin/", "/usr/lib/", "/usr/share/"].iter().any(|root| real.starts_with(root))
+}
+
 fn is_hidden_dir(entry: &fs::DirEntry) -> bool {
     #[cfg(windows)]
     {
@@ -318,11 +373,11 @@ fn is_excluded_exe(file_name: &str) -> bool {
 }
 
 fn pick_primary_exe(exes: &[(PathBuf, u64)], folder_name: &str) -> PathBuf {
-    let norm_folder = zone::normalize_match_key(folder_name);
+    let folder = if cfg!(windows) { folder_name.to_string() } else { display_name(folder_name) };
+    let norm_folder = zone::normalize_match_key(&folder);
     if !norm_folder.is_empty()
         && let Some((path, _)) = exes.iter().find(|(p, _)| {
-            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            zone::normalize_match_key(stem) == norm_folder
+            zone::normalize_match_key(&program::stem(p)) == norm_folder
         })
     {
         return path.clone();
@@ -333,6 +388,34 @@ fn pick_primary_exe(exes: &[(PathBuf, u64)], folder_name: &str) -> PathBuf {
         .expect("exes non-empty")
 }
 
+/// 폴더나 파일 이름에서 버전과, Linux 배포 파일에 붙는 운영체제와 CPU 표시를 뺀 이름
+fn display_name(raw: &str) -> String {
+    let name = pe_version::strip_version_from_name(raw);
+    if cfg!(windows) { name } else { pe_version::strip_version_from_name(&program::without_platform(&name)) }
+}
+
+/// 실행 파일에 들어 있는 이름과 버전. AppImage에서는 안에 든 desktop 파일의 값이다.
+#[cfg(windows)]
+fn read_update_repo(_path: &Path) -> Option<(String, String)> {
+    None
+}
+
+#[cfg(not(windows))]
+fn read_update_repo(path: &Path) -> Option<(String, String)> {
+    super::appimage::read(path)?.update_repo
+}
+
+#[cfg(windows)]
+fn read_metadata(path: &Path) -> Option<pe_version::PeMetadata> {
+    pe_version::read_pe_metadata(path)
+}
+
+#[cfg(not(windows))]
+fn read_metadata(path: &Path) -> Option<pe_version::PeMetadata> {
+    let info = super::appimage::read(path)?;
+    Some(pe_version::PeMetadata { product_name: info.name, product_version: info.version, ..Default::default() })
+}
+
 fn build_entry(
     exe_path: &Path,
     install_dir: &Path,
@@ -340,12 +423,8 @@ fn build_entry(
     downloads_map: &HashMap<String, DownloadsOrigin>,
     applied_versions: &HashMap<String, AppliedPortableVersion>,
 ) -> PortableRawEntry {
-    let pe = pe_version::read_pe_metadata(exe_path);
-    let stem = exe_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("app")
-        .to_string();
+    let pe = read_metadata(exe_path);
+    let stem = program::stem(exe_path);
 
     let (name, id_seed_name) = match pe
         .as_ref()
@@ -357,7 +436,7 @@ fn build_entry(
             let raw_name = folder_name
                 .map(str::to_string)
                 .unwrap_or_else(|| stem.clone());
-            let cleaned = pe_version::strip_version_from_name(&raw_name);
+            let cleaned = display_name(&raw_name);
             if cleaned != raw_name {
                 (cleaned, Some(raw_name))
             } else {
@@ -367,19 +446,22 @@ fn build_entry(
     };
 
     let pe_version = pe.as_ref().and_then(|m| m.best_version());
-    let version = pe_version
-        .or_else(|| {
-            let key = normalize_exe_path_key(&exe_path.to_string_lossy());
-            let rec = applied_versions.get(&key)?;
-            let actual_sha = crate::update::verify::compute_file_sha256(exe_path).ok()?;
-            if actual_sha.eq_ignore_ascii_case(&rec.exe_sha256) {
-                Some(rec.version.clone())
-            } else {
-                None
-            }
-        })
+    let recorded = || {
+        let key = normalize_exe_path_key(&exe_path.to_string_lossy());
+        let rec = applied_versions.get(&key)?;
+        let actual_sha = crate::update::verify::compute_file_sha256(exe_path).ok()?;
+        actual_sha.eq_ignore_ascii_case(&rec.exe_sha256).then(|| rec.version.clone())
+    };
+    // `~/.local/bin/이름`이 `이름-1.2.3` 파일을 가리키는 링크이면 버전은 가리키는 파일의 이름에 있다.
+    let linked = || {
+        let target = fs::canonicalize(exe_path).ok().filter(|_| exe_path.is_symlink())?;
+        pe_version::extract_version_from_name(&program::stem(&target))
+    };
+    // Windows의 실행 파일에는 버전이 들어 있다. AppImage의 버전은 제작자가 적지 않거나 다르게 적을 때가 많아 기록한 해시를 먼저 쓴다.
+    let version = if cfg!(windows) { pe_version.or_else(recorded) } else { recorded().or(pe_version) }
         .or_else(|| folder_name.and_then(pe_version::extract_version_from_name))
-        .or_else(|| pe_version::extract_version_from_name(&stem));
+        .or_else(|| pe_version::extract_version_from_name(&stem))
+        .or_else(linked);
 
     let publisher = pe.as_ref().and_then(|m| m.company_name.clone());
 
@@ -415,6 +497,7 @@ fn build_entry(
         install_location: folder_name.map(|_| install_dir.to_string_lossy().to_string()),
         executable_path: exe_path.to_string_lossy().to_string(),
         github_zone,
+        update_repo: read_update_repo(exe_path),
         downloads_origin,
         site_origin,
         manual_registered: false,
@@ -429,11 +512,7 @@ pub fn resolve_manual_registration_target(input_path: &Path) -> Result<(PathBuf,
         return Err(AppKeepError::InvalidInput(msg!(PathNotFound, path = input_path.display())));
     }
     if input_path.is_file() {
-        let is_exe = input_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-        if !is_exe {
+        if !program::is_program_file(input_path) {
             return Err(AppKeepError::InvalidInput(
                 msg!(RegisterExeOrFolderOnly),
             ));
@@ -441,21 +520,10 @@ pub fn resolve_manual_registration_target(input_path: &Path) -> Result<(PathBuf,
         return Ok((input_path.to_path_buf(), None));
     }
     if input_path.is_dir() {
-        let mut exes = Vec::new();
-        for entry in fs::read_dir(input_path)?.flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            let file_name = entry.file_name().to_string_lossy().to_string();
-            let is_exe = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-            if is_exe && !is_excluded_exe(&file_name) {
-                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                exes.push((p, size));
-            }
+        fs::read_dir(input_path)?;
+        let mut exes = programs_in(input_path);
+        if cfg!(not(windows)) && exes.is_empty() {
+            exes = programs_in(&input_path.join("bin"));
         }
         if exes.is_empty() {
             return Err(AppKeepError::InvalidInput(msg!(FolderHasNoExe, path = input_path.display())));
@@ -493,15 +561,9 @@ pub fn build_manual_portable_entry(
     let mut entry = if exe_path.is_file() {
         build_entry(exe_path, install_dir, folder_name, downloads_map, applied_versions)
     } else {
-        let stem = exe_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("app")
-            .to_string();
+        let stem = program::stem(exe_path);
         PortableRawEntry {
-            name: folder_name
-                .map(pe_version::strip_version_from_name)
-                .unwrap_or_else(|| pe_version::strip_version_from_name(&stem)),
+            name: display_name(folder_name.unwrap_or(&stem)),
             id_seed_name: None,
             version: folder_name
                 .and_then(pe_version::extract_version_from_name)
@@ -510,6 +572,7 @@ pub fn build_manual_portable_entry(
             install_location: reg.install_location.clone(),
             executable_path: reg.executable_path.clone(),
             github_zone: None,
+            update_repo: None,
             downloads_origin: None,
             site_origin: None,
             manual_registered: true,
@@ -527,6 +590,7 @@ pub fn build_manual_portable_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{exe_name, write_program};
 
     #[test]
     fn skips_dot_and_backup_subdirectories() {
@@ -535,19 +599,19 @@ mod tests {
 
         let hidden_prev = root.join(".sample-update-1234").join("previous").join("tools");
         fs::create_dir_all(&hidden_prev).unwrap();
-        fs::write(hidden_prev.join("node.exe"), b"fake").unwrap();
+        write_program(&hidden_prev, "node", b"fake");
 
         let backup_dir = root.join("MyApp").join("backup");
         fs::create_dir_all(&backup_dir).unwrap();
-        fs::write(backup_dir.join("old.exe"), b"fake").unwrap();
+        write_program(&backup_dir, "old", b"fake");
 
         let runtime_dir = root.join("runtime");
         fs::create_dir_all(&runtime_dir).unwrap();
-        fs::write(runtime_dir.join("python.exe"), b"fake").unwrap();
+        write_program(&runtime_dir, "python", b"fake");
 
         let real_app = root.join("RealTool");
         fs::create_dir_all(&real_app).unwrap();
-        fs::write(real_app.join("RealTool.exe"), b"fake").unwrap();
+        write_program(&real_app, "RealTool", b"fake");
 
         let entries = scan_portable_dirs(&[(root.to_path_buf(), 3)], &HashMap::new());
         assert_eq!(entries.len(), 1);
@@ -559,9 +623,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let app_dir = tmp.path().join("mirror-win64-v5.1");
         fs::create_dir_all(&app_dir).unwrap();
-        let exe_path = app_dir.join("mirror.exe");
-        let v52_bytes = b"fake-mirror-v5.2";
-        fs::write(&exe_path, v52_bytes).unwrap();
+        let exe_path = write_program(&app_dir, "mirror", b"fake-mirror-v5.2");
         let v52_sha = crate::update::verify::compute_file_sha256(&exe_path).unwrap();
 
         let base_entries = scan_portable_dirs(&[(tmp.path().to_path_buf(), 2)], &HashMap::new());
@@ -593,7 +655,7 @@ mod tests {
         assert_eq!(matched[0].version.as_deref(), Some("v5.2"));
         assert_eq!(matched[0].name, "mirror-win64");
 
-        fs::write(&exe_path, b"external-modified").unwrap();
+        write_program(&app_dir, "mirror", b"external-modified");
         let mismatched = scan_portable_dirs_with_versions(
             &[(tmp.path().to_path_buf(), 2)],
             &HashMap::new(),
@@ -604,9 +666,13 @@ mod tests {
 
     #[test]
     fn excludes_real_system_paths_on_drive_root_only_and_keeps_explicit_subdirs() {
-        assert!(is_drive_root(Path::new(r"C:\")));
-        assert!(is_drive_root(Path::new("D:/")));
-        assert!(is_drive_root(Path::new(r"\\?\C:\")));
+        #[cfg(windows)]
+        for root in [r"C:\", "D:/", r"\\?\C:\"] {
+            assert!(is_drive_root(Path::new(root)), "{root}");
+        }
+        #[cfg(not(windows))]
+        assert!(is_drive_root(Path::new("/")));
+        assert!(!is_drive_root(Path::new("/opt")));
         assert!(!is_drive_root(Path::new(r"C:\Tools")));
         assert!(!is_drive_root(Path::new(r"C:\Program Files")));
         assert!(!is_drive_root(Path::new(r"C:\Users\Dev\Apps")));
@@ -626,14 +692,14 @@ mod tests {
         for name in sys_dirs {
             let dir = fake_c.join(name).join("NestedApp");
             fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("NestedApp.exe"), b"sys").unwrap();
+            write_program(&dir, "NestedApp", b"sys");
             exclusions.insert(normalize_dir_key(&fake_c.join(name)));
         }
 
         let sample_dir = fake_c.join("Sample-v1.0");
         fs::create_dir_all(&sample_dir).unwrap();
-        fs::write(sample_dir.join("Sample.exe"), b"portable").unwrap();
-        fs::write(fake_c.join("RootTool.exe"), b"root").unwrap();
+        write_program(&sample_dir, "Sample", b"portable");
+        write_program(&fake_c, "RootTool", b"root");
 
         let from_root = scan_portable_dirs_with_exclusions(
             &[(fake_c.to_path_buf(), 2)],
@@ -659,9 +725,9 @@ mod tests {
         // 일반 폴더 안에 이름이 "Windows"나 "Users"인 폴더가 있으면 이름만 보고 제외하지 않는다.
         let custom_root = tmp.path().join("CustomPortableRoot");
         fs::create_dir_all(custom_root.join("Windows")).unwrap();
-        fs::write(custom_root.join("Windows").join("WinTool.exe"), b"ok").unwrap();
+        write_program(&custom_root.join("Windows"), "WinTool", b"ok");
         fs::create_dir_all(custom_root.join("Users")).unwrap();
-        fs::write(custom_root.join("Users").join("UserTool.exe"), b"ok").unwrap();
+        write_program(&custom_root.join("Users"), "UserTool", b"ok");
         let non_sys = scan_portable_dirs_with_exclusions(
             &[(custom_root, 2)],
             &HashMap::new(),
@@ -681,6 +747,6 @@ mod tests {
             })
             .collect();
         non_sys_exes.sort();
-        assert_eq!(non_sys_exes, vec!["UserTool.exe", "WinTool.exe"]);
+        assert_eq!(non_sys_exes, [exe_name("UserTool"), exe_name("WinTool")]);
     }
 }

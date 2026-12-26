@@ -2,7 +2,7 @@
 //! @brief 다운로드 출처 기록 저장 · 압축 내부 실행 파일 추출 · 후보 매칭 · 서명 캐시 · 출처 모름 묶음 판정
 
 use crate::detect::portable;
-use crate::detect::pe_version;
+use crate::detect::{pe_version, program};
 use crate::detect::zone;
 use crate::message::Message;
 use crate::model::{
@@ -22,7 +22,11 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const ORIGIN_EXTENSIONS: &[&str] = &["exe", "msi", "msix", "zip", "7z"];
+const ORIGIN_EXTENSIONS: &[&str] = if cfg!(windows) {
+    &["exe", "msi", "msix", "zip", "7z"]
+} else {
+    &["appimage", "deb", "zip", "gz", "tgz", "xz", "txz"]
+};
 const MAX_ZIP_SCAN_ENTRIES: usize = 20_000;
 const MAX_INNER_EXES: usize = 32;
 const SKIP_INNER_EXE_PREFIXES: &[&str] = &["unins", "uninstall", "crash", "vc_redist", "createdump"];
@@ -391,11 +395,7 @@ fn collect_dir_recursive(
                     continue;
                 };
                 stats.hashed_files += 1;
-                let inner = if matches!(ext.as_str(), "zip" | "7z") {
-                    extract_archive_executables(&path)
-                } else {
-                    Vec::new()
-                };
+                let inner = inner_programs(&path, &ext);
                 data.file_stat_cache.insert(
                     path_key,
                     FileStatCacheEntry {
@@ -465,6 +465,21 @@ fn collect_dir_recursive(
             stats.inserted += 1;
         }
     }
+}
+
+#[cfg(windows)]
+fn inner_programs(path: &Path, ext: &str) -> Vec<String> {
+    if matches!(ext, "zip" | "7z") { extract_archive_executables(path) } else { Vec::new() }
+}
+
+/// Linux의 실행 파일에는 확장자가 없어 압축에 적힌 실행 권한으로 찾는다.
+#[cfg(not(windows))]
+fn inner_programs(path: &Path, _ext: &str) -> Vec<String> {
+    crate::update::archive::program_names(path)
+        .into_iter()
+        .filter(|name| !SKIP_INNER_EXE_PREFIXES.iter().any(|p| name.to_ascii_lowercase().starts_with(p)))
+        .take(MAX_INNER_EXES)
+        .collect()
 }
 
 /// 압축 파일(`.zip`, `.7z`)을 해제하지 않고 내부의 실행 파일 이름만 추출한다.
@@ -573,8 +588,7 @@ pub fn match_origin_candidates(app: &AppEntry, records: &[OriginRecord]) -> Vec<
     let exe_stem = app
         .executable_path
         .as_deref()
-        .and_then(|p| Path::new(p).file_stem().and_then(|n| n.to_str()))
-        .map(|s| s.to_string());
+        .map(|p| program::stem(Path::new(p)));
     let folder_name = app
         .install_location
         .as_deref()
@@ -590,10 +604,7 @@ pub fn match_origin_candidates(app: &AppEntry, records: &[OriginRecord]) -> Vec<
     let mut ranked: Vec<(u8, OriginCandidate)> = Vec::new();
 
     for rec in records {
-        let rec_stem = Path::new(&rec.file_name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&rec.file_name);
+        let rec_stem = &program::stem(Path::new(&rec.file_name));
         let rec_version = pe_version::extract_version_from_name(rec_stem);
         let versions_equal = match (app.installed_version_raw.as_deref(), rec_version.as_deref()) {
             (Some(inst), Some(rv)) => {
@@ -608,13 +619,11 @@ pub fn match_origin_candidates(app: &AppEntry, records: &[OriginRecord]) -> Vec<
         // 1. 압축 내부 실행 파일 이름(+ 선택적 버전) 일치
         if let Some(exe_name) = exe_file_name.as_deref() {
             let exe_lower = exe_name.to_ascii_lowercase();
-            let stem_len = Path::new(exe_name)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(|s| s.chars().count())
-                .unwrap_or(0);
-            if stem_len >= 4
+            let stem = program::stem(Path::new(exe_name));
+            // Linux의 도구 이름은 `rg`나 `bat`처럼 짧은 것이 많지만, 짧은 이름은 다른 프로그램과 겹치므로 같은 기준을 쓴다.
+            if stem.chars().count() >= 4
                 && !GENERIC_INNER_EXES.contains(&exe_lower.as_str())
+                && !GENERIC_INNER_EXES.contains(&format!("{exe_lower}.exe").as_str())
                 && let Some(matched_inner) = rec
                     .inner_executables
                     .iter()
@@ -727,6 +736,7 @@ pub fn compute_origin_summary(app: &AppEntry) -> OriginSummary {
             LinkEvidence::RegistryUrl { .. } => OriginEvidenceCode::RegistryUrl,
             LinkEvidence::RegistryOwnerUrl { .. } => OriginEvidenceCode::RegistryOwnerUrl,
             LinkEvidence::ZoneIdentifier { .. } => OriginEvidenceCode::ZoneIdentifier,
+            LinkEvidence::AppImageUpdate { .. } => OriginEvidenceCode::AppImageUpdate,
             LinkEvidence::DownloadsZoneIdentifier { .. } => {
                 OriginEvidenceCode::DownloadsZoneIdentifier
             }
@@ -1037,6 +1047,8 @@ fn is_hidden_entry(entry: &fs::DirEntry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::sample;
+    use crate::testing::exe_name;
     use crate::model::{
         AppStatus, CheckMeta, InstallerKind, ManagementChannel, SourceKind, UpdateRiskInfo,
     };
@@ -1097,6 +1109,7 @@ mod tests {
             downloads_file: None,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -1114,10 +1127,10 @@ mod tests {
         {
             let f = File::create(&zip_path).unwrap();
             let mut zw = ZipWriter::new(f);
-            zw.start_file("WidgetTool/WidgetCore.exe", SimpleFileOptions::default())
+            zw.start_file(format!("WidgetTool/{}", exe_name("WidgetCore")), SimpleFileOptions::default().unix_permissions(0o755))
                 .unwrap();
             zw.write_all(b"exe-bytes").unwrap();
-            zw.start_file("WidgetTool/uninstall.exe", SimpleFileOptions::default())
+            zw.start_file(format!("WidgetTool/{}", exe_name("uninstall")), SimpleFileOptions::default().unix_permissions(0o755))
                 .unwrap();
             zw.write_all(b"unins").unwrap();
             zw.finish().unwrap();
@@ -1133,7 +1146,7 @@ mod tests {
         )
         .unwrap();
 
-        let msix_path = dl.join("SampleApp-1.0.0.msix");
+        let msix_path = dl.join(if cfg!(windows) { "SampleApp-1.0.0.msix" } else { "SampleApp-1.0.0.AppImage" });
         fs::write(&msix_path, b"msix-payload").unwrap();
         verify::write_zone_identifier(
             &msix_path,
@@ -1159,7 +1172,7 @@ mod tests {
             .find(|r| r.file_name == "WidgetTool-v1.0.0-win-x64.zip")
             .unwrap();
         assert_eq!(zip_rec.github_repo.as_deref(), Some("acme/widget-tool"));
-        assert_eq!(zip_rec.inner_executables, vec!["WidgetCore.exe"]);
+        assert_eq!(zip_rec.inner_executables, [exe_name("WidgetCore")]);
         assert!(
             !zip_rec.referrer_url.as_deref().unwrap().contains("token=")
                 && !zip_rec.referrer_url.as_deref().unwrap().contains("placeholder")
@@ -1199,13 +1212,13 @@ mod tests {
             download_site: Some("github.com".into()),
             github_repo: Some("acme/packed-bundle".into()),
             first_seen_at: "2026-12-25T00:00:00Z".into(),
-            inner_executables: vec!["GadgetMain.exe".into(), "app.exe".into()],
+            inner_executables: vec![exe_name("GadgetMain"), exe_name("app")],
         }];
 
         let mut app = sample_unmanaged(
             "gadget-11111111",
             "Gadget Helper",
-            Some(r"C:\Portable\Gadget\GadgetMain.exe"),
+            Some(&sample(&format!(r"C:\Portable\Gadget\{}", exe_name("GadgetMain")))),
             None,
         );
         let cands = match_origin_candidates(&app, &records);
@@ -1227,7 +1240,7 @@ mod tests {
         let generic = sample_unmanaged(
             "generic-22222222",
             "Other Utility",
-            Some(r"C:\Portable\Other\app.exe"),
+            Some(&sample(&format!(r"C:\Portable\Other\{}", exe_name("app")))),
             None,
         );
         assert!(match_origin_candidates(&generic, &records).is_empty());
@@ -1399,10 +1412,9 @@ mod tests {
     fn skips_save_when_origin_records_read_fails() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("origin-records.json");
-        let original = r#"{"schema_version":"2.0","records":[]}"#;
-
         #[cfg(windows)]
         {
+            let original = r#"{"schema_version":"2.0","records":[]}"#;
             use std::os::windows::fs::OpenOptionsExt;
             fs::write(&path, original).unwrap();
             let lock = fs::OpenOptions::new()

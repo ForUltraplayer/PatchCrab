@@ -34,7 +34,7 @@ use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
 use crate::update::winget_code;
 use crate::update::tool;
 use crate::update::verify::{self, SignerComparison, ZipLimits};
-use crate::{AppKeepError, DEFAULT_CACHE_TTL_SECS, Result, load_config, refresh, version};
+use crate::{AppKeepError, DEFAULT_CACHE_TTL_SECS, Result, load_config, paths, refresh, version};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -755,7 +755,8 @@ pub async fn prepare_update_plan_with_client(
                 .as_ref()
                 .and_then(|w| w.available_version.clone())
                 .or_else(|| app.latest_version_raw.clone()),
-            _ => app.latest_version_raw.clone(),
+            // 다시 검색한 뒤에는 이전에 확인한 릴리스만 남아 있을 때가 있다. 받을 파일은 그 릴리스의 것이다.
+            _ => app.latest_version_raw.clone().or_else(|| app.release.as_ref().map(|r| r.tag_name.clone())),
         };
         let release_url = app
             .release
@@ -837,7 +838,7 @@ pub async fn prepare_update_plan_with_client(
                     .map(|r| r.assets.as_slice())
                     .unwrap_or(&[]);
                 let (mut picked, candidates, mut needs_sel) =
-                    asset::select_assets_for_app(app, assets, std::env::consts::ARCH);
+                    asset::select_for_host(app, assets);
                 if let Some(override_name) = asset_overrides.get(&app.id) {
                     if let Some(found) = candidates
                         .iter()
@@ -887,22 +888,29 @@ pub async fn prepare_update_plan_with_client(
                         blocked_reason = asset_version_warning.clone();
                     }
 
+                    // 무설치 파일은 관리자 권한으로 바꾸지 않는다. 쓸 수 없는 위치이면 받기 전에 알린다.
+                    if cfg!(not(windows)) && method == UpdateMethod::GithubPortable && sys::requires_admin_for_app(app) {
+                        block_code = Some(BlockCode::AdminRequired);
+                        blocked_reason = Some(msg!(PortableAdminRequired));
+                    }
+                    if block_code.is_none() && needs_sel {
+                        block_code = Some(BlockCode::AssetSelectionRequired);
+                    }
+
                     resolve_verification_info(sel, assets, github_client).await
                 } else {
-                    let only_archives = asset::has_only_non_executable_windows_archives(
-                        assets,
-                        method == UpdateMethod::GithubPortable,
-                        std::env::consts::ARCH,
-                    );
+                    let only_archives =
+                        asset::has_only_other_formats(assets, method == UpdateMethod::GithubPortable);
                     block_code = Some(if only_archives {
                         BlockCode::UnsupportedAssetFormat
                     } else {
                         BlockCode::NoExecutableAsset
                     });
-                    blocked_reason = Some(if only_archives {
-                        msg!(OnlyArchivesDownload)
-                    } else {
-                        msg!(NoWindowsAssetCheck)
+                    blocked_reason = Some(match (only_archives, cfg!(windows)) {
+                        (true, true) => msg!(OnlyArchivesDownload),
+                        (false, true) => msg!(NoWindowsAssetCheck),
+                        (true, false) => msg!(OtherFormatsOnly),
+                        (false, false) => msg!(NoLinuxAsset),
                     });
                     VerificationInfo::new(
                         VerificationKind::None,
@@ -1659,6 +1667,9 @@ fn check_safety_gates(
     if blocked.is_some() {
         return blocked;
     }
+    if item.block_code == Some(BlockCode::AdminRequired) && item.method == UpdateMethod::GithubPortable {
+        return Some((BlockCode::AdminRequired, msg!(PortableAdminRequired), msg!(NextOpenReleasePage)));
+    }
     if item.block_code == Some(BlockCode::AdminRequired) && !running_as_admin {
         return Some((
             BlockCode::AdminRequired,
@@ -1697,7 +1708,7 @@ fn check_safety_gates(
         let Some(sel) = &item.selected_asset else {
             return Some((
                 BlockCode::NoExecutableAsset,
-                msg!(NoWindowsAsset),
+                if cfg!(windows) { msg!(NoWindowsAsset) } else { msg!(NoLinuxAsset) },
                 msg!(NextInstallFromReleasePage),
             ));
         };
@@ -2380,10 +2391,9 @@ where
 
             let extract_dir = staging_root.join("extracted");
             let mut staged_main_exe_sha256: Option<String> = None;
-            let effective_stage = if sel.kind == AssetKind::PortableZip {
+            let effective_stage = if matches!(sel.kind, AssetKind::PortableZip | AssetKind::PortableTar) {
                 let limits = runtime.zip_limits.clone().unwrap_or_default();
-                let extracted = match verify::extract_zip_safely(&dl.file_path, &extract_dir, &limits)
-                {
+                let extracted = match extract_archive(sel.kind, &dl.file_path, &extract_dir, &limits) {
                     Ok(dir) => dir,
                     Err(e) => {
                         let _ = fs::remove_dir_all(&staging_root);
@@ -2526,6 +2536,24 @@ where
                 staged_main_exe_sha256 = Some(dl.sha256.clone());
                 extract_dir
             };
+            // 이름만 보고 고른 파일이므로, 바꾸기 전에 내용이 이 PC용 프로그램인지 확인한다.
+            #[cfg(not(windows))]
+            if !runs_here(&effective_stage, &target, installed_exe_path.as_deref()) {
+                let _ = fs::remove_dir_all(&staging_root);
+                return make_result(
+                    item,
+                    HistoryOutcome::Failed,
+                    None,
+                    Some(BlockCode::UnsupportedAssetFormat),
+                    msg!(ResultNotForThisPc),
+                    Some(msg!(NextOpenReleasePage)),
+                    Some(sel.name.clone()),
+                    Some(dl.sha256),
+                    signer_cmp,
+                    None,
+                    Vec::new(),
+                );
+            }
 
             emit(
                 "backup",
@@ -2904,6 +2932,29 @@ where
         }
         UpdateMethod::Winget | UpdateMethod::Npm | UpdateMethod::Uv => unreachable!(),
     }
+}
+
+fn extract_archive(kind: AssetKind, file: &Path, dest: &Path, limits: &ZipLimits) -> Result<PathBuf> {
+    #[cfg(not(windows))]
+    if kind == AssetKind::PortableTar {
+        return crate::update::archive::extract_tar(file, dest, limits);
+    }
+    let _ = kind;
+    verify::extract_zip_safely(file, dest, limits)
+}
+
+/// 새 파일 가운데 지금의 실행 파일을 대신할 것이 이 PC의 CPU용 프로그램인지 확인한다.
+/// 폴더에서 같은 위치의 파일을 찾지 못하면 배치가 바뀐 것이므로, 압축 안의 다른 프로그램으로 판정한다.
+#[cfg(not(windows))]
+fn runs_here(stage: &Path, target: &Path, installed: Option<&Path>) -> bool {
+    use crate::detect::program;
+    let same_place = installed.and_then(|exe| exe.strip_prefix(target).ok()).filter(|rel| !rel.as_os_str().is_empty());
+    let name = installed.and_then(|exe| exe.file_name()).unwrap_or_default().to_string_lossy();
+    let new = same_place
+        .map(|rel| stage.join(rel))
+        .filter(|path| path.is_file())
+        .or_else(|| backup::find_replacement_exe_in_dir(stage, &name).ok());
+    new.is_some_and(|path| program::arch(&path) == Some(std::env::consts::ARCH))
 }
 
 /// 명령을 실행하기 직전의 상태와 추적할 하위 프로세스.
@@ -3429,14 +3480,6 @@ fn record_history_nonfatal(
     }
 }
 
-fn normalize_path_cmp(raw: &str) -> String {
-    raw.trim()
-        .trim_matches('"')
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
-}
-
 /// 무설치 프로그램의 백업을 복원하고 이력에 기록한다.
 /// 백업 종류에 맞게 되돌린다. npm · uv 도구는 이전 버전을 다시 설치하고, 나머지는 백업한 파일을 되돌린다.
 pub async fn rollback_any(_lock: &RunLock, paths: &AppPaths, app_id: &str, backup_id: Option<&str>) -> Result<RollbackOutcome> {
@@ -3606,7 +3649,7 @@ pub fn rollback_app_with_runtime(
                 msg!(RollbackLocationUnknown),
             ));
         };
-        if normalize_path_cmp(cur) != normalize_path_cmp(&backup.target_path) {
+        if paths::key(cur) != paths::key(&backup.target_path) {
             return Err(AppKeepError::InvalidInput(msg!(RollbackLocationDiffers, backup_path = backup.target_path, app_path = cur)));
         }
 
@@ -3675,9 +3718,9 @@ pub fn rollback_app_with_runtime(
     let config = load_config(paths).unwrap_or_default();
     if let Some(snap) = snap_opt.as_mut()
         && let Some(app) = snap.apps.iter_mut().find(|a| a.id == app_id)
-        && let Some(prev) = &backup.from_version
     {
-        app.installed_version_raw = Some(prev.clone());
+        // 이전 버전을 모르던 프로그램이면 되돌린 뒤에도 모르는 것이다. 새 버전을 남겨 두면 최신으로 잘못 표시된다.
+        app.installed_version_raw = backup.from_version.clone();
         security::refresh_app(
             app,
             &SecurityCacheStore::new(paths.security_cache_path()).load(),

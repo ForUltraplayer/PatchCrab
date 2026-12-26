@@ -242,7 +242,7 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
             Ok(UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable)
         )
         && app.release.as_ref().is_some_and(|r| {
-            asset::select_assets_for_app(app, &r.assets, std::env::consts::ARCH).1.is_empty()
+            asset::select_for_host(app, &r.assets).1.is_empty()
         });
 
     // 확정한 winget ID가 설치본과 맞는지 모르면 최신으로 표시하지 않는다.
@@ -298,7 +298,7 @@ fn choose_release_version(app: &mut AppEntry) -> bool {
     let Some(rel) = &app.release else {
         return false;
     };
-    let file = asset::windows_file_version(app, &rel.assets);
+    let file = asset::usable_file_version(app, &rel.assets);
     let basis = match (app.installed_version_raw.as_deref(), &file) {
         (Some(installed), Some(file)) => {
             version::release_version_basis(installed, version::tag_version(&rel.tag_name), file)
@@ -789,6 +789,7 @@ mod tests {
             downloads_file: None,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -1031,6 +1032,11 @@ mod tests {
         assert_eq!(summary.suggest_pending, 1);
     }
 
+    /// 이 운영체제에서 쓸 수 있는 단일 실행 파일의 이름
+    fn single_file(stem: &str) -> String {
+        if cfg!(windows) { format!("{stem}.exe") } else { format!("{stem}-linux-{}", std::env::consts::ARCH) }
+    }
+
     fn release(tag: &str, files: &[&str]) -> ReleaseInfo {
         ReleaseInfo {
             tag_name: tag.into(),
@@ -1105,12 +1111,12 @@ mod tests {
             evaluate_app(&mut app, 3, Utc::now());
             (app.status, app.latest_version_display.unwrap_or_default())
         };
-        assert_eq!(check("v8.0.5", "Demo-8.0.5604.exe"), (AppStatus::UpToDate, "8.0.5604".into()));
+        assert_eq!(check("v8.0.5", &single_file("Demo-8.0.5604")), (AppStatus::UpToDate, "8.0.5604".into()));
         // 태그만 보면 8.0.6이 8.0.5604보다 낮아 새 버전을 놓친다.
-        assert_eq!(check("v8.0.6", "Demo-8.0.6012.exe"), (AppStatus::Outdated, "8.0.6012".into()));
-        assert_eq!(check("v8.0.6", "Demo-8.0.6.6012.exe").0, AppStatus::NeedsCheck);
+        assert_eq!(check("v8.0.6", &single_file("Demo-8.0.6012")), (AppStatus::Outdated, "8.0.6012".into()));
+        assert_eq!(check("v8.0.6", &single_file("Demo-8.0.6.6012")).0, AppStatus::NeedsCheck);
         // 파일 이름에 버전이 없으면 기존처럼 태그로 비교한다.
-        assert_eq!(check("v8.1.0", "Demo.exe"), (AppStatus::Outdated, "8.1.0".into()));
+        assert_eq!(check("v8.1.0", &single_file("Demo")), (AppStatus::Outdated, "8.1.0".into()));
     }
 
     #[test]
@@ -1151,15 +1157,15 @@ mod tests {
     }
 
     #[test]
-    fn marks_new_release_without_an_installable_windows_file() {
+    fn marks_new_release_without_a_usable_file() {
         let check = |files: &[&str]| {
             let mut app = base_app(Some("1.0.0"));
             app.release = Some(release("v2.0.0", files));
             evaluate_app(&mut app, 3, Utc::now());
             (app.status, app.no_update_file)
         };
-        assert_eq!(check(&["Demo-2.0.0-setup.exe"]), (AppStatus::Outdated, false));
-        assert_eq!(check(&["demo-2.0.0-macos.dmg", "demo-2.0.0.tar.gz"]), (AppStatus::Outdated, true));
+        assert_eq!(check(&[&single_file("Demo-2.0.0-setup")]), (AppStatus::Outdated, false));
+        assert_eq!(check(&["demo-2.0.0-macos.dmg", if cfg!(windows) { "demo-2.0.0.tar.gz" } else { "demo-2.0.0-win-x64.zip" }]), (AppStatus::Outdated, true));
         assert_eq!(check(&[]), (AppStatus::Outdated, true));
     }
 

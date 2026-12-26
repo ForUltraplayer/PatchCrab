@@ -1,20 +1,29 @@
 //! @file update_e2e.rs
 //! @brief 2단계 업데이트 실행 경로 통합 검증(임시 가짜 프로그램 · 로컬 모의 서버 · 가짜 winget)
 
+#[path = "common/program.rs"]
+mod sample;
+
 use appkeep_core::model::{
     AppEntry, AppStatus, CheckMeta, InstallerKind, InventorySnapshot, LinkEvidence,
-    ManagementChannel, ReleaseAsset, ReleaseInfo, RepoLink, SCHEMA_VERSION, SourceKind, WingetInfo,
+    ManagementChannel, ReleaseAsset, ReleaseInfo, RepoLink, SCHEMA_VERSION, SourceKind,
 };
+#[cfg(windows)]
+use appkeep_core::model::WingetInfo;
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
-    BlockCode, HistoryOutcome, SignerComparison, UpdateExecuteOptions, UpdateMethod, UpdateProgressEvent,
+    BlockCode, HistoryOutcome, UpdateExecuteOptions, UpdateMethod, UpdateProgressEvent,
     UpdateRuntime, execute_update_plan_with_runtime, prepare_update_plan_with_client, rollback_app,
     rollback_app_with_runtime,
 };
+#[cfg(windows)]
+use appkeep_core::update::SignerComparison;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
+#[cfg(windows)]
+use std::fs::File;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -22,6 +31,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
+use sample::{PLATFORM, exe_name, program, write_program};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
@@ -95,7 +105,7 @@ async fn spawn_asset_server(files: HashMap<String, Vec<u8>>) -> String {
 }
 
 fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, owner_changed: bool) -> AppEntry {
-    let exe = format!(r"{dir}\demo.exe");
+    let exe = std::path::Path::new(dir).join("demo.exe").to_string_lossy().into_owned();
     AppEntry {
         id: id.into(),
         canonical_key: format!("portable:{exe}"),
@@ -140,7 +150,7 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
             html_url: "https://github.com/new-org/fake-portable/releases/tag/v2.0.0".into(),
             release_notes: None,
             assets: vec![ReleaseAsset {
-                name: "FakePortable-win-x64-portable.zip".into(),
+                name: format!("FakePortable-{PLATFORM}-portable.zip"),
                 size: 128,
                 download_url: asset_url,
                 digest,
@@ -177,6 +187,7 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         downloads_file: None,
         received_file: None,
         received_copies: Vec::new(),
+        system_package: None,
         no_update_file: false,
         executable_version: None,
         install_scope: Default::default(),
@@ -209,11 +220,11 @@ async fn portable_update_succeeds_preserves_data_and_rolls_back() {
     let paths = AppPaths::from_root(tmp.path().join("data"));
     let app_dir = tmp.path().join("app");
     fs::create_dir_all(&app_dir).unwrap();
-    fs::write(app_dir.join("demo.exe"), b"v1").unwrap();
+    fs::write(app_dir.join("demo.exe"), program(b"v1")).unwrap();
     fs::write(app_dir.join("config.ini"), b"keep=me").unwrap();
 
     let zip_bytes = make_zip_bytes(&[
-        ("FakePortable-v2/demo.exe", b"v2"),
+        ("FakePortable-v2/demo.exe", &program(b"v2")),
         ("FakePortable-v2/extra.dll", b"new-dll"),
     ]);
     let digest = format!("sha256:{}", sha256_hex(&zip_bytes));
@@ -262,13 +273,13 @@ async fn portable_update_succeeds_preserves_data_and_rolls_back() {
     .await
     .unwrap();
     assert_eq!(run.succeeded, 1);
-    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), b"v2");
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v2"));
     assert_eq!(fs::read(app_dir.join("config.ini")).unwrap(), b"keep=me");
     assert!(app_dir.join("extra.dll").exists());
 
     // 되돌리기 검증
     rollback_app(&paths, "fake-port-11111111", run.results[0].backup_id.as_deref()).unwrap();
-    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), b"v1");
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v1"));
     assert!(!app_dir.join("extra.dll").exists());
     assert_eq!(fs::read(app_dir.join("config.ini")).unwrap(), b"keep=me");
 }
@@ -279,10 +290,10 @@ async fn portable_blocks_plan_drift_running_app_owner_change_and_restores_on_mid
     let paths = AppPaths::from_root(tmp.path().join("data"));
     let app_dir = tmp.path().join("app");
     fs::create_dir_all(&app_dir).unwrap();
-    fs::write(app_dir.join("demo.exe"), b"v1").unwrap();
+    fs::write(app_dir.join("demo.exe"), program(b"v1")).unwrap();
     fs::write(app_dir.join("user.dat"), b"safe").unwrap();
 
-    let zip_bytes = make_zip_bytes(&[("demo.exe", b"v2"), ("sub.dll", b"dll")]);
+    let zip_bytes = make_zip_bytes(&[("demo.exe", &program(b"v2")), ("sub.dll", b"dll")]);
     let digest = format!("sha256:{}", sha256_hex(&zip_bytes));
     let mut files = HashMap::new();
     files.insert("/pkg.zip".into(), zip_bytes);
@@ -343,7 +354,7 @@ async fn portable_blocks_plan_drift_running_app_owner_change_and_restores_on_mid
     .await
     .unwrap();
     assert_eq!(mid_fail.failed, 1);
-    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), b"v1");
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v1"));
     assert!(!app_dir.join("sub.dll").exists());
     assert_eq!(fs::read(app_dir.join("user.dat")).unwrap(), b"safe");
 
@@ -407,6 +418,7 @@ async fn portable_blocks_plan_drift_running_app_owner_change_and_restores_on_mid
     assert!(o_block.results[0].reason.contains("소유자"));
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
     let tmp = tempfile::tempdir().unwrap();
@@ -492,6 +504,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         downloads_file: None,
         received_file: None,
         received_copies: Vec::new(),
+        system_package: None,
         no_update_file: false,
         executable_version: None,
         install_scope: Default::default(),
@@ -612,22 +625,22 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
     let paths = AppPaths::from_root(tmp.path().join("data"));
     let app_dir = tmp.path().join("app");
     fs::create_dir_all(&app_dir).unwrap();
-    fs::write(app_dir.join("tool.exe"), b"v1").unwrap();
+    fs::write(app_dir.join("tool.exe"), program(b"v1")).unwrap();
     fs::write(app_dir.join("config.ini"), b"mode=user").unwrap();
 
     // 7번: 폴더형 무설치 프로그램에 단일 exe 자산(tool-v2.0-x64.exe)을 받아도 기존 tool.exe로 교체
     let mut files = HashMap::new();
-    files.insert("/tool-v2.0-x64.exe".into(), b"v2-single".to_vec());
+    files.insert("/tool-v2.0-x64.exe".into(), program(b"v2-single"));
     let base = spawn_asset_server(files).await;
     let mut app = portable_app(
         "fake-single-55555555",
         &app_dir.to_string_lossy(),
         format!("{base}/tool-v2.0-x64.exe"),
-        Some(format!("sha256:{}", sha256_hex(b"v2-single"))),
+        Some(format!("sha256:{}", sha256_hex(&program(b"v2-single")))),
         false,
     );
     app.executable_path = Some(app_dir.join("tool.exe").to_string_lossy().to_string());
-    app.release.as_mut().unwrap().assets[0].name = "tool-v2.0-x64.exe".into();
+    app.release.as_mut().unwrap().assets[0].name = exe_name(&format!("tool-v2.0-{PLATFORM}"));
     save_snap(&paths, vec![app.clone()]);
 
     let plan = prepare_update_plan_with_client(
@@ -658,7 +671,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
     .await
     .unwrap();
     assert_eq!(run.succeeded, 1);
-    assert_eq!(fs::read(app_dir.join("tool.exe")).unwrap(), b"v2-single");
+    assert_eq!(fs::read(app_dir.join("tool.exe")).unwrap(), program(b"v2-single"));
     assert!(!app_dir.join("tool-v2.0-x64.exe").exists());
     let bk_id = run.results[0].backup_id.clone().unwrap();
 
@@ -691,12 +704,12 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
         },
     );
     assert!(rb_mid_fail.is_err());
-    assert_eq!(fs::read(app_dir.join("tool.exe")).unwrap(), b"v2-single");
+    assert_eq!(fs::read(app_dir.join("tool.exe")).unwrap(), program(b"v2-single"));
 
     // 5번 + 17번: ZIP 업데이트 설정 보존 + 복원 실패 시 백업 폴더 안내 및 백업 유지
     // (tool.exe가 먼저 덮어씌워진 뒤 z_extra.dll에서 실패하도록 이름순 배치)
     let zip_bytes = make_zip_bytes(&[
-        ("tool.exe", b"v3-zip"),
+        ("tool.exe", &program(b"v3-zip")),
         ("config.ini", b"mode=default"),
         ("z_extra.dll", b"dll"),
     ]);
@@ -708,7 +721,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
     zip_app.installed_version_raw = Some("2.0.0".into());
     zip_app.latest_version_raw = Some("v3.0.0".into());
     zip_app.release.as_mut().unwrap().tag_name = "v3.0.0".into();
-    zip_app.release.as_mut().unwrap().assets[0].name = "Tool-v3-win-x64.zip".into();
+    zip_app.release.as_mut().unwrap().assets[0].name = format!("Tool-v3-{PLATFORM}.zip");
     zip_app.release.as_mut().unwrap().assets[0].download_url = format!("{base2}/pkg.zip");
     zip_app.release.as_mut().unwrap().assets[0].digest =
         Some(format!("sha256:{}", sha256_hex(&zip_bytes)));
@@ -754,7 +767,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
 
     // 20번: 손상된 history.json이 있어도 업데이트 결과는 성공하고 경고만 반환됨
     fs::write(paths.history_path(), b"{broken-history").unwrap();
-    fs::write(app_dir.join("tool.exe"), b"v2-single").unwrap();
+    fs::write(app_dir.join("tool.exe"), program(b"v2-single")).unwrap();
     let cfg_run = execute_update_plan_with_runtime(
         &paths,
         &z_plan.plan_id,
@@ -790,7 +803,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
             let signed_exe = signed_dir.join("demo.exe");
             fs::copy(src, &signed_exe).unwrap();
 
-            let unsigned_zip = make_zip_bytes(&[("demo.exe", b"MZ-unsigned")]);
+            let unsigned_zip = make_zip_bytes(&[("demo.exe", &program(b"MZ-unsigned"))]);
             let mut sfiles = HashMap::new();
             sfiles.insert("/unsigned.zip".into(), unsigned_zip.clone());
             let sbase = spawn_asset_server(sfiles).await;
@@ -838,6 +851,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
     }
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers() {
     let tmp = tempfile::tempdir().unwrap();
@@ -917,6 +931,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         downloads_file: None,
         received_file: None,
         received_copies: Vec::new(),
+        system_package: None,
         no_update_file: false,
         executable_version: None,
         install_scope: Default::default(),
@@ -1193,10 +1208,10 @@ async fn repro_noop_portable_outcomes_delete_unused_backup_and_preserve_prior_ba
     let paths = AppPaths::from_root(tmp.path().join("data"));
     let app_dir = tmp.path().join("app");
     fs::create_dir_all(&app_dir).unwrap();
-    fs::write(app_dir.join("demo.exe"), b"v1").unwrap();
+    fs::write(app_dir.join("demo.exe"), program(b"v1")).unwrap();
 
-    let zip_v2 = make_zip_bytes(&[("demo.exe", b"v2")]);
-    let zip_v3 = make_zip_bytes(&[("demo.exe", b"v3"), ("extra.dll", b"dll3")]);
+    let zip_v2 = make_zip_bytes(&[("demo.exe", &program(b"v2"))]);
+    let zip_v3 = make_zip_bytes(&[("demo.exe", &program(b"v3")), ("extra.dll", b"dll3")]);
     let mut files = HashMap::new();
     files.insert("/v2.zip".into(), zip_v2.clone());
     files.insert("/v3.zip".into(), zip_v3.clone());
@@ -1297,10 +1312,10 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
     let paths = AppPaths::from_root(tmp.path().join("data"));
     let app_dir = tmp.path().join("app");
     fs::create_dir_all(&app_dir).unwrap();
-    fs::write(app_dir.join("demo.exe"), b"v1").unwrap();
+    fs::write(app_dir.join("demo.exe"), program(b"v1")).unwrap();
 
-    let zip_v2 = make_zip_bytes(&[("demo.exe", b"v2")]);
-    let zip_v3 = make_zip_bytes(&[("demo.exe", b"v3")]);
+    let zip_v2 = make_zip_bytes(&[("demo.exe", &program(b"v2"))]);
+    let zip_v3 = make_zip_bytes(&[("demo.exe", &program(b"v3"))]);
     let mut files = HashMap::new();
     files.insert("/v2.zip".into(), zip_v2.clone());
     files.insert("/v3.zip".into(), zip_v3.clone());
@@ -1404,7 +1419,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
         },
     )
     .unwrap();
-    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), b"v2");
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v2"));
     assert!(
         rollback_app_with_runtime(
             &paths,
@@ -1430,7 +1445,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
         },
     )
     .unwrap();
-    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), b"v1");
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v1"));
 }
 
 #[tokio::test]
@@ -1440,12 +1455,11 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
     let portable_root = tmp.path().join("portable");
     let app_dir = portable_root.join("mirror-win64-v5.1");
     fs::create_dir_all(&app_dir).unwrap();
-    let exe_v51 = b"fake-mirror-v5.1";
-    let exe_v52 = b"fake-mirror-v5.2";
-    let exe_path = app_dir.join("mirror.exe");
-    fs::write(&exe_path, exe_v51).unwrap();
+    let exe_v51 = &program(b"fake-mirror-v5.1");
+    let exe_v52 = &program(b"fake-mirror-v5.2");
+    let exe_path = write_program(&app_dir, "mirror", b"fake-mirror-v5.1");
 
-    let canonical_key = format!("portable:{}", exe_path.to_string_lossy().to_ascii_lowercase());
+    let canonical_key = format!("portable:{}", appkeep_core::state::normalize_exe_path_key(&exe_path.to_string_lossy()));
     let expected_id = appkeep_core::model::stable_app_id("mirror-win64-v5.1", &canonical_key);
 
     let mut cfg = appkeep_core::model::AppConfig::default();
@@ -1474,7 +1488,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         Some("example/mirror")
     );
 
-    let zip_v52 = make_zip_bytes(&[("mirror-win64-v5.2/mirror.exe", exe_v52)]);
+    let zip_v52 = make_zip_bytes(&[(&format!("mirror-win64-v5.2/{}", exe_name("mirror")), exe_v52)]);
     let digest_v52 = format!("sha256:{}", sha256_hex(&zip_v52));
     let mut files = HashMap::new();
     files.insert("/mirror-v5.2.zip".into(), zip_v52);
@@ -1490,7 +1504,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         html_url: "https://github.com/example/mirror/releases/tag/v5.2".into(),
         release_notes: None,
         assets: vec![ReleaseAsset {
-            name: "mirror-win64-v5.2.zip".into(),
+            name: format!("mirror-{PLATFORM}-v5.2.zip"),
             size: 128,
             download_url: format!("{base}/mirror-v5.2.zip"),
             digest: Some(digest_v52),
@@ -1589,7 +1603,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
     assert_eq!(rescanned_v52.status, AppStatus::UpToDate);
 
     // 외부에서 실행 파일이 변경되어 해시가 달라지면 기록을 무시하고 폴더명 버전(5.1)으로 돌아간다.
-    fs::write(&exe_path, b"external-custom-build").unwrap();
+    fs::write(&exe_path, program(b"external-custom-build")).unwrap();
     let tampered = rescan_one(&rel_v52);
     assert_eq!(tampered.installed_version_raw.as_deref(), Some("5.1"));
     assert_eq!(tampered.status, AppStatus::Outdated);
@@ -1601,8 +1615,8 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
 
     // 두 번째 업데이트(v5.2 -> v5.3) 수행 후 bk2의 이전 기록(v5.2) 보존 확인
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let exe_v53 = b"fake-mirror-v5.3";
-    let zip_v53 = make_zip_bytes(&[("mirror-win64-v5.3/mirror.exe", exe_v53)]);
+    let exe_v53 = &program(b"fake-mirror-v5.3");
+    let zip_v53 = make_zip_bytes(&[(&format!("mirror-win64-v5.3/{}", exe_name("mirror")), exe_v53)]);
     let digest_v53 = format!("sha256:{}", sha256_hex(&zip_v53));
     let mut files_v53 = HashMap::new();
     files_v53.insert("/mirror-v5.3.zip".into(), zip_v53);
@@ -1618,7 +1632,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         html_url: "https://github.com/example/mirror/releases/tag/v5.3".into(),
         release_notes: None,
         assets: vec![ReleaseAsset {
-            name: "mirror-win64-v5.3.zip".into(),
+            name: format!("mirror-{PLATFORM}-v5.3.zip"),
             size: 128,
             download_url: format!("{base_v53}/mirror-v5.3.zip"),
             digest: Some(digest_v53),
@@ -1685,7 +1699,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         },
     )
     .unwrap();
-    assert_eq!(fs::read(&exe_path).unwrap(), exe_v52);
+    assert_eq!(&fs::read(&exe_path).unwrap(), exe_v52);
     assert_eq!(
         rescan_one(&rel_v52).installed_version_raw.as_deref(),
         Some("v5.2")
@@ -1702,7 +1716,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         },
     )
     .unwrap();
-    assert_eq!(fs::read(&exe_path).unwrap(), exe_v51);
+    assert_eq!(&fs::read(&exe_path).unwrap(), exe_v51);
     let store = appkeep_core::state::PortableVersionStore::new(paths.portable_versions_path());
     assert!(store.get(&exe_path.to_string_lossy()).is_none());
     let after_full_rb = rescan_one(&rel_v52);
@@ -1719,10 +1733,10 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
     let exe_path = app_dir.join("mirror.exe");
     fs::write(&exe_path, b"old-mirror").unwrap();
 
-    let canonical_key = format!("portable:{}", exe_path.to_string_lossy().to_ascii_lowercase());
+    let canonical_key = format!("portable:{}", appkeep_core::state::normalize_exe_path_key(&exe_path.to_string_lossy()));
     let legacy_id = appkeep_core::model::stable_app_id("mirror-win64-v5.1", &canonical_key);
 
-    let zip_v52 = make_zip_bytes(&[("mirror-win64-v5.2/mirror.exe", b"new-mirror-v5.2")]);
+    let zip_v52 = make_zip_bytes(&[("mirror-win64-v5.2/mirror.exe", &program(b"new-mirror-v5.2"))]);
     let digest_v52 = format!("sha256:{}", sha256_hex(&zip_v52));
     let mut files = HashMap::new();
     files.insert("/mirror.zip".into(), zip_v52);
@@ -1772,7 +1786,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
             html_url: "https://github.com/example/mirror/releases/tag/v5.2".into(),
             release_notes: None,
             assets: vec![ReleaseAsset {
-                name: "mirror-win64-v5.2.zip".into(),
+                name: format!("mirror-{PLATFORM}-v5.2.zip"),
                 size: 128,
                 download_url: format!("{base}/mirror.zip"),
                 digest: Some(digest_v52),
@@ -1809,6 +1823,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         downloads_file: None,
         received_file: None,
         received_copies: Vec::new(),
+        system_package: None,
         no_update_file: false,
         executable_version: None,
         install_scope: Default::default(),
@@ -1869,7 +1884,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
     let exe_path = app_dir.join("sample.exe");
     fs::write(&exe_path, b"old-sample").unwrap();
 
-    let zip_v52 = make_zip_bytes(&[("sample-win64-v5.2/sample.exe", b"new-sample-v5.2")]);
+    let zip_v52 = make_zip_bytes(&[("sample-win64-v5.2/sample.exe", &program(b"new-sample-v5.2"))]);
     let digest_v52 = format!("sha256:{}", sha256_hex(&zip_v52));
     let mut files = HashMap::new();
     files.insert("/sample.zip".into(), zip_v52);
@@ -1877,7 +1892,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
 
     let make_app = |id: &str, digest: Option<String>| AppEntry {
         id: id.into(),
-        canonical_key: format!("portable:{}", exe_path.to_string_lossy().to_ascii_lowercase()),
+        canonical_key: format!("portable:{}", appkeep_core::state::normalize_exe_path_key(&exe_path.to_string_lossy())),
         name: "sample-win64".into(),
         publisher: None,
         installed_version_raw: Some("5.1".into()),
@@ -1919,7 +1934,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
             html_url: "https://github.com/example/sample/releases/tag/v5.2".into(),
             release_notes: None,
             assets: vec![ReleaseAsset {
-                name: "sample-win64-v5.2.zip".into(),
+                name: format!("sample-{PLATFORM}-v5.2.zip"),
                 size: 128,
                 download_url: format!("{base}/sample.zip"),
                 digest,
@@ -1956,6 +1971,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         downloads_file: None,
         received_file: None,
         received_copies: Vec::new(),
+        system_package: None,
         no_update_file: false,
         executable_version: None,
         install_scope: Default::default(),
@@ -2039,12 +2055,11 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
     let paths = AppPaths::from_root(tmp.path().join("data"));
     let portable_root = tmp.path().join("portable");
     fs::create_dir_all(&portable_root).unwrap();
-    let exe_v51 = b"single-tool-v5.1";
-    let exe_v52 = b"single-tool-v5.2";
-    let exe_path = portable_root.join("tool-v5.1.exe");
-    fs::write(&exe_path, exe_v51).unwrap();
+    let exe_v51 = &program(b"single-tool-v5.1");
+    let exe_v52 = &program(b"single-tool-v5.2");
+    let exe_path = write_program(&portable_root, "tool-v5.1", b"single-tool-v5.1");
 
-    let canonical_key = format!("portable:{}", exe_path.to_string_lossy().to_ascii_lowercase());
+    let canonical_key = format!("portable:{}", appkeep_core::state::normalize_exe_path_key(&exe_path.to_string_lossy()));
     let expected_id = appkeep_core::model::stable_app_id("tool-v5.1", &canonical_key);
     let mut cfg = appkeep_core::model::AppConfig::default();
     cfg.links.insert(canonical_key, "example/tool".into());
@@ -2076,7 +2091,7 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
         html_url: "https://github.com/example/tool/releases/tag/v5.2".into(),
         release_notes: None,
         assets: vec![ReleaseAsset {
-            name: "tool-v5.2.exe".into(),
+            name: if cfg!(windows) { "tool-v5.2.exe".into() } else { format!("tool-v5.2-{PLATFORM}") },
             size: exe_v52.len() as u64,
             download_url: format!("{base}/tool-v5.2.exe"),
             digest: Some(digest_v52),
@@ -2154,7 +2169,7 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
         },
     )
     .unwrap();
-    assert_eq!(fs::read(&exe_path).unwrap(), exe_v51);
+    assert_eq!(&fs::read(&exe_path).unwrap(), exe_v51);
     let applied_rb = appkeep_core::state::PortableVersionStore::new(paths.portable_versions_path())
         .load()
         .unwrap();
@@ -2173,6 +2188,7 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
     assert_eq!(rb_apps[0].installed_version_raw.as_deref(), Some("5.1"));
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn winget_admin_context_blocks_user_portable_and_classifies_admin_and_type_mismatch_codes() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2535,18 +2551,44 @@ Available Upgrades:
     assert_eq!(waits(&run(true).await), [None, Some(ProgressWait::InstallerWindow), None]);
 }
 
+/// SubtitleEdit 5.5.0처럼 이름이 다른 도구와 본체를 함께 올린 릴리스
+#[tokio::test]
+async fn plan_says_when_the_file_must_be_chosen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let dir = tmp.path().join("app");
+    write_program(&dir, "demo", b"v1");
+    let mut app = portable_app("demo-11111111", &dir.to_string_lossy(), "https://example.invalid/a.zip".into(), None, false);
+    let mut plan_for = async |name: &str| {
+        app.name = name.into();
+        let assets = &mut app.release.as_mut().unwrap().assets;
+        assets.truncate(1);
+        assets.push(assets[0].clone());
+        (assets[0].name, assets[1].name) = (format!("SeConv-{PLATFORM}.zip"), format!("SubtitleEdit-{PLATFORM}.zip"));
+        save_snap(&paths, vec![app.clone()]);
+        let runtime = UpdateRuntime { mock_running_processes: Some(vec![]), ..fixed_runtime() };
+        prepare_update_plan_with_client(&paths, &["demo-11111111".into()], &HashMap::new(), None, Some(&runtime)).await.unwrap().items.remove(0)
+    };
+    let named = plan_for("Subtitle Edit").await;
+    assert_eq!(named.selected_asset.unwrap().name, format!("SubtitleEdit-{PLATFORM}.zip"));
+    assert_eq!((named.needs_asset_selection, named.block_code), (false, None));
+    let unnamed = plan_for("Other").await;
+    assert_eq!((unnamed.needs_asset_selection, unnamed.block_code), (true, Some(BlockCode::AssetSelectionRequired)));
+    assert_eq!((unnamed.asset_candidates.len(), unnamed.blocked_reason), (2, None));
+}
+
 #[tokio::test]
 async fn skips_only_the_app_that_does_not_fit_and_reports_run_totals() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = AppPaths::from_root(tmp.path().join("data"));
-    let zip = make_zip_bytes(&[("demo.exe", b"v2")]);
+    let zip = make_zip_bytes(&[("demo.exe", &program(b"v2"))]);
     let digest = format!("sha256:{}", sha256_hex(&zip));
     let base = spawn_asset_server(HashMap::from([("/pkg.zip".to_string(), zip)])).await;
     let ids = ["large-11111111", "small-22222222"];
     let apps = ids.map(|id| {
         let dir = tmp.path().join(id);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("demo.exe"), b"v1").unwrap();
+        fs::write(dir.join("demo.exe"), program(b"v1")).unwrap();
         let mut app =
             portable_app(id, &dir.to_string_lossy(), format!("{base}/pkg.zip"), Some(digest.clone()), false);
         app.name = id.into();
@@ -2581,7 +2623,7 @@ async fn skips_only_the_app_that_does_not_fit_and_reports_run_totals() {
     .unwrap();
     let of = |id: &str| run.results.iter().find(|r| r.app_id == id).unwrap();
     assert_eq!(of(ids[0]).block_code, Some(BlockCode::DiskSpaceLow));
-    assert_eq!(fs::read(tmp.path().join(ids[0]).join("demo.exe")).unwrap(), b"v1");
+    assert_eq!(fs::read(tmp.path().join(ids[0]).join("demo.exe")).unwrap(), program(b"v1"));
     assert_eq!(of(ids[1]).outcome, HistoryOutcome::Succeeded, "{}", of(ids[1]).reason);
     assert!(totals.into_inner().unwrap().iter().all(|(done, total)| done <= total && *total == plan.download.known_bytes));
     assert_eq!(fs::read_dir(paths.downloads_staging_dir()).map_or(0, Iterator::count), 0);

@@ -2,8 +2,9 @@
 //! @brief Downloads에 남은 설치 파일 · 이전 실행 파일을 "받은 파일"로 분류
 
 use crate::detect::pe_version::{self, PeMetadata};
-use crate::detect::zone;
+use crate::detect::{program, zone};
 use crate::model::{AppConfig, AppEntry, DownloadsFileKind, ReceivedCopy, ReceivedFile, ReceivedReason};
+use crate::paths::folder_key;
 use crate::state::normalize_exe_path_key;
 use regex::Regex;
 use std::path::Path;
@@ -23,8 +24,7 @@ pub fn classify_downloads_file(exe_path: &Path, pe: Option<&PeMetadata>) -> Opti
 }
 
 fn is_inside(path: &Path, dir: &Path) -> bool {
-    let dir = normalize_exe_path_key(&dir.to_string_lossy());
-    normalize_exe_path_key(&path.to_string_lossy()).starts_with(&format!("{dir}\\"))
+    normalize_exe_path_key(&path.to_string_lossy()).starts_with(&folder_key(&dir.to_string_lossy()))
 }
 
 fn file_kind(exe_path: &Path, pe: Option<&PeMetadata>) -> DownloadsFileKind {
@@ -155,12 +155,16 @@ pub(super) fn name_key(raw: &str) -> String {
         .to_lowercase()
 }
 
-/// 버전과 브라우저가 붙인 `(1)`을 뺀 실행 파일 이름. 확장자가 `exe`가 아니면 `None`이다.
+/// 버전과 브라우저가 붙인 `(1)`을 뺀 실행 파일 이름. 실행 파일의 이름이 아니면 `None`이다.
 fn file_name_key(raw: &str) -> Option<String> {
     let path = Path::new(raw);
-    path.extension().filter(|e| e.eq_ignore_ascii_case("exe"))?;
-    let stem = path.file_stem()?.to_str()?;
-    Some(pe_version::strip_version_from_name(&COPY_SUFFIX_RE.replace(stem, "")).to_lowercase())
+    if cfg!(windows) {
+        path.extension().filter(|e| e.eq_ignore_ascii_case("exe"))?;
+    } else if program::archive_stem(raw).is_some() {
+        return None;
+    }
+    let stem = program::stem(path);
+    Some(pe_version::strip_version_from_name(&COPY_SUFFIX_RE.replace(&stem, "")).to_lowercase())
 }
 
 #[cfg(test)]
@@ -169,26 +173,34 @@ mod tests {
     use crate::detect::merge::{assign_disambiguators, merge_sources};
     use crate::detect::portable::PortableRawEntry;
     use crate::model::{ReleaseAsset, ReleaseInfo};
+    use crate::paths::sample;
     use std::collections::HashMap;
 
+    /// 이 운영체제에서 내려받아 바로 실행하는 파일의 이름
+    fn own(name: &str) -> String {
+        if cfg!(windows) { name.into() } else { name.replace(".exe", ".AppImage") }
+    }
+
     fn exe(name: &str, publisher: Option<&str>, version: &str, path: &str, repo: Option<&str>) -> AppEntry {
+        let path = &own(path);
         let raw = PortableRawEntry {
             name: name.into(),
             id_seed_name: None,
             version: Some(version.into()),
             publisher: publisher.map(Into::into),
             install_location: None,
-            executable_path: path.into(),
+            executable_path: sample(path),
             github_zone: repo.map(|r| {
                 let (owner, name) = r.split_once('/').unwrap();
-                (owner.into(), name.into(), path.into(), format!("https://github.com/{r}"))
+                (owner.into(), name.into(), sample(path), format!("https://github.com/{r}"))
             }),
+            update_repo: None,
             downloads_origin: None,
             site_origin: None,
             manual_registered: false,
             downloads_file: path
                 .contains(r"\Downloads\")
-                .then(|| file_kind(Path::new(path), None)),
+                .then(|| file_kind(Path::new(&sample(path)), None)),
         };
         merge_sources(vec![], vec![], vec![raw], &HashMap::new(), &AppConfig::default()).remove(0)
     }
@@ -196,7 +208,7 @@ mod tests {
     fn with_release_file(mut app: AppEntry, name: &str) -> AppEntry {
         app.release = Some(ReleaseInfo {
             assets: vec![ReleaseAsset {
-                name: name.into(),
+                name: own(name),
                 size: 1,
                 download_url: String::new(),
                 digest: None,
@@ -242,6 +254,7 @@ mod tests {
             vec![None, Some(ReceivedReason::SameRepo), Some(ReceivedReason::SameReleaseFile)]
         );
         assert_eq!(apps[1].received_file.as_ref().unwrap().program_id.as_deref(), Some(apps[0].id.as_str()));
+        let old = [own("SampleBar-0.3.4.exe"), own("SampleBar-stable-0.3.5-win-x64 (1).exe")];
         let copies: Vec<_> = apps[0]
             .received_copies
             .iter()
@@ -249,7 +262,7 @@ mod tests {
             .collect();
         assert_eq!(
             copies,
-            vec![("SampleBar-0.3.4.exe", "0.3.4"), ("SampleBar-stable-0.3.5-win-x64 (1).exe", "0.3.5")]
+            vec![(old[0].as_str(), "0.3.4"), (old[1].as_str(), "0.3.5")]
         );
 
         // 사용자가 목록으로 되돌린 파일은 다시 묶지 않는다.
@@ -337,9 +350,9 @@ mod tests {
             exe("SampleBar", None, "0.3.8", TOOLS, None),
             exe("SampleBar", None, "0.3.4", OLD, None),
         ];
-        apps[0].install_location = Some(r"D:\Tools\SampleBar".into());
+        apps[0].install_location = Some(sample(r"D:\Tools\SampleBar"));
         assign_disambiguators(&mut apps);
-        assert_eq!(apps[0].disambiguator.as_deref(), Some(r"무설치 · Tools\SampleBar"));
+        assert_eq!(apps[0].disambiguator, Some(format!("무설치 · {}", sample(r"Tools\SampleBar"))));
         assert_eq!(apps[1].disambiguator.as_deref(), Some("무설치 · Downloads"));
     }
 }
