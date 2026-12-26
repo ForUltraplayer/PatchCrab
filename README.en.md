@@ -75,7 +75,7 @@ No prebuilt release binaries are published yet. Follow [Building from Source](#b
 > **Windows ARM64 support is a preview.** The build, automated tests, CLI, and app window were checked on a Windows 11 ARM64 virtual machine in GitHub Actions. Nobody has used it on a real ARM64 PC yet, and no app update or uninstall has been run to completion there. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
 
 > [!NOTE]
-> **Linux support is a preview.** Updates and uninstalls of apt, flatpak, snap, npm, uv, AppImage, and archive installs were run to completion on Ubuntu 24.04 (x64). On ARM64, the build, automated tests, CLI, `deb` install and removal, and app window were checked on an Ubuntu 24.04 virtual machine in GitHub Actions. The window was checked on a virtual display only; nobody has used it on a real GNOME or KDE desktop yet. dnf and rpm are not supported. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
+> **Linux support is a preview.** Updates and uninstalls of apt, flatpak, snap, AppImage, and archive installs, and updates of npm and uv tools, were run to completion on Ubuntu 24.04 (x64). On ARM64, the build, automated tests, CLI, `deb` install and removal, and app window were checked on an Ubuntu 24.04 virtual machine in GitHub Actions. The window was checked on a virtual display only; nobody has used it on a real GNOME or KDE desktop yet. dnf and rpm are not supported. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
 
 ## Quick Start
 

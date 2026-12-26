@@ -56,7 +56,8 @@
 | CLI `scan` · `check` · `list` · 종료 코드 · 세 언어 | 확인 | 확인 |
 | GitHub 배포 파일 선택 | 확인(업데이트까지) | 확인(업데이트 계획까지) |
 | `deb` 설치 · 삭제와 `deb` · AppImage 창 표시(가상 화면) | 확인 | 확인 |
-| apt · flatpak · snap · npm · uv · AppImage · 압축 파일의 업데이트와 삭제 | 확인 | 미확인 |
+| apt · flatpak · snap · AppImage · 압축 파일의 업데이트와 삭제 | 확인 | 미확인 |
+| npm · uv 도구의 업데이트(삭제는 명령 복사만 지원) | 확인 | 미확인 |
 | 비밀번호 확인 창 | 확인(`lxpolkit`) | 미확인 |
 | GNOME · KDE 바탕 화면 · Wayland | 미확인 | 미확인 |
 

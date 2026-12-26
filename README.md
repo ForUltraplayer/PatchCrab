@@ -75,7 +75,7 @@ AppKeep은 GitHub 릴리스로 직접 받은 프로그램, 무설치 프로그�
 > **Windows ARM64는 시험판입니다.** GitHub Actions의 Windows 11 ARM64 가상 머신에서 빌드, 자동 테스트, CLI 실행, 창 표시까지 확인했습니다. 사람이 실제 ARM64 PC에서 사용해 본 적은 없으며, 프로그램 업데이트와 삭제를 끝까지 실행해 보지도 않았습니다. 확인한 범위는 [docs/design.md](docs/design.md#지원-플랫폼)에 있습니다.
 
 > [!NOTE]
-> **Linux는 시험판입니다.** Ubuntu 24.04(x64)에서 apt, flatpak, snap, npm, uv, AppImage, 압축 파일의 업데이트와 삭제를 끝까지 실행해 확인했습니다. ARM64는 GitHub Actions의 Ubuntu 24.04 가상 머신에서 빌드, 자동 테스트, CLI 실행, `deb` 설치와 삭제, 창 표시까지 확인했습니다. 창은 가상 화면에서만 확인했고, 실제 GNOME · KDE 바탕 화면에서 사용해 본 적은 없습니다. dnf와 rpm은 지원하지 않습니다. 확인한 범위는 [docs/design.md](docs/design.md#지원-플랫폼)에 있습니다.
+> **Linux는 시험판입니다.** Ubuntu 24.04(x64)에서 apt, flatpak, snap, AppImage, 압축 파일의 업데이트와 삭제, npm과 uv 도구의 업데이트를 끝까지 실행해 확인했습니다. ARM64는 GitHub Actions의 Ubuntu 24.04 가상 머신에서 빌드, 자동 테스트, CLI 실행, `deb` 설치와 삭제, 창 표시까지 확인했습니다. 창은 가상 화면에서만 확인했고, 실제 GNOME · KDE 바탕 화면에서 사용해 본 적은 없습니다. dnf와 rpm은 지원하지 않습니다. 확인한 범위는 [docs/design.md](docs/design.md#지원-플랫폼)에 있습니다.
 
 ## 빠른 시작
 
