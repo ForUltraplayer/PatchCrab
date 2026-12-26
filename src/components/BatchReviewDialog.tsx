@@ -120,7 +120,7 @@ export function BatchReviewDialog({
         )}
       </div>
 
-      <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+      <div className="app-scroll min-h-0 flex-auto overflow-y-auto">
         {rows.length === 0 ? (
           <div
             className="flex h-36 items-center justify-center p-6"

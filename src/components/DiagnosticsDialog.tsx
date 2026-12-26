@@ -83,7 +83,7 @@ export function DiagnosticsDialog({ target, onClose }: DiagnosticsDialogProps) {
           {t("diagnostics.intro")}
         </p>
       </div>
-      <div className="app-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
+      <div className="app-scroll flex min-h-0 flex-auto flex-col gap-3 overflow-y-auto px-5 py-4">
         {error && (
           <div role="alert" className="break-words" style={{ color: "var(--a-check)" }}>
             {error}

@@ -352,6 +352,75 @@ const base = {
   },
 };
 
+/** 배포판 패키지로 설치한 프로그램(Linux) */
+function packaged(manager, id, name, from, to, fields = {}, extra = {}) {
+  return app(id, name, from, to, {
+    canonical_key: `${manager}:${id}`,
+    status_reason_i18n: message("system_update_available", { manager }),
+    management: manager,
+    sources: [manager],
+    install_location: manager === "apt" ? null : manager === "snap" ? `/snap/${id}` : `/var/lib/flatpak/app/${id}`,
+    executable_path: manager === "apt" ? `/usr/bin/${id}` : null,
+    registry_arp_id: null,
+    winget: null,
+    system_package: {
+      manager,
+      name: id,
+      user_install: false,
+      origin: { apt: "http://packages.example.test/ubuntu noble/main", flatpak: "flathub", snap: "latest/stable" }[manager],
+      available_version: to,
+      held: false,
+      phased: false,
+      auto_update: manager === "snap",
+      waiting_for_close: false,
+      essential: false,
+      local: false,
+      index_time: manager === "apt" ? "2026-12-10T03:00:00Z" : null,
+      ...fields,
+    },
+    ...extra,
+  });
+}
+
+const LINUX_APPS = [
+  packaged("apt", "sample-editor", "Sample Editor", "1.4.0-1ubuntu1", "1.5.0-1ubuntu1"),
+  packaged("apt", "sample-archive", "Sample Archive", "3.0-13", "3.0-14", { held: true }, { status: "ignored", status_reason_i18n: message("system_package_held", { manager: "apt" }) }),
+  packaged("apt", "sample-agent", "Sample Agent", "1.8.1", "1.8.2", { phased: true }, { status: "recent", status_reason_i18n: message("system_package_phased") }),
+  packaged("flatpak", "org.example.Viewer", "Sample Viewer", "0.40.0", "0.41.0", { revision: "0f".repeat(32), available_revision: "1f".repeat(32) }),
+  packaged("snap", "sample-player", "Sample Player", "20.1", "22.0", { revision: "101", available_revision: "120", waiting_for_close: true }, { status_reason_i18n: message("snap_waiting_for_close") }),
+  app("sample-tool", "Sample Tool", "1.4.0", "1.5.0", {
+    management: "github",
+    sources: ["portable"],
+    status_reason_i18n: message("github_new_version"),
+    install_location: "/home/user/Applications",
+    executable_path: "/home/user/Applications/Sample-Tool.AppImage",
+    registry_arp_id: null,
+    winget: null,
+  }),
+];
+
+const systemItem = (id, name, method, extra = {}) =>
+  item(id, name, {
+    management: method,
+    method,
+    winget_id: null,
+    winget_source: null,
+    verification: { kind: "tool_managed", expected_sha256: null, checksum_asset_name: null, warning: null },
+    ...extra,
+  });
+
+const LINUX_PLAN = {
+  ...plan([
+    systemItem("sample-editor", "Sample Editor", "apt", { command: "apt-get install --only-upgrade --no-remove sample-editor=1.5.0", requires_admin: true, needs_attention: true }),
+    systemItem("org.example.Viewer", "Sample Viewer", "flatpak", { command: "flatpak update --system app/org.example.Viewer/x86_64/stable", requires_admin: true, needs_attention: true, can_rollback: true }),
+  ]),
+  also_changed: [
+    { name: "libsample1", from: "1.4.0", to: "1.5.0" },
+    { name: "libsample-data", from: null, to: "1.5.0" },
+    { name: "sample-old", from: "1.0", to: null },
+  ],
+};
+
 /** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
 export const SAMPLES = {
   list: { ...base, running_as_admin: true, qaUninstall: uninstall, qaHistory: history },
@@ -375,6 +444,37 @@ export const SAMPLES = {
       total_bytes: 78194,
       redactions: 37,
       apps: ["Sample Player"],
+    },
+  },
+  linux: {
+    ...base,
+    platform: "linux",
+    snapshot: {
+      ...base.snapshot,
+      warnings: ["x"],
+      warnings_i18n: [message("apt_index_old", { date: "2026-12-10" })],
+      system_scan_errors: [{ manager: "snap", code: "timeout" }],
+      apps: LINUX_APPS,
+    },
+    summary: { ...base.summary, total: LINUX_APPS.length, outdated: 4, recent: 1, needs_check: 0, up_to_date: 0, untracked: 0, ignored: 1, winget_upgrades: 0 },
+    qaPlan: LINUX_PLAN,
+    qaRun: run([
+      result("sample-editor", "Sample Editor", "failed", message("result_apt_locked"), { method: "apt", install_state: "kept", verified_version: "1.4.0", ...next("next_wait_apt") }),
+      result("org.example.Viewer", "Sample Viewer", "succeeded", message("result_version_confirmed"), { method: "flatpak", verified_version: "1.5.0" }),
+    ]),
+    qaUninstall: {
+      "sample-editor": {
+        ...uninstall.player,
+        app_id: "sample-editor",
+        app_name: "Sample Editor",
+        version: "1.4.0-1ubuntu1",
+        location: null,
+        method: "apt",
+        command: "apt-get remove sample-editor",
+        also_removed: ["sample-editor-plugins", "sample-suite"],
+        requires_admin: true,
+        running_processes: [],
+      },
     },
   },
   removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },

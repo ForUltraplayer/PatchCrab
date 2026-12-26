@@ -144,15 +144,16 @@ impl SystemRunner {
             Elevation::AlreadyRoot => {}
         }
         let started = Instant::now();
-        let child = Command::new(&line[0])
+        let mut command = Command::new(&line[0]);
+        command
             .args(&line[1..])
             .env("LC_ALL", "C.UTF-8")
             .current_dir("/")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(launch_failed)?;
+            .stderr(Stdio::piped());
+        sys::outside_app_image(command.as_std_mut());
+        let child = command.spawn().map_err(launch_failed)?;
         if let Some(pid) = child.id() {
             rec.child(pid, sys::process_started_at(pid));
         }
@@ -166,14 +167,15 @@ impl SystemRunner {
 
     /// 아무것도 바꾸지 않고 함께 바뀌거나 지워지는 패키지를 확인한다. 관리자 권한이 필요 없다.
     pub fn simulate(&self, action: &[String]) -> Simulation {
-        let output = std::process::Command::new(self.tools.path("apt-get"))
+        let mut command = std::process::Command::new(self.tools.path("apt-get"));
+        command
             .args(["-s", "-o", "Debug::NoLocking=1"])
             .args(action)
             .env("LC_ALL", "C.UTF-8")
             .current_dir("/")
-            .stdin(Stdio::null())
-            .output();
-        let output = match output {
+            .stdin(Stdio::null());
+        sys::outside_app_image(&mut command);
+        let output = match command.output() {
             Ok(output) => output,
             Err(e) => return Simulation { error: Some(e.to_string()), ..Simulation::default() },
         };
@@ -318,6 +320,17 @@ fn remove_command(package: &SystemPackage) -> Result<(&'static str, Vec<String>)
     })
 }
 
+/// 계획에 보여 줄 명령. 같은 관리자의 항목은 실행할 때 한 명령으로 묶는다.
+pub fn update_command_text(package: &SystemPackage) -> Option<String> {
+    Some(match package.manager {
+        SystemManager::Apt => format!("apt-get {}", apt_update_action(&[package]).ok()?.join(" ")),
+        SystemManager::Flatpak => {
+            format!("flatpak update {} {}", if package.user_install { "--user" } else { "--system" }, flatpak::reference(checked(package).ok()?))
+        }
+        SystemManager::Snap => format!("snap refresh {}", checked(package).ok()?.name),
+    })
+}
+
 /// 삭제 화면에 보여 줄 명령
 pub fn remove_command_text(package: &SystemPackage) -> Option<String> {
     let name = checked(package).ok()?;
@@ -334,6 +347,8 @@ pub fn remove_command_text(package: &SystemPackage) -> Option<String> {
 fn root_refused(elevation: Elevation, code: Option<i32>, stdout: &str, stderr: &str) -> Option<NoRoot> {
     match (elevation, code) {
         (Elevation::Pkexec, Some(126)) => Some(NoRoot::Declined),
+        // 취소를 126이 아니라 거절로 돌려주는 인증 창도 있다. 인증 창이 없으면 다른 문장이 나온다.
+        (Elevation::Pkexec, Some(127)) if stderr.contains("Not authorized") => Some(NoRoot::Declined),
         (Elevation::Pkexec, Some(127)) => Some(NoRoot::Unavailable),
         (Elevation::Sudo, Some(1)) if stdout.trim().is_empty() => {
             let has = |text: &str| stderr.contains(text);
@@ -514,6 +529,8 @@ mod tests {
         let wrong = "sudo: 3 incorrect password attempts\n";
         assert_eq!(root_refused(Pkexec, Some(126), "", ""), Some(NoRoot::Declined));
         assert_eq!(root_refused(Pkexec, Some(127), "", "No authentication agent found."), Some(NoRoot::Unavailable));
+        let refused = "Error executing command as another user: Not authorized\n\nThis incident has been reported.\n";
+        assert_eq!(root_refused(Pkexec, Some(127), "", refused), Some(NoRoot::Declined));
         assert_eq!(root_refused(Sudo, Some(1), "", wrong), Some(NoRoot::Declined));
         assert_eq!(root_refused(Sudo, Some(1), "", "demo is not in the sudoers file.\n"), Some(NoRoot::Unavailable));
         assert_eq!(root_refused(Sudo, Some(1), "", "sudo: a terminal is required to read the password\n"), Some(NoRoot::Unavailable));

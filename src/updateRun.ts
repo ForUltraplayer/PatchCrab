@@ -3,7 +3,7 @@
  * @brief 업데이트 실행 조건과 진행 집계 규칙(화면과 시험이 함께 쓰는 순수 함수)
  */
 import { removesPrevious } from "./selection.ts";
-import type { OutcomeCounts, UpdateExecuteOptions, UpdatePlanItem, UpdateRunSummary } from "./types.ts";
+import type { OutcomeCounts, UpdateExecuteOptions, UpdatePlan, UpdatePlanItem, UpdateRunSummary } from "./types.ts";
 
 /** 실행 옵션 이름이 곧 확인란의 이름이다. */
 export type StartCheck = keyof UpdateExecuteOptions;
@@ -29,11 +29,24 @@ const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
   ["allow_uninstall_previous", (i) => !i.blocked_reason && removesPrevious(i.upgrade_behavior)],
 ];
 
+/**
+ * 고르지 않은 패키지까지 바꾸는 항목. apt는 계획의 모의 실행으로 미리 알고,
+ * `.deb`는 파일을 받은 뒤에야 알 수 있어 그 이유로 실패한 항목(`failedIds`)을 다시 할 때 확인받는다.
+ */
+export function changesOthers(plan: Pick<UpdatePlan, "items" | "also_changed">, failedIds: readonly string[]): string[] {
+  const aptChanges = (plan.also_changed?.length ?? 0) > 0;
+  return plan.items
+    .filter((i) => !i.blocked_reason && ((i.method === "apt" && aptChanges) || (i.method === "github_deb" && failedIds.includes(i.app_id))))
+    .map((i) => i.app_id);
+}
+
 /** 사용자가 직접 선택해야 하는 확인란과 그 대상 */
 export function requiredChecks(
   items: readonly UpdatePlanItem[],
+  changingOthers: readonly string[] = [],
 ): { check: StartCheck; items: UpdatePlanItem[] }[] {
-  return NEEDS_CHECK.map(([check, applies]) => ({ check, items: items.filter(applies) })).filter(
+  const systemChanges = { check: "allow_system_changes" as const, items: items.filter((i) => changingOthers.includes(i.app_id)) };
+  return [...NEEDS_CHECK.map(([check, applies]) => ({ check, items: items.filter(applies) })), systemChanges].filter(
     (c) => c.items.length > 0,
   );
 }
@@ -47,12 +60,13 @@ export function startBlock(
   items: readonly UpdatePlanItem[],
   busy: boolean,
   checked: readonly StartCheck[],
+  changingOthers: readonly string[] = [],
 ): StartBlock | null {
   if (busy) return { kind: "busy" };
   if (items.length === 0) return { kind: "empty" };
   const blocked = items.filter(isItemBlocked).length;
   if (blocked > 0) return { kind: "blocked_items", count: blocked };
-  const unchecked = requiredChecks(items).filter((c) => !checked.includes(c.check)).length;
+  const unchecked = requiredChecks(items, changingOthers).filter((c) => !checked.includes(c.check)).length;
   return unchecked > 0 ? { kind: "unchecked", count: unchecked } : null;
 }
 

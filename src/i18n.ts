@@ -3,13 +3,16 @@
  * @brief 현재 표시 언어와 `locales` 언어 파일로 화면 문장을 만드는 함수
  */
 import type { ReactNode } from "react";
+import enLinux from "../locales/en/linux.json";
 import enShared from "../locales/en/shared.json";
 import enUi from "../locales/en/ui.json";
+import jaLinux from "../locales/ja/linux.json";
 import jaShared from "../locales/ja/shared.json";
 import jaUi from "../locales/ja/ui.json";
+import koLinux from "../locales/ko/linux.json";
 import koShared from "../locales/ko/shared.json";
 import koUi from "../locales/ko/ui.json";
-import type { Language, Message } from "./types.ts";
+import type { Language, Message, Platform } from "./types.ts";
 
 export type TextKey = keyof typeof koShared | keyof typeof koUi;
 type Entry = string | { one: string; other: string; by?: string };
@@ -21,6 +24,14 @@ const CATALOGS: Record<Language, Record<TextKey, Entry>> = {
   en: { ...enShared, ...enUi },
   ja: { ...jaShared, ...jaUi },
 };
+
+/** Linux에서 다르게 적는 문장. CLI만 쓰는 키도 들어 있다. */
+const LINUX = { ko: koLinux, en: enLinux, ja: jaLinux };
+
+/** 처음 불러온 자료로 한 번만 정한다. */
+export function setPlatform(platform: Platform) {
+  if (platform === "linux") LANGUAGES.forEach((language) => Object.assign(CATALOGS[language], LINUX[language]));
+}
 
 export const LANGUAGES: Language[] = ["ko", "en", "ja"];
 

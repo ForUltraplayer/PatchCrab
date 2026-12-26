@@ -8,6 +8,7 @@ import {
   countHidden,
   countImpacts,
   impactOf,
+  isSystemManager,
   keepSelectable,
   matchesImpact,
   pickDetail,
@@ -151,4 +152,8 @@ test("detail follows the list when the selected row disappears", () => {
   assert.equal(pickDetail("winget-app", [], []), null);
   // 접은 묶음에 있는 항목은 목록에 남아 있으므로 상세도 그대로 둔다.
   assert.equal(pickDetail("low-1", APPS, [])?.id, "low-1");
+});
+
+test("only apt, flatpak and snap are system package managers", () => {
+  assert.deepEqual(["apt", "flatpak", "snap", "npm", "github_deb", null].map(isSystemManager), [true, true, true, false, false, false]);
 });

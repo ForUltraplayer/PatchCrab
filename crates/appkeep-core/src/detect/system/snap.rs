@@ -100,6 +100,7 @@ fn parse_installed(body: &str) -> Result<Vec<SystemRawEntry>, ToolScanErrorCode>
             homepage: s.website,
             install_location: Some(format!("/snap/{}", s.name)),
             executable_path: None,
+            icon: None,
         })
         .collect())
 }

@@ -7,6 +7,7 @@ import { AlertTriangle, Trash2 } from "lucide-react";
 import { loadUninstallPlan, stopUninstallWait } from "../api.ts";
 import { formatVersionForUi, outcomeLabel } from "../format.ts";
 import { currentLanguage, errorText, messageText, t } from "../i18n.ts";
+import { isSystemManager } from "../selection.ts";
 import type { AppEntry, AutostartEntry, UninstallPlan, UninstallResult } from "../types.ts";
 import { CloseControl, useCloser } from "./CloseRunning.tsx";
 import { CopyCommand } from "./CopyCommand.tsx";
@@ -229,6 +230,8 @@ export function UninstallDialog({
   const method = plan?.method;
   const startLabel =
     plan && !plan.block_code && method && method !== "tool_command" ? t(`uninstall.start.${method}`) : null;
+  // 배포판의 관리자가 지우는 동안에는 기다리기를 멈춰도 바뀌는 것이 없다.
+  const canStopWaiting = !isSystemManager(method);
   const isOpenNow = (plan?.running_processes.length ?? 0) > 0;
   return (
     <dialog
@@ -297,9 +300,11 @@ export function UninstallDialog({
           <div role="status" className="flex flex-col gap-2">
             <progress className="ak-progress h-1.5 w-full" aria-label={t("uninstall.title")} />
             <p className="m-0">{t("uninstall.in_progress")}</p>
-            <p className="m-0" style={{ color: "var(--a-ink-muted)" }}>
-              {t("uninstall.stop_hint")}
-            </p>
+            {canStopWaiting && (
+              <p className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                {t("uninstall.stop_hint")}
+              </p>
+            )}
           </div>
         ) : plan ? (
           <>
@@ -324,6 +329,11 @@ export function UninstallDialog({
                   </Notice>
                 )}
                 {plan.running_unknown && <Notice>{t("update.running_unknown")}</Notice>}
+                {(plan.also_removed?.length ?? 0) > 0 && (
+                  <Notice>
+                    {t("uninstall.also_removed", { count: plan.also_removed!.length, names: plan.also_removed!.join(", ") })}
+                  </Notice>
+                )}
                 {plan.other_programs.length > 0 && (
                   <Notice>{t("uninstall.other_programs", { files: plan.other_programs.join(", ") })}</Notice>
                 )}
@@ -370,6 +380,7 @@ export function UninstallDialog({
         <button
           type="button"
           autoFocus
+          disabled={running && !canStopWaiting}
           onClick={() => (running ? void stopUninstallWait() : ref.current?.close())}
           className="h-8 cursor-pointer rounded-md px-3 disabled:opacity-50"
           style={{

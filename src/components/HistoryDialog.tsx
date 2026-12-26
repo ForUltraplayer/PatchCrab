@@ -100,7 +100,7 @@ export function HistoryDialog({
         </div>
       )}
 
-      <div className="app-scroll min-h-0 flex-1 overflow-y-auto px-5 py-3">
+      <div className="app-scroll min-h-0 flex-auto overflow-y-auto px-5 py-3">
         {entries.length === 0 ? (
           <div
             className="flex h-36 items-center justify-center"

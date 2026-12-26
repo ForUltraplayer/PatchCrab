@@ -333,9 +333,9 @@ async fn system(language: &str, config: &AppConfig, snapshot: Option<&InventoryS
             None => None,
         }
     };
-    let winget = sys::resolve_winget_exe();
-    let (winget, npm, uv) =
-        tokio::join!(command_version(Path::new(&winget)), tool(PackageManager::Npm), tool(PackageManager::Uv));
+    let (platform, npm, uv) = tokio::join!(platform_tools(), tool(PackageManager::Npm), tool(PackageManager::Uv));
+    let mut tools = json!({ "npm": npm, "uv": uv });
+    platform.into_iter().for_each(|(name, version)| tools[name] = json!(version));
     let limited = snapshot.map(|s| {
         s.apps.iter().filter(|a| a.check_meta.stale_due_to_rate_limit).map(|a| a.check_meta.rate_limit_reset_at.clone()).collect::<Vec<_>>()
     });
@@ -343,9 +343,9 @@ async fn system(language: &str, config: &AppConfig, snapshot: Option<&InventoryS
         "schema_version": SCHEMA_VERSION,
         "created_at": chrono::Utc::now().to_rfc3339(),
         "appkeep": { "version": VERSION, "commit": COMMIT, "arch": std::env::consts::ARCH },
-        "windows": windows_version(),
+        (std::env::consts::OS): os_version(),
         "privileges": { "running_as_admin": sys::is_process_elevated(), "other_account": sys::is_other_account() },
-        "tools": { "winget": winget, "npm": npm, "uv": uv, "webview2": webview2_version() },
+        "tools": tools,
         "language": { "display": language, "code_pages": code_pages() },
         "github": {
             "authenticated": has_token,
@@ -385,7 +385,19 @@ async fn command_version(exe: &Path) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn windows_version() -> Value {
+async fn platform_tools() -> Vec<(&'static str, Option<String>)> {
+    vec![("winget", command_version(Path::new(&sys::resolve_winget_exe())).await), ("webview2", webview2_version())]
+}
+
+#[cfg(not(windows))]
+async fn platform_tools() -> Vec<(&'static str, Option<String>)> {
+    let version = |tool: &'static str| async move { command_version(&Path::new("/usr/bin").join(tool)).await };
+    let (apt, flatpak, snap) = tokio::join!(version("apt-get"), version("flatpak"), version("snap"));
+    vec![("apt", apt), ("flatpak", flatpak), ("snap", snap)]
+}
+
+#[cfg(windows)]
+fn os_version() -> Value {
     use winreg::RegKey;
     use winreg::enums::HKEY_LOCAL_MACHINE;
     let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok();
@@ -400,8 +412,34 @@ fn windows_version() -> Value {
 }
 
 #[cfg(not(windows))]
-fn windows_version() -> Value {
-    Value::Null
+fn os_version() -> Value {
+    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    json!({
+        "id": release_value(&release, "ID"),
+        "version": release_value(&release, "VERSION_ID"),
+        "name": release_value(&release, "PRETTY_NAME"),
+        "kernel": std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|v| v.trim().to_string()),
+        "desktop": std::env::var("XDG_CURRENT_DESKTOP").ok(),
+        "session": std::env::var("XDG_SESSION_TYPE").ok(),
+        "app_image": std::env::var_os("APPIMAGE").is_some(),
+    })
+}
+
+#[cfg(not(windows))]
+fn release_value(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| line.split_once('=').filter(|(name, _)| *name == key))
+        .map(|(_, value)| value.trim_matches(['"', '\'']).to_string())
+}
+
+/// 짧은 정보에 적는 운영체제의 이름과 버전
+fn os_row() -> (&'static str, Option<String>) {
+    let os = os_version();
+    if cfg!(windows) {
+        ("Windows", os["build"].as_str().map(|b| format!("{b}.{}", os["revision"])))
+    } else {
+        ("Linux", os["name"].as_str().map(str::to_string))
+    }
 }
 
 #[cfg(windows)]
@@ -417,11 +455,6 @@ fn webview2_version() -> Option<String> {
     .into_iter()
     .find_map(|(root, path)| RegKey::predef(root).open_subkey(path).ok()?.get_value::<String, _>("pv").ok())
     .filter(|v| v != "0.0.0.0")
-}
-
-#[cfg(not(windows))]
-fn webview2_version() -> Option<String> {
-    None
 }
 
 /// 배치 파일과 설치 프로그램의 출력이 깨지는 문제를 찾을 때 쓴다.
@@ -447,15 +480,15 @@ pub fn problem_text(paths: &AppPaths, app_id: &str) -> Result<String> {
     let apps = snapshot.as_ref().map_or(&[][..], |s| s.apps.as_slice());
     let app = apps.iter().find(|a| a.id == app_id);
     let private = is_private_record(record, apps);
-    let windows = windows_version();
     let rows = [
         ("AppKeep", Some(format!("{VERSION} ({COMMIT}, {})", std::env::consts::ARCH))),
-        ("Windows", windows["build"].as_str().map(|b| format!("{b}.{}", windows["revision"]))),
+        os_row(),
         ("App", Some(if private { PRIVATE.to_string() } else { record.app_name.clone() })),
         (
             "winget ID",
             app.and_then(|a| a.winget.as_ref()).map(|w| w.package_id.clone()).filter(|id| !id.is_empty()),
         ),
+        ("Package", app.and_then(|a| a.system_package.as_ref()).map(|p| format!("{}: {}", code(&p.manager), p.name))),
         ("Method", Some(record.method.clone())),
         ("Scope", app.map(|a| code(&a.install_scope.scope))),
         (
@@ -500,4 +533,19 @@ fn issue_url(code: Option<&str>) -> String {
 /// 저장 창에 먼저 적어 둘 이름
 pub fn suggested_name() -> String {
     format!("appkeep-diagnostics-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S"))
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_release_file_with_or_without_quotes() {
+        let text = "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID='24.04'\n";
+        assert_eq!(release_value(text, "PRETTY_NAME").as_deref(), Some("Ubuntu 24.04.5 LTS"));
+        assert_eq!(release_value(text, "ID").as_deref(), Some("ubuntu"));
+        assert_eq!(release_value(text, "VERSION_ID").as_deref(), Some("24.04"));
+        assert_eq!(release_value(text, "NAME"), None);
+        assert_eq!(os_row().0, "Linux");
+    }
 }

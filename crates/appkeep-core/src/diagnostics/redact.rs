@@ -78,11 +78,11 @@ static KNOWN_ID: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// 값이 정해진 코드, ID, 등록 이름, 프로그램 이름, 버전인 필드. 이름과 같은 낱말이 있어도 사람이나 PC를 가리키지 않는다.
 const CODED_FIELDS: &[&str] = &[
-    "arch", "app_name", "asset_version_detected", "close_block", "code", "command", "confirmed_match", "display", "edition", "elevation",
-    "event", "file_scope", "id", "install_scope", "install_state", "installed_architecture", "installed_scope", "installer_category",
-    "installer_kind", "kind", "local_identifier", "management", "manager", "method", "name", "npm", "origin", "outcome", "package",
+    "apt", "arch", "app_name", "asset_version_detected", "close_block", "code", "command", "confirmed_match", "desktop", "display", "edition", "elevation",
+    "event", "file_scope", "flatpak", "id", "install_scope", "install_state", "installed_architecture", "installed_scope", "installer_category",
+    "installer_kind", "kernel", "kind", "local_identifier", "management", "manager", "method", "name", "npm", "origin", "outcome", "package",
     "process", "processes", "reinstall_command", "release_tag", "remaining", "running_processes", "scope", "scope_argument",
-    "scope_support", "source", "sources", "stage", "state_basis", "status", "tier", "auto_tier", "upgrade_behavior", "uv", "version",
+    "scope_support", "snap", "source", "sources", "stage", "state_basis", "status", "tier", "auto_tier", "upgrade_behavior", "uv", "version",
     "version_after", "webview2", "winget", "winget_log", "winget_source",
 ];
 /// 배포 파일의 이름이나 패키지 ID, 실행한 명령. 삭제 명령처럼 경로가 들어 있을 때는 이름도 가린다.

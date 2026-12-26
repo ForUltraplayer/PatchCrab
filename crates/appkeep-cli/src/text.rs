@@ -2,7 +2,7 @@
 //! @brief 보안 정보 · npm/uv 도구 · 상태 코드를 표시 언어의 문장으로 바꾸는 CLI 표시 함수
 
 use appkeep_core::model::{
-    AppEntry, Applicability, NoInformationReason, PackageManager, PackageOrigin, SecurityFinding,
+    AppEntry, Applicability, NoInformationReason, PackageManager, PackageOrigin, SecurityFinding, SystemManager,
     SecurityInfo, SecurityLevel, SecurityLookup, SignatureInfo, SignatureStatus, StatusCode,
     ToolScanErrorCode,
 };
@@ -201,7 +201,11 @@ pub fn print_package(lang: Lang, app: &AppEntry) {
     }
 }
 
-pub fn tool_scan_error_text(lang: Lang, manager: impl serde::Serialize, code: ToolScanErrorCode) -> String {
+pub fn system_scan_error_text(lang: Lang, manager: SystemManager, code: ToolScanErrorCode) -> String {
+    tr!(lang, "system_scan_failed", manager = manager.name(), reason = label(lang, "tool_scan_error", &code))
+}
+
+pub fn tool_scan_error_text(lang: Lang, manager: PackageManager, code: ToolScanErrorCode) -> String {
     tr!(
         lang,
         "tool_scan_failed",

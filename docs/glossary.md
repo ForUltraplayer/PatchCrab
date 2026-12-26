@@ -109,6 +109,24 @@
 | 문제 정보 | problem details | 問題の情報 |
 | 로그 | log | ログ |
 
+## Linux에서만 쓰는 말
+
+| 한국어 | 영어 | 일본어 |
+|---|---|---|
+| 배포판 | distribution | ディストリビューション |
+| 패키지 목록 | package lists | パッケージ一覧 |
+| 받는 곳 | Comes from | 取得元 |
+| 리비전 | revision | リビジョン |
+| 보류 | on hold | 保留 |
+| 함께 바뀌는 패키지 | other packages that change | 一緒に変更されるパッケージ |
+| 휴지통 | Trash | ゴミ箱 |
+| 자동 시작 항목 | autostart entry | 自動起動の項目 |
+| 비밀번호 확인 창 | password prompt | パスワードの確認画面 |
+
+- "패키지 목록"은 apt가 저장소에서 받아 둔 목록을 가리키고, AppKeep이 찾은 프로그램은 "프로그램 목록"으로 씀
+- "보류"는 apt와 snap의 설정으로 업데이트를 막은 상태에만 쓰고, AppKeep의 설정은 "무시"와 "건너뛰기"로 씀
+- Linux 문구에는 winget, Windows, 레지스트리, 관리자 확인 창을 쓰지 않음
+
 ## 동작
 
 | 한국어 | 영어 | 일본어 |
@@ -157,7 +175,9 @@
 | `locales/<언어>/shared.json` | 화면과 CLI가 함께 쓰는 문구, 핵심 코드의 코드별 문장(`core.*`) |
 | `locales/<언어>/ui.json` | 화면 문구 |
 | `locales/<언어>/cli.json` | CLI 문구와 도움말 |
+| `locales/<언어>/linux.json` | Linux에서 다르게 적는 문구. 화면과 CLI에 함께 적용됨 |
 
 - 같은 키가 `shared.json`과 다른 파일에 모두 있으면 `ui.json` 또는 `cli.json`의 값을 사용함
+- Linux에서는 `linux.json`에 있는 키가 다른 파일의 값을 대신하므로, 다른 파일에 없는 키나 자리표시를 넣지 않음
 - 개수에 따라 문장이 달라지면 `{"one": "...", "other": "..."}`로 쓰고, `count`가 아닌 값을 기준으로 하면 `by`에 그 이름을 적음
 - 키를 추가하면 세 언어에 모두 넣은 뒤 `cargo test -p appkeep-i18n`으로 누락 여부를 확인함

@@ -97,7 +97,8 @@ export async function loadInitialState(): Promise<InitialPayload> {
       running_as_admin: data.running_as_admin ?? false,
       other_account: data.other_account ?? false,
       reports_open: data.reports_open ?? false,
-      log_dir: "%LOCALAPPDATA%\\AppKeep\\logs",
+      log_dir: data.platform === "linux" ? "~/.local/state/appkeep/logs" : "%LOCALAPPDATA%\\AppKeep\\logs",
+      platform: data.platform ?? "windows",
       config: data.config,
       snapshot: data.snapshot,
       summary: data.summary,
@@ -110,6 +111,7 @@ export async function loadInitialState(): Promise<InitialPayload> {
     other_account: false,
     reports_open: false,
     log_dir: "%LOCALAPPDATA%\\AppKeep\\logs",
+    platform: "windows",
     config: {
       schema_version: "2.0",
       min_release_age_days: 3,
@@ -504,6 +506,14 @@ export async function unregisterManualApp(appId: string): Promise<CheckPayload> 
     throw new Error(t("desktop_only.unregister"));
   }
   return invoke<CheckPayload>("unregister_manual_app", { appId });
+}
+
+/** apt 패키지 목록을 새로 받은 뒤 프로그램을 다시 확인한다. */
+export async function refreshPackageIndex(): Promise<CheckPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error(t("desktop_only.check"));
+  }
+  return invoke<CheckPayload>("refresh_package_index");
 }
 
 export async function fetchWingetDescription(

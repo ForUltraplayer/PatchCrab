@@ -152,6 +152,7 @@ pub fn reopen_program(paths: &AppPaths, app_id: &str, saved: &Path) -> Result<()
         use std::process::Stdio;
         let mut command = std::process::Command::new(&program);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        super::sys::outside_app_image(&mut command);
         // AppKeep을 닫아도 함께 끝나지 않게 한다.
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn()?;

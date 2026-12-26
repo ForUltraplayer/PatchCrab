@@ -50,6 +50,7 @@ fn parse_list(text: &str, system: &Path, user: Option<&Path>) -> Vec<SystemRawEn
                 homepage: None,
                 install_location: Some(folder.to_string_lossy().into_owned()),
                 executable_path: None,
+                icon: None,
             })
         })
         .collect()

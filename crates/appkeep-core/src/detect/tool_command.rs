@@ -249,6 +249,7 @@ pub async fn run(exe: &Path, args: &[&str]) -> Result<String, ToolScanErrorCode>
     }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::update::sys::outside_app_image(cmd.as_std_mut());
     let output = tokio::time::timeout(COMMAND_TIMEOUT, cmd.output())
         .await
         .map_err(|_| ToolScanErrorCode::Timeout)?

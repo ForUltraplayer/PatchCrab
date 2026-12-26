@@ -15,6 +15,7 @@ import type {
   SecurityLookup,
   SignatureInfo,
   SignatureStatus,
+  SystemScanError,
   ToolScanError,
   UpdateRiskInfo,
   UpdateRiskTier,
@@ -194,6 +195,7 @@ export function formatDescriptionSource(source: string): string {
   switch (source) {
     case "github_repo_description":
     case "winget_package_description":
+    case "system_package_description":
       return t(`description_source.${source}`);
     default:
       return t("description_source.other");
@@ -243,6 +245,10 @@ export function formatStatusReason(app: AppEntry): string {
 
 export function formatToolScanError({ manager, code }: ToolScanError): string {
   return t("tool_scan_failed", { manager, reason: t(`tool_scan_error.${code}`) });
+}
+
+export function formatSystemScanError({ manager, code }: SystemScanError): string {
+  return t("system_scan_failed", { manager, reason: t(`tool_scan_error.${code}`) });
 }
 
 export function isConfirmedVulnerable(info: SecurityInfo): boolean {

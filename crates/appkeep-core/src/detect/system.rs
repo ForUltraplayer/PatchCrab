@@ -2,6 +2,7 @@
 //! @brief 배포판 패키지(apt · flatpak · snap) 목록과 새 버전을 관리자 권한 없이 읽음
 
 use crate::model::{AppEntry, SystemManager, SystemPackage, SystemScanError, ToolScanErrorCode};
+use crate::update::sys;
 use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -55,6 +56,7 @@ impl Tools {
     ) -> Result<(bool, String), ToolScanErrorCode> {
         let mut cmd = Command::new(self.path(tool));
         cmd.args(args).env("LC_ALL", "C.UTF-8").stdin(Stdio::null()).kill_on_drop(true).current_dir("/");
+        sys::outside_app_image(cmd.as_std_mut());
         let output = tokio::time::timeout(COMMAND_TIMEOUT, cmd.output())
             .await
             .map_err(|_| ToolScanErrorCode::Timeout)?
@@ -76,6 +78,8 @@ pub struct SystemRawEntry {
     pub homepage: Option<String>,
     pub install_location: Option<String>,
     pub executable_path: Option<String>,
+    /// desktop 파일에 적힌 아이콘의 이름이나 경로
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Default)]

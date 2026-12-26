@@ -1,53 +1,59 @@
 //! @file icons.rs
-//! @brief Windows 실행 파일·ICO 아이콘 추출 및 PNG 캐시(data URI 반환)
+//! @brief 프로그램 아이콘을 읽어 저장해 두고 data URI로 반환(Windows는 실행 파일과 ICO, Linux는 icons/linux.rs)
 
+#[cfg(not(windows))]
+mod linux;
+
+use crate::model::AppEntry;
 use base64::Engine;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
-/// 프로그램의 `display_icon` 또는 `executable_path`에서 32x32 PNG data URI를 추출한다.
-/// 추출할 수 없으면 `None`을 돌려주며 화면은 첫 글자 모노그램을 표시한다.
-pub fn extract_icon_data_uri(
-    app_id: &str,
-    display_icon: Option<&str>,
-    executable_path: Option<&str>,
-    cache_dir: &Path,
-) -> Option<String> {
-    let safe_id: String = app_id
+/// 프로그램의 아이콘을 작게 줄인 data URI. 찾지 못하면 `None`을 돌려주며 화면은 첫 글자를 표시한다.
+pub fn extract_icon_data_uri(app: &AppEntry, cache_dir: &Path) -> Option<String> {
+    let safe_id: String = app
+        .id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect();
     if safe_id.is_empty() {
         return None;
     }
-    let cached = cache_dir.join(format!("{safe_id}.png"));
-    if cached.is_file() {
-        let bytes = fs::read(&cached).ok()?;
-        return Some(format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ));
-    }
+    let cached = |extension: &str| cache_dir.join(format!("{safe_id}.{extension}"));
+    let saved = ["png", "svg"].into_iter().find_map(|extension| Some((extension, fs::read(cached(extension)).ok()?)));
+    let (extension, bytes) = match saved {
+        Some(saved) => saved,
+        None => {
+            #[cfg(windows)]
+            let (extension, bytes) = ("png", load(app)?);
+            #[cfg(not(windows))]
+            let (extension, bytes) = linux::load(app)?;
+            let _ = fs::create_dir_all(cache_dir);
+            let _ = fs::write(cached(extension), &bytes);
+            (extension, bytes)
+        }
+    };
+    let kind = if extension == "svg" { "image/svg+xml" } else { "image/png" };
+    Some(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
 
-    let source = resolve_icon_source(display_icon, executable_path)?;
-    let png_bytes = if source
+#[cfg(windows)]
+fn load(app: &AppEntry) -> Option<Vec<u8>> {
+    let source = resolve_icon_source(app.display_icon.as_deref(), app.executable_path.as_deref())?;
+    if source
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("ico"))
     {
-        load_ico_as_png(&source)?
+        load_ico_as_png(&source)
     } else {
-        extract_exe_icon_png(&source)?
-    };
-
-    let _ = fs::create_dir_all(cache_dir);
-    let _ = fs::write(&cached, &png_bytes);
-    Some(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(png_bytes)
-    ))
+        extract_exe_icon_png(&source)
+    }
 }
 
+#[cfg(windows)]
 fn resolve_icon_source(display_icon: Option<&str>, executable_path: Option<&str>) -> Option<PathBuf> {
     if let Some(raw) = display_icon {
         let trimmed = raw.trim();
@@ -67,6 +73,7 @@ fn resolve_icon_source(display_icon: Option<&str>, executable_path: Option<&str>
         .filter(|p| p.is_file())
 }
 
+#[cfg(windows)]
 fn load_ico_as_png(path: &Path) -> Option<Vec<u8>> {
     let img = image::open(path).ok()?;
     let resized = img.thumbnail(32, 32).to_rgba8();
@@ -182,9 +189,4 @@ fn extract_exe_icon_png(path: &Path) -> Option<Vec<u8>> {
 
     unsafe { DestroyIcon(hicon) };
     result
-}
-
-#[cfg(not(windows))]
-fn extract_exe_icon_png(_path: &Path) -> Option<Vec<u8>> {
-    None
 }

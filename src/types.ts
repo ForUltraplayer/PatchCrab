@@ -20,8 +20,10 @@ export type AppStatus =
   | "up_to_date"
   | "untracked"
   | "ignored";
-export type SourceKind = "registry" | "winget" | "portable" | "npm" | "uv";
-export type ManagementChannel = "github" | "winget" | "both" | "unmanaged" | "npm" | "uv";
+export type SourceKind = "registry" | "winget" | "portable" | "npm" | "uv" | SystemManager;
+/** 배포판의 패키지 관리자(Linux) */
+export type SystemManager = "apt" | "flatpak" | "snap";
+export type ManagementChannel = "github" | "winget" | "both" | "unmanaged" | "npm" | "uv" | SystemManager;
 export type StatusCode =
   | "security_fix_no_wait"
   | "package_update_available"
@@ -68,6 +70,11 @@ export interface PackageInfo {
 export interface ToolScanError {
   manager: PackageManager;
   code: "command_failed" | "timeout" | "invalid_output";
+}
+
+export interface SystemScanError {
+  manager: SystemManager;
+  code: ToolScanError["code"];
 }
 
 export type SecurityLevel =
@@ -188,7 +195,7 @@ export interface OriginCandidate {
   reasons: OriginMatchReason[];
 }
 
-export type OriginKind = "github" | "winget" | "npm" | "uv" | "site" | "candidate" | "none";
+export type OriginKind = "github" | "winget" | "npm" | "uv" | SystemManager | "site" | "candidate" | "none";
 export type OriginEvidenceCode =
   | "user_manual"
   | "registry_url"
@@ -199,6 +206,7 @@ export type OriginEvidenceCode =
   | "winget_package"
   | "npm_global_folder"
   | "uv_tool_receipt"
+  | "system_package"
   | "site_zone_identifier"
   | "site_registry_url"
   | "origin_record_candidate"
@@ -284,6 +292,28 @@ export interface ReleaseInfo {
   file_version?: string | null;
 }
 
+/** 배포판 패키지 하나의 설치 정보와 업데이트 확인 결과 */
+export interface SystemPackage {
+  manager: SystemManager;
+  name: string;
+  branch?: string | null;
+  arch?: string | null;
+  user_install: boolean;
+  origin?: string | null;
+  available_version?: string | null;
+  revision?: string | null;
+  available_revision?: string | null;
+  held: boolean;
+  phased: boolean;
+  auto_update: boolean;
+  waiting_for_close: boolean;
+  essential: boolean;
+  /** 저장소가 아니라 받은 `.deb`로 설치함 */
+  local: boolean;
+  index_time?: string | null;
+  checked_at?: string | null;
+}
+
 export interface WingetInfo {
   package_id: string;
   installed_version: string | null;
@@ -340,7 +370,7 @@ export interface ReceivedCopy {
   version: string | null;
 }
 
-export type UninstallMethod = "registered" | "msi" | "winget" | "recycle_bin" | "tool_command";
+export type UninstallMethod = "registered" | "msi" | "winget" | "recycle_bin" | "tool_command" | SystemManager;
 
 export interface AutostartEntry {
   kind: "run_key" | "startup_folder" | "scheduled_task" | "service";
@@ -356,6 +386,8 @@ export interface UninstallPlan {
   method: UninstallMethod | null;
   command: string | null;
   target_path: string | null;
+  /** 이 프로그램이 있어야 동작하여 함께 지워지는 apt 패키지 */
+  also_removed?: string[];
   files: string[];
   file_count: number;
   total_bytes: number;
@@ -458,6 +490,7 @@ export interface AppEntry {
   origin_hidden?: boolean;
   unknown_origin_exclusion?: UnknownOriginExclusion | null;
   manual_registered?: boolean;
+  system_package?: SystemPackage | null;
   package?: PackageInfo | null;
   security?: SecurityInfo;
   status_code?: StatusCode | null;
@@ -496,6 +529,7 @@ export interface InventorySnapshot {
   winget_error: string | null;
   winget_error_i18n?: Message | null;
   tool_scan_errors?: ToolScanError[];
+  system_scan_errors?: SystemScanError[];
   warnings: string[];
   warnings_i18n?: Message[];
   apps: AppEntry[];
@@ -525,6 +559,8 @@ export interface AppConfig {
   language?: LanguageSetting;
 }
 
+export type Platform = "windows" | "linux";
+
 export interface InitialPayload {
   config: AppConfig;
   /** 설정과 시스템 언어로 정한 실제 표시 언어 */
@@ -536,6 +572,7 @@ export interface InitialPayload {
   /** 저장소를 공개한 뒤에만 제보하기 단추를 보여 준다. */
   reports_open: boolean;
   log_dir: string;
+  platform: Platform;
   snapshot: InventorySnapshot | null;
   summary: ScanSummary | null;
 }
@@ -619,7 +656,7 @@ export interface BatchLinkInput {
   repo: string;
 }
 
-export type UpdateMethod = "winget" | "github_installer" | "github_portable" | "npm" | "uv";
+export type UpdateMethod = "winget" | "github_installer" | "github_portable" | "github_deb" | "npm" | "uv" | SystemManager;
 export type VerificationKind = "github_digest" | "checksum_file" | "none";
 export type BlockCode =
   | "plan_drifted"
@@ -642,7 +679,10 @@ export type BlockCode =
   | "admin_required"
   | "uninstalls_previous"
   | "winget_upgrade_denied"
-  | "winget_package_not_found";
+  | "winget_package_not_found"
+  | "system_changes"
+  | "system_conflict"
+  | "system_locked";
 export type CloseBlock =
   | "app_keep_itself"
   | "parent_program"
@@ -779,6 +819,8 @@ export interface UpdatePlan {
   running_as_admin?: boolean;
   other_account?: boolean;
   download?: DownloadEstimate;
+  /** 고르지 않았는데 함께 바뀌거나 지워지는 apt 패키지. 지워지면 `to`가 없다. */
+  also_changed?: { name: string; from: string | null; to: string | null }[];
   items: UpdatePlanItem[];
 }
 
@@ -805,6 +847,7 @@ export interface UpdateExecuteOptions {
   allow_version_mismatch: boolean;
   allow_scope_change: boolean;
   allow_uninstall_previous: boolean;
+  allow_system_changes: boolean;
 }
 
 /** 끝난 항목의 결과별 개수 */
@@ -954,7 +997,7 @@ export interface WingetDescriptionUpdate {
 
 export interface QaPayload
   extends Pick<InitialPayload, "config" | "snapshot" | "summary">,
-    Partial<Pick<InitialPayload, "running_as_admin" | "other_account" | "reports_open">> {
+    Partial<Pick<InitialPayload, "running_as_admin" | "other_account" | "reports_open" | "platform">> {
   icons?: Record<string, string>;
   qaPlan?: UpdatePlan;
   qaProgress?: UpdateProgressEvent;

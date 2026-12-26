@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { UpdatePlanItem, UpdateRunSummary } from "./types.ts";
-import { countAdmin, countAttention, finishedCounts, finishedTotal, requiredChecks, retryable, startBlock } from "./updateRun.ts";
+import { changesOthers, countAdmin, countAttention, finishedCounts, finishedTotal, requiredChecks, retryable, startBlock } from "./updateRun.ts";
 
 function item(id: string, extra: Partial<UpdatePlanItem> = {}): UpdatePlanItem {
   return {
@@ -93,4 +93,22 @@ test("only failed apps that are still installed can be retried", () => {
     { app_id: "e", outcome: "failed" },
   ] as UpdateRunSummary["results"];
   assert.deepEqual(retryable({ results }), ["b", "e"]);
+});
+
+test("other packages changed by apt need their own check", () => {
+  const items = [
+    item("editor", { method: "apt" }),
+    item("stuck", { method: "apt", blocked_reason: "x" }),
+    item("viewer", { method: "flatpak" }),
+    item("deb", { method: "github_deb" }),
+  ];
+  const changed = [{ name: "libsample", from: "1.0", to: null }];
+  assert.deepEqual(changesOthers({ items }, []), []);
+  assert.deepEqual(changesOthers({ items, also_changed: changed }, []), ["editor"]);
+  // .deb는 파일을 받은 뒤에야 알 수 있어, 그 이유로 실패한 항목만 확인받는다.
+  assert.deepEqual(changesOthers({ items }, ["deb", "viewer"]), ["deb"]);
+  const ready = [items[0], items[3]];
+  assert.deepEqual(startBlock(ready, false, [], ["editor"]), { kind: "unchecked", count: 1 });
+  assert.deepEqual(requiredChecks(ready, ["editor"]).map((c) => [c.check, c.items.map((i) => i.app_id)]), [["allow_system_changes", ["editor"]]]);
+  assert.equal(startBlock(ready, false, ["allow_system_changes"], ["editor"]), null);
 });

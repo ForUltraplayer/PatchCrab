@@ -15,7 +15,7 @@ use appkeep_core::update::{
     BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
     UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, backup as update_backup, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen_program, execute_update_plan as core_execute_update_plan,
-    prepare_update_plan as core_prepare_update_plan, rollback_any, sys,
+    prepare_update_plan as core_prepare_update_plan, refresh_package_index as core_refresh_package_index, rollback_any, sys,
 };
 use appkeep_core::update::system::SystemRunner;
 use appkeep_core::uninstall::{
@@ -140,6 +140,8 @@ struct InitialPayload {
     /// 저장소를 공개한 뒤에만 제보하기 단추를 보여 준다.
     reports_open: bool,
     log_dir: String,
+    /// 화면이 Linux 문장과 출처 탭을 고르는 값
+    platform: &'static str,
     snapshot: Option<InventorySnapshot>,
     summary: Option<ScanSummary>,
 }
@@ -190,6 +192,7 @@ fn load_initial_state() -> Result<InitialPayload, Message> {
         other_account: sys::is_other_account(),
         reports_open: bundle::REPORTS_OPEN,
         log_dir: log_dir(&paths).display().to_string(),
+        platform: std::env::consts::OS,
         config,
         snapshot,
         summary,
@@ -335,6 +338,13 @@ async fn run_check(
     Ok(CheckPayload { snapshot, summary })
 }
 
+/// apt 패키지 목록을 새로 받고 프로그램을 다시 확인한다. 관리자 권한을 요청하므로 사용자가 눌렀을 때만 부른다.
+#[tauri::command]
+async fn refresh_package_index() -> Result<CheckPayload, Message> {
+    core_refresh_package_index(&AppPaths::resolve()).await?;
+    run_check(false, true, None).await
+}
+
 #[tauri::command]
 async fn get_app_icons(app_ids: Vec<String>) -> Result<HashMap<String, String>, Message> {
     let paths = AppPaths::resolve();
@@ -343,24 +353,14 @@ async fn get_app_icons(app_ids: Vec<String>) -> Result<HashMap<String, String>, 
     let Some(snap) = snapshot else {
         return Ok(HashMap::new());
     };
-    let targets: Vec<(String, Option<String>, Option<String>)> = snap
-        .apps
-        .into_iter()
-        .filter(|a| app_ids.iter().any(|id| id == &a.id))
-        .map(|a| (a.id, a.display_icon, a.executable_path))
-        .collect();
     let icons_dir = paths.icons_dir();
 
     tokio::task::spawn_blocking(move || {
-        let mut out = HashMap::new();
-        for (id, disp, exe) in targets {
-            if let Some(uri) =
-                icons::extract_icon_data_uri(&id, disp.as_deref(), exe.as_deref(), &icons_dir)
-            {
-                out.insert(id, uri);
-            }
-        }
-        out
+        snap.apps
+            .into_iter()
+            .filter(|a| app_ids.contains(&a.id))
+            .filter_map(|a| icons::extract_icon_data_uri(&a, &icons_dir).map(|uri| (a.id, uri)))
+            .collect()
     })
     .await
     .map_err(|e| msg!(DesktopIconFailed, detail = e))
@@ -681,6 +681,7 @@ fn update_settings(
         other_account: sys::is_other_account(),
         reports_open: bundle::REPORTS_OPEN,
         log_dir: log_dir(&paths).display().to_string(),
+        platform: std::env::consts::OS,
         config,
         snapshot,
         summary,
@@ -1019,9 +1020,23 @@ fn shell_open(target: &OsStr, failed: Message) -> Result<(), Message> {
     if (res as isize) <= 32 { Err(failed) } else { Ok(()) }
 }
 
+/// 바탕 화면 환경이 정한 프로그램으로 주소나 폴더를 연다. 여는 프로그램이 없으면 `xdg-open`이 오류로 끝난다.
 #[cfg(not(windows))]
-fn shell_open(_target: &OsStr, _failed: Message) -> Result<(), Message> {
-    Err(msg!(DesktopWindowsOnly))
+fn shell_open(target: &OsStr, failed: Message) -> Result<(), Message> {
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(target).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    sys::outside_app_image(&mut command);
+    let mut child = command.spawn().map_err(|_| failed.clone())?;
+    // 브라우저를 처음 여는 동안에는 `xdg-open`이 끝나지 않을 수 있다. 바로 끝난 오류만 알린다.
+    for _ in 0..10 {
+        match child.try_wait() {
+            Ok(Some(status)) => return if status.success() { Ok(()) } else { Err(failed) },
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => return Err(failed),
+        }
+    }
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 pub fn run() {
@@ -1049,13 +1064,14 @@ pub fn run() {
                 .title(tr!(Lang::resolve(setting), "app_name"))
                 .inner_size(1200.0, 760.0)
                 .min_inner_size(640.0, 520.0)
-                .visible(!no_activate)
+                // 숨긴 창을 뒤쪽에 띄우는 것은 Windows에서만 하므로 다른 OS에서는 늘 보이게 한다.
+                .visible(!no_activate || cfg!(not(windows)))
                 .focused(!no_activate);
-            let window = builder.build()?;
+            let _window = builder.build()?;
 
             #[cfg(windows)]
             if no_activate
-                && let Ok(hwnd) = window.hwnd()
+                && let Ok(hwnd) = _window.hwnd()
             {
                 use windows_sys::Win32::UI::WindowsAndMessaging::{
                     HWND_BOTTOM, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -1087,6 +1103,7 @@ pub fn run() {
             open_diagnostics_folder,
             open_report_page,
             run_check,
+            refresh_package_index,
             get_app_icons,
             suggest_repos,
             run_batch_suggest,

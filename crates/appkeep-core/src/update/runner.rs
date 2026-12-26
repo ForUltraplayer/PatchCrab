@@ -1063,11 +1063,12 @@ pub async fn prepare_update_plan_with_client(
             winget_id,
             winget_source,
             release_url,
-            command: app
-                .package
-                .as_ref()
-                .filter(|_| method.is_tool())
-                .and_then(|p| p.update_command.clone()),
+            command: match method {
+                UpdateMethod::Apt | UpdateMethod::Flatpak | UpdateMethod::Snap => {
+                    app.system_package.as_ref().and_then(system::update_command_text)
+                }
+                _ => app.package.as_ref().filter(|_| method.is_tool()).and_then(|p| p.update_command.clone()),
+            },
             install_location: app.install_location.clone(),
             selected_asset,
             asset_candidates,

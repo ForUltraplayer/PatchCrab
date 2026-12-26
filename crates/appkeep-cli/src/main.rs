@@ -634,7 +634,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 print_warning(lang, text::tool_scan_error_text(lang, e.manager, e.code));
             }
             for e in &snapshot.system_scan_errors {
-                print_warning(lang, text::tool_scan_error_text(lang, e.manager, e.code));
+                print_warning(lang, text::system_scan_error_text(lang, e.manager, e.code));
             }
             inv_store.save(&snapshot)?;
             let mut summary = status::summarize(&snapshot.apps);
@@ -716,7 +716,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 print_warning(lang, text::tool_scan_error_text(lang, e.manager, e.code));
             }
             for e in &snapshot.system_scan_errors {
-                print_warning(lang, text::tool_scan_error_text(lang, e.manager, e.code));
+                print_warning(lang, text::system_scan_error_text(lang, e.manager, e.code));
             }
             warn_security_lookups(lang, &snapshot.apps);
             let apps = if let Some(target_id) = &id {

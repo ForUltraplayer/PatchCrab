@@ -22,7 +22,12 @@ use std::time::Instant;
 #[cfg(not(windows))]
 mod linux;
 #[cfg(not(windows))]
-pub use linux::{can_terminate, has_window_environment, is_other_account, is_process_elevated, send_signal, service_process_ids};
+pub use linux::{can_terminate, has_window_environment, is_other_account, is_process_elevated, outside_app_image, send_signal, service_process_ids};
+
+/// Windows의 배포 형식은 환경 변수를 바꾸지 않는다.
+#[cfg(windows)]
+pub fn outside_app_image(_command: &mut std::process::Command) {}
+
 #[cfg(not(windows))]
 use linux::{process_command_line, runs_script_in};
 #[cfg(not(windows))]

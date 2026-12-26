@@ -1,6 +1,6 @@
 /**
  * @file run.mjs
- * @brief 빌드한 화면을 창 없는 Edge로 열어 배치와 업데이트 창의 동작을 점검하고 캡처를 저장
+ * @brief 빌드한 화면을 창 없는 브라우저로 열어 배치와 업데이트 창의 동작을 점검하고 캡처를 저장
  *
  * 외부 패키지와 인터넷을 쓰지 않는다. 먼저 `npm run build`를 실행한다.
  * 사용: node scripts/check-screens/run.mjs [캡처 폴더] [언어,...] [파일 이름 앞부분]
@@ -95,6 +95,9 @@ const expect = (name, condition, detail = "") => {
   if (condition) passed += 1;
   else failures.push(`${name} ${detail}`);
 };
+
+/** Linux 화면에 나오면 안 되는 말 */
+const WINDOWS_WORDS = /winget|Windows|\bUAC\b|레지스트리|registry|レジストリ|시작 프로그램|탐색기|Explorer|エクスプローラー|Microsoft|\.exe\b|[A-Z]:\\/i;
 
 /** 다른 요소에 가려지지 않고 화면 안에 보이는지 확인하는 식 */
 const seen = (selector) => `(() => {
@@ -315,10 +318,53 @@ async function checkSize(lang, theme, size) {
   await capture(name("uninstall-running"));
 }
 
+async function checkLinux(lang, size) {
+  const name = (scene) => `${prefix}-${lang}-linux-${scene}-${size[0]}`;
+  const go = (query) => open("linux", lang, "light", size, query);
+  const shot = async (scene) => {
+    await capture(name(scene));
+    const found = WINDOWS_WORDS.exec(await evaluate("document.body.innerText + [...document.querySelectorAll('[title],[aria-label],[placeholder]')].map((e) => [e.title, e.ariaLabel, e.placeholder].join(' ')).join(' ')"));
+    expect(name(scene), !found, `Windows에만 있는 말이 보임: ${found?.[0]}`);
+  };
+
+  await go("&select=sample-editor");
+  await shot("list");
+  expect(name("list"), await evaluate(seen("[data-testid=index-banner] button")), "오래된 패키지 목록 안내가 보이지 않음");
+  const refresh = await doubleClick("document.querySelector('[data-testid=index-banner] button')");
+  expect(name("list"), refresh === "refresh_package_index", `패키지 목록을 연속으로 누르면 여러 번 받음: ${refresh}`);
+  await go("&select=sample-player");
+  await shot("snap");
+  await go("&select=org.example.Viewer");
+  await shot("flatpak");
+  await go("&tab=system");
+  await shot("tab");
+  expect(name("tab"), (await evaluate("document.querySelectorAll('.ak-row').length")) >= 3 && !(await evaluate("document.querySelector('[data-app-id=sample-tool]')")), "배포판 패키지만 거르지 않음");
+
+  await go("&qaUpdate=confirm");
+  await shot("confirm");
+  expect(name("confirm"), /(?=[^]*libsample1)(?=[^]*sample-old)/.test(await text("[data-testid=also-changed]")), "함께 바뀌는 패키지가 없음");
+  expect(name("confirm"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 1, "함께 바뀌는 패키지의 확인란 없음");
+  await click(RUN);
+  expect(name("confirm"), await evaluate("document.activeElement?.type === 'checkbox'"), "꺼진 단추를 눌러도 확인란으로 이동하지 않음");
+  await click("[data-testid=start-checks] input");
+  expect(name("confirm"), await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "false"`), "확인란을 골라도 실행할 수 없음");
+  await go("&qaUpdate=result");
+  await shot("result");
+
+  await go("&select=sample-editor&qaUninstall=1");
+  await shot("uninstall");
+  expect(name("uninstall"), (await text("dialog[open]")).includes("sample-editor-plugins, sample-suite"), "함께 지워지는 패키지가 없음");
+  await go("&qaSettings=1");
+  await shot("settings");
+  await go("&qaHistory=1");
+  await shot("history");
+}
+
 try {
   for (const lang of langArg.split(",")) {
     for (const size of SIZES) await checkSize(lang, "light", size);
     if (lang === "ko") await checkSize(lang, "dark", SIZES[0]);
+    for (const size of [SIZES[0], SIZES[2]]) await checkLinux(lang, size);
   }
 } finally {
   socket.close();

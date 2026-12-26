@@ -2,7 +2,7 @@
  * @file selection.ts
  * @brief 영향별 필터와 업데이트 선택 규칙(화면과 시험이 함께 쓰는 순수 함수)
  */
-import type { AppEntry, UpdateRiskInfo, UpgradeBehavior } from "./types.ts";
+import type { AppEntry, SystemManager, UpdateRiskInfo, UpgradeBehavior } from "./types.ts";
 
 /** 필터와 단추에 쓰는 네 가지 영향. `unknown`은 JSON의 `one_by_one`과 `unclassified`를 합친 값이다. */
 export const IMPACTS = ["low", "medium", "high", "unknown"] as const;
@@ -28,6 +28,11 @@ export function countImpacts(apps: readonly AppEntry[]): Record<Impact, number> 
     },
     { low: 0, medium: 0, high: 0, unknown: 0 },
   );
+}
+
+/** 관리 출처, 업데이트 방법, 삭제 방법이 배포판의 패키지 관리자인지 확인한다. */
+export function isSystemManager(name: string | null | undefined): name is SystemManager {
+  return name === "apt" || name === "flatpak" || name === "snap";
 }
 
 /** 체크 칸 대신 행에 표시할 이유 */

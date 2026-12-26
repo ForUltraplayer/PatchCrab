@@ -59,6 +59,7 @@ import {
   suggestRepos,
   unlinkRepo,
   unregisterManualApp,
+  refreshPackageIndex,
   updateSettings,
 } from "./api.ts";
 import { AppIcon } from "./components/AppIcon.tsx";
@@ -79,6 +80,7 @@ import {
   formatAgeDays,
   formatSignatureStatus,
   formatTimeShort,
+  formatSystemScanError,
   formatToolScanError,
   formatVersionForUi,
   getAppRisk,
@@ -94,6 +96,7 @@ import {
   errorText,
   messageText,
   setCurrentLanguage,
+  setPlatform,
   t,
   tNodes,
   type TextKey,
@@ -102,6 +105,7 @@ import {
   IMPACTS,
   countHidden,
   countImpacts,
+  isSystemManager,
   keepSelectable,
   matchesImpact,
   pickDetail,
@@ -135,12 +139,13 @@ import type {
   UpdateRunSummary,
 } from "./types.ts";
 
-type SourceFilter = "all" | "github" | "winget" | "tools" | "unmanaged" | "unknown_origin";
+type SourceFilter = "all" | "github" | "winget" | "system" | "tools" | "unmanaged" | "unknown_origin";
 
 function matchesSourceFilter(management: ManagementChannel, filter: SourceFilter): boolean {
   if (filter === "all") return true;
   if (filter === "github") return management === "github" || management === "both";
   if (filter === "winget") return management === "winget" || management === "both";
+  if (filter === "system") return isSystemManager(management);
   if (filter === "tools") return management === "npm" || management === "uv";
   return management === "unmanaged";
 }
@@ -250,6 +255,7 @@ const SOURCE_TABS: Array<{ key: SourceFilter; label: TextKey }> = [
   { key: "all", label: "tab.all" },
   { key: "github", label: "management.github" },
   { key: "winget", label: "management.winget" },
+  { key: "system", label: "tab.system" },
   { key: "tools", label: "tab.tools" },
   { key: "unmanaged", label: "tab.unmanaged" },
   { key: "unknown_origin", label: "tab.unknown_origin" },
@@ -299,7 +305,7 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
-  /** 업데이트나 되돌리기를 보낸 뒤. 화면이 다시 그려지기 전에 한 번 더 누르면 상태 값은 아직 바뀌지 않았다. */
+  /** 업데이트, 되돌리기, 설정 저장처럼 목록을 바꾸는 요청을 보낸 뒤. 화면이 다시 그려지기 전에 한 번 더 누르면 상태 값은 아직 바뀌지 않았다. */
   const changingRef = useRef(false);
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [batchSuggesting, setBatchSuggesting] = useState(false);
@@ -328,6 +334,7 @@ export function App() {
   const [archivesExpanded, setArchivesExpanded] = useState(qaShowArchivesParam);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [linux, setLinux] = useState(false);
   const [offline, setOffline] = useState(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
@@ -339,7 +346,7 @@ export function App() {
   const [uninstallApp, setUninstallApp] = useState<AppEntry | null>(null);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>(
     initialTabParam &&
-      ["all", "github", "winget", "tools", "unmanaged", "unknown_origin"].includes(initialTabParam)
+      ["all", "github", "winget", "system", "tools", "unmanaged", "unknown_origin"].includes(initialTabParam)
       ? initialTabParam
       : "all",
   );
@@ -423,6 +430,8 @@ export function App() {
         }
         const initial = await loadInitialState();
         if (!active) return;
+        setPlatform(initial.platform);
+        setLinux(initial.platform === "linux");
         applyLanguage(initial.language);
         setSystemLanguage(initial.system_language);
         setPrivilege(initial.other_account ? "other_account" : initial.running_as_admin ? "admin" : null);
@@ -637,6 +646,8 @@ export function App() {
         (a.winget?.package_id.toLowerCase().includes(q) ?? false) ||
         a.package?.manager === q ||
         (a.package?.name.toLowerCase().includes(q) ?? false) ||
+        a.system_package?.manager === q ||
+        (a.system_package?.name.toLowerCase().includes(q) ?? false) ||
         (a.note?.toLowerCase().includes(q) ?? false)
       );
     });
@@ -941,6 +952,9 @@ export function App() {
     change: () => Promise<{ snapshot: InventorySnapshot; summary: ScanSummary }>,
     done: string,
   ) => {
+    // 단추가 꺼진 모습으로 다시 그려지기 전에 한 번 더 눌러도 두 번 실행하지 않는다.
+    if (changingRef.current) return false;
+    changingRef.current = true;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -951,9 +965,13 @@ export function App() {
       setErrorMsg(errorText(err));
       return false;
     } finally {
+      changingRef.current = false;
       setBusy(false);
     }
   };
+
+  /** 관리자 권한을 요청하므로 사용자가 눌렀을 때만 부른다. */
+  const handleRefreshIndex = () => runChange(refreshPackageIndex, t("flash.index_refreshed"));
 
   const handleSetReceivedShown = async (app: AppEntry, shown: boolean) => {
     const done = shown ? t("flash.received_shown") : t("flash.received_hidden");
@@ -1417,7 +1435,13 @@ export function App() {
     qaState === "ratelimit"
       ? messageText({ code: "winget_header_missing" })
       : messageText(snapshot?.winget_error_i18n, snapshot?.winget_error);
-  const toolErrorText = (snapshot?.tool_scan_errors ?? []).map(formatToolScanError).join(" · ");
+  const toolErrorText = [
+    ...(snapshot?.tool_scan_errors ?? []).map(formatToolScanError),
+    ...(snapshot?.system_scan_errors ?? []).map(formatSystemScanError),
+  ].join(" · ");
+  const oldIndex = snapshot?.warnings_i18n?.find((w) => w.code === "apt_index_old");
+  const missingIndex = apps.find((a) => a.status_reason_i18n?.code === "apt_index_missing")?.status_reason_i18n;
+  const indexNotice = messageText(missingIndex ?? oldIndex);
 
   const lastCheckedText = formatTimeShort(snapshot?.checked_at ?? snapshot?.scanned_at);
   const outdatedCount = summary?.outdated ?? 0;
@@ -1572,7 +1596,7 @@ export function App() {
       </header>
 
       {/* 상태 알림 배너 */}
-      {(offline || rateLimited || interruption || privilege || wingetErrorText || toolErrorText || errorMsg) && (
+      {(offline || rateLimited || interruption || privilege || wingetErrorText || toolErrorText || indexNotice || errorMsg) && (
         <div className="shrink-0 space-y-px">
           {offline && (
             <div
@@ -1665,6 +1689,35 @@ export function App() {
             >
               <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
               <span>{toolErrorText}</span>
+            </div>
+          )}
+          {indexNotice && (
+            <div
+              role="status"
+              data-testid="index-banner"
+              className="flex flex-wrap items-center gap-2 px-4 py-2"
+              style={{
+                backgroundColor: "var(--a-banner-bg)",
+                borderBottom: "1px solid var(--a-banner-border)",
+                fontSize: 13,
+              }}
+            >
+              <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
+              <span className="min-w-0 break-words">{indexNotice}</span>
+              <button
+                type="button"
+                disabled={busy || checking}
+                onClick={() => void handleRefreshIndex()}
+                className="h-7 shrink-0 cursor-pointer rounded-md px-2.5 disabled:opacity-50"
+                style={{
+                  fontSize: 12,
+                  backgroundColor: "var(--a-surface)",
+                  border: "1px solid var(--a-border-strong)",
+                  color: "var(--a-ink)",
+                }}
+              >
+                {t("action.refresh_index")}
+              </button>
             </div>
           )}
           {wingetErrorText && (
@@ -1762,7 +1815,7 @@ export function App() {
               aria-label={t("list.source_filter")}
               className="flex items-center gap-1 overflow-x-auto"
             >
-              {SOURCE_TABS.map((tab) => {
+              {SOURCE_TABS.filter((tab) => tab.key !== (linux ? "winget" : "system")).map((tab) => {
                 const active = sourceFilter === tab.key;
                 const badgeCount =
                   tab.key === "unknown_origin" ? unknownOriginData.shown.length : null;
@@ -2009,7 +2062,7 @@ export function App() {
                                     <span className="break-words font-medium" style={{ fontSize: 14 }}>
                                       {item.name}
                                     </span>
-                                    <span
+                                    {!linux && <span
                                       className="rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
                                       style={{
                                         fontSize: 11,
@@ -2027,7 +2080,7 @@ export function App() {
                                       }}
                                     >
                                       {sig.label}
-                                    </span>
+                                    </span>}
                                     {hasCand && (
                                       <span
                                         className="rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
@@ -2823,6 +2876,7 @@ export function App() {
                   id ? t("flash.winget_linked", { id }) : t("flash.winget_unlinked"),
                 )
               }
+              onRefreshIndex={() => void handleRefreshIndex()}
               onUninstall={() => setUninstallApp(selected)}
               qaFindWinget={params.get("qaWinget") === "1"}
             />
@@ -2866,7 +2920,7 @@ export function App() {
               {t("common.open_release_page")}
             </button>
           )}
-          {contextMenu.app.management !== "npm" && contextMenu.app.management !== "uv" && (
+          {contextMenu.app.management !== "npm" && contextMenu.app.management !== "uv" && !isSystemManager(contextMenu.app.management) && (
             <button
               type="button"
               role="menuitem"

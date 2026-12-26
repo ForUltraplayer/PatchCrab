@@ -29,8 +29,9 @@ import { CloseControl, useCloser } from "./CloseRunning.tsx";
 import { CopyCommand } from "./CopyCommand.tsx";
 import { ProblemActions } from "./ProblemActions.tsx";
 import { RiskGlyph } from "./DetailPane.tsx";
-import { impactOf, removesPrevious } from "../selection.ts";
+import { impactOf, isSystemManager, removesPrevious } from "../selection.ts";
 import {
+  changesOthers,
   countAdmin,
   countAttention,
   finishedCounts,
@@ -104,7 +105,7 @@ function shortExcludeReason(item: UpdatePlanItem): string | null {
 }
 
 function verificationLabel(item: UpdatePlanItem): string {
-  if (isToolItem(item)) return t("update.tool_verified", { manager: item.method });
+  if (isToolItem(item) || isSystemManager(item.method)) return t("update.tool_verified", { manager: item.method });
   const info = item.verification;
   const source = messageText(info.checksum_asset_name_i18n, info.checksum_asset_name);
   return info.kind === "checksum_file" && source
@@ -183,6 +184,8 @@ export function UpdateModal({
   /** 업데이트하려고 닫은 프로그램 가운데 다시 열 수 있는 것 */
   const [reopenable, setReopenable] = useState<string[]>([]);
   const [reopenError, setReopenError] = useState<string | null>(null);
+  /** 다른 패키지도 바꿔야 해서 멈춘 항목. 결과를 본 뒤 다시 할 때 확인받는다. */
+  const [changedIds, setChangedIds] = useState<string[]>([]);
   const closer = useCloser((closed) => {
     setReopenable((prev) => [...prev, ...closed.filter((c) => c.reopen_path).map((c) => c.app_id)]);
     void onRefreshPlan(overrides);
@@ -207,6 +210,10 @@ export function UpdateModal({
   const items = plan?.items ?? [];
   const planSignature = `${plan?.plan_id ?? ""}|${items.map((i) => i.fingerprint).join(",")}`;
 
+  useEffect(() => {
+    if (runResult) setChangedIds(runResult.results.filter((r) => r.block_code === "system_changes").map((r) => r.app_id));
+  }, [runResult]);
+
   // 계획 ID, 대상 목록, 파일 선택이 바뀌면 별도 확인 체크를 모두 해제한다.
   useEffect(() => {
     setChecked([]);
@@ -221,8 +228,10 @@ export function UpdateModal({
   }, [stage]);
 
   const blockedActiveItems = items.filter(isItemBlocked);
-  const checks = requiredChecks(items);
-  const block = startBlock(items, busy, checked);
+  const changingOthers = plan ? changesOthers(plan, changedIds) : [];
+  const alsoChanged = plan?.also_changed ?? [];
+  const checks = requiredChecks(items, changingOthers);
+  const block = startBlock(items, busy, checked, changingOthers);
   const adminCount = countAdmin(items);
   const attentionCount = countAttention(items);
   const closable = items.filter((i) => i.running_processes.length > 0 && !i.close_block && !closer.views[i.app_id]);
@@ -332,7 +341,8 @@ export function UpdateModal({
         </div>
       )}
 
-      <div className="app-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      {/* 창의 높이는 내용에 맞춰진다. flex-1은 WebKitGTK에서 내용의 높이를 0으로 계산해 창이 접힌다. */}
+      <div className="app-scroll min-h-0 flex-auto overflow-y-auto px-5 py-4">
         {stage === "confirm" && plan && (
           <div className="flex flex-col gap-4">
             {highImpactCount > 0 && (
@@ -536,6 +546,43 @@ export function UpdateModal({
               </div>
             )}
 
+            {alsoChanged.length > 0 && (
+              <div
+                data-testid="also-changed"
+                className="flex items-start gap-2 rounded-md px-3.5 py-2.5"
+                style={{
+                  backgroundColor: "var(--a-banner-bg)",
+                  border: "1px solid var(--a-banner-border)",
+                  fontSize: 13,
+                }}
+              >
+                <AlertTriangle
+                  aria-hidden="true"
+                  size={15}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: "var(--a-recent)" }}
+                />
+                <div className="min-w-0 flex-1">
+                  <div>{t("update.also_changed", { count: alsoChanged.length })}</div>
+                  <ul className="app-scroll m-0 mt-1 max-h-32 list-none overflow-y-auto p-0" style={{ fontSize: 12 }}>
+                    {[...alsoChanged]
+                      .sort((a, b) => Number(a.to !== null) - Number(b.to !== null))
+                      .map((change) => (
+                        <li key={change.name} className="break-all">
+                          {change.to ? (
+                            `${change.name} ${change.from ?? t("update.new_package")} → ${change.to}`
+                          ) : (
+                            <strong style={{ color: "var(--a-check)" }}>
+                              {t("update.package_removed", { name: change.name, version: change.from ?? "" })}
+                            </strong>
+                          )}
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+
             {items.length === 0 && (
               <div
                 className="rounded-md px-3.5 py-6 text-center"
@@ -642,10 +689,10 @@ export function UpdateModal({
                       </dd>
 
                       <dt style={{ color: "var(--a-ink-subtle)" }}>
-                        {isToolItem(item) ? t("update.tool_command") : t("update.target")}
+                        {item.command ? t("update.tool_command") : t("update.target")}
                       </dt>
                       <dd className="m-0 break-all">
-                        {isToolItem(item) ? (
+                        {item.command ? (
                           <code style={{ fontFamily: "Consolas, monospace", fontSize: 12 }}>{item.command}</code>
                         ) : item.method === "winget"
                           ? item.winget_source
@@ -740,6 +787,8 @@ export function UpdateModal({
                         {item.can_rollback
                           ? isToolItem(item)
                             ? t("update.tool_rollback")
+                            : isSystemManager(item.method)
+                            ? t("update.system_rollback")
                             : t("update.rollback_yes")
                           : t("update.rollback_no")}
                       </dd>
@@ -1590,6 +1639,7 @@ export function UpdateModal({
                     allow_version_mismatch: checked.includes("allow_version_mismatch"),
                     allow_scope_change: checked.includes("allow_scope_change"),
                     allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
+                    allow_system_changes: checked.includes("allow_system_changes"),
                   });
                 }}
                 className="ak-run-btn h-8 cursor-pointer rounded-md px-3.5 font-medium"

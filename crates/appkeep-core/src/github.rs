@@ -1824,6 +1824,7 @@ fn load_gh_token_sync() -> Option<SecretToken> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    crate::update::sys::outside_app_image(&mut cmd);
     let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;

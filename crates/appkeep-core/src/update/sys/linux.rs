@@ -21,6 +21,32 @@ pub fn is_other_account() -> bool {
     ["SUDO_UID", "PKEXEC_UID"].iter().filter_map(|name| std::env::var(name).ok()?.parse::<u32>().ok()).any(|uid| uid != own)
 }
 
+/// AppImage로 실행하면 앱에 든 라이브러리와 자료의 위치가 환경 변수로 들어온다.
+/// 배포판의 명령이나 브라우저가 그것을 읽으면 버전이 맞지 않아 실패할 수 있어 빼고 실행한다.
+pub fn outside_app_image(command: &mut std::process::Command) {
+    let Some(dir) = std::env::var("APPDIR").ok().filter(|dir| dir.starts_with('/')) else { return };
+    for (name, value) in without_app_image(&dir, std::env::vars()) {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+}
+
+/// 앱 안을 가리키는 경로를 뺀 값. 남는 것이 없으면 그 변수를 없앤다.
+fn without_app_image(dir: &str, vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Option<String>)> {
+    vars.filter_map(|(name, value)| {
+        if ["APPDIR", "APPIMAGE", "ARGV0", "OWD"].contains(&name.as_str()) {
+            return Some((name, None));
+        }
+        let kept: Vec<&str> = value.split(':').filter(|part| !Path::new(part).starts_with(dir)).collect();
+        let changed = kept.len() != value.split(':').count();
+        let kept = Some(kept.join(":")).filter(|kept| !kept.is_empty());
+        changed.then_some((name, kept))
+    })
+    .collect()
+}
+
 /// 지금 권한으로 바꿀 수 없는 프로그램인지 확인한다.
 /// 위치가 아니라 실제로 쓸 수 있는지를 본다. `/opt`에 있어도 사용자가 소유한 폴더일 수 있다.
 /// 파일을 바꾸는 일은 그 파일이 든 폴더에 쓰는 일이므로 폴더도 확인한다.
@@ -147,6 +173,17 @@ pub fn send_signal(pid: u32, signal: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_do_not_inherit_paths_inside_the_app_image() {
+        let vars = [
+            ("APPDIR", "/tmp/.mount_AppKeeX"), ("LD_LIBRARY_PATH", "/tmp/.mount_AppKeeX/usr/lib:"), ("GTK_PATH", "/tmp/.mount_AppKeeX/usr/lib/gtk-3.0"),
+            ("XDG_DATA_DIRS", "/tmp/.mount_AppKeeX/usr/share:/usr/share"), ("PATH", "/usr/bin:/bin"), ("LANG", "ko_KR.UTF-8"),
+        ];
+        let changed = without_app_image("/tmp/.mount_AppKeeX", vars.map(|(n, v)| (n.to_string(), v.to_string())).into_iter());
+        let expected = [("APPDIR", None), ("LD_LIBRARY_PATH", None), ("GTK_PATH", None), ("XDG_DATA_DIRS", Some("/usr/share"))];
+        assert_eq!(changed, expected.map(|(n, v)| (n.to_string(), v.map(str::to_string))));
+    }
 
     #[test]
     fn reads_fields_after_a_name_with_spaces_and_parentheses() {

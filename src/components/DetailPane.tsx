@@ -47,6 +47,7 @@ import {
   safeHttpsUrl,
 } from "../format.ts";
 import { currentLanguage, messageText, t } from "../i18n.ts";
+import { isSystemManager } from "../selection.ts";
 import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../types.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { PackageCommand } from "./PackageCommand.tsx";
@@ -86,6 +87,7 @@ interface DetailPaneProps {
   onOpenProgram: (id: string) => void;
   onSetLinkPackage: (packageName: string | null) => void;
   onSetWingetId: (packageId: string | null) => void;
+  onRefreshIndex: () => void;
   onUninstall: () => void;
   qaFindWinget?: boolean;
 }
@@ -225,6 +227,7 @@ export function DetailPane({
   onOpenProgram,
   onSetLinkPackage,
   onSetWingetId,
+  onRefreshIndex,
   onUninstall,
   qaFindWinget,
 }: DetailPaneProps) {
@@ -246,7 +249,9 @@ export function DetailPane({
   const releaseHref = safeHttpsUrl(app.release?.html_url ?? app.github?.html_url);
   const repoHref = safeHttpsUrl(app.github?.html_url);
   const packageHref = app.package ? safeHttpsUrl(app.origin?.url) : null;
-  const isTool = app.management === "npm" || app.management === "uv";
+  // 업데이트를 맡은 관리자가 따로 있어 저장소를 연결해도 쓰이지 않는다.
+  const isPackaged = app.management === "npm" || app.management === "uv" || isSystemManager(app.management);
+  const systemPackage = app.system_package;
   const securityFirst = Boolean(app.security && isConfirmedVulnerable(app.security));
   const evidence = app.github
     ? describeEvidence(app.github.evidence)
@@ -259,6 +264,11 @@ export function DetailPane({
         ? {
             title: app.package.name,
             detail: `${formatPackageOrigin(app.package)} · ${formatOriginEvidence(app.package.manager === "npm" ? "npm_global_folder" : "uv_tool_receipt")}`,
+          }
+      : systemPackage
+        ? {
+            title: `${systemPackage.manager} · ${systemPackage.name}`,
+            detail: formatOriginEvidence("system_package"),
           }
       : app.origin_site
         ? {
@@ -581,7 +591,7 @@ export function DetailPane({
             <span>{t("common.open_release_page")}</span>
           </button>
         )}
-        {!isTool && (
+        {!isPackaged && (
           <button
             type="button"
             disabled={busy}
@@ -882,7 +892,7 @@ export function DetailPane({
             )}
           </dd>
 
-          {!isTool && (
+          {!isPackaged && (
             <>
               <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.signer")}</dt>
               <dd className="m-0 min-w-0 break-words">
@@ -1012,6 +1022,55 @@ export function DetailPane({
               <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
                 {formatDateTime(app.package.checked_at)}
               </dd>
+            </>
+          )}
+
+          {systemPackage && (
+            <>
+              <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.system_origin")}</dt>
+              <dd className="m-0 min-w-0 break-words" style={{ color: "var(--a-ink-muted)" }}>
+                {systemPackage.local ? t("detail.system_local") : systemPackage.origin ?? t("unknown")}
+              </dd>
+              {systemPackage.revision && (
+                <>
+                  <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.revision")}</dt>
+                  <dd className="m-0 break-all tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
+                    {systemPackage.revision}
+                  </dd>
+                </>
+              )}
+              {(systemPackage.held || systemPackage.auto_update) && (
+                <>
+                  <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.auto_update")}</dt>
+                  <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                    {systemPackage.held ? t("detail.held", { manager: systemPackage.manager }) : t("detail.auto_update_on")}
+                  </dd>
+                </>
+              )}
+              {systemPackage.manager === "apt" && (
+                <>
+                  <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.index_time")}</dt>
+                  <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                    <div className="tabular-nums">
+                      {systemPackage.index_time ? formatDateTime(systemPackage.index_time) : t("common.no_record")}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={onRefreshIndex}
+                      className="mt-1 h-7 cursor-pointer rounded-md px-2 disabled:opacity-50"
+                      style={{
+                        fontSize: 12,
+                        backgroundColor: "var(--a-surface)",
+                        border: "1px solid var(--a-border)",
+                        color: "var(--a-ink)",
+                      }}
+                    >
+                      {t("action.refresh_index")}
+                    </button>
+                  </dd>
+                </>
+              )}
             </>
           )}
 
@@ -1253,7 +1312,7 @@ export function DetailPane({
       )}
 
       {/* 미연결 프로그램 후보 찾기 및 유력/약한 후보 구분 */}
-      {!app.github && !isTool && !app.received_file && (
+      {!app.github && !isPackaged && !app.received_file && (
         <div className="mt-5 pt-4" style={{ borderTop: "1px solid var(--a-border)" }}>
           <div className="mb-2.5 flex items-center justify-between gap-2">
             <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>

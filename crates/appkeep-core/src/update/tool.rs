@@ -91,6 +91,7 @@ pub async fn install_version(
     }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
+    super::sys::outside_app_image(cmd.as_std_mut());
     let launch_failed = |e: std::io::Error| msg!(ToolLaunchFailed, manager = manager, detail = e);
     let started = Instant::now();
     let child = cmd.spawn().map_err(launch_failed)?;

@@ -195,7 +195,7 @@ pub async fn scan(tools: &Tools) -> Result<Vec<SystemRawEntry>, ToolScanErrorCod
         .map(|row| {
             let policy = policies.get(&row.name).cloned().unwrap_or_default();
             let files = package_files(tools, row);
-            let (title, executable_path) = program_of(tools, row, &files);
+            let (title, executable_path, icon) = program_of(tools, row, &files);
             SystemRawEntry {
                 info: SystemPackage {
                     arch: Some(row.arch.clone()),
@@ -214,6 +214,7 @@ pub async fn scan(tools: &Tools) -> Result<Vec<SystemRawEntry>, ToolScanErrorCod
                 homepage: Some(row.homepage.clone()).filter(|h| !h.is_empty()),
                 install_location: None,
                 executable_path,
+                icon,
             }
         })
         .collect())
@@ -229,8 +230,10 @@ pub async fn installed_versions(tools: &Tools) -> Result<Vec<Installed>, ToolSca
 
 /// 지우면 배포판이 동작하지 않을 수 있는 패키지
 pub fn essential_packages(tools: &Tools) -> Option<HashSet<String>> {
-    let output = std::process::Command::new(tools.path("dpkg-query")).args(["-W", "-f", FIELDS]).env("LC_ALL", "C.UTF-8").output();
-    let output = output.ok().filter(|o| o.status.success())?;
+    let mut cmd = std::process::Command::new(tools.path("dpkg-query"));
+    cmd.args(["-W", "-f", FIELDS]).env("LC_ALL", "C.UTF-8");
+    crate::update::sys::outside_app_image(&mut cmd);
+    let output = cmd.output().ok().filter(|o| o.status.success())?;
     let rows = parse_rows(&String::from_utf8_lossy(&output.stdout));
     Some(rows.into_iter().filter(|r| r.essential || matches!(r.priority.as_str(), "required" | "important")).map(|r| r.name).collect())
 }
@@ -244,8 +247,8 @@ fn package_files(tools: &Tools, row: &Row) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// 화면에 보일 이름과 실행 파일. 패키지 하나에 프로그램이 여럿이면 어느 것인지 정하지 않는다.
-fn program_of(tools: &Tools, row: &Row, files: &[PathBuf]) -> (Option<String>, Option<String>) {
+/// 화면에 보일 이름, 실행 파일, 아이콘. 패키지 하나에 프로그램이 여럿이면 어느 것인지 정하지 않는다.
+fn program_of(tools: &Tools, row: &Row, files: &[PathBuf]) -> (Option<String>, Option<String>, Option<String>) {
     let desktops: Vec<String> = files
         .iter()
         .filter(|p| p.starts_with("/usr/share/applications") && p.extension().is_some_and(|e| e == "desktop"))
@@ -271,7 +274,8 @@ fn program_of(tools: &Tools, row: &Row, files: &[PathBuf]) -> (Option<String>, O
         _ => None,
     };
     let exe = same_name.cloned().or_else(from_desktop).or_else(only);
-    (desktop.and_then(|text| desktop_value(text, "Name")), exe.map(|p| p.to_string_lossy().into_owned()))
+    let value = |key| desktop.and_then(|text| desktop_value(text, key));
+    (value("Name"), exe.map(|p| p.to_string_lossy().into_owned()), value("Icon"))
 }
 
 /// 모의 실행에서 바뀌는 것으로 나온 패키지
