@@ -1,5 +1,7 @@
 //! @file tests.rs
 //! @brief 서비스를 가려내고 멈췄다가 되돌리는 동작을 가짜 서비스로 확인하는 시험
+//!
+//! 서비스는 Windows에만 있다. `C:\`로 시작하는 경로의 폴더를 비교하는 시험은 Windows에서만 실행한다.
 
 use super::*;
 use std::sync::Mutex;
@@ -86,6 +88,7 @@ fn process(pid: u32, path: &str) -> RunningProcess {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn finds_only_the_services_of_this_program() {
     let own = r"C:\Program Files\Sample\x64\sample-svc.exe";
@@ -159,6 +162,7 @@ fn stops_once_more_and_gives_up_when_the_service_keeps_coming_back() {
     assert_eq!(outcomes[0].restore, ServiceRestore::Running);
 }
 
+#[cfg(windows)]
 #[test]
 fn follows_a_renamed_service_and_reports_what_it_cannot_restore() {
     let replace = |fake: &Fake, services: Vec<ServiceInfo>| *fake.services.lock().unwrap() = services;
@@ -195,6 +199,7 @@ fn follows_a_renamed_service_and_reports_what_it_cannot_restore() {
     assert_eq!(restored(&vanishing, stopped, true), (ServiceRestore::NotStarted, None, true));
 }
 
+#[cfg(windows)]
 #[test]
 fn a_new_version_folder_of_the_same_msix_package_is_the_same_place() {
     let old = Path::new(r"C:\Program Files\WindowsApps\Sample_1.0.0.0_x64__abcdefgh12345");

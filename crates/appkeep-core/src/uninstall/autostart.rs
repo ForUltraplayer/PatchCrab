@@ -49,6 +49,7 @@ pub fn find(install_location: Option<&str>, executable_path: Option<&str>) -> Ve
 }
 
 /// 로그인할 때 프로그램을 시작하는 명령. 시작 프로그램 폴더의 바로 가기는 그 파일을 그대로 열면 된다.
+#[cfg(windows)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StartCommand {
     pub path: PathBuf,

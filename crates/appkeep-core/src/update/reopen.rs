@@ -3,7 +3,9 @@
 
 use crate::detect::pe_version::is_helper_exe;
 use crate::detect::program;
-use crate::state::{AppPaths, InventoryStore, normalize_exe_path_key};
+#[cfg(windows)]
+use crate::state::normalize_exe_path_key;
+use crate::state::{AppPaths, InventoryStore};
 use crate::update::running::{RunningProcess, RunningScope};
 use crate::update::sys;
 use crate::{AppKeepError, Result};
