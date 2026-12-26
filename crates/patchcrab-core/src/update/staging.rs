@@ -4,7 +4,7 @@
 //! 관리자 권한으로 실행할 파일을 사용자 폴더에 두면, 해시와 서명을 확인한 뒤 실행하기 전에 일반 권한의 다른 프로그램이
 //! 그 파일을 바꿀 수 있다. 그래서 관리자 권한일 때는 SYSTEM과 Administrators만 쓸 수 있는 새 폴더를 항목마다 만든다.
 
-use crate::product::PROTECTED_PREFIX;
+use crate::product::{OLD_PROTECTED_PREFIX, PROTECTED_PREFIX};
 use crate::state::AppPaths;
 use crate::update::sys;
 use chrono::Utc;
@@ -137,7 +137,7 @@ fn protected_in(_parent: &Path) -> io::Result<PathBuf> {
 fn places(paths: &AppPaths, protected: Option<PathBuf>) -> Vec<(PathBuf, fn(&str) -> bool)> {
     let ordinary: fn(&str) -> bool = |name| name.rsplit_once('-').is_some_and(|(id, time)| !id.is_empty() && is_stamp(time));
     let admin: fn(&str) -> bool = |name| {
-        name.strip_prefix(PROTECTED_PREFIX).and_then(|rest| rest.split_once('-')).is_some_and(|(time, random)| {
+        [PROTECTED_PREFIX, OLD_PROTECTED_PREFIX].iter().find_map(|prefix| name.strip_prefix(prefix)).and_then(|rest| rest.split_once('-')).is_some_and(|(time, random)| {
             is_stamp(time) && random.len() == 16 && random.bytes().all(|b| b.is_ascii_hexdigit())
         })
     };
@@ -203,6 +203,7 @@ mod tests {
         let gone = [
             make(&downloads, "한글-앱-11111111-20260101010101123", 25),
             make(&protected, "PatchCrab-20260101010101123-0123456789abcdef", 25),
+            make(&protected, &format!("{OLD_PROTECTED_PREFIX}20260101010101123-0123456789abcdef"), 25),
         ];
         let kept = [
             make(&downloads, "sample-22222222-20260101010101123", 23),

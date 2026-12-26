@@ -373,6 +373,8 @@
   "core.progress_preflight": "Checking the plan and update conditions...",
   "core.winget_exit_code": "exit code {code}: {detail}",
   "core.winget_launch_failed": "Couldn't start winget ({exe}): {detail}",
+  "core.old_data_kept": "Data saved under the previous name is still in {path}. {app} now uses the new folder and didn't change the old data. If you don't need it, delete the old folder yourself.",
+  "core.old_data_not_moved": "Data saved under the previous name couldn't be moved, so {app} keeps using {path}. Nothing was changed. Close the previous version and its commands, then start {app} again to move it.",
   "core.winget_not_installed": "winget isn't on this PC, so updates for apps listed in winget couldn't be checked. Apps from other sources are still checked. To get winget, install App Installer from Microsoft Store.",
   "core.winget_upgrade_list_failed": "Couldn't get the winget upgrade list: {detail}",
   "core.winget_list_failed": "Couldn't get the winget app list: {detail}",

@@ -12,6 +12,10 @@ pub const NAME: &str = "PatchCrab";
 pub const COMMAND: &str = "pcrab";
 /// 설정과 자료를 두는 폴더의 이름
 pub const DATA_FOLDER: &str = if cfg!(windows) { "PatchCrab" } else { "patchcrab" };
+/// 2026-12-26에 이름을 바꾸기 전의 자료 폴더. 처음 켤 때 지금 이름으로 옮긴다.
+pub const OLD_DATA_FOLDER: &str = if cfg!(windows) { "AppKeep" } else { "appkeep" };
+/// 이름을 바꾸기 전에 만든 임시 폴더의 앞부분. 남은 것을 정리할 때만 쓴다.
+pub const OLD_PROTECTED_PREFIX: &str = "AppKeep-";
 /// 관리자 권한으로 받은 파일을 두는 임시 폴더의 앞부분
 pub const PROTECTED_PREFIX: &str = "PatchCrab-";
 /// GitHub 저장소. 새 이슈 화면의 주소에 쓴다.

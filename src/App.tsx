@@ -141,6 +141,7 @@ import type {
   InterruptedPayload,
   Interruption,
   InventorySnapshot,
+  Message,
   Language,
   LanguageSetting,
   ManagementChannel,
@@ -355,6 +356,7 @@ export function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [linux, setLinux] = useState(false);
+  const [oldDataNotice, setOldDataNotice] = useState<Message | null>(null);
   const [offline, setOffline] = useState(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
@@ -468,6 +470,7 @@ export function App() {
         setPrivilege(initial.other_account ? "other_account" : initial.running_as_admin ? "admin" : null);
         setReportsOpen(initial.reports_open);
         setLogDir(initial.log_dir);
+        setOldDataNotice(initial.old_data_notice ?? null);
         setConfig(initial.config);
         if (qaState === "empty") {
           setSnapshot(null);
@@ -1670,8 +1673,30 @@ export function App() {
       </header>
 
       {/* 상태 알림 배너 */}
-      {(offline || rateLimited || interruption || privilege || wingetErrorText || toolErrorText || indexNotice || errorMsg) && (
+      {(oldDataNotice || offline || rateLimited || interruption || privilege || wingetErrorText || toolErrorText || indexNotice || errorMsg) && (
         <div className="shrink-0 space-y-px">
+          {oldDataNotice && (
+            <div
+              role="status"
+              data-testid="old-data-banner"
+              className="flex flex-wrap items-center justify-between gap-2 px-4 py-2"
+              style={{
+                backgroundColor: "var(--a-banner-bg)",
+                borderBottom: "1px solid var(--a-banner-border)",
+                fontSize: 13,
+              }}
+            >
+              <span className="min-w-0 flex-1 break-words">{messageText(oldDataNotice)}</span>
+              <button
+                type="button"
+                onClick={() => setOldDataNotice(null)}
+                className="cursor-pointer border-0 bg-transparent underline"
+                style={{ fontSize: 13, color: "var(--a-ink)" }}
+              >
+                {t("common.close")}
+              </button>
+            </div>
+          )}
           {offline && (
             <div
               role="status"

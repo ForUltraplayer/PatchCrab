@@ -102,6 +102,7 @@ See [docs/cli.md](cli.md) (Korean) for the full command table, options, `--lang`
 | Log path | Windows: `%LOCALAPPDATA%\PatchCrab\logs`<br>Linux: `~/.local/share/patchcrab/logs`<br>(safe to delete once the app is closed) |
 
 - The installer puts the app and the CLI in `%LOCALAPPDATA%\Programs\PatchCrab`, which is separate from the settings and data above.
+- If you have a folder from the previous name (AppKeep), it is moved once when you first start PatchCrab. If it can't be moved, or both folders exist, nothing is deleted and you are told where the old one is.
 - Uninstalling PatchCrab keeps your settings, history, and backups. To delete them too, select the option in the uninstaller and confirm once more.
 - If you used the portable ZIP, delete the folder you extracted, and delete the folders above if you no longer need the data. Without the backups, portable apps you updated can't be rolled back.
 

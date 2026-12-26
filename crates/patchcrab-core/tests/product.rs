@@ -73,6 +73,41 @@ fn every_place_uses_the_same_product_name() {
     assert!(defined("CLI_NAME", product::COMMAND) && (cfg!(not(windows)) || defined("DATA_FOLDER", product::DATA_FOLDER)));
 }
 
+/// 이전 이름은 자료를 옮기고 임시 폴더를 정리하는 곳에만 남아야 한다.
+#[test]
+fn the_previous_name_is_left_only_where_it_is_needed() {
+    fn files(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
+        fs::read_dir(folder).unwrap().flatten().for_each(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                // 빌드 결과와 받아 온 파일은 보지 않는다.
+                if !matches!(name.as_str(), ".git" | "node_modules" | "target" | "dist" | "release" | "verify" | "bundle") {
+                    files(&path, found);
+                }
+            } else if name != ".git" {
+                found.push(path);
+            }
+        });
+    }
+    let old = product::OLD_DATA_FOLDER.to_lowercase();
+    let forms = [old.clone(), old.replace("keep", "-keep"), old.replace("keep", "_keep"), old.replace("keep", " keep")];
+    let mut all = Vec::new();
+    files(&root(), &mut all);
+    assert!(all.len() > 100);
+    let left: Vec<_> = all
+        .iter()
+        .filter(|path| {
+            let text = String::from_utf8_lossy(&fs::read(path).unwrap()).to_lowercase();
+            let name = path.strip_prefix(root()).unwrap().to_string_lossy().to_lowercase();
+            forms.iter().any(|form| text.contains(form) || name.contains(form))
+        })
+        .map(|path| path.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/"))
+        .filter(|path| !matches!(path.as_str(), "crates/patchcrab-core/src/product.rs" | "docs/releasing.md" | "docs/guide.md" | "docs/guide.en.md"))
+        .collect();
+    assert!(left.is_empty(), "이전 이름이 남은 파일: {left:?}");
+}
+
 #[test]
 fn one_release_file_fits_each_way_of_installing() {
     let files = release_files("0.2.0");

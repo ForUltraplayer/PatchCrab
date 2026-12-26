@@ -6,12 +6,30 @@ use crate::github::{
     REPO_CACHE_FORMAT_VERSION,
 };
 use crate::model::{AppConfig, InventorySnapshot, SCHEMA_VERSION};
-use crate::product::DATA_FOLDER;
 use crate::{Result, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+fn chosen_folder() -> Option<PathBuf> {
+    std::env::var("PATCHCRAB_DATA_DIR").ok().map(|dir| PathBuf::from(dir.trim())).filter(|dir| !dir.as_os_str().is_empty())
+}
+
+/// 설정, 다시 만들 수 있는 파일, 자료의 순서로, 이 프로그램의 폴더를 둘 위치
+fn user_folders() -> [PathBuf; 3] {
+    #[cfg(windows)]
+    let found = ["APPDATA", "LOCALAPPDATA", "LOCALAPPDATA"].map(|name| std::env::var(name).ok().map(PathBuf::from));
+    #[cfg(not(windows))]
+    let found = [("XDG_CONFIG_HOME", ".config"), ("XDG_CACHE_HOME", ".cache"), ("XDG_DATA_HOME", ".local/share")]
+        .map(|(name, default)| xdg_dir(name, default));
+    found.map(|base| base.unwrap_or_else(|| PathBuf::from(".")))
+}
+
+/// 자료 폴더를 환경 변수로 정하지 않았을 때 폴더를 두는 위치
+pub(crate) fn base_folders() -> Option<Vec<PathBuf>> {
+    chosen_folder().is_none().then(|| user_folders().to_vec())
+}
 
 #[derive(Debug, Clone)]
 pub struct AppPaths {
@@ -25,30 +43,10 @@ pub struct AppPaths {
 impl AppPaths {
     /// `PATCHCRAB_DATA_DIR`이 있으면 테스트·격리 실행용으로 그 폴더 하나에 모두 저장한다.
     pub fn resolve() -> Self {
-        if let Ok(override_dir) = std::env::var("PATCHCRAB_DATA_DIR")
-            && !override_dir.trim().is_empty()
-        {
-            let root = PathBuf::from(override_dir.trim());
-            return Self {
-                config_dir: root.clone(),
-                cache_dir: root.clone(),
-                data_dir: root,
-            };
+        if let Some(root) = chosen_folder() {
+            return Self::from_root(root);
         }
-        #[cfg(windows)]
-        let folder = |name: &str| {
-            std::env::var(name).map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(".")).join(DATA_FOLDER)
-        };
-        #[cfg(windows)]
-        let (config_dir, cache_dir, data_dir) = (folder("APPDATA"), folder("LOCALAPPDATA"), folder("LOCALAPPDATA"));
-        #[cfg(not(windows))]
-        let folder = |name: &str, default: &str| xdg_dir(name, default).unwrap_or_else(|| PathBuf::from(".")).join(DATA_FOLDER);
-        #[cfg(not(windows))]
-        let (config_dir, cache_dir, data_dir) = (
-            folder("XDG_CONFIG_HOME", ".config"),
-            folder("XDG_CACHE_HOME", ".cache"),
-            folder("XDG_DATA_HOME", ".local/share"),
-        );
+        let [config_dir, cache_dir, data_dir] = user_folders().map(|base| crate::old_data::folder_in(&base));
         Self { config_dir, cache_dir, data_dir }
     }
 

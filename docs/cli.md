@@ -618,6 +618,8 @@ pcrab list --source apt --outdated --json
 | 다시 만들 수 있는 파일: `cache.json` · `security-cache.json` · `icons/` · `plans/` · `downloads/` | `~/.cache/patchcrab` | `XDG_CACHE_HOME` · `PATCHCRAB_DATA_DIR` |
 | 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `placed-files/` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` | `~/.local/share/patchcrab` | `XDG_DATA_HOME` · `PATCHCRAB_DATA_DIR` |
 
+- 이전 이름의 폴더가 있으면 처음 실행할 때 한 번 옮기고, 옮기지 못하거나 두 폴더가 모두 있으면 표준 오류에 위치를 알림. 표준 출력의 JSON과 종료 코드에는 영향이 없음
+- `PATCHCRAB_DATA_DIR`이 있으면 이전 이름의 폴더를 옮기지 않음
 - `PATCHCRAB_DATA_DIR`이 있으면 위 파일을 모두 그 폴더 하나에 저장하며 XDG 변수보다 우선함
 - 무설치 프로그램은 `/opt`(3단계 아래까지), `~/Applications`(2단계 아래까지), `~/.local/bin`, `~/bin`, `/usr/local/bin`과 `dirs add`로 추가한 폴더에서 찾음
 
