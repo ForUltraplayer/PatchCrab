@@ -43,6 +43,8 @@
   "line.version_from_file": "{version} (from the program file)",
   "version.from_file": "From the program file",
   "uninstall.in_progress": "Uninstalling. If a password prompt appears, you need to respond to it to continue. When it finishes, {app} checks that the app is really gone.",
+  "uninstall.running": "Uninstalling... If you are asked for a password, enter it.",
+  "help.rollback": "Restore portable apps from a backup, return flatpak and snap apps to the previous version, or reinstall the previous version of npm and uv tools",
   "core.result_elevation_declined": "Nothing was run because administrator permission was declined or the password was wrong.",
   "core.next_approve_admin": "Run it again and enter your password to allow it.",
   "update.attention_first": "The first {count} may need administrator approval. The rest run after them without asking.",
