@@ -17,6 +17,7 @@ use appkeep_core::update::{
     force_close_app as core_force_close_app, reopen_program, execute_update_plan as core_execute_update_plan,
     prepare_update_plan as core_prepare_update_plan, rollback_any, sys,
 };
+use appkeep_core::update::system::SystemRunner;
 use appkeep_core::uninstall::{
     UninstallPlan, UninstallResult, execute_uninstall as core_execute_uninstall,
     prepare_uninstall as core_prepare_uninstall, preview_uninstall as core_preview_uninstall,
@@ -811,7 +812,7 @@ async fn rollback_app(
 ) -> Result<RollbackPayload, Message> {
     let paths = AppPaths::resolve();
     let running = begin_run(&app_handle, &slot, &paths, RunControl::default()).await?;
-    let outcome = rollback_any(running.lock(), &paths, &app_id, backup_id.as_deref()).await?;
+    let outcome = rollback_any(running.lock(), &paths, &app_id, backup_id.as_deref(), &SystemRunner::default()).await?;
     let snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| msg!(DesktopInventoryMissing))?;
