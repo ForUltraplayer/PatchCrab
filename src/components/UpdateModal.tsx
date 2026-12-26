@@ -131,7 +131,7 @@ export function UpdateModal({
   const titleRef = useRef<HTMLHeadingElement>(null);
 
   const bodyRef = useRef<HTMLDivElement>(null);
-  const checksRef = useRef<HTMLFieldSetElement>(null);
+  const checksRef = useRef<HTMLDivElement>(null);
 
   const [checked, setChecked] = useState<StartCheck[]>([]);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
@@ -330,8 +330,11 @@ export function UpdateModal({
   );
 
   const checkFields = checks.length > 0 && (
-    <fieldset ref={checksRef} data-testid="start-checks" className="ak-checks">
-      <legend className="float-left w-full p-0 font-semibold">{t("update.extra_checks")}</legend>
+    // WebKitGTK는 legend를 늘 fieldset의 테두리 위에 놓아 위쪽 테두리가 끊긴다.
+    <div ref={checksRef} role="group" aria-labelledby="start-checks-title" data-testid="start-checks" className="ak-checks">
+      <div id="start-checks-title" className="font-semibold">
+        {t("update.extra_checks")}
+      </div>
       {checks.map(({ check, items: affected }) => (
         <div key={check} data-severe={SEVERE_CHECKS.includes(check) || undefined} className="ak-check">
           <label className="flex cursor-pointer items-start gap-2 py-1">
@@ -355,7 +358,7 @@ export function UpdateModal({
           />
         </div>
       ))}
-    </fieldset>
+    </div>
   );
 
   const refreshing = progress?.stage === "refresh";

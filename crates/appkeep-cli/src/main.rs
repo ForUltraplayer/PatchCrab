@@ -1910,10 +1910,12 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     println!("{}", tr!(lang, "update.admin_command", command = command));
                 }
                 // 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하므로 뺀다.
+                // 권한이 없어 시작하지 않은 항목은 같은 명령을 다시 실행해도 막히므로 화면과 같이 뺀다.
                 let failed: Vec<&str> = run
                     .results
                     .iter()
                     .filter(|r| r.outcome == HistoryOutcome::Failed && r.install_state != Some(InstallState::Removed))
+                    .filter(|r| !r.not_started_for_admin())
                     .filter(|r| run.admin_command.is_none() || r.block_code != Some(BlockCode::AdminRequired))
                     .map(|r| r.app_id.as_str())
                     .collect();
@@ -2176,7 +2178,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         e.timestamp,
                         e.app_name,
                         e.app_id,
-                        label(lang, "method", &e.method),
+                        text::history_method(lang, &e.method),
                         label(lang, "outcome", &e.outcome),
                         message_or(lang, e.message_i18n.as_ref(), &e.message)
                     );

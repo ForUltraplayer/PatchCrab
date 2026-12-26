@@ -1395,12 +1395,12 @@ impl FakeNpm {
         let system = if cfg!(windows) { format!(r"{}\System32", std::env::var("SystemRoot").unwrap()) } else { "/usr/bin".into() };
         let path = std::env::join_paths([bin, system.into()]).unwrap();
         let mut cmd = command(env!("CARGO_BIN_EXE_appkeep"));
-        cmd.env("APPKEEP_DATA_DIR", self.dir.path().join("data")).env("HOME", self.dir.path()).env("PATH", path).args(args).arg("--json");
+        cmd.env("APPKEEP_DATA_DIR", self.dir.path().join("data")).env("HOME", self.dir.path()).env("PATH", path).args(args);
         cmd
     }
 
     fn run(&self, args: &[&str]) -> (Option<i32>, serde_json::Value) {
-        let out = self.command(args).output().unwrap();
+        let out = self.command(args).arg("--json").output().unwrap();
         (out.status.code(), serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr))))
     }
 
@@ -1541,6 +1541,30 @@ fn cli_rereads_the_real_version_when_a_tool_update_fails() {
     assert_eq!((code, blocked["results"][0]["block_code"].as_str()), (Some(11), Some("running_process")));
     assert!(still_running);
     assert_eq!(npm.calls().len(), calls);
+}
+
+/// 권한이 없어 시작하지 않은 항목은 실패로 세지 않고, 다시 실행하라고 안내하지도 않는다.
+#[cfg(unix)]
+#[test]
+fn cli_does_not_offer_a_retry_for_items_that_need_admin_rights() {
+    use std::os::unix::fs::PermissionsExt;
+    let npm = FakeNpm::new(&[("demo-cli", "1.0.0")]);
+    let id = "demo-cli-0000";
+    let folder = npm.package_dir("demo-cli");
+    let set_mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    // root로 시험하면 권한이 없는 폴더에도 쓸 수 있어 이 상황을 만들 수 없다.
+    if std::fs::write(folder.join("probe"), "").is_ok() {
+        return;
+    }
+    let (_, plan) = npm.run(&["update", id]);
+    let args = ["update", id, "--plan", plan["plan_id"].as_str().unwrap(), "--yes", "--lang", "ko"];
+    let out = npm.command(&args).output().unwrap();
+    set_mode(0o755);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("실패 0 · 관리자 권한 필요 1"), "{text}");
+    assert!(!text.contains("appkeep update"), "{text}");
+    assert!(npm.calls().iter().all(|call| !call.starts_with("install")), "{:?}", npm.calls());
 }
 
 #[test]
@@ -1710,7 +1734,7 @@ fn cli_reports_an_update_that_was_killed() {
     let plan = npm.run(&["update", id]).1;
     let slow = npm.dir.path().join("bin").join("slow.flag");
     std::fs::write(&slow, b"").unwrap();
-    let mut run = npm.command(&["update", id, "--plan", plan["plan_id"].as_str().unwrap(), "--yes"]);
+    let mut run = npm.command(&["update", id, "--plan", plan["plan_id"].as_str().unwrap(), "--yes", "--json"]);
     let mut run = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let marker = npm.dir.path().join("data").join("running.json");
     let child = || {
@@ -1730,7 +1754,7 @@ fn cli_reports_an_update_that_was_killed() {
 
     // 되돌릴 것이 없는 명령이지만 실행 전에 끊긴 실행을 확인한다. 잠금은 프로세스가 끝나면서 풀렸다.
     let next = || {
-        let out = npm.command(&["rollback", id]).output().unwrap();
+        let out = npm.command(&["rollback", id, "--json"]).output().unwrap();
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
     let first = next();

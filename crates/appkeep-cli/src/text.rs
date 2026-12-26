@@ -318,6 +318,14 @@ pub fn result_label(lang: Lang, result: &UpdateItemResult) -> String {
     if result.service_left_stopped() { format!("{outcome} · {}", tr!(lang, "outcome.service_check")) } else { outcome }
 }
 
+/// 기록에는 GitHub 방법이 밑줄 없이(`githubportable`) 저장되어 있어 문구의 이름에 맞춘다.
+pub fn history_method(lang: Lang, method: &str) -> String {
+    match method.strip_prefix("github") {
+        Some(kind) => label(lang, "method", &format!("github_{}", kind.trim_start_matches('_'))),
+        None => label(lang, "method", &method),
+    }
+}
+
 /// 여러 작업이 함께 쓰는 실행 환경이면 무엇이 쓰고 있는지 알려 준다.
 pub fn print_used_by(lang: Lang, processes: &[RunningProcess]) {
     let names = started_by(processes);
@@ -368,6 +376,12 @@ mod tests {
         });
         value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         value
+    }
+
+    #[test]
+    fn recorded_github_methods_are_shown_in_words() {
+        let shown = ["githubinstaller", "githubportable", "githubdeb", "npm"].map(|method| history_method(Lang::Ko, method));
+        assert_eq!(shown, ["GitHub 설치 파일 실행", "GitHub 무설치 파일 교체", "GitHub .deb 설치", "npm 업데이트"]);
     }
 
     #[test]
