@@ -36,10 +36,11 @@ export function isSystemManager(name: string | null | undefined): name is System
 }
 
 /** 체크 칸 대신 행에 표시할 이유 */
-export type SelectBlock = "protected" | "tool" | "no_file" | "upgrade_denied" | "not_found";
+export type SelectBlock = "itself" | "protected" | "tool" | "no_file" | "upgrade_denied" | "not_found";
 
 /** 앱에서 업데이트할 수 없는 항목의 이유. 고를 수 있으면 `null`이다. */
 export function selectBlock(app: AppEntry): SelectBlock | null {
+  if (app.itself) return "itself";
   if (app.protected) return "protected";
   // 공개 저장소가 아닌 출처이거나 설치 옵션을 옮길 수 없는 도구에는 명령이 없다.
   if ((app.management === "npm" || app.management === "uv") && !app.package?.update_command) return "tool";

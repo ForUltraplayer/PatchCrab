@@ -12,6 +12,7 @@ use crate::detect::{tool_command, winget_manifest};
 use crate::github::GitHubClient;
 use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, SCHEMA_VERSION};
 use crate::state::{ApiCache, AppPaths, CacheStore, InventoryStore};
+use crate::product::{COMMAND, NAME, REPOSITORY};
 use crate::update::backup::{HistoryOutcome, HistoryRecord, HistoryStore};
 use crate::update::runner::UpdatePlan;
 use crate::update::sys;
@@ -32,7 +33,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: &str = env!("APPKEEP_COMMIT");
 /// 저장소를 공개하기 전에는 제보하기 단추를 보여 주지 않는다.
 pub const REPORTS_OPEN: bool = false;
-const REPORT_URL: &str = "https://github.com/ForUltraplayer/AppKeep/issues/new";
 /// 문제가 난 프로그램을 고를 때 볼 최근 기록의 수
 const RECENT_RECORDS: usize = 50;
 const MAX_LOG_LINES: usize = 3000;
@@ -481,7 +481,7 @@ pub fn problem_text(paths: &AppPaths, app_id: &str) -> Result<String> {
     let app = apps.iter().find(|a| a.id == app_id);
     let private = is_private_record(record, apps);
     let rows = [
-        ("AppKeep", Some(format!("{VERSION} ({COMMIT}, {})", std::env::consts::ARCH))),
+        (NAME, Some(format!("{VERSION} ({COMMIT}, {})", std::env::consts::ARCH))),
         os_row(),
         ("App", Some(if private { PRIVATE.to_string() } else { record.app_name.clone() })),
         (
@@ -527,12 +527,12 @@ fn issue_url(code: Option<&str>) -> String {
         text.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).take(60).collect()
     };
     let code = code.map(|c| format!("&code={}", safe(c))).unwrap_or_default();
-    format!("{REPORT_URL}?template=bug.yml&version={}{code}", safe(VERSION))
+    format!("{REPOSITORY}/issues/new?template=bug.yml&version={}{code}", safe(VERSION))
 }
 
 /// 저장 창에 먼저 적어 둘 이름
 pub fn suggested_name() -> String {
-    format!("appkeep-diagnostics-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S"))
+    format!("{COMMAND}-diagnostics-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S"))
 }
 
 #[cfg(all(test, not(windows)))]

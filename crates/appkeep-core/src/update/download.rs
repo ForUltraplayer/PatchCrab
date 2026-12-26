@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 const MAX_REDIRECTS: usize = 5;
-const APP_USER_AGENT: &str = "AppKeep/0.2 (user-initiated updater)";
 /// 멈춘 전송을 기다리는 동안에도 취소가 바로 듣도록 확인하는 간격
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 /// 받은 크기를 알리는 간격. 조각마다 알리면 큰 파일에서는 화면과 CLI 출력이 수만 번 바뀐다.
@@ -254,7 +253,7 @@ impl Request<'_> {
         let resume = partial.source.clone().filter(|_| partial.bytes > 0);
         let mut current = self.first.clone();
         for _ in 0..=MAX_REDIRECTS {
-            let mut request = self.client.get(current.as_str()).header(USER_AGENT, APP_USER_AGENT);
+            let mut request = self.client.get(current.as_str()).header(USER_AGENT, crate::product::USER_AGENT);
             if let Some((etag, _)) = &resume {
                 request = request.header(RANGE, format!("bytes={}-", partial.bytes)).header(IF_RANGE, etag);
             }

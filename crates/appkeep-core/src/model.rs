@@ -1350,6 +1350,9 @@ pub struct AppEntry {
     pub received_file: Option<ReceivedFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub received_copies: Vec<ReceivedCopy>,
+    /// 이 프로그램 자신. 실행 중인 자신은 바꿀 수 없어 업데이트하지 않는다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub itself: bool,
     /// 새 릴리스는 있으나 이 PC에서 앱으로 설치할 수 있는 배포 파일이 없음
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_update_file: bool,

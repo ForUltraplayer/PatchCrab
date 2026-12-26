@@ -99,7 +99,7 @@ impl KeepAwake {
             POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
         };
         // `powercfg /requests`에 나오는 이유
-        let mut reason: Vec<u16> = "AppKeep is updating apps".encode_utf16().chain([0]).collect();
+        let mut reason: Vec<u16> = format!("{} is updating apps", crate::product::NAME).encode_utf16().chain([0]).collect();
         let context = REASON_CONTEXT {
             Version: POWER_REQUEST_CONTEXT_VERSION,
             Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
@@ -142,7 +142,7 @@ impl KeepAwake {
         use std::process::{Command, Stdio};
         let tool = crate::detect::tool_command::find_on_path("systemd-inhibit")?;
         Command::new(tool)
-            .args(["--what=sleep:idle", "--who=AppKeep", "--why=AppKeep is updating apps", "--mode=block", "cat"])
+            .args(["--what=sleep:idle", &format!("--who={}", crate::product::NAME), &format!("--why={} is updating apps", crate::product::NAME), "--mode=block", "cat"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

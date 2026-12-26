@@ -10,6 +10,7 @@ pub mod icons;
 pub mod model;
 pub mod origin;
 pub mod paths;
+pub mod product;
 #[cfg(test)]
 #[path = "../tests/common/program.rs"]
 mod testing;
@@ -2028,6 +2029,7 @@ mod tests {
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     if n == 0 {
                         return;
+            itself: false,
                     }
                     let req = String::from_utf8_lossy(&buf[..n]).to_string();
                     let path = req

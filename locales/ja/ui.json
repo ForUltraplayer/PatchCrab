@@ -137,6 +137,7 @@
   "row.block.upgrade_denied": "パッケージ情報で winget による更新が禁止されています。アプリ内の更新機能または公式のインストーラーで更新してください。",
   "row.block.not_found": "winget の更新コマンドではこのアプリが見つかりません。アプリ内の更新機能または公式のインストーラーで更新してください。",
   "row.security_fix": "セキュリティ修正",
+  "row.block.itself": "{app} の新しいバージョンは、このアプリからインストールできません。リリースページからダウンロードし、このアプリを閉じてからインストールしてください。",
   "row.set_by_user": "· 手動",
   "row.owner_changed": "所有者が変更",
   "row.repo_renamed": "名前が変更",

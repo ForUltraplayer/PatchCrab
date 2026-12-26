@@ -46,7 +46,7 @@ use crate::update::system::{self, NoRoot, SystemRevert, SystemRunner};
 use crate::update::winget_code;
 use crate::update::tool;
 use crate::update::verify::{self, SignerComparison, ZipLimits};
-use crate::{AppKeepError, DEFAULT_CACHE_TTL_SECS, Result, detect, load_config, paths, refresh, version};
+use crate::{AppKeepError, DEFAULT_CACHE_TTL_SECS, Result, detect, load_config, paths, product, refresh, version};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -101,6 +101,8 @@ pub enum VerificationKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockCode {
+    /// 실행 중인 자신을 바꿀 수 없어 릴리스 페이지에서 직접 받아야 함
+    OwnApp,
     PlanDrifted,
     ProtectedApp,
     OwnerChanged,
@@ -175,7 +177,8 @@ impl BlockCode {
     pub fn requires_user_confirmation(self) -> bool {
         matches!(
             self,
-            BlockCode::PlanDrifted
+            BlockCode::OwnApp
+                | BlockCode::PlanDrifted
                 | BlockCode::ProtectedApp
                 | BlockCode::OwnerChanged
                 | BlockCode::RecentRelease
@@ -1174,6 +1177,12 @@ async fn prepare_plan(
             });
         }
 
+        // 설치 파일이 실행 중인 앱을 끝내면 결과를 확인하고 기록할 프로세스가 없어진다. 다른 방법으로 풀 수 없으므로 가장 먼저 알린다.
+        if product::is_itself(app) {
+            block_code = Some(BlockCode::OwnApp);
+            blocked_reason = Some(msg!(OwnAppNotUpdated));
+        }
+
         let scope = RunningScope { app, apps: &snapshot.apps, config: &config, services: service_control };
         let own_handling = installer_stops_services(app, method, facts, selected_asset.as_ref(), running_as_admin);
         let running = check_running(&scope, runtime, own_handling);
@@ -1877,7 +1886,7 @@ pub(crate) async fn run_plan(
 
 fn admin_command<'a>(items: impl Iterator<Item = (&'a str, Option<BlockCode>)>) -> Option<String> {
     let ids: Vec<&str> = items.filter(|(_, code)| *code == Some(BlockCode::AdminRequired)).map(|(id, _)| id).collect();
-    (cfg!(windows) && !ids.is_empty()).then(|| format!("appkeep update {}", ids.join(" ")))
+    (cfg!(windows) && !ids.is_empty()).then(|| format!("{} update {}", crate::product::COMMAND, ids.join(" ")))
 }
 
 /// winget 패키지 ID가 같은 프로그램이 다른 범위로도 설치되어 있는지 확인한다.
@@ -2105,6 +2114,9 @@ fn check_safety_gates(
     let app = scope.app;
     let running_as_admin = runtime.running_as_admin();
     // 1. 우회 불가 차단(--allow-unverified 등으로 절대 통과하지 않음)
+    if item.block_code == Some(BlockCode::OwnApp) || product::is_itself(app) {
+        return Some((BlockCode::OwnApp, msg!(OwnAppNotUpdated), msg!(NextInstallOwnRelease)));
+    }
     // 계획을 만든 창과 실행하는 창의 계정이나 권한이 다를 수 있어 다시 확인한다.
     let blocked =
         privilege_block(app, item.method, item.installer, item.both_scopes, item.driver, running_as_admin, runtime.other_account())

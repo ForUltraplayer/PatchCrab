@@ -498,6 +498,8 @@ export interface AppEntry {
   downloads_file?: "installer" | "program" | null;
   received_file?: ReceivedFile | null;
   received_copies?: ReceivedCopy[];
+  /** 이 프로그램 자신. 실행 중인 자신은 바꿀 수 없어 업데이트하지 않는다. */
+  itself?: boolean;
   no_update_file?: boolean;
   executable_version?: { version: string; same_product: boolean } | null;
   install_scope?: InstallScopeInfo;
@@ -659,6 +661,7 @@ export interface BatchLinkInput {
 export type UpdateMethod = "winget" | "github_installer" | "github_portable" | "github_deb" | "npm" | "uv" | SystemManager;
 export type VerificationKind = "github_digest" | "checksum_file" | "none";
 export type BlockCode =
+  | "own_app"
   | "plan_drifted"
   | "protected_app"
   | "owner_changed"

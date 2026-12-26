@@ -4,6 +4,7 @@
 //! 관리자 권한으로 실행할 파일을 사용자 폴더에 두면, 해시와 서명을 확인한 뒤 실행하기 전에 일반 권한의 다른 프로그램이
 //! 그 파일을 바꿀 수 있다. 그래서 관리자 권한일 때는 SYSTEM과 Administrators만 쓸 수 있는 새 폴더를 항목마다 만든다.
 
+use crate::product::PROTECTED_PREFIX;
 use crate::state::AppPaths;
 use crate::update::sys;
 use chrono::Utc;
@@ -15,8 +16,6 @@ use std::time::Duration;
 
 /// 관리자만 쓸 수 있는 폴더를 만드는 방법. 시험은 일반 권한으로 실행되어 그런 폴더를 읽을 수 없으므로 바꿔 끼운다.
 pub type MakeProtected = Arc<dyn Fn() -> io::Result<PathBuf> + Send + Sync>;
-
-const PROTECTED_PREFIX: &str = "AppKeep-";
 
 /// 폴더 이름에 넣는 17자리 시각. 비정상 종료로 남은 폴더를 이 모양으로 알아본다.
 fn stamp() -> String {

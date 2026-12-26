@@ -70,6 +70,7 @@ message_codes! {
     GithubReleaseAvailable => "GitHub 새 릴리스 있음",
     GithubReleaseAvailableCached => "GitHub 새 릴리스 있음 (요청 한도 초과로 이전 결과 표시)",
     WingetUpgradeAvailable => "winget 업데이트 있음",
+    OwnAppNotUpdated => "{app}의 새 버전은 {app}에서 설치할 수 없습니다.",
     WindowsUpgradeTool => "Windows 자체를 새 버전으로 바꾸는 도구라 업데이트 대상에서 뺐습니다. Windows는 설정의 Windows 업데이트에서 업데이트하세요.",
     WingetNumberingDiffers => "winget에 등록된 {latest} 버전은 {released}에 나와, 설치된 {installed} 버전보다 먼저 나온 것으로 보입니다. 두 번호의 체계가 다를 수 있습니다.",
     WingetVersionDidNotChange => "winget으로 {latest} 버전을 설치했지만 설치된 버전이 바뀌지 않았습니다. winget에 등록된 번호가 이 프로그램의 버전과 다를 수 있습니다.",
@@ -111,7 +112,7 @@ message_codes! {
     UninstallPlanDrifted => "삭제 계획을 만든 뒤 프로그램이나 파일이 바뀌었습니다. 계획을 다시 확인하세요.",
     UninstallAppRunning => "프로그램이 실행 중이라 삭제하지 않았습니다 ({processes}). 프로그램을 닫은 뒤 다시 시도하세요.",
     UninstallNoMethod => "이 프로그램을 삭제할 방법을 찾지 못했습니다.",
-    UninstallBlockedSelf => "AppKeep 자체는 여기에서 삭제할 수 없습니다.",
+    UninstallBlockedSelf => "{app} 자체는 여기에서 삭제할 수 없습니다.",
     UninstallBlockedReceived => "받은 파일은 앱에서 삭제하지 않습니다. 필요하면 파일 탐색기에서 직접 삭제하세요.",
     UninstallBlockedDriver => "드라이버를 삭제하면 장치가 정상 작동하지 않을 수 있어 삭제를 차단했습니다.",
     UninstallBlockedRuntime => "다른 프로그램이 함께 사용하는 런타임이므로 삭제를 차단했습니다.",
@@ -389,7 +390,7 @@ message_codes! {
     ReopenNotStarted => "프로그램을 다시 열지 못했습니다. 시작 메뉴에서 직접 여세요. (명령: {command})",
     DiagnosticsWriteFailed => "진단 파일을 저장하지 못했습니다: {detail}",
     DiagnosticsNeedZip => "진단 파일의 이름은 .zip으로 끝나야 합니다.",
-    AnotherRunActive => "다른 AppKeep 창이나 명령에서 업데이트, 삭제, 되돌리기를 실행 중입니다. 끝난 뒤 다시 시도하세요.",
+    AnotherRunActive => "다른 {app} 창이나 명령에서 업데이트, 삭제, 되돌리기를 실행 중입니다. 끝난 뒤 다시 시도하세요.",
     AdminPlanChanged => "확인한 뒤 업데이트 계획이나 프로그램 목록이 바뀌어 관리자 권한으로 실행하지 않았습니다. 업데이트를 다시 준비하세요.",
     AdminRunDeclined => "관리자 권한 요청을 거절해 실행하지 않았습니다. 바뀐 것은 없습니다.",
     AdminRunNotStarted => "관리자 권한으로 시작하지 못했습니다: {detail}",
@@ -557,7 +558,7 @@ message_codes! {
     NextCheckPermissionNetwork => "프로그램을 닫고 권한과 네트워크 상태를 확인한 뒤 다시 시도하세요.",
     NextRestartPc => "작업을 저장한 뒤 PC를 다시 시작하세요.",
     NextRestartProgram => "실행 중인 프로그램을 닫았다가 다시 열면 새 버전이 쓰입니다.",
-    NextRootUnavailable => "sudo를 쓸 수 있는 계정으로 터미널에서 AppKeep CLI를 실행하세요.",
+    NextRootUnavailable => "sudo를 쓸 수 있는 계정으로 터미널에서 {app} CLI를 실행하세요.",
     NextWaitApt => "다른 설치나 자동 업데이트가 끝난 뒤 다시 시도하세요.",
     NextDpkgConfigure => "터미널에서 sudo dpkg --configure -a를 실행한 뒤 다시 시도하세요.",
     NextSystemRetry => "{manager} 오류를 확인한 뒤 다시 시도하세요.",
@@ -608,6 +609,7 @@ message_codes! {
     NextCheckNewAsset => "릴리스 페이지에 새 버전 파일이 올라왔는지 확인하세요.",
     NextInstallFromReleasePage => "릴리스 페이지에서 직접 받아 설치하세요.",
     NextOpenReleasePage => "릴리스 페이지를 직접 열어 확인하세요.",
+    NextInstallOwnRelease => "릴리스 페이지에서 새 버전을 받은 뒤 {app} 앱과 명령을 모두 끝내고 설치하세요.",
     NextReopenOrExclude => "앱을 닫고 일반 권한으로 다시 열거나, 이 항목을 제외하고 진행하세요.",
     NextRecreatePlan => "업데이트 확인을 다시 실행한 뒤 업데이트 계획을 다시 만드세요.",
     NextReplan => "업데이트 확인을 다시 실행한 뒤 업데이트 계획을 다시 만드세요.",
@@ -761,11 +763,12 @@ impl Message {
 impl fmt::Display for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&fill(self.code.compat_template(), |name| {
-            self.params.get(name).map(|p| match p {
-                Param::Number(n) => n.to_string(),
-                Param::Message(m) => m.to_string(),
-                Param::Text(t) => t.clone(),
-            })
+            match self.params.get(name) {
+                Some(Param::Number(n)) => Some(n.to_string()),
+                Some(Param::Message(m)) => Some(m.to_string()),
+                Some(Param::Text(t)) => Some(t.clone()),
+                None => (name == "app").then(|| crate::product::NAME.to_string()),
+            }
         }))
     }
 }

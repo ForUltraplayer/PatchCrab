@@ -26,7 +26,6 @@ const PACKAGE_RELEASE_PAGES: u32 = 3;
 const RELEASE_PAGE_SIZE: u32 = 100;
 /// 같은 해시의 릴리스를 찾지 못한 결과를 다시 확인하지 않는 시간.
 const DIGEST_MISS_TTL_SECS: i64 = 24 * 3600;
-const APP_USER_AGENT: &str = "AppKeep/0.1 (read-only release checker)";
 
 /// 캐시 항목 형식 버전(v2부터 릴리스 `assets` 목록이 포함됨을 보장함).
 pub const REPO_CACHE_FORMAT_VERSION: u32 = 2;
@@ -406,7 +405,7 @@ impl GitHubClient {
             let mut req = self
                 .http
                 .get(current.as_str())
-                .header(USER_AGENT, APP_USER_AGENT)
+                .header(USER_AGENT, crate::product::USER_AGENT)
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28");
 
@@ -1389,7 +1388,7 @@ impl GitHubClient {
             let resp = self
                 .http
                 .get(current.as_str())
-                .header(USER_AGENT, APP_USER_AGENT)
+                .header(USER_AGENT, crate::product::USER_AGENT)
                 .send()
                 .await
                 .map_err(|e| self.external_error(&e))?;

@@ -62,12 +62,13 @@ const APPS = [
   app("no-file", "low", { no_update_file: true }),
   tool("npm-ok", "npm install -g npm-ok@2.0.0"),
   tool("npm-private", null),
+  app("itself", "high", { itself: true }),
 ];
 
 test("filters and counts use the same rule", () => {
   assert.equal(impactOf({}), "unknown");
   const counts = countImpacts(APPS);
-  assert.deepEqual(counts, { low: 5, medium: 3, high: 3, unknown: 1 });
+  assert.deepEqual(counts, { low: 5, medium: 3, high: 4, unknown: 1 });
   const shown = (...active: Parameters<typeof matchesImpact>[1][number][]) =>
     APPS.filter((a) => matchesImpact(a, active)).length;
   assert.equal(shown(), APPS.length);
@@ -115,10 +116,10 @@ test("partial selection is mixed", () => {
 
 test("reports why a row cannot be selected", () => {
   assert.deepEqual(
-    ["low-1", "protected", "no-file", "npm-ok", "npm-private", "moved"].map((id) =>
+    ["low-1", "protected", "no-file", "npm-ok", "npm-private", "moved", "itself"].map((id) =>
       selectBlock(APPS.find((a) => a.id === id)!),
     ),
-    [null, "protected", "no_file", null, "tool", null],
+    [null, "protected", "no_file", null, "tool", null, "itself"],
   );
   const updated = APPS.map((a) => (a.id === "low-1" ? { ...a, status: "up_to_date" as const } : a));
   assert.deepEqual(keepSelectable(["low-1", "low-2", "protected", "gone"], updated), ["low-2"]);

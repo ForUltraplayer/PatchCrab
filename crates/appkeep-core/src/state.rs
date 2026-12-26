@@ -6,6 +6,7 @@ use crate::github::{
     REPO_CACHE_FORMAT_VERSION,
 };
 use crate::model::{AppConfig, InventorySnapshot, SCHEMA_VERSION};
+use crate::product::DATA_FOLDER;
 use crate::{Result, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -36,12 +37,12 @@ impl AppPaths {
         }
         #[cfg(windows)]
         let folder = |name: &str| {
-            std::env::var(name).map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(".")).join("AppKeep")
+            std::env::var(name).map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(".")).join(DATA_FOLDER)
         };
         #[cfg(windows)]
         let (config_dir, cache_dir, data_dir) = (folder("APPDATA"), folder("LOCALAPPDATA"), folder("LOCALAPPDATA"));
         #[cfg(not(windows))]
-        let folder = |name: &str, default: &str| xdg_dir(name, default).unwrap_or_else(|| PathBuf::from(".")).join("appkeep");
+        let folder = |name: &str, default: &str| xdg_dir(name, default).unwrap_or_else(|| PathBuf::from(".")).join(DATA_FOLDER);
         #[cfg(not(windows))]
         let (config_dir, cache_dir, data_dir) = (
             folder("XDG_CONFIG_HOME", ".config"),

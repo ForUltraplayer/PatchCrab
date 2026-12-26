@@ -25,7 +25,6 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-const APP_USER_AGENT: &str = "AppKeep/0.1 (read-only release checker)";
 const PACKAGE_CONCURRENCY: usize = 4;
 const GITHUB_ADVISORY_CONCURRENCY: usize = 4;
 /// 보안 공지 조회가 남겨 두는 GitHub 호출 수. 이후의 릴리스 확인과 저장소 검색에 쓴다.
@@ -73,7 +72,7 @@ struct Http {
 
 impl Http {
     fn get(&self, url: &str) -> reqwest::RequestBuilder {
-        self.client.get(url).header(USER_AGENT, APP_USER_AGENT)
+        self.client.get(url).header(USER_AGENT, crate::product::USER_AGENT)
     }
 
     async fn send(&self, req: reqwest::RequestBuilder, max_body: usize) -> Result<Response, LookupError> {
@@ -445,7 +444,7 @@ async fn refresh_npm(
             async move {
                 let url = format!("{}/-/npm/v1/security/advisories/bulk", http.endpoints.npm);
                 let body = HashMap::from([(q.name.clone(), vec![q.installed.clone()])]);
-                let req = http.client.post(&url).header(USER_AGENT, APP_USER_AGENT).json(&body);
+                let req = http.client.post(&url).header(USER_AGENT, crate::product::USER_AGENT).json(&body);
                 let result: Result<HashMap<String, Vec<NpmBulkItem>>, _> =
                     http.json(req, SMALL_BODY).await;
                 entry.record(

@@ -9,6 +9,7 @@ use crate::model::{
     AppConfig, AppEntry, InventorySnapshot, PackageManager, SCHEMA_VERSION, SourceKind, SystemManager, SystemPackage, sentence,
 };
 use crate::paths::folder_key;
+use crate::product;
 use crate::state::{AppPaths, ConfigStore, InventoryStore, normalize_exe_path_key, write_json_atomic};
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::sys::{self, ShellExecOutcome};
@@ -404,8 +405,13 @@ type Blocked = (UninstallBlock, Message);
 
 /// 지우면 다른 프로그램이나 Windows가 동작하지 않을 수 있는 종류.
 fn protected_kind(app: &AppEntry) -> Option<Blocked> {
+    let winget_id = app.winget.as_ref().map_or("", |w| w.package_id.as_str());
+    let protected_id = PROTECTED_WINGET_IDS
+        .iter()
+        .any(|id| winget_id.eq_ignore_ascii_case(id) || winget_id.starts_with(&format!("{id}.")));
     let own_exe = std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned());
-    let is_own = app.name.eq_ignore_ascii_case("AppKeep")
+    // 이 프로그램이 든 폴더를 옮기거나 지우지 않게, 업데이트할 때보다 넓게 본다.
+    let is_own = product::is_itself(app)
         || own_exe.is_some_and(|own| {
             let own = normalize_exe_path_key(&own);
             [&app.executable_path, &app.install_location]
@@ -414,10 +420,6 @@ fn protected_kind(app: &AppEntry) -> Option<Blocked> {
                 .map(|p| normalize_exe_path_key(p))
                 .any(|p| own == p || own.starts_with(&folder_key(&p)))
         });
-    let winget_id = app.winget.as_ref().map_or("", |w| w.package_id.as_str());
-    let protected_id = PROTECTED_WINGET_IDS
-        .iter()
-        .any(|id| winget_id.eq_ignore_ascii_case(id) || winget_id.starts_with(&format!("{id}.")));
     if is_own {
         Some((UninstallBlock::AppKeepItself, msg!(UninstallBlockedSelf)))
     } else if app.received_file.is_some() {

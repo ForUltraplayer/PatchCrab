@@ -161,6 +161,7 @@
   "row.set_by_user": "· You",
   "row.owner_changed": "Owner changed",
   "row.repo_renamed": "Renamed",
+  "row.block.itself": "{app} can't install its own new version. Download it from the release page, close this app, then install it.",
   "archives.title": "Downloaded archives",
   "archives.open_release": "Open release",
   "list.empty": "No matching apps.",

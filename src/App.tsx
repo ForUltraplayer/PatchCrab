@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  AppWindow,
   Archive,
   Ban,
   ChevronDown,
@@ -164,6 +165,7 @@ function matchesSourceFilter(management: ManagementChannel, filter: SourceFilter
 }
 
 const BLOCK_ICONS = {
+  itself: AppWindow,
   protected: Shield,
   tool: Terminal,
   no_file: FileX2,
@@ -1851,7 +1853,7 @@ export function App() {
           <h2 className="m-0 font-semibold" style={{ fontSize: 16 }}>
             {t("list.never_checked")}
           </h2>
-          <p className="m-0" style={{ fontSize: 14, color: "var(--a-ink-muted)" }}>
+          <p className="m-0 max-w-xl text-balance" style={{ fontSize: 14, color: "var(--a-ink-muted)" }}>
             {t("list.never_checked_hint")}
           </p>
           <button

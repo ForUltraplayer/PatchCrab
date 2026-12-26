@@ -9,6 +9,7 @@ use crate::model::{
 };
 use crate::security::range::{self, VersionScheme};
 use crate::update::{HistoryRecord, InstallState, UpdateMethod, asset, runner};
+use crate::product;
 use crate::version::{self, FileVersionVerdict, ReleaseVersionBasis, VersionCompare};
 use chrono::{DateTime, Utc};
 use std::cmp::Ordering;
@@ -295,6 +296,7 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         app.status_code = None;
         app.set_status_reason(reason);
     }
+    app.itself = product::is_itself(app);
     app.no_update_file = matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
         && matches!(
             runner::choose_update_method(app),
@@ -910,6 +912,7 @@ mod tests {
             received_file: None,
             received_copies: Vec::new(),
             system_package: None,
+            itself: false,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
