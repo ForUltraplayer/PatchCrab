@@ -2,7 +2,7 @@
 @file verify-windows.ps1
 @brief 빌드한 CLI와 데스크톱 앱을 실제로 실행해 구조, 종료 코드, 세 언어, 배포 파일 선택, 창 표시를 확인한다.
 
-자료는 임시 폴더(APPKEEP_DATA_DIR)에만 저장한다. 결과와 화면 캡처는 OutDir에 남긴다.
+자료는 임시 폴더(PATCHCRAB_DATA_DIR)에만 저장한다. 결과와 화면 캡처는 OutDir에 남긴다.
 창을 띄우지 않으려면 -SkipDesktop을 쓴다.
 #>
 param(
@@ -13,11 +13,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$cli = (Resolve-Path "$BinDir/appkeep.exe").Path
-$desktop = (Resolve-Path "$BinDir/appkeep-desktop.exe").Path
+$cli = (Resolve-Path "$BinDir/pcrab.exe").Path
+$desktop = (Resolve-Path "$BinDir/patchcrab-desktop.exe").Path
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
-$work = Join-Path ([IO.Path]::GetTempPath()) "appkeep-verify-$PID"
+$work = Join-Path ([IO.Path]::GetTempPath()) "patchcrab-verify-$PID"
 New-Item -ItemType Directory -Force $work | Out-Null
 $failures = [Collections.Generic.List[string]]::new()
 $log = [Collections.Generic.List[string]]::new()
@@ -33,10 +33,10 @@ function Assert-That([bool]$ok, [string]$name, [string]$detail) {
 }
 
 # 콘솔 인코딩에 따라 한글과 일본어가 깨지지 않도록 출력을 UTF-8로 직접 읽는다.
-function Invoke-AppKeep([string]$dataDir, [string[]]$arguments) {
+function Invoke-PatchCrab([string]$dataDir, [string[]]$arguments) {
     $info = [Diagnostics.ProcessStartInfo]::new($cli)
     $arguments | ForEach-Object { $info.ArgumentList.Add($_) }
-    $info.Environment['APPKEEP_DATA_DIR'] = $dataDir
+    $info.Environment['PATCHCRAB_DATA_DIR'] = $dataDir
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
@@ -56,7 +56,7 @@ function Get-PeMachine([string]$path) {
 }
 
 function Get-UserDataState {
-    "$env:APPDATA\AppKeep", "$env:LOCALAPPDATA\AppKeep" | ForEach-Object {
+    "$env:APPDATA\PatchCrab", "$env:LOCALAPPDATA\PatchCrab" | ForEach-Object {
         if (Test-Path $_) {
             Get-ChildItem $_ -Recurse -File | ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }
         } else {
@@ -76,26 +76,26 @@ foreach ($file in $cli, $desktop) {
 
 # 2. 이 PC의 설치 목록 검색과 확인. winget이나 GitHub 요청 한도에 따라 20이 나올 수 있어 값을 기록한다.
 $data = "$work/data"
-$scan = Invoke-AppKeep $data 'scan', '--json'
+$scan = Invoke-PatchCrab $data 'scan', '--json'
 $scan.Out | Set-Content "$OutDir/scan.json"
 $scan.Err | Set-Content "$OutDir/scan.stderr.txt"
 $scanJson = $scan.Out | ConvertFrom-Json
 Assert-That ($scan.Code -in 0, 20 -and $scanJson.schema_version -eq '2.0') 'scan' "exit $($scan.Code)"
 
-$check = Invoke-AppKeep $data 'check', '--no-rescan', '--json'
+$check = Invoke-PatchCrab $data 'check', '--no-rescan', '--json'
 $check.Out | Set-Content "$OutDir/check.json"
 $check.Err | Set-Content "$OutDir/check.stderr.txt"
 $checkJson = $check.Out | ConvertFrom-Json
 Assert-That ($check.Code -in 0, 10, 20 -and $checkJson.schema_version -eq '2.0') 'check' "exit $($check.Code)"
 
-$list = Invoke-AppKeep $data 'list', '--json'
+$list = Invoke-PatchCrab $data 'list', '--json'
 $list.Out | Set-Content "$OutDir/list.json"
 $listJson = $list.Out | ConvertFrom-Json
 Assert-That ($list.Code -eq 0 -and $listJson.summary.total -gt 0) 'list' "exit $($list.Code), total $($listJson.summary.total), outdated $($listJson.summary.outdated), github $($listJson.summary.github_linked)"
 
-$missing = Invoke-AppKeep $data 'show', 'no-such-app-00000000', '--json'
+$missing = Invoke-PatchCrab $data 'show', 'no-such-app-00000000', '--json'
 Assert-That ($missing.Code -eq 3) 'exit-code unknown id' "exit $($missing.Code), expected 3"
-$usage = Invoke-AppKeep $data 'list', '--no-such-option'
+$usage = Invoke-PatchCrab $data 'list', '--no-such-option'
 Assert-That ($usage.Code -eq 2) 'exit-code bad option' "exit $($usage.Code), expected 2"
 
 # 3. 설치 파일을 받지 않고 실제 릴리스의 파일 이름으로 선택 규칙을 확인한다.
@@ -108,10 +108,10 @@ foreach ($sample in $samples) {
     $dir = "$work/apps/$($sample.Name)-$($sample.Version)"
     New-Item -ItemType Directory -Force $dir | Out-Null
     Set-Content "$dir/$($sample.Exe).exe" 'MZ sample'
-    $registered = Invoke-AppKeep $assetData 'register', $dir, '--name', $sample.Name, '--repo', $sample.Repo, '--json'
+    $registered = Invoke-PatchCrab $assetData 'register', $dir, '--name', $sample.Name, '--repo', $sample.Repo, '--json'
     $id = ($registered.Out | ConvertFrom-Json).app.id
-    $checked = Invoke-AppKeep $assetData 'check', '--id', $id, '--no-rescan', '--json'
-    $plan = Invoke-AppKeep $assetData 'update', $id, '--json'
+    $checked = Invoke-PatchCrab $assetData 'check', '--id', $id, '--no-rescan', '--json'
+    $plan = Invoke-PatchCrab $assetData 'update', $id, '--json'
     $plan.Out | Set-Content "$OutDir/plan-$($sample.Name).json"
     if ($checked.Code -ne 10) {
         # 요청 한도처럼 규칙과 관계없는 이유로 릴리스를 읽지 못한 경우이다.
@@ -122,7 +122,7 @@ foreach ($sample in $samples) {
     $expected = if ($Arch -eq 'arm64') { $sample.Arm64 } else { $sample.X64 }
     Assert-That ("$($item.selected_asset.name)" -match $expected) "asset $($sample.Name)" "selected '$($item.selected_asset.name)' ($($item.selected_asset.reason)), block '$($item.block_code)', candidates: $($item.asset_candidates.name -join ', ')"
 }
-$outdated = Invoke-AppKeep $assetData 'list', '--outdated', '--json'
+$outdated = Invoke-PatchCrab $assetData 'list', '--outdated', '--json'
 $expectedCode = if (($outdated.Out | ConvertFrom-Json).summary.outdated -gt 0) { 10 } else { 0 }
 Assert-That ($outdated.Code -eq $expectedCode) 'exit-code list --outdated' "exit $($outdated.Code), expected $expectedCode"
 
@@ -130,8 +130,8 @@ Assert-That ($outdated.Code -eq $expectedCode) 'exit-code list --outdated' "exit
 $hangul = '[\uAC00-\uD7A3]'
 $kana = '[\u3040-\u30FF]'
 foreach ($lang in 'ko', 'en', 'ja') {
-    $texts = Invoke-AppKeep $assetData '--lang', $lang, 'list'
-    $help = Invoke-AppKeep $assetData '--lang', $lang, '--help'
+    $texts = Invoke-PatchCrab $assetData '--lang', $lang, 'list'
+    $help = Invoke-PatchCrab $assetData '--lang', $lang, '--help'
     $text = $texts.Out + $help.Out
     $text | Set-Content "$OutDir/text-$lang.txt"
     $ok = switch ($lang) {
@@ -176,7 +176,7 @@ public static class NativeWindow {
 }
 '@
     $info = [Diagnostics.ProcessStartInfo]::new($desktop)
-    $info.Environment['APPKEEP_DATA_DIR'] = $data
+    $info.Environment['PATCHCRAB_DATA_DIR'] = $data
     $info.UseShellExecute = $false
     $app = [Diagnostics.Process]::Start($info)
     try {
@@ -220,7 +220,7 @@ public static class NativeWindow {
     }
 }
 
-Assert-That ((Get-UserDataState) -eq $userDataBefore) 'user data untouched' 'APPDATA and LOCALAPPDATA AppKeep folders'
+Assert-That ((Get-UserDataState) -eq $userDataBefore) 'user data untouched' 'APPDATA and LOCALAPPDATA PatchCrab folders'
 $log | Set-Content "$OutDir/result.txt"
 if ($env:GITHUB_STEP_SUMMARY) {
     '```', $log, '```' | Out-File $env:GITHUB_STEP_SUMMARY -Append

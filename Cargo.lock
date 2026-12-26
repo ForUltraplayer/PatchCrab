@@ -98,78 +98,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "appkeep-cli"
-version = "0.1.0"
-dependencies = [
- "appkeep-core",
- "appkeep-i18n",
- "chrono",
- "clap",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "winreg 0.55.0",
-]
-
-[[package]]
-name = "appkeep-core"
-version = "0.1.0"
-dependencies = [
- "backhand",
- "base64 0.22.1",
- "chrono",
- "flate2",
- "hex",
- "image",
- "libc",
- "liblzma",
- "regex",
- "reqwest 0.12.28",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "thiserror 2.0.24",
- "tokio",
- "toml",
- "url",
- "windows-sys 0.60.2",
- "winreg 0.55.0",
- "yaml-rust2",
- "zip",
-]
-
-[[package]]
-name = "appkeep-desktop"
-version = "0.1.0"
-dependencies = [
- "appkeep-core",
- "appkeep-i18n",
- "chrono",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tokio",
- "url",
- "windows-sys 0.60.2",
-]
-
-[[package]]
-name = "appkeep-i18n"
-version = "0.1.0"
-dependencies = [
- "appkeep-core",
- "serde",
- "serde_json",
- "windows-sys 0.60.2",
-]
-
-[[package]]
 name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2633,6 +2561,78 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "patchcrab-cli"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "patchcrab-core",
+ "patchcrab-i18n",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "winreg 0.55.0",
+]
+
+[[package]]
+name = "patchcrab-core"
+version = "0.1.0"
+dependencies = [
+ "backhand",
+ "base64 0.22.1",
+ "chrono",
+ "flate2",
+ "hex",
+ "image",
+ "libc",
+ "liblzma",
+ "regex",
+ "reqwest 0.12.28",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "toml",
+ "url",
+ "windows-sys 0.60.2",
+ "winreg 0.55.0",
+ "yaml-rust2",
+ "zip",
+]
+
+[[package]]
+name = "patchcrab-desktop"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "patchcrab-core",
+ "patchcrab-i18n",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tokio",
+ "url",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "patchcrab-i18n"
+version = "0.1.0"
+dependencies = [
+ "patchcrab-core",
+ "serde",
+ "serde_json",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 # @brief 빌드한 CLI와 데스크톱 앱을 실제로 실행해 구조, 종료 코드, 세 언어, 배포 파일 선택, 설치와 삭제, 창 표시를 확인한다.
 #
 # 사용법: verify-linux.sh <x64|arm64> <cli|app> <target/release 폴더> <결과 폴더>
-# 자료는 임시 폴더(APPKEEP_DATA_DIR)에만 저장한다. app은 deb를 설치했다가 지우므로 sudo가 필요하고, 창은 가상 화면에만 띄운다.
+# 자료는 임시 폴더(PATCHCRAB_DATA_DIR)에만 저장한다. app은 deb를 설치했다가 지우므로 sudo가 필요하고, 창은 가상 화면에만 띄운다.
 set -uo pipefail
 
 arch=$1 part=$2 bin=$(realpath "$3")
@@ -22,15 +22,15 @@ check() {
 }
 elf_ok() { readelf -h "$1" | grep -q "Machine:.*$machine"; }
 glibc() { readelf -V "$1" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1; }
-user_data() { find "$HOME/.local/share/appkeep" "$HOME/.config/appkeep" "$HOME/.cache/appkeep" "$HOME/.local/share/AppKeep" -type f -printf '%p %s %T@\n' 2>/dev/null; }
+user_data() { find "$HOME/.local/share/patchcrab" "$HOME/.config/patchcrab" "$HOME/.cache/patchcrab" "$HOME/.local/share/PatchCrab" -type f -printf '%p %s %T@\n' 2>/dev/null; }
 
 machine=$([ "$arch" = arm64 ] && echo AArch64 || echo X86-64)
 before=$(user_data)
 
 verify_cli() {
-  local cli=$bin/appkeep data=$work/data assets=$work/asset-data code
-  ak() { APPKEEP_DATA_DIR=$1 "$cli" "${@:2}"; }
-  check "elf appkeep" "$machine, $(stat -c %s "$cli") bytes, needs $(glibc "$cli")" elf_ok "$cli"
+  local cli=$bin/pcrab data=$work/data assets=$work/asset-data code
+  ak() { PATCHCRAB_DATA_DIR=$1 "$cli" "${@:2}"; }
+  check "elf pcrab" "$machine, $(stat -c %s "$cli") bytes, needs $(glibc "$cli")" elf_ok "$cli"
 
   # 1. 이 PC의 설치 목록 검색과 확인. GitHub 요청 한도에 따라 20이 나올 수 있어 값을 기록한다.
   ak "$data" scan --json > "$out/scan.json" 2> "$out/scan.stderr.txt"; code=$?
@@ -89,10 +89,10 @@ verify_cli() {
 show_window() {
   local name=$1 colors=0 window app
   shift
-  APPKEEP_DATA_DIR=$work/window-$name "$@" > "$out/$name.log" 2>&1 &
+  PATCHCRAB_DATA_DIR=$work/window-$name "$@" > "$out/$name.log" 2>&1 &
   app=$!
   for _ in $(seq 60); do
-    window=$(xdotool search --onlyvisible --name '^AppKeep$' 2> /dev/null | head -1)
+    window=$(xdotool search --onlyvisible --name '^PatchCrab$' 2> /dev/null | head -1)
     [ -n "$window" ] && break
     sleep 1
   done
@@ -109,7 +109,7 @@ show_window() {
 
 verify_app() {
   local deb image package files exe desktop icon
-  check "elf appkeep-desktop" "$machine, $(stat -c %s "$bin/appkeep-desktop") bytes, needs $(glibc "$bin/appkeep-desktop")" elf_ok "$bin/appkeep-desktop"
+  check "elf patchcrab-desktop" "$machine, $(stat -c %s "$bin/patchcrab-desktop") bytes, needs $(glibc "$bin/patchcrab-desktop")" elf_ok "$bin/patchcrab-desktop"
   deb=$(ls "$bin"/bundle/deb/*.deb)
   image=$(ls "$bin"/bundle/appimage/*.AppImage)
   package=$(dpkg-deb -f "$deb" Package)
@@ -119,12 +119,12 @@ verify_app() {
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$deb" > "$out/deb-install.log" 2>&1
   check "deb install" "$(dpkg-query -W -f '${Status} ${Version}' "$package" 2>&1)" dpkg-query -W "$package"
   files=$(dpkg-query -L "$package")
-  exe=/usr/bin/appkeep-desktop
+  exe=/usr/bin/patchcrab-desktop
   desktop=$(grep '\.desktop$' <<< "$files")
   icon=$(sed -n 's/^Icon=//p' "$desktop")
   check "deb libraries" "$exe" bash -c '! ldd "$1" | grep "not found"' _ "$exe"
   check "deb desktop file" "$desktop: $(grep -E '^(Name|Exec|Icon|Categories)=' "$desktop" | paste -sd' ')" desktop-file-validate "$desktop"
-  check "deb command" "$(/usr/bin/appkeep --version 2>&1)" /usr/bin/appkeep --version
+  check "deb command" "$(/usr/bin/pcrab --version 2>&1)" /usr/bin/pcrab --version
   check "deb licenses" "$(grep -c '/licenses/' <<< "$files") files" grep -q '/licenses/THIRD-PARTY.txt$' <<< "$files"
   check "deb icons" "$(grep "/$icon.png" <<< "$files" | paste -sd' ')" grep -q "/hicolor/128x128/apps/$icon.png" <<< "$files"
 
@@ -145,7 +145,7 @@ verify_app() {
 }
 
 "verify_$part"
-check "user data untouched" "appkeep folders in the home directory" [ "$(user_data)" = "$before" ]
+check "user data untouched" "patchcrab folders in the home directory" [ "$(user_data)" = "$before" ]
 rm -rf "$work"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   { echo '```'; cat "$out/result-$part.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

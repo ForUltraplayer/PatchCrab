@@ -91,7 +91,7 @@ const server = http.createServer((request, response) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), "appkeep-screens-"));
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "patchcrab-screens-"));
 const browserPath =
   process.env.BROWSER_PATH ??
   path.join(process.env["ProgramFiles(x86)"] ?? "", "Microsoft/Edge/Application/msedge.exe");
@@ -603,7 +603,7 @@ async function checkRest(lang, theme, size) {
   expect(name("diagnostics"), (await text("[data-testid=diagnostics-redacted]")).includes("37"), "가린 곳의 수가 없음");
   const sentErrors = await evaluate(`(async () => {
     const sent = [];
-    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => (sent.push([command, args]), "C:\\\\Diagnostics\\\\appkeep.zip") };
+    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => (sent.push([command, args]), "C:\\\\Diagnostics\\\\pcrab.zip") };
     [...document.querySelectorAll("dialog[open]")].at(-1).querySelector(".ak-run-btn").click();
     setTimeout(() => { throw new TypeError("sample uncaught"); });
     Promise.reject({ code: "sample_rejected" });

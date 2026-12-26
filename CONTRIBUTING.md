@@ -6,8 +6,8 @@
 
 | 하려는 일 | 방법 |
 |---|---|
-| 업데이트, 삭제, 되돌리기, 확인이 잘못됨 | [버그 제보](https://github.com/ForUltraplayer/AppKeep/issues/new?template=bug.yml). 실패한 결과에서 `문제 정보 복사`를 눌러 붙이면 버전과 환경, 코드가 모두 들어갑니다. |
-| 있으면 하는 기능, 불편한 점 | [기능 제안](https://github.com/ForUltraplayer/AppKeep/issues/new?template=feature.yml) |
+| 업데이트, 삭제, 되돌리기, 확인이 잘못됨 | [버그 제보](https://github.com/ForUltraplayer/PatchCrab/issues/new?template=bug.yml). 실패한 결과에서 `문제 정보 복사`를 눌러 붙이면 버전과 환경, 코드가 모두 들어갑니다. |
+| 있으면 하는 기능, 불편한 점 | [기능 제안](https://github.com/ForUltraplayer/PatchCrab/issues/new?template=feature.yml) |
 | Mac에서 시험 | 기능 제안 양식에 쓸 수 있는 Mac의 종류와 macOS 버전을 적어 주세요. |
 | 보안 문제 | 이슈로 올리지 말고 [보안 제보 방법](SECURITY.md)을 따라 주세요. |
 
@@ -16,7 +16,7 @@
 ## 코드 변경
 
 1. 큰 변경은 먼저 이슈로 방향을 맞춥니다. 자동 업데이트, 예약 실행, 상시 실행은 넣지 않습니다.
-2. 실제 프로그램을 바꾸지 않고 시험합니다. 자동 테스트는 가짜 winget과 임시 폴더를 쓰며, 직접 실행해 볼 때는 `APPKEEP_DATA_DIR`에 빈 폴더를 지정합니다.
+2. 실제 프로그램을 바꾸지 않고 시험합니다. 자동 테스트는 가짜 winget과 임시 폴더를 쓰며, 직접 실행해 볼 때는 `PATCHCRAB_DATA_DIR`에 빈 폴더를 지정합니다.
 3. 화면이나 CLI의 문구를 바꾸면 한국어, 영어, 일본어를 함께 고치고 [용어집](docs/glossary.md)을 따릅니다. README, 사용 안내, 이 문서는 한국어판과 영어판을 함께 고칩니다.
 4. `cargo test --workspace`, `npm run build`, `npm test`가 통과하는지 확인합니다. 화면을 바꿨으면 `npm run check:screens`도 실행합니다.
 5. 이름, 메일, 실제 프로그램 목록 같은 개인 정보가 코드, 시험 자료, 화면 그림에 들어가지 않게 합니다.
@@ -46,14 +46,14 @@ npm test
 npm run check:screens
 
 # 릴리스 빌드
-cargo build --release -p appkeep-cli
-cargo build --release -p appkeep-desktop --features tauri/custom-protocol
+cargo build --release -p patchcrab-cli
+cargo build --release -p patchcrab-desktop --features tauri/custom-protocol
 ```
 
 `CARGO_TARGET_DIR`를 지정하지 않았다면 릴리스 빌드 결과물은 `.\target\release\`에 생성되며 아래 명령으로 데스크톱 앱을 실행합니다.
 
 ```powershell
-.\target\release\appkeep-desktop.exe
+.\target\release\patchcrab-desktop.exe
 ```
 
 ### Linux
@@ -71,22 +71,22 @@ cargo test --workspace
 npm test
 
 # CLI
-cargo build --release -p appkeep-cli
+cargo build --release -p patchcrab-cli
 
 # 데스크톱 앱과 CLI (deb · AppImage)
 npm run package
 ```
 
-결과물은 `target/release/appkeep`, `target/release/bundle/deb`, `target/release/bundle/appimage`에 생성됩니다. `npm run check:screens`는 `BROWSER_PATH`에 Chromium 계열 브라우저의 실행 파일을 지정해야 합니다.
+결과물은 `target/release/pcrab`, `target/release/bundle/deb`, `target/release/bundle/appimage`에 생성됩니다. `npm run check:screens`는 `BROWSER_PATH`에 Chromium 계열 브라우저의 실행 파일을 지정해야 합니다.
 
 ```bash
 # deb 설치 · 삭제
-sudo apt install ./target/release/bundle/deb/AppKeep_*.deb
-sudo apt remove app-keep
+sudo apt install ./target/release/bundle/deb/PatchCrab_*.deb
+sudo apt remove patch-crab
 
 # AppImage 실행
-chmod +x target/release/bundle/appimage/AppKeep_*.AppImage
-./target/release/bundle/appimage/AppKeep_*.AppImage
+chmod +x target/release/bundle/appimage/PatchCrab_*.AppImage
+./target/release/bundle/appimage/PatchCrab_*.AppImage
 ```
 
 ### 배포 파일
@@ -103,5 +103,5 @@ npm run package
 영어와 일본어 번역은 원어민 검토를 받지 않았습니다. 문구는 `locales/<언어>`(`ko`, `en`, `ja`)에 있으며 용어 기준은 [docs/glossary.md](docs/glossary.md)를 따릅니다. 문구를 수정한 뒤 아래 명령으로 누락된 키와 자리표시 불일치를 확인합니다.
 
 ```powershell
-cargo test -p appkeep-i18n
+cargo test -p patchcrab-i18n
 ```

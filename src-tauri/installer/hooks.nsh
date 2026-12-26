@@ -6,8 +6,8 @@
 ; PATH는 여기에서 읽거나 쓰지 않는다. NSIS의 문자열에는 길이 제한이 있어 긴 PATH가 잘릴 수 있으므로 CLI가 바꾼다.
 
 ; 이름을 바꿀 때는 docs/releasing.md의 목록을 따른다.
-!define CLI_NAME "appkeep"
-!define DATA_FOLDER "AppKeep"
+!define CLI_NAME "pcrab"
+!define DATA_FOLDER "PatchCrab"
 
 !macro Text name english korean japanese
   LangString ${name} 1033 "${english}"

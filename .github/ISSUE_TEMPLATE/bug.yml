@@ -17,7 +17,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: AppKeep 버전 / AppKeep version
+      label: PatchCrab 버전 / PatchCrab version
       description: 문제 정보를 붙여 넣었으면 비워 두어도 됩니다. / You can leave this empty if you pasted the problem details.
       placeholder: 0.1.0
   - type: dropdown
@@ -46,4 +46,4 @@ body:
     id: diagnostics
     attributes:
       label: 진단 파일 / Diagnostics file
-      description: 설정의 "진단 파일 만들기" 또는 `appkeep diagnose --out 파일.zip`으로 만든 ZIP을 끌어다 놓으세요. / Drag in the ZIP from Settings > "Create diagnostics file" or `appkeep diagnose --out file.zip`.
+      description: 설정의 "진단 파일 만들기" 또는 `pcrab diagnose --out 파일.zip`으로 만든 ZIP을 끌어다 놓으세요. / Drag in the ZIP from Settings > "Create diagnostics file" or `pcrab diagnose --out file.zip`.

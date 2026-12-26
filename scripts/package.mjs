@@ -3,7 +3,7 @@
  * @brief 이 PC의 운영체제와 CPU에 맞는 배포 파일을 만들고 배포 이름으로 모음
  *
  * Windows: 설치 파일(NSIS)과 무설치 ZIP. Linux: deb와 AppImage. 모두 앱과 라이선스 고지를 넣고, AppImage를 뺀 나머지에는 CLI도 넣는다.
- * 이름의 규칙은 AppKeep이 자신의 배포 파일을 하나로 고를 수 있는지 확인하는 `crates/appkeep-core/tests/product.rs`와 같아야 한다.
+ * 이름의 규칙은 PatchCrab이 자신의 배포 파일을 하나로 고를 수 있는지 확인하는 `crates/patchcrab-core/tests/product.rs`와 같아야 한다.
  * 사용: node scripts/package.mjs [결과 폴더(기본 release)]
  */
 import { execFileSync } from "node:child_process";
@@ -24,11 +24,11 @@ if (!["win32", "linux"].includes(process.platform) || !["x64", "arm64"].includes
 
 const NAME = read("src-tauri/tauri.conf.json").productName;
 const meta = JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps", "--locked"], { cwd: ROOT, encoding: "utf8" }));
-const VERSION = meta.packages.find((p) => p.name === "appkeep-desktop").version;
+const VERSION = meta.packages.find((p) => p.name === "patchcrab-desktop").version;
 const RELEASE = path.join(meta.target_directory, "release");
 const exe = (name) => (WINDOWS ? `${name}.exe` : name);
-const CLI = path.join(RELEASE, exe("appkeep"));
-const APP = path.join(RELEASE, exe("appkeep-desktop"));
+const CLI = path.join(RELEASE, exe("pcrab"));
+const APP = path.join(RELEASE, exe("patchcrab-desktop"));
 
 /** 실행 파일의 CPU. 다른 CPU용으로 빌드한 것을 잘못된 이름으로 내보내지 않게 한다. */
 function cpuOf(file) {
@@ -37,7 +37,7 @@ function cpuOf(file) {
   return { 0x8664: "x64", 0xaa64: "arm64", 0x3e: "x64", 0xb7: "arm64" }[machine] ?? `0x${machine.toString(16)}`;
 }
 
-run("cargo", ["build", "--release", "--locked", "-p", "appkeep-cli"]);
+run("cargo", ["build", "--release", "--locked", "-p", "patchcrab-cli"]);
 
 // tauri.conf.json에 바로 적으면 이 파일들이 없는 개발 빌드가 실패하므로, 모아 둔 뒤 `--config`로 더한다.
 const stage = path.join(ROOT, "src-tauri/bundle");
@@ -45,7 +45,7 @@ fs.rmSync(stage, { recursive: true, force: true });
 const licenses = path.join(stage, "licenses");
 fs.mkdirSync(path.join(stage, "bin"), { recursive: true });
 fs.mkdirSync(licenses, { recursive: true });
-fs.copyFileSync(CLI, path.join(stage, "bin", exe("appkeep")));
+fs.copyFileSync(CLI, path.join(stage, "bin", exe("pcrab")));
 fs.copyFileSync(path.join(ROOT, "LICENSE"), path.join(licenses, "LICENSE.txt"));
 fs.copyFileSync(path.join(ROOT, "LICENSES/Pretendard-OFL.txt"), path.join(licenses, "Pretendard-OFL.txt"));
 const notices = writeNotices(path.join(licenses, "THIRD-PARTY.txt"));
@@ -80,7 +80,7 @@ if (WINDOWS) {
   const work = fs.mkdtempSync(path.join(OUT, ".zip-"));
   const folder = path.join(work, NAME);
   fs.cpSync(stage, folder, { recursive: true });
-  fs.copyFileSync(APP, path.join(folder, "appkeep-desktop.exe"));
+  fs.copyFileSync(APP, path.join(folder, "patchcrab-desktop.exe"));
   const zip = target(`windows_${ARCH}_portable.zip`);
   fs.rmSync(zip, { force: true });
   // Windows에 든 tar는 확장자를 보고 ZIP으로 만든다. Git의 tar는 만들지 못하므로 위치를 정해 부른다.

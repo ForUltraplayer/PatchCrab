@@ -7,7 +7,7 @@
     "linux": {
       "deb": {
         "files": {
-          "/usr/bin/appkeep": "bundle/bin/appkeep"
+          "/usr/bin/pcrab": "bundle/bin/pcrab"
         }
       }
     }

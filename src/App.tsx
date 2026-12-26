@@ -1,6 +1,6 @@
 /**
  * @file App.tsx
- * @brief AppKeep 메인 화면(A안: 촘촘한 2단 목록 + 고정 상세, 좁은 창 단일 열 전환)
+ * @brief PatchCrab 메인 화면(A안: 촘촘한 2단 목록 + 고정 상세, 좁은 창 단일 열 전환)
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -284,14 +284,14 @@ function applyThemePreference(pref: ThemePreference) {
   if (pref === "system") {
     meta.setAttribute("content", "light dark");
     try {
-      localStorage.removeItem("appkeep-color-scheme");
+      localStorage.removeItem("patchcrab-color-scheme");
     } catch {
       // 저장소 비허용 환경에서는 현재 문서 상태만 유지함
     }
   } else {
     meta.setAttribute("content", pref);
     try {
-      localStorage.setItem("appkeep-color-scheme", pref);
+      localStorage.setItem("patchcrab-color-scheme", pref);
     } catch {
       // 저장소 비허용 환경에서는 현재 문서 상태만 유지함
     }
@@ -396,7 +396,7 @@ export function App() {
     const t = params.get("theme");
     if (t === "light" || t === "dark") return t;
     try {
-      const saved = localStorage.getItem("appkeep-color-scheme");
+      const saved = localStorage.getItem("patchcrab-color-scheme");
       return saved === "light" || saved === "dark" ? saved : "system";
     } catch {
       return "system";
@@ -1560,7 +1560,7 @@ export function App() {
 
         <div className="ak-header-tools">
           <div className="ak-search relative flex items-center">
-            <label htmlFor="appkeep-search" className="visually-hidden">
+            <label htmlFor="patchcrab-search" className="visually-hidden">
               {t("header.search_label")}
             </label>
             <Search
@@ -1571,7 +1571,7 @@ export function App() {
             />
             <input
               ref={searchRef}
-              id="appkeep-search"
+              id="patchcrab-search"
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}

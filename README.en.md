@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="src-tauri/icons/icon.png" alt="AppKeep" width="96" height="96">
+  <img src="src-tauri/icons/icon.png" alt="PatchCrab" width="96" height="96">
 </p>
 
-<h1 align="center">AppKeep</h1>
+<h1 align="center">PatchCrab</h1>
 
 <p align="center">
   <strong>Keep every installed app up to date from one list, even the ones you forgot where you got. For Windows and Linux.</strong>
@@ -28,32 +28,32 @@
 
 ---
 
-Apps you downloaded from GitHub, portable apps you only unzipped, and tools installed with npm or uv have no common place that tells you about new versions. AppKeep puts them in one list together with your winget apps, checks for new versions, and updates only the ones you pick.
+Apps you downloaded from GitHub, portable apps you only unzipped, and tools installed with npm or uv have no common place that tells you about new versions. PatchCrab puts them in one list together with your winget apps, checks for new versions, and updates only the ones you pick.
 
-- **It finds where an app came from.** AppKeep compares install records and download marks on files to link an app to its GitHub repository or winget package. If only the name is similar, it shows a candidate and doesn't link it.
+- **It finds where an app came from.** PatchCrab compares install records and download marks on files to link an app to its GitHub repository or winget package. If only the name is similar, it shows a candidate and doesn't link it.
 - **It warns you before it runs anything.** You see in advance which updates remove the current version first, need administrator rights, involve a running app or a service that has to stop, or use a file that can't be verified.
-- **You can roll back.** Portable apps are restored from a backup, and npm and uv tools by reinstalling the previous version. Apps updated with an installer or winget can't be rolled back, and AppKeep says so before you start.
-- **The app and the command line do the same things.** The CLI (`appkeep`) has JSON output and a plan-then-confirm flow, so AI agents can use it too.
+- **You can roll back.** Portable apps are restored from a backup, and npm and uv tools by reinstalling the previous version. Apps updated with an installer or winget can't be rolled back, and PatchCrab says so before you start.
+- **The app and the command line do the same things.** The CLI (`pcrab`, shorter to type than the product name) has JSON output and a plan-then-confirm flow, so AI agents can use it too.
 
-AppKeep is available in English, Korean, and Japanese. On Linux (Ubuntu-focused, preview), it lists apt, flatpak, and snap packages instead of winget.
+PatchCrab is available in English, Korean, and Japanese. On Linux (Ubuntu-focused, preview), it lists apt, flatpak, and snap packages instead of winget.
 
 ![The list of apps with updates and the details of one app](docs/preview.en.png)
 
 ## Install
 
-Download one file for your PC from the [releases page](https://github.com/ForUltraplayer/AppKeep/releases/latest). It contains both the app and the CLI (the AppImage has only the app).
+Download one file for your PC from the [releases page](https://github.com/ForUltraplayer/PatchCrab/releases/latest). It contains both the app and the CLI (the AppImage has only the app).
 
 | PC | File | Notes |
 |---|---|---|
-| Windows 10 and 11 (x64) | `AppKeep_<version>_windows_x64-setup.exe` | For most PCs. Installs for the current user, no administrator rights needed |
-| Windows 10 and 11 (x64), without installing | `AppKeep_<version>_windows_x64_portable.zip` | Extract it and run `appkeep-desktop.exe` |
-| Windows 11 (ARM64, preview) | `AppKeep_<version>_windows_arm64-setup.exe` · `_portable.zip` | Use this instead of the x64 file on an ARM64 PC |
-| Ubuntu 24.04 or later (x64 and ARM64, preview) | `AppKeep_<version>_linux_<x64 or arm64>.deb` | `sudo apt install ./<file>` |
-| Ubuntu 24.04 or later, without installing | `AppKeep_<version>_linux_<x64 or arm64>.AppImage` | Make it executable, then run it |
+| Windows 10 and 11 (x64) | `PatchCrab_<version>_windows_x64-setup.exe` | For most PCs. Installs for the current user, no administrator rights needed |
+| Windows 10 and 11 (x64), without installing | `PatchCrab_<version>_windows_x64_portable.zip` | Extract it and run `patchcrab-desktop.exe` |
+| Windows 11 (ARM64, preview) | `PatchCrab_<version>_windows_arm64-setup.exe` · `_portable.zip` | Use this instead of the x64 file on an ARM64 PC |
+| Ubuntu 24.04 or later (x64 and ARM64, preview) | `PatchCrab_<version>_linux_<x64 or arm64>.deb` | `sudo apt install ./<file>` |
+| Ubuntu 24.04 or later, without installing | `PatchCrab_<version>_linux_<x64 or arm64>.AppImage` | Make it executable, then run it |
 
-- **WebView2**: On Windows, AppKeep uses the Microsoft Edge WebView2 Runtime to show its window. Windows 11 and most Windows 10 PCs already have it. If it's missing, the installer downloads it from Microsoft, which is the only time installing needs the internet. The portable ZIP doesn't install it but shows where to get it.
-- **Command line**: The last page of the installer asks whether to add the `appkeep` command to your PATH. If you leave it off, PATH isn't changed. The `deb` installs `/usr/bin/appkeep`.
-- **New versions**: AppKeep appears in its own list but doesn't replace itself. Download the new installer from the releases page and run it. Your settings and history are kept.
+- **WebView2**: On Windows, PatchCrab uses the Microsoft Edge WebView2 Runtime to show its window. Windows 11 and most Windows 10 PCs already have it. If it's missing, the installer downloads it from Microsoft, which is the only time installing needs the internet. The portable ZIP doesn't install it but shows where to get it.
+- **Command line**: The last page of the installer asks whether to add the `pcrab` command to your PATH. If you leave it off, PATH isn't changed. The `deb` installs `/usr/bin/pcrab`.
+- **New versions**: PatchCrab appears in its own list but doesn't replace itself. Download the new installer from the releases page and run it. Your settings and history are kept.
 - **Uninstall**: Use Windows `Settings` → `Apps`. Your settings, history, and backups are kept unless you select the option in the uninstaller and confirm once more.
 
 The installer is about 11 MB. These are medians of five runs on the development PC (Windows 11 x64, Ryzen 7 9800X3D) with 234 apps in the list: 0.6 seconds from starting the app until the list is ready, about 116 MB of private memory while it's open, including WebView2 (about 430 MB if shared memory is added up for each process). Signed in to GitHub, the first check took 21 seconds and checking everything again, including 35 linked repositories, took 9 seconds. Your PC and connection will differ.
@@ -62,27 +62,27 @@ ARM64 and Linux are previews. The [user guide](docs/guide.en.md#what-was-checked
 
 ### If Windows shows a warning
 
-AppKeep doesn't have a code signing certificate yet. Windows shows it as an `Unknown publisher`, and Microsoft Defender SmartScreen may warn about it because it's a new file that few people have downloaded. Don't turn the warning off. Before you run the file, check that it's the same one that was published.
+PatchCrab doesn't have a code signing certificate yet. Windows shows it as an `Unknown publisher`, and Microsoft Defender SmartScreen may warn about it because it's a new file that few people have downloaded. Don't turn the warning off. Before you run the file, check that it's the same one that was published.
 
 1. Download only from the releases page above.
 2. Calculate the SHA-256 of the file in PowerShell.
 
    ```powershell
-   Get-FileHash .\AppKeep_0.1.0_windows_x64-setup.exe
+   Get-FileHash .\PatchCrab_0.1.0_windows_x64-setup.exe
    ```
 
 3. Compare it with the value in `SHA256SUMS.txt` in the same release. If they differ, delete the file and don't run it.
 4. With GitHub CLI (`gh`), you can also check that the file was built by GitHub Actions in this repository.
 
    ```powershell
-   gh attestation verify .\AppKeep_0.1.0_windows_x64-setup.exe --repo ForUltraplayer/AppKeep
+   gh attestation verify .\PatchCrab_0.1.0_windows_x64-setup.exe --repo ForUltraplayer/PatchCrab
    ```
 
 A match means the file is exactly the one that was published. It doesn't guarantee that the program has no problems.
 
 ## First steps
 
-1. Open AppKeep and click `Check for updates`. The first check builds the list and looks up new versions, which can take about a minute.
+1. Open PatchCrab and click `Check for updates`. The first check builds the list and looks up new versions, which can take about a minute.
 2. Under `Update available`, check the apps you want to update and click `Review updates`.
 3. Review the method, the file, how it's verified, and whether you can roll back, then run it. Apps that need your attention come first, with the reason.
 4. For an app that isn't linked, look for repository candidates or a winget ID in its details and confirm one yourself. If a portable app wasn't found, drag it into the window.
@@ -92,10 +92,10 @@ If you have more than about 30 apps from GitHub, sign in with GitHub CLI first. 
 In a terminal, it looks like this. All commands and the steps for AI agents are in the [CLI documentation](docs/cli.md) (Korean); the [user guide](docs/guide.en.md#command-line) has more examples in English.
 
 ```powershell
-appkeep check                      # look for new versions
-appkeep list --outdated            # apps with an update
-appkeep update <ID>                # shows a plan, runs nothing
-appkeep update <ID> --plan <plan ID> --yes
+pcrab check                      # look for new versions
+pcrab list --outdated            # apps with an update
+pcrab update <ID>                # shows a plan, runs nothing
+pcrab update <ID> --plan <plan ID> --yes
 ```
 
 ## What it doesn't do
@@ -141,32 +141,32 @@ appkeep update <ID> --plan <plan ID> --yes
 
 GitHub accepts only 60 requests an hour from a PC that isn't signed in. Checking one repository usually takes two requests, so about 30 can be checked at a time. The remaining apps are checked first the next time, after the limit resets.
 
-Install [GitHub CLI](https://cli.github.com) and run `gh auth login` in a terminal to raise the limit to 5,000 requests an hour. AppKeep gets the token from `gh`, keeps it in memory only, and never saves it.
+Install [GitHub CLI](https://cli.github.com) and run `gh auth login` in a terminal to raise the limit to 5,000 requests an hour. PatchCrab gets the token from `gh`, keeps it in memory only, and never saves it.
 
 #### Does it work without winget?
 
 Apps from GitHub, portable apps, and npm and uv tools are still checked. Only new versions of apps listed in winget can't be. winget comes with App Installer from Microsoft Store.
 
-#### An app is in the list, but AppKeep never shows a new version for it
+#### An app is in the list, but PatchCrab never shows a new version for it
 
-AppKeep doesn't guess when it isn't sure where an app came from. Link the repository or find and confirm the winget ID in the details, and it's checked from then on.
+PatchCrab doesn't guess when it isn't sure where an app came from. Link the repository or find and confirm the winget ID in the details, and it's checked from then on.
 
 #### An update failed
 
-The results show the reason and what to do next. If it looks like a problem in AppKeep, click `Copy problem details` and paste it into a [bug report](https://github.com/ForUltraplayer/AppKeep/issues/new?template=bug.yml). A diagnostics file is created only on your PC and never sent automatically.
+The results show the reason and what to do next. If it looks like a problem in PatchCrab, click `Copy problem details` and paste it into a [bug report](https://github.com/ForUltraplayer/PatchCrab/issues/new?template=bug.yml). A diagnostics file is created only on your PC and never sent automatically.
 
 ## Similar tools
 
 Checked on 2026-12-26 in each tool's official documentation and source code. We didn't install them to compare.
 
-| Tool (version checked) | Better choice when | How it differs from AppKeep |
+| Tool (version checked) | Better choice when | How it differs from PatchCrab |
 |---|---|---|
 | [Komi Store](https://github.com/komi-store/komi-store) 1.9.4 (formerly GitHub Store) | You want to discover and install new apps from GitHub, Codeberg, or Forgejo, or you use Android or macOS | Finding installed apps, linking them to repositories, and tracking new versions are only in the Android version. The desktop version hands the downloaded installer to the operating system and keeps no record of it. We found no winget or npm support and no CLI |
 | [UniGetUI](https://github.com/Devolutions/UniGetUI) 2027.1.0 | You want to find and install new apps from many package managers such as winget, Scoop, and Chocolatey, or need scheduled automatic updates or moving your list to a new PC | We found no way to link portable apps outside a package manager to their GitHub repositories |
-| [winget](https://github.com/microsoft/winget-cli) 1.30.320 | You want one command to install and update winget packages, set up a PC from a file, or manage PCs with company policies | Updates only packages listed in winget. AppKeep also updates those through winget |
+| [winget](https://github.com/microsoft/winget-cli) 1.30.320 | You want one command to install and update winget packages, set up a PC from a file, or manage PCs with company policies | Updates only packages listed in winget. PatchCrab also updates those through winget |
 | [Topgrade](https://github.com/topgrade-rs/topgrade) 18.0.0 | You want one command to update everything, including the operating system, firmware, and developer tools, or you use macOS or BSD | Runs the update command of each package manager in turn. We found no per-app list or linking to a source |
 
-AppKeep fits when you have many installed apps whose source you forgot or that no package manager covers, and when you want to review each update.
+PatchCrab fits when you have many installed apps whose source you forgot or that no package manager covers, and when you want to review each update.
 
 ## More documentation
 

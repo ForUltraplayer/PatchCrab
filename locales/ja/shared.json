@@ -1,5 +1,5 @@
 {
-  "app_name": "AppKeep",
+  "app_name": "PatchCrab",
   "status.outdated": "更新あり",
   "status.recent": "リリース直後",
   "status.needs_check": "要確認",
@@ -143,7 +143,7 @@
   "upgrade_behavior.may_uninstall_previous": "現在のバージョンを先に削除する可能性あり",
   "upgrade_behavior.deny": "winget では更新不可",
   "upgrade_behavior.unknown": "確認できませんでした · 現在のバージョンを先に削除する可能性もあります",
-  "close_block.app_keep_itself": "{app} 自身は終了しません。",
+  "close_block.this_app": "{app} 自身は終了しません。",
   "close_block.parent_program": "このアプリを起動したプログラムのため終了しません。直接閉じてください。",
   "close_block.windows_component": "Windows の構成要素のため終了しません。直接閉じてください。",
   "close_block.driver": "ドライバーのため終了しません。直接閉じてください。",

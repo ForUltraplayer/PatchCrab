@@ -105,7 +105,7 @@
   "rollback.done": "이전 버전으로 되돌렸습니다: {name} (백업 {backup_id})",
   "uninstall.in_progress_cli": "삭제하는 중... 제거 프로그램 창이 열리면 안내에 따라 진행하세요.",
   "refresh_index.started": "apt 패키지 목록을 새로 받는 중... 비밀번호를 물으면 이 계정의 비밀번호를 입력하세요.",
-  "refresh_index.done": "패키지 목록을 새로 받았습니다. appkeep check로 새 버전을 확인하세요.",
+  "refresh_index.done": "패키지 목록을 새로 받았습니다. pcrab check로 새 버전을 확인하세요.",
   "uninstall.plan": "삭제 계획을 만들었습니다: {name} {version} ({plan_id})",
   "uninstall.method": "방법: {method}",
   "uninstall.command": "명령: {command}",

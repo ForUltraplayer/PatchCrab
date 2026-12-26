@@ -52,7 +52,7 @@ jobs:
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run this workflow on main, not $GITHUB_REF"; exit 1; }
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -vV
-          actual=$(cargo metadata --no-deps --locked --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0)).packages.find((p) => p.name === "appkeep-desktop").version')
+          actual=$(cargo metadata --no-deps --locked --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0)).packages.find((p) => p.name === "patchcrab-desktop").version')
           [ "$actual" = "$VERSION" ] || { echo "::error::Cargo.toml has $actual, not $VERSION"; exit 1; }
           grep -qF "## [$VERSION]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $VERSION"; exit 1; }
           [ "$(node -p process.arch)" = "$ARCH" ]

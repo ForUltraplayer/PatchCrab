@@ -86,11 +86,11 @@ jobs:
 
       - name: Build CLI
         if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
-        run: cargo build --release --locked -p appkeep-cli
+        run: cargo build --release --locked -p patchcrab-cli
 
       - name: Build desktop app
         if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
-        run: cargo build --release --locked -p appkeep-desktop --features tauri/custom-protocol
+        run: cargo build --release --locked -p patchcrab-desktop --features tauri/custom-protocol
 
       - name: Verify binaries
         if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
@@ -99,10 +99,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         with:
-          name: appkeep-windows-${{ matrix.arch }}
+          name: patchcrab-windows-${{ matrix.arch }}
           path: |
-            target/release/appkeep.exe
-            target/release/appkeep-desktop.exe
+            target/release/pcrab.exe
+            target/release/patchcrab-desktop.exe
             verify/
           retention-days: 7
           if-no-files-found: warn

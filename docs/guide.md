@@ -47,7 +47,7 @@
 - **Linux의 apt · flatpak · snap (시험판)**: 직접 설치한 패키지만 목록에 표시하고 배포판 기본 패키지는 뺍니다. 고르지 않은 패키지가 함께 바뀌거나 지워지면 먼저 보여 주고 따로 확인받습니다. 관리자 권한은 필요한 명령 하나에만 요청합니다. GitHub에서 받은 AppImage, 압축 파일, 단일 실행 파일, `.deb`도 업데이트합니다.
 - **프로그램 삭제**: 등록된 제거 프로그램, Windows Installer, winget으로 삭제하거나 무설치 프로그램을 휴지통으로 옮깁니다. 한 번에 하나씩 내용을 확인한 뒤 실행하고, 실제로 없어졌는지 다시 확인합니다.
 - **부가 기능: 확인된 `보안 수정` 표시**: 받을 수 있는 업데이트로 해결되는 확인된 취약점이 있을 때만 목록에 `보안 수정`을 표시하고 `업데이트 있음` 안에서 위에 둡니다. 상세 화면에서 이유와 접어 둔 `근거`(식별 번호, 심각도, 버전 범위, 수정 버전, 자료, 확인 시각, 원문 링크)를 확인할 수 있습니다.
-- **오프라인 UI & 에이전트용 CLI**: 로컬 번들(Pretendard 서브셋 woff2, `lucide-react`)만으로 동작하며 외부 웹폰트나 CDN을 요청하지 않습니다. 핵심 판정 로직을 공유하는 `appkeep` CLI가 `--json`(`schema_version: "2.0"`), `--dry-run`, 종료 코드를 지원합니다.
+- **오프라인 UI & 에이전트용 CLI**: 로컬 번들(Pretendard 서브셋 woff2, `lucide-react`)만으로 동작하며 외부 웹폰트나 CDN을 요청하지 않습니다. 핵심 판정 로직을 공유하는 `pcrab` CLI가 `--json`(`schema_version: "2.0"`), `--dry-run`, 종료 코드를 지원합니다.
 - **한국어 · 영어 · 일본어 지원**: 화면과 CLI가 한국어, 영어, 일본어로 표시됩니다. 처음에는 Windows 표시 언어를 따르며(지원하지 않는 언어는 영어), `설정`의 `언어`나 CLI `--lang`으로 바꿀 수 있습니다. 저장소 소개, 릴리스 노트, 보안 공지 제목, winget 출력은 원문으로 표시합니다.
 
 ## 저장 위치
@@ -55,11 +55,11 @@
 | 항목 | 내용 |
 |---|---|
 | 필수 런타임 | Windows: WebView2 런타임<br>Linux: WebKitGTK 4.1(`deb`는 함께 설치, AppImage는 파일에 포함) |
-| 설정 경로 | Windows: `%APPDATA%\AppKeep\config.json`<br>Linux: `~/.config/appkeep/config.json` |
-| 데이터 경로 | Windows: `%LOCALAPPDATA%\AppKeep`<br>Linux: `~/.local/share/appkeep` · `~/.cache/appkeep`<br>(`APPKEEP_DATA_DIR`로 재정의 가능) |
-| 로그 경로 | Windows: `%LOCALAPPDATA%\AppKeep\logs`<br>Linux: `~/.local/share/appkeep/logs`<br>(앱을 끈 뒤 폴더를 지워도 됨) |
+| 설정 경로 | Windows: `%APPDATA%\PatchCrab\config.json`<br>Linux: `~/.config/patchcrab/config.json` |
+| 데이터 경로 | Windows: `%LOCALAPPDATA%\PatchCrab`<br>Linux: `~/.local/share/patchcrab` · `~/.cache/patchcrab`<br>(`PATCHCRAB_DATA_DIR`로 재정의 가능) |
+| 로그 경로 | Windows: `%LOCALAPPDATA%\PatchCrab\logs`<br>Linux: `~/.local/share/patchcrab/logs`<br>(앱을 끈 뒤 폴더를 지워도 됨) |
 
-- 설치 파일로 설치한 앱과 CLI는 `%LOCALAPPDATA%\Programs\AppKeep`에 있습니다. 위의 설정, 데이터와는 다른 폴더입니다.
+- 설치 파일로 설치한 앱과 CLI는 `%LOCALAPPDATA%\Programs\PatchCrab`에 있습니다. 위의 설정, 데이터와는 다른 폴더입니다.
 - 앱을 제거해도 설정, 기록, 백업은 남습니다. 제거 화면에서 자료를 삭제하는 항목을 선택하고 한 번 더 확인하면 함께 지웁니다.
 - 무설치 ZIP으로 쓴 경우에는 압축을 푼 폴더를 지우고, 자료도 필요 없으면 위의 폴더를 직접 지웁니다. 백업을 지우면 업데이트한 무설치 프로그램을 이전 버전으로 되돌릴 수 없습니다.
 

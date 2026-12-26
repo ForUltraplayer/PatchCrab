@@ -23,11 +23,11 @@
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음
 - winget ID 후보는 사용자가 `winget ID 찾기`를 누르거나 `suggest --winget`을 실행할 때만 찾으며, 프로그램 이름을 `winget search --source winget` 명령에 넘김
 - GitHub에서 받은 프로그램을 업데이트하면 고른 릴리스 파일을 `github.com`에서 내려받음
-- 모든 요청에는 프로그램 이름과 버전(`AppKeep/<버전>`)을 `User-Agent`로 보냄
+- 모든 요청에는 프로그램 이름과 버전(`PatchCrab/<버전>`)을 `User-Agent`로 보냄
 - 운영자가 받는 서버와 사용 통계는 없음
 - 업데이트를 확인할 때 새 버전이 있는 winget 패키지의 ID를 `winget list --id <ID> --exact` 명령에 넘김
 - npm · uv 도구를 업데이트하면 `npm`과 `uv`가 각자의 저장소에서 패키지를 내려받음
-- Linux에서 apt · flatpak · snap 패키지를 업데이트하면 각 관리자가 설정된 저장소에서 패키지를 내려받음. AppKeep은 저장소 설정을 바꾸지 않음
+- Linux에서 apt · flatpak · snap 패키지를 업데이트하면 각 관리자가 설정된 저장소에서 패키지를 내려받음. PatchCrab은 저장소 설정을 바꾸지 않음
 - 파일 해시로 버전을 판정할 때는 이 PC에서 해시를 비교하며 해시를 보내지 않음
 - 보안 자료는 `check` 실행 또는 화면의 `업데이트 확인` 클릭 시에만 조회하고 24시간 보관하며, 다시 조회하지 못하면 이전 자료와 확인 시각을 표시함
 - npm 설정에 다른 저장소가 지정된 도구와 git · 로컬 폴더 · 파일 주소로 설치했다고 확인된 도구의 이름은 npm 저장소나 PyPI에 보내지 않음
@@ -40,13 +40,13 @@
 
 | 구분 | 위치 | 만드는 때 |
 |---|---|---|
-| 로그 | Windows: `%LOCALAPPDATA%\AppKeep\logs\*.jsonl`<br>Linux: `~/.local/share/appkeep/logs/*.jsonl` | 앱과 CLI를 실행하는 동안 |
-| winget 로그 사본 | `%LOCALAPPDATA%\AppKeep\logs\winget\*.log` | winget 명령이 실패했을 때 |
-| 진단 파일(ZIP) | 사용자가 고른 위치 | 화면의 `진단 파일 만들기` 또는 `appkeep diagnose --out`을 실행했을 때만 |
+| 로그 | Windows: `%LOCALAPPDATA%\PatchCrab\logs\*.jsonl`<br>Linux: `~/.local/share/patchcrab/logs/*.jsonl` | 앱과 CLI를 실행하는 동안 |
+| winget 로그 사본 | `%LOCALAPPDATA%\PatchCrab\logs\winget\*.log` | winget 명령이 실패했을 때 |
+| 진단 파일(ZIP) | 사용자가 고른 위치 | 화면의 `진단 파일 만들기` 또는 `pcrab diagnose --out`을 실행했을 때만 |
 
 | 진단 파일의 내용 | 파일 |
 |---|---|
-| AppKeep · Windows · WebView2 · winget · npm · uv의 버전, 표시 언어, 권한, 설정 요약<br>Linux: 배포판 이름과 버전 · 커널 · apt · flatpak · snap의 버전 | `system.json` |
+| PatchCrab · Windows · WebView2 · winget · npm · uv의 버전, 표시 언어, 권한, 설정 요약<br>Linux: 배포판 이름과 버전 · 커널 · apt · flatpak · snap의 버전 | `system.json` |
 | 문제가 난 프로그램의 버전, 설치 형식 · 범위 · 위치, 업데이트 출처 | `apps.json` |
 | 그 프로그램의 가장 최근 계획(고른 파일, 다른 후보, 막힌 이유) | `plan.json` |
 | 그 프로그램의 기록 | `history.json` |
@@ -77,16 +77,16 @@
 
 ### 지우는 방법
 
-1. AppKeep과 실행 중인 `appkeep` 명령을 끝냄
-2. Windows는 `%LOCALAPPDATA%\AppKeep\logs`, Linux는 `~/.local/share/appkeep/logs` 폴더를 지움. 다음에 실행하면 새로 만듦
+1. PatchCrab과 실행 중인 `pcrab` 명령을 끝냄
+2. Windows는 `%LOCALAPPDATA%\PatchCrab\logs`, Linux는 `~/.local/share/patchcrab/logs` 폴더를 지움. 다음에 실행하면 새로 만듦
 3. 진단 파일은 저장한 위치에서 직접 지움
 
 ```powershell
-Remove-Item -Recurse "$env:LOCALAPPDATA\AppKeep\logs"
+Remove-Item -Recurse "$env:LOCALAPPDATA\PatchCrab\logs"
 ```
 
 ```bash
-rm -r ~/.local/share/appkeep/logs
+rm -r ~/.local/share/patchcrab/logs
 ```
 
 - 업데이트 기록(`history.json`)은 이 폴더에 없으므로 그대로 남음

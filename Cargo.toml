@@ -1,12 +1,12 @@
 [workspace]
-members = ["crates/appkeep-core", "crates/appkeep-i18n", "crates/appkeep-cli", "src-tauri"]
+members = ["crates/patchcrab-core", "crates/patchcrab-i18n", "crates/patchcrab-cli", "src-tauri"]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/ForUltraplayer/AppKeep"
+repository = "https://github.com/ForUltraplayer/PatchCrab"
 
 [profile.release]
 codegen-units = 1

@@ -97,7 +97,7 @@ export async function loadInitialState(): Promise<InitialPayload> {
       running_as_admin: data.running_as_admin ?? false,
       other_account: data.other_account ?? false,
       reports_open: data.reports_open ?? false,
-      log_dir: data.platform === "linux" ? "~/.local/state/appkeep/logs" : "%LOCALAPPDATA%\\AppKeep\\logs",
+      log_dir: data.platform === "linux" ? "~/.local/state/patchcrab/logs" : "%LOCALAPPDATA%\\PatchCrab\\logs",
       platform: data.platform ?? "windows",
       config: data.config,
       snapshot: data.snapshot,
@@ -110,7 +110,7 @@ export async function loadInitialState(): Promise<InitialPayload> {
     running_as_admin: false,
     other_account: false,
     reports_open: false,
-    log_dir: "%LOCALAPPDATA%\\AppKeep\\logs",
+    log_dir: "%LOCALAPPDATA%\\PatchCrab\\logs",
     platform: "windows",
     config: {
       schema_version: "2.0",

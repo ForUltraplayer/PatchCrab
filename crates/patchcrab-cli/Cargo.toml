@@ -1,0 +1,26 @@
+[package]
+name = "patchcrab-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Command line tool that lists, checks and updates installed apps"
+
+[[bin]]
+name = "pcrab"
+path = "src/main.rs"
+
+[dependencies]
+patchcrab-core = { path = "../patchcrab-core" }
+patchcrab-i18n = { path = "../patchcrab-i18n" }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "string"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
+[dev-dependencies]
+tempfile = "3"

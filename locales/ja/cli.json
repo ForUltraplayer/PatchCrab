@@ -105,7 +105,7 @@
   "rollback.done": "元に戻しました: {name} (バックアップ {backup_id})",
   "uninstall.in_progress_cli": "アンインストールしています... アンインストーラーが開いたら案内に従ってください。",
   "refresh_index.started": "apt のパッケージ一覧を更新しています... パスワードを求められたら、このアカウントのパスワードを入力してください。",
-  "refresh_index.done": "パッケージ一覧を更新しました。appkeep check で新しいバージョンを確認してください。",
+  "refresh_index.done": "パッケージ一覧を更新しました。pcrab check で新しいバージョンを確認してください。",
   "uninstall.plan": "アンインストールの計画を作成しました: {name} {version} ({plan_id})",
   "uninstall.method": "方法: {method}",
   "uninstall.command": "コマンド: {command}",

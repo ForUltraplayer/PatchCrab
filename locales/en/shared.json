@@ -1,5 +1,5 @@
 {
-  "app_name": "AppKeep",
+  "app_name": "PatchCrab",
   "status.outdated": "Update available",
   "status.recent": "Just released",
   "status.needs_check": "Needs review",
@@ -146,7 +146,7 @@
   "upgrade_behavior.may_uninstall_previous": "May remove the current version first",
   "upgrade_behavior.deny": "Can't be updated with winget",
   "upgrade_behavior.unknown": "Couldn't check · may remove the current version first",
-  "close_block.app_keep_itself": "{app} doesn't close itself.",
+  "close_block.this_app": "{app} doesn't close itself.",
   "close_block.parent_program": "This app was started from it, so it isn't closed for you. Close it yourself.",
   "close_block.windows_component": "It's part of Windows, so it isn't closed for you. Close it yourself.",
   "close_block.driver": "It's a driver, so it isn't closed for you. Close it yourself.",

@@ -63,11 +63,11 @@ jobs:
 
       - name: Test core and CLI
         if: ${{ !cancelled() && inputs.target != 'app' }}
-        run: cargo test --workspace --exclude appkeep-desktop --locked --no-fail-fast
+        run: cargo test --workspace --exclude patchcrab-desktop --locked --no-fail-fast
 
       - name: Build CLI
         if: ${{ !cancelled() && inputs.target != 'app' }}
-        run: cargo build --release --locked -p appkeep-cli
+        run: cargo build --release --locked -p patchcrab-cli
 
       - name: Verify CLI
         if: ${{ !cancelled() && inputs.target != 'app' }}
@@ -93,9 +93,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: appkeep-linux-${{ inputs.arch }}-${{ inputs.target }}
+          name: patchcrab-linux-${{ inputs.arch }}-${{ inputs.target }}
           path: |
-            target/release/appkeep
+            target/release/pcrab
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
             verify/

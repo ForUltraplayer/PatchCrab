@@ -1,5 +1,5 @@
 [package]
-name = "appkeep-desktop"
+name = "patchcrab-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,15 +7,15 @@ repository.workspace = true
 description = "Desktop app that lists, checks and updates installed apps"
 
 [lib]
-name = "appkeep_desktop_lib"
+name = "patchcrab_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-appkeep-core = { path = "../crates/appkeep-core" }
-appkeep-i18n = { path = "../crates/appkeep-i18n" }
+patchcrab-core = { path = "../crates/patchcrab-core" }
+patchcrab-i18n = { path = "../crates/patchcrab-i18n" }
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

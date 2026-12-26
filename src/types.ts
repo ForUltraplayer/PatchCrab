@@ -1,6 +1,6 @@
 /**
  * @file types.ts
- * @brief appkeep-core JSON 출력과 1:1 대응하는 프런트엔드 타입 정의
+ * @brief patchcrab-core JSON 출력과 1:1 대응하는 프런트엔드 타입 정의
  */
 import type { CloseView } from "./components/CloseRunning.tsx";
 
@@ -693,7 +693,7 @@ export type BlockCode =
   | "system_conflict"
   | "system_locked";
 export type CloseBlock =
-  | "app_keep_itself"
+  | "this_app"
   | "parent_program"
   | "windows_component"
   | "driver"
@@ -891,7 +891,7 @@ export interface UpdateProgressEvent {
   cancellable: boolean;
   downloaded_bytes: number;
   total_bytes: number | null;
-  /** 이번 실행에서 AppKeep이 직접 받는 파일의 합계. winget · npm · uv가 받는 크기는 들어 있지 않다. */
+  /** 이번 실행에서 PatchCrab이 직접 받는 파일의 합계. winget · npm · uv가 받는 크기는 들어 있지 않다. */
   run_downloaded_bytes?: number;
   run_total_bytes?: number;
   message: string;

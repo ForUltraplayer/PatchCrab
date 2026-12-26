@@ -1,17 +1,17 @@
 //! @file lib.rs
-//! @brief Tauri v2 IPC 명령 · appkeep-core 연결 · 비활성 검증 창 옵션
+//! @brief Tauri v2 IPC 명령 · patchcrab-core 연결 · 비활성 검증 창 옵션
 
-use appkeep_core::detect::zone::{self, GitHubUrlMatch};
-use appkeep_core::diagnostics::bundle::{self, Bundle};
-use appkeep_core::diagnostics::log::{Event, Log, install_panic_hook, log_dir};
-use appkeep_core::diagnostics::run::{Interruption, recover};
-use appkeep_core::message::Message;
-use appkeep_core::model::{
+use patchcrab_core::detect::zone::{self, GitHubUrlMatch};
+use patchcrab_core::diagnostics::bundle::{self, Bundle};
+use patchcrab_core::diagnostics::log::{Event, Log, install_panic_hook, log_dir};
+use patchcrab_core::diagnostics::run::{Interruption, recover};
+use patchcrab_core::message::Message;
+use patchcrab_core::model::{
     AppConfig, AppEntry, InventorySnapshot, LanguageSetting, RegisterOutcome, RepoCandidate, ScanSummary,
     UpdateRiskTier, WingetCandidateReport,
 };
-use appkeep_core::state::{AppPaths, InventoryStore};
-use appkeep_core::update::{
+use patchcrab_core::state::{AppPaths, InventoryStore};
+use patchcrab_core::update::{
     BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
     UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, backup as update_backup, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen::{self, ReopenTarget}, execute_update_plan as core_execute_update_plan,
@@ -19,13 +19,13 @@ use appkeep_core::update::{
     prepare_update_plan as core_prepare_update_plan, refresh_package_index as core_refresh_package_index, rollback_any, sys,
 };
 #[cfg(windows)]
-use appkeep_core::update::{UpdateRuntime, handoff::{self, Handoff}, prepare_admin_plan as core_prepare_admin_plan};
-use appkeep_core::update::system::SystemRunner;
-use appkeep_core::uninstall::{
+use patchcrab_core::update::{UpdateRuntime, handoff::{self, Handoff}, prepare_admin_plan as core_prepare_admin_plan};
+use patchcrab_core::update::system::SystemRunner;
+use patchcrab_core::uninstall::{
     UninstallPlan, UninstallResult, execute_uninstall as core_execute_uninstall,
     prepare_uninstall as core_prepare_uninstall, preview_uninstall as core_preview_uninstall,
 };
-use appkeep_core::{
+use patchcrab_core::{
     BatchSuggestOptions, BatchSuggestReport, WingetDescriptionUpdate, check_updates,
     fetch_single_winget_description, hydrate_snapshot_for_view, icons,
     link_repos_batch as core_link_repos_batch, load_config, msg,
@@ -36,7 +36,7 @@ use appkeep_core::{
     split_full_name, status, suggest_all_repos, suggest_repos as core_suggest_repos,
     unregister_manual_app as core_unregister_manual_app, version,
 };
-use appkeep_i18n::{Lang, tr};
+use patchcrab_i18n::{Lang, tr};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -422,7 +422,7 @@ async fn run_batch_suggest(
 
     let paths = AppPaths::resolve();
     let handle = app_handle.clone();
-    let progress = move |p: appkeep_core::BatchSuggestProgress| {
+    let progress = move |p: patchcrab_core::BatchSuggestProgress| {
         let _ = handle.emit("batch-suggest-progress", &p);
     };
     let result = suggest_all_repos(
@@ -731,7 +731,7 @@ async fn execute_update_plan(
     let paths = AppPaths::resolve();
     let running = begin_run(&app_handle, &state, &paths, control.clone()).await?;
     let handle = app_handle.clone();
-    let progress = move |ev: appkeep_core::update::UpdateProgressEvent| {
+    let progress = move |ev: patchcrab_core::update::UpdateProgressEvent| {
         let _ = handle.emit("update-progress", &ev);
     };
     let result = core_execute_update_plan(running.lock(), &paths, &plan_id, &options, control, Some(&progress)).await;
@@ -776,7 +776,7 @@ async fn execute_admin_plan(
     let handoff = Handoff::create(running.lock(), &paths, &plan, &options)?;
     let _seat = running.hand_over();
     let handle = app_handle.clone();
-    let progress = move |ev: appkeep_core::update::UpdateProgressEvent| {
+    let progress = move |ev: patchcrab_core::update::UpdateProgressEvent| {
         let _ = handle.emit("update-progress", &ev);
     };
     let relay = progress.clone();
@@ -1159,7 +1159,7 @@ pub fn run() {
         .manage(DiagnosticsState::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let no_activate = std::env::var("APPKEEP_NO_ACTIVATE").ok().as_deref() == Some("1");
+            let no_activate = std::env::var("PATCHCRAB_NO_ACTIVATE").ok().as_deref() == Some("1");
             let setting = load_config(&AppPaths::resolve()).map(|c| c.language).unwrap_or_default();
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(tr!(Lang::resolve(setting), "app_name"))
