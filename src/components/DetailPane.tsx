@@ -384,6 +384,11 @@ export function DetailPane({
           <p className="m-0" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
             {formatStatusReason(app)}
           </p>
+          {app.earlier_result_at && (
+            <p data-testid="earlier-result" className="m-0" style={{ fontSize: 13, color: "var(--a-recent)" }}>
+              {t("earlier_result_detail", { time: formatDateTime(app.earlier_result_at) })}
+            </p>
+          )}
           {previousValue && (
             <p data-testid="previous-value" className="m-0" style={{ fontSize: 13, color: "var(--a-recent)" }}>
               {t("detail.previous_value", { manager: app.management })}

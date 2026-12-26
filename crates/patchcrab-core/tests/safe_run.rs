@@ -284,6 +284,37 @@ async fn refuses_what_the_running_account_cannot_install_even_if_the_plan_was_ma
     }
 }
 
+/// 이전에 확인한 결과만 믿고 실행하지 않는다.
+#[tokio::test]
+async fn asks_winget_again_before_running_a_plan_made_from_an_earlier_result() {
+    let pc = Pc::new();
+    let ran = pc.path("ran.txt");
+    let runtime = pc.runtime("");
+    let list = |version: &str| {
+        format!("echo Sample [Acme.Sample]\r\necho Version: 1.0.0\r\necho Available Upgrades:\r\necho   winget [{version}]\r\nexit /b 0")
+    };
+    let once = pc.path("once.txt");
+    let cases = [
+        ("그대로", list("2.0.0"), true, None),
+        ("한 번 실패 뒤 성공", format!("if not exist \"{0}\" (type nul >\"{0}\"\r\nexit /b -1978335231)\r\n{1}", once.display(), list("2.0.0")), true, None),
+        ("그사이 바뀜", list("3.0.0"), false, Some(BlockCode::PlanDrifted)),
+        ("설치본 없음", "exit /b -1978335212".into(), false, Some(BlockCode::PlanDrifted)),
+        ("계속 실패", "exit /b -1978335231".into(), false, None),
+    ];
+    for (name, list, runs, block) in cases {
+        let _ = fs::remove_file(&ran);
+        let mut app = pc.install("Sample");
+        let winget = app.winget.as_mut().unwrap();
+        (winget.lookup_failed, winget.checked_at) = (true, Some("2026-12-26T00:00:00Z".into()));
+        let body = format!("@echo off\r\nif \"%1\"==\"upgrade\" goto upgrade\r\n{list}\r\n:upgrade\r\necho %*>>\"{}\"\r\nexit /b {FAILED}\r\n", ran.display());
+        fs::write(pc.path("winget.cmd"), body).unwrap();
+        let result = pc.run_one(app, &runtime).await;
+        assert_eq!(ran.exists(), runs, "{name}: {}", result.reason);
+        assert_eq!(result.block_code, block, "{name}: {}", result.reason);
+        assert!(runs || result.outcome == HistoryOutcome::Failed, "{name}");
+    }
+}
+
 /// winget의 정보에는 범위가 없고 제거 목록에만 있는 프로그램
 #[tokio::test]
 async fn uses_the_registered_scope_when_winget_does_not_know_it() {

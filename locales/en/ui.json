@@ -79,7 +79,11 @@
   },
   "banner.running_as_admin": "{app} is running as administrator. Some apps for the current user can't be updated this way, so unless you need it, close {app} and open it again without administrator rights.",
   "banner.interrupted": "The last run didn't finish. {name}: {message}",
-  "banner.winget_failed": "Couldn't check winget packages (they aren't treated as up to date): {reason}",
+  "banner.winget_failed": "Couldn't check winget for new versions: {reason}",
+  "banner.earlier_results": {
+    "one": "{count} app is shown with an earlier result (checked: {time}).",
+    "other": "{count} apps are shown with earlier results (oldest check: {time})."
+  },
   "list.loading_label": "Loading app list",
   "list.loading": "Loading installed apps...",
   "list.never_checked": "See and update your installed apps in one list",
@@ -169,6 +173,7 @@
   "row.set_by_user": "· You",
   "row.owner_changed": "Owner changed",
   "row.repo_renamed": "Renamed",
+  "row.earlier_result": "Earlier result",
   "archives.title": "Downloaded archives",
   "archives.open_release": "Open release",
   "list.empty": "No matching apps.",

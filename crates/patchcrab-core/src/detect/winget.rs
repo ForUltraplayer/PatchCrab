@@ -3,6 +3,7 @@
 
 use crate::message::{Message, MessageCode};
 use std::collections::HashMap;
+use std::time::Duration;
 use tokio::process::Command;
 
 #[cfg(windows)]
@@ -34,21 +35,12 @@ pub fn is_catalog_package_id(id: &str) -> bool {
 
 /// `winget list --details --output-locale en-US` 출력 문자열을 구조화해 파싱한다.
 /// 출력 형식이 바뀌거나 기대한 상세 필드가 없으면 빈 목록 대신 오류를 반환한다.
+/// 결과가 없다는 안내 문장은 화면 언어를 따르므로 여기서 판정하지 않는다.
 pub fn parse_winget_details(
     output: &str,
     expect_upgrades: bool,
 ) -> Result<Vec<WingetRawEntry>, Message> {
-    let trimmed_all = output.trim();
-    if trimmed_all.is_empty() {
-        return Ok(Vec::new());
-    }
-    let lower_all = trimmed_all.to_ascii_lowercase();
-    if lower_all.contains("no installed package found")
-        || lower_all.contains("no applicable update found")
-        || lower_all.contains("no package found matching input criteria")
-        || trimmed_all.contains("일치하는 패키지")
-        || trimmed_all.contains("업그레이드할 수 있는 패키지")
-    {
+    if output.trim().is_empty() {
         return Ok(Vec::new());
     }
 
@@ -58,14 +50,15 @@ pub fn parse_winget_details(
     let mut non_header_lines = 0usize;
     let mut recognized_fields = 0usize;
 
-    for raw_line in output.lines() {
-        let line = raw_line.trim_end_matches('\r');
+    let mut lines = output.lines().filter(|line| !line.trim().is_empty()).peekable();
+    while let Some(line) = lines.next() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        // 헤더 예: `(98/308) Sample App (x64) [Acme.SampleApp]`
-        if let Some((name, id)) = parse_header_line(trimmed) {
+        // 헤더 예: `(98/308) Sample App (x64) [Acme.SampleApp]`. 결과가 하나이면 `(1/1)` 없이 `이름 [ID]`만 나온다.
+        let only = || {
+            let has_details = lines.peek().is_some_and(|next| next.starts_with("Version:"));
+            (current.is_none() && has_details).then(|| split_name_and_id(trimmed)).flatten()
+        };
+        if let Some((name, id)) = parse_header_line(trimmed).or_else(only) {
             if let Some(prev) = current.take() {
                 entries.push(prev);
             }
@@ -203,7 +196,11 @@ fn parse_header_line(line: &str) -> Option<(String, String)> {
     {
         return None;
     }
-    let body = rest[close_paren + 2..].trim();
+    split_name_and_id(rest[close_paren + 2..].trim())
+}
+
+/// `Sample App (x64) [Acme.SampleApp]`
+fn split_name_and_id(body: &str) -> Option<(String, String)> {
     let close_bracket = body.rfind(']')?;
     if close_bracket != body.len() - 1 {
         return None;
@@ -295,56 +292,101 @@ pub fn combine_winget_lists(
     order.into_iter().filter_map(|k| by_id.remove(&k)).collect()
 }
 
+/// winget에서 읽은 설치 목록
+#[derive(Debug, Default)]
+pub struct WingetScan {
+    pub entries: Vec<WingetRawEntry>,
+    pub error: Option<Message>,
+    /// 새 버전 목록을 읽었는지. 읽지 못했으면 새 버전이 적히지 않은 항목도 최신인지 알 수 없다.
+    pub upgrades_read: bool,
+}
+
 /// winget 전체 목록과 업그레이드 가능 목록(`--include-unknown`)을 병렬 조회한다.
 /// 형식 불일치나 실행 실패 시 빈 목록을 정상으로 간주하지 않고 오류를 반환한다.
-pub async fn scan_winget() -> (Vec<WingetRawEntry>, Option<Message>) {
+pub async fn scan_winget() -> WingetScan {
     if cfg!(not(windows)) {
-        return (Vec::new(), None);
+        return WingetScan { upgrades_read: true, ..Default::default() };
     }
-    let mut errors = Vec::new();
-    let (all_res, up_res) = tokio::join!(
-        run_winget(&[
-            "list",
-            "--details",
-            "--output-locale",
-            "en-US",
-            "--disable-interactivity",
-            "--accept-source-agreements",
-        ]),
-        run_winget(&[
-            "list",
-            "--upgrade-available",
-            "--include-unknown",
-            "--details",
-            "--output-locale",
-            "en-US",
-            "--disable-interactivity",
-            "--accept-source-agreements",
-        ])
-    );
+    scan_winget_with(&resolve_winget_exe()).await
+}
 
-    let all_entries = match all_res.and_then(|text| parse_winget_details(&text, false)) {
-        Ok(items) => items,
-        Err(err) => {
-            errors.push(msg!(WingetListFailed, detail = err));
-            Vec::new()
+async fn scan_winget_with(exe: &str) -> WingetScan {
+    let list = |options: &'static [&'static str]| {
+        let args = [&["list"], options, &["--details", "--output-locale", "en-US", "--disable-interactivity", "--accept-source-agreements"]].concat();
+        async move {
+            retry_once(|| async {
+                let output = run_exe_with_code(exe, &args).await?;
+                parse_list_output(&output, !options.is_empty())
+            })
+            .await
         }
     };
-    let upgrade_entries = match up_res.and_then(|text| parse_winget_details(&text, true)) {
-        Ok(items) => items,
-        Err(err) => {
-            errors.push(msg!(WingetUpgradeListFailed, detail = err));
-            Vec::new()
-        }
+    let (all, upgrades) = tokio::join!(list(&[]), list(&["--upgrade-available", "--include-unknown"]));
+    let upgrades_read = upgrades.is_ok();
+    let error = match (all.as_ref().err(), upgrades.as_ref().err()) {
+        // 두 조회가 같은 이유로 실패하므로 한 번만 알린다.
+        (Some(e), _) | (_, Some(e)) if e.find(MessageCode::WingetNotInstalled).is_some() => Some(msg!(WingetNotInstalled)),
+        (Some(first), Some(second)) => Some(msg!(
+            WingetBothFailed,
+            first = msg!(WingetListFailed, detail = first),
+            second = msg!(WingetUpgradeListFailed, detail = second)
+        )),
+        (Some(e), None) => Some(msg!(WingetListFailed, detail = e)),
+        (None, Some(e)) => Some(msg!(WingetUpgradeListFailed, detail = e)),
+        (None, None) => None,
     };
-    // 두 조회가 같은 이유로 실패하므로 한 번만 알린다.
-    if errors.iter().any(|e| e.find(MessageCode::WingetNotInstalled).is_some()) {
-        return (Vec::new(), Some(msg!(WingetNotInstalled)));
+    WingetScan {
+        entries: combine_winget_lists(all.unwrap_or_default(), upgrades.unwrap_or_default()),
+        error,
+        upgrades_read,
     }
-    let error = errors
-        .into_iter()
-        .reduce(|first, second| msg!(WingetBothFailed, first = first, second = second));
-    (combine_winget_lists(all_entries, upgrade_entries), error)
+}
+
+/// winget 조회는 잠시 실패했다가 곧 정상으로 돌아올 때가 있다. 설치되어 있지 않은 것은 다시 해도 같다.
+const RETRY_DELAY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 });
+
+async fn retry_once<T, F: Future<Output = Result<T, Message>>>(query: impl Fn() -> F) -> Result<T, Message> {
+    match query().await {
+        Err(e) if e.find(MessageCode::WingetNotInstalled).is_none() => {
+            tokio::time::sleep(RETRY_DELAY).await;
+            query().await
+        }
+        done => done,
+    }
+}
+
+/// 목록 조회의 성공과 실패를 가린다. 안내 문장은 화면 언어를 따르므로 문장의 뜻으로 판정하지 않는다.
+fn parse_list_output(output: &WingetOutput, only_upgrades: bool) -> Result<Vec<WingetRawEntry>, Message> {
+    let WingetOutput { code, stdout, stderr } = output;
+    if *code == Some(EXIT_NO_APPLICATIONS_FOUND) {
+        return Ok(Vec::new());
+    }
+    let failed = |detail: &str| Err(exit_error(*code, detail));
+    let lines = || stdout.lines().map(str::trim).filter(|line| !line.is_empty());
+    // 출처를 검색하지 못하면 그 결과를 빼고 종료 코드 0으로 끝난다. 이때 목록보다 먼저 나오는 경고는 어느 언어에서나 출처 이름으로 끝난다.
+    if let Some(warning) = lines()
+        .take_while(|line| !line.ends_with(']'))
+        .find(|line| line.trim_end_matches(['\'', '"', '.']).ends_with("winget"))
+    {
+        return failed(warning);
+    }
+    // 새 버전이 없으면 종료 코드 0과 안내 문장만 나온다. 표나 항목이 있으면 형식이 바뀐 것이다.
+    let is_sentence = |line: &str| !line.ends_with(']') && !line.starts_with("---");
+    if only_upgrades && *code == Some(0) && lines().next().is_some() && lines().all(is_sentence) {
+        return Ok(Vec::new());
+    }
+    match parse_winget_details(stdout, only_upgrades) {
+        // 경고가 섞여 실패로 끝나도 목록이 끝까지 나왔으면 쓴다.
+        Ok(entries) if !entries.is_empty() && (*code == Some(0) || entries.len() >= listed_total(stdout)) => Ok(entries),
+        Err(e) if *code == Some(0) => Err(e),
+        _ => failed(if stderr.is_empty() { lines().next().unwrap_or_default() } else { stderr }),
+    }
+}
+
+/// `(98/308)`의 뒤쪽 수
+fn listed_total(stdout: &str) -> usize {
+    let header = stdout.lines().map(str::trim).find(|line| parse_header_line(line).is_some());
+    header.and_then(|line| line.split_once('/')?.1.split_once(')')?.0.parse().ok()).unwrap_or(1)
 }
 
 /// `winget show --id <id> --exact --output-locale en-US` 출력에서 패키지 설명 원문을 추출한다.
@@ -425,6 +467,11 @@ pub async fn query_installed_id(package_id: &str, source: Option<&str>) -> Resul
     query_installed_id_with(&resolve_winget_exe(), package_id, source).await
 }
 
+/// 실패하면 잠시 뒤 한 번 더 조회한다.
+pub async fn query_installed_id_twice(exe: &str, package_id: &str, source: Option<&str>) -> Result<Vec<WingetRawEntry>, Message> {
+    retry_once(|| query_installed_id_with(exe, package_id, source)).await
+}
+
 /// 시험에서 실제 winget 대신 `exe`를 실행한다.
 pub async fn query_installed_id_with(
     exe: &str,
@@ -443,34 +490,8 @@ pub async fn query_installed_id_with(
         "--accept-source-agreements",
     ];
     args.extend(source.iter().flat_map(|s| ["--source", s]));
-    let WingetOutput { code, stdout, .. } = run_exe_with_code(exe, &args).await?;
-    parse_installed_id_output(package_id, code, &stdout)
-}
-
-fn parse_installed_id_output(package_id: &str, code: Option<i32>, stdout: &str) -> Result<Vec<WingetRawEntry>, Message> {
-    if code == Some(EXIT_NO_APPLICATIONS_FOUND) {
-        return Ok(Vec::new());
-    }
-    // 결과가 하나이면 `(1/1)` 없이 `이름 [ID]`만 나온다.
-    let title = format!(" [{package_id}]");
-    let numbered: Vec<String> = stdout
-        .lines()
-        .map(|line| {
-            let line = line.trim_end();
-            if line.ends_with(&title) && parse_header_line(line.trim()).is_none() {
-                format!("(1/1) {}", line.trim())
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    match parse_winget_details(&numbered.join("\n"), false) {
-        // 동시에 여러 번 실행하면 아무 출력 없이 끝날 때가 있다. 설치되지 않은 것과 구분한다.
-        Ok(entries) if entries.is_empty() => {
-            Err(msg!(WingetExitCode, code = format!("{code:?}"), detail = ""))
-        }
-        parsed => parsed,
-    }
+    // 동시에 여러 번 실행하면 아무 출력 없이 끝날 때가 있다. 설치되지 않은 것과 구분한다.
+    parse_list_output(&run_exe_with_code(exe, &args).await?, false)
 }
 
 /// 설치본 하나를 제거하고 종료 코드를 돌려준다.
@@ -502,17 +523,30 @@ pub async fn search_by_name(query: &str) -> Result<String, Message> {
     match code {
         Some(0) => Ok(stdout),
         Some(EXIT_NO_APPLICATIONS_FOUND) => Ok(String::new()),
-        _ => Err(msg!(WingetExitCode, code = format!("{code:?}"), detail = format!("{} {}", stdout.trim(), stderr.trim()))),
+        _ => Err(exit_error(code, &format!("{} {}", stdout.trim(), stderr.trim()))),
     }
 }
 
-/// 목록 조회용. 일부 항목이 없거나 경고가 섞여 실패로 끝나도 출력에 결과가 있으면 쓴다.
+/// 소개 조회용. 경고가 섞여 실패로 끝나도 출력에 결과가 있으면 쓴다.
 async fn run_winget(args: &[&str]) -> Result<String, Message> {
     let WingetOutput { code, stdout, stderr } = run_winget_with_code(args).await?;
     if code != Some(0) && stdout.trim().is_empty() {
-        return Err(msg!(WingetExitCode, code = format!("{code:?}"), detail = stderr));
+        return Err(exit_error(code, &stderr));
     }
     Ok(stdout)
+}
+
+/// winget의 오류는 음수 종료 코드라 문서에 적힌 16진수를 함께 보여 준다.
+fn exit_error(code: Option<i32>, detail: &str) -> Message {
+    let code = match code {
+        Some(code) if code < 0 => format!("{code} (0x{code:08X})"),
+        Some(code) => code.to_string(),
+        None => "-".to_string(),
+    };
+    match detail.trim() {
+        "" => msg!(WingetExitCodeOnly, code = code),
+        detail => msg!(WingetExitCode, code = code, detail = detail),
+    }
 }
 
 struct WingetOutput {
@@ -546,7 +580,7 @@ async fn run_exe_with_code(exe: &str, args: &[&str]) -> Result<WingetOutput, Mes
     })
 }
 
-fn resolve_winget_exe() -> String {
+pub(super) fn resolve_winget_exe() -> String {
     #[cfg(test)]
     if let Some(exe) = tests::FAKE_WINGET.with(|exe| exe.borrow().clone()) {
         return exe;
@@ -660,10 +694,98 @@ Installed Location: \"C:\\Program Files\\Plain Tool\"
         let missing_upgrades = "(1/1) Sample [Acme.Sample]\nVersion: 1.0.0\nPublisher: Acme\n";
         assert!(parse_winget_details(missing_upgrades, true).is_err());
 
-        assert_eq!(
-            parse_winget_details("No applicable update found.", true).unwrap(),
-            vec![]
-        );
+        assert!(list(Some(0), table, true).is_err() && list(Some(0), localized_fields, true).is_err());
+    }
+
+    fn list(code: Option<i32>, stdout: &str, only_upgrades: bool) -> Result<Vec<WingetRawEntry>, Message> {
+        parse_list_output(&WingetOutput { code, stdout: stdout.into(), stderr: String::new() }, only_upgrades)
+    }
+
+    /// 문장은 winget 공개 소스의 언어별 자료에서 옮겼다.
+    #[test]
+    fn tells_no_updates_from_a_failure_in_any_display_language() {
+        const FAILED: Option<i32> = Some(0x8A15_0001_u32 as i32);
+        for (none, warning, unexpected) in [
+            ("No installed package found matching input criteria.", "Failed when searching source; results will not be included: winget", "An unexpected error occurred while executing the command:"),
+            ("입력 조건과 일치하는 설치된 패키지를 찾을 수 없습니다.", "원본을 검색하는 동안 실패했습니다. 결과가 포함되지 않습니다. winget", "명령을 실행하는 동안 예기치 않은 오류가 발생했습니다."),
+            ("入力条件に一致するインストール済みのパッケージが見つかりませんでした。", "ソースの検索中にエラーが発生しました;結果は含まれません: winget", "コマンドの実行中に予期しないエラーが発生しました:"),
+            ("Non è stato trovato alcun pacchetto installato.", "Errore durante la ricerca nell'origine; i risultati non verranno inclusi: 'winget'", "Si è verificato un errore imprevisto durante l'esecuzione del comando:"),
+        ] {
+            assert_eq!(list(Some(0), none, true), Ok(vec![]));
+            let pinned = format!("{none}\r\n2 package(s) have pins that prevent upgrade. Use the 'winget pin' command to view and edit pins.\r\n");
+            assert_eq!(list(Some(0), &pinned, true), Ok(vec![]));
+            // 전체 목록이 비는 것은 정상이 아니다.
+            assert!(list(Some(0), none, false).is_err());
+            assert!(list(FAILED, unexpected, true).is_err() && list(FAILED, none, true).is_err() && list(FAILED, "", true).is_err());
+            let entry = "(1/1) Sample [Acme.Sample]\nVersion: 1.0\nAvailable Upgrades:\n  winget [2.0]\n";
+            assert!(list(Some(0), &format!("{warning}\n{none}"), true).is_err());
+            assert!(list(Some(0), &format!("{warning}\n{entry}"), true).is_err() && list(Some(0), &format!("{warning}\n{entry}"), false).is_err());
+            // 스토어를 막아 둔 PC에서도 winget 패키지의 결과는 쓴다.
+            assert_eq!(list(Some(0), &format!("{}\n{entry}", warning.replace("winget", "msstore")), true).unwrap().len(), 1);
+        }
+        // 실패로 끝났으면 목록이 끝까지 나왔을 때만 쓴다.
+        let first = "(1/2) A [Acme.A]\nVersion: 1.0\nAvailable Upgrades:\n  winget [2.0]\n";
+        assert!(list(FAILED, first, true).is_err());
+        assert_eq!(list(FAILED, &format!("{first}(2/2) B [Acme.B]\nVersion: 1.0\nAvailable Upgrades:\n  winget [2.0]\n"), true).unwrap().len(), 2);
+    }
+
+    /// 실제 winget 1.30은 결과가 하나이면 개수를 적지 않는다.
+    #[test]
+    fn reads_a_list_with_exactly_one_update() {
+        let found = list(Some(0), "Sample [x64] [Acme.Sample]\r\nVersion: 1.0\r\nOrigin Source: winget\r\nAvailable Upgrades:\r\n  winget [2.0]\r\n", true).unwrap();
+        assert_eq!((found.len(), found[0].id.as_str(), found[0].name.as_str()), (1, "Acme.Sample", "Sample [x64]"));
+        assert_eq!(found[0].available_version.as_deref(), Some("2.0"));
+    }
+
+    /// 부를 때마다 차례로 정해진 결과를 내는 가짜 winget. 전체 목록과 새 버전 목록을 따로 센다.
+    #[cfg(windows)]
+    fn fake_lists(dir: &std::path::Path, all: &[(&str, i32)], upgrades: &[(&str, i32)]) -> String {
+        for (kind, steps) in [("all", all), ("up", upgrades)] {
+            for (i, (text, code)) in steps.iter().enumerate() {
+                std::fs::write(dir.join(format!("{kind}{i}.txt")), text).unwrap();
+                std::fs::write(dir.join(format!("{kind}{i}.code")), code.to_string()).unwrap();
+            }
+        }
+        let script = "@echo off\r\nsetlocal enabledelayedexpansion\r\nset kind=all\r\nif \"%2\"==\"--upgrade-available\" set kind=up\r\n\
+            set n=0\r\n:next\r\nif exist \"%~dp0!kind!!n!.ran\" (set /a n+=1\r\ngoto next)\r\n\
+            type nul > \"%~dp0!kind!!n!.ran\"\r\nset /p code=<\"%~dp0!kind!!n!.code\"\r\ntype \"%~dp0!kind!!n!.txt\"\r\nexit /b !code!\r\n";
+        let exe = dir.join("winget.cmd");
+        std::fs::write(&exe, script).unwrap();
+        exe.to_string_lossy().into_owned()
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn retries_a_failed_list_once_and_never_calls_a_failure_up_to_date() {
+        let all = "(1/2) A [Acme.A]\nVersion: 1.0\n(2/2) B [Acme.B]\nVersion: 1.0\n";
+        let up = "A [Acme.A]\nVersion: 1.0\nAvailable Upgrades:\n  winget [2.0]\n";
+        let failed = ("명령을 실행하는 동안 예기치 않은 오류가 발생했습니다.", 0x8A15_0001_u32 as i32);
+        let runs = |dir: &std::path::Path, kind: &str| (0..5).filter(|i| dir.join(format!("{kind}{i}.ran")).exists()).count();
+
+        // 한 번 실패 뒤 성공: 성공한 쪽은 다시 부르지 않는다.
+        let dir = tempfile::tempdir().unwrap();
+        let scan = scan_winget_with(&fake_lists(dir.path(), &[(all, 0)], &[failed, (up, 0)])).await;
+        assert_eq!((scan.error, scan.upgrades_read, scan.entries.len()), (None, true, 2));
+        assert_eq!(scan.entries[0].available_version.as_deref(), Some("2.0"));
+        assert_eq!((runs(dir.path(), "all"), runs(dir.path(), "up")), (1, 2));
+
+        // 계속 실패: 두 번만 부르고, 읽은 설치 목록은 살리되 새 버전은 모르는 것으로 둔다.
+        let dir = tempfile::tempdir().unwrap();
+        let scan = scan_winget_with(&fake_lists(dir.path(), &[(all, 0)], &[failed, failed, (up, 0)])).await;
+        assert_eq!((scan.upgrades_read, scan.entries.len(), runs(dir.path(), "up")), (false, 2, 2));
+        let error = scan.error.unwrap();
+        assert!(error.code == MessageCode::WingetUpgradeListFailed && error.to_string().contains("-1978335231 (0x8A150001)"), "{error}");
+
+        // 둘 다 계속 실패
+        let dir = tempfile::tempdir().unwrap();
+        let scan = scan_winget_with(&fake_lists(dir.path(), &[failed, failed], &[failed, failed])).await;
+        assert_eq!((scan.error.unwrap().code, scan.upgrades_read, scan.entries.len()), (MessageCode::WingetBothFailed, false, 0));
+
+        // 새 버전이 없는 일본어 Windows
+        let dir = tempfile::tempdir().unwrap();
+        let none = "入力条件に一致するインストール済みのパッケージが見つかりませんでした。";
+        let scan = scan_winget_with(&fake_lists(dir.path(), &[(all, 0)], &[(none, 0)])).await;
+        assert_eq!((scan.error, scan.upgrades_read, runs(dir.path(), "up")), (None, true, 1));
     }
 
     #[test]
@@ -671,20 +793,20 @@ Installed Location: \"C:\\Program Files\\Plain Tool\"
         let single = "Sample Editor 3.2.6 [Acme.SampleEditor.3]\r\nVersion: 3.2.6.0\r\nPublisher: Acme\r\n\
                       Local Identifier: ARP\\Machine\\X64\\SampleEditor_is1\r\nProduct Code: sampleeditor_is1\r\n\
                       Available Upgrades:\r\n  winget [3.2.8.0]\r\n\r\n";
-        let found = parse_installed_id_output("Acme.SampleEditor.3", Some(0), single).unwrap();
+        let found = list(Some(0), single, false).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].local_identifier.as_deref(), Some(r"ARP\Machine\X64\SampleEditor_is1"));
         assert_eq!(found[0].available_version.as_deref(), Some("3.2.8.0"));
 
         let several = "(1/2) Sample [Acme.Sample]\nVersion: 1.0\n\n(2/2) Sample [Acme.Sample]\nVersion: 2.0\n";
-        assert_eq!(parse_installed_id_output("Acme.Sample", Some(0), several).unwrap().len(), 2);
+        assert_eq!(list(Some(0), several, false).unwrap().len(), 2);
 
         // 설치본이 없는 것은 종료 코드로만 판정한다. 출력이 없거나 형식을 모르면 조회 실패이다.
         let localized = "입력 조건과 일치하는 설치된 패키지를 찾을 수 없습니다.";
-        let none = parse_installed_id_output("Acme.Sample", Some(EXIT_NO_APPLICATIONS_FOUND), localized);
+        let none = list(Some(EXIT_NO_APPLICATIONS_FOUND), localized, false);
         assert_eq!(none, Ok(Vec::new()));
-        assert!(parse_installed_id_output("Acme.Sample", Some(1), "").is_err());
-        assert!(parse_installed_id_output("Acme.Sample", Some(0), localized).is_err());
+        assert!(list(Some(1), "", false).is_err());
+        assert!(list(Some(0), localized, false).is_err());
     }
 
     thread_local! {
@@ -717,9 +839,9 @@ Installed Location: \"C:\\Program Files\\Plain Tool\"
     #[tokio::test]
     async fn a_pc_without_winget_is_reported_once() {
         FAKE_WINGET.with(|exe| *exe.borrow_mut() = Some(r"C:\patchcrab-no-such-folder\winget.exe".into()));
-        let (entries, error) = scan_winget().await;
+        let scan = scan_winget().await;
         FAKE_WINGET.with(|exe| *exe.borrow_mut() = None);
-        assert_eq!((entries.len(), error), (0, Some(msg!(WingetNotInstalled))));
+        assert_eq!((scan.entries.len(), scan.upgrades_read, scan.error), (0, false, Some(msg!(WingetNotInstalled))));
     }
 
     #[test]

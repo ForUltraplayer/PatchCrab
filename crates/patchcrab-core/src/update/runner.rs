@@ -11,6 +11,7 @@ use crate::detect::registry::{self, RegistryRawEntry};
 use crate::detect::scope::{self, KnownFolders};
 use crate::detect::system::Installed;
 use crate::detect::system::apt::Simulated;
+use crate::detect::winget;
 use crate::detect::winget_manifest::{self, WingetCheckSource};
 use crate::detect::zone;
 use crate::model::{
@@ -1716,6 +1717,27 @@ pub(crate) async fn run_plan(
             continue;
         }
 
+        if item.method == UpdateMethod::Winget
+            && let Some((block_code, reason, next)) = verify_earlier_winget(&app, current_target.as_deref(), runtime).await
+        {
+            let res = make_result(
+                item,
+                HistoryOutcome::Failed,
+                None,
+                block_code,
+                reason,
+                Some(next),
+                None,
+                None,
+                SignerComparison::Skipped,
+                None,
+                Vec::new(),
+            );
+            record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
+            results.push(res);
+            continue;
+        }
+
         // 안전 게이트 확인 (우회 불가 차단 먼저 검사)
         let scope = RunningScope { app: &app, apps: &snapshot.apps, config: &config, services: service_control };
         let mut gate = check_safety_gates(item, &scope, options, runtime);
@@ -2839,6 +2861,20 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 이전에 확인한 결과로 만든 계획이면 winget에 지금도 같은 새 버전이 있는지 묻는다. 실행하면 안 되는 이유를 돌려준다.
+async fn verify_earlier_winget(
+    app: &AppEntry,
+    target: Option<&str>,
+    runtime: &UpdateRuntime,
+) -> Option<(Option<BlockCode>, Message, Message)> {
+    let info = app.winget.as_ref().filter(|w| w.lookup_failed)?;
+    match winget::query_installed_id_twice(&runtime.winget_exe(), &info.package_id, info.source.as_deref()).await {
+        Ok(found) if found.iter().any(|e| e.available_version.is_some() && e.available_version.as_deref() == target) => None,
+        Ok(_) => Some((Some(BlockCode::PlanDrifted), msg!(ResultPlanDrifted), msg!(NextRecreatePlan))),
+        Err(e) => Some((None, msg!(ResultEarlierWingetUnverified, detail = e), msg!(NextRefreshList))),
+    }
+}
+
 async fn run_winget_update<F>(
     paths: &AppPaths,
     rec: &Arc<Recorder>,

@@ -133,13 +133,14 @@ async fn scan_inventory_with(
         .collect();
     // npm · uv 명령은 winget 조회(약 1초)와 동시에 실행해 검색 시간을 늘리지 않는다.
     let system_tools = detect::system::Tools::default();
-    let ((winget_apps, winget_error), confirmed_winget, mut npm_tools, uv_tools, system_packages) = tokio::join!(
+    let (winget, confirmed_winget, mut npm_tools, uv_tools, system_packages) = tokio::join!(
         detect::winget::scan_winget(),
         winget_link::query_installed_ids(confirmed_ids),
         detect::npm::scan_npm(),
         detect::uv::scan_uv(),
         detect::system::scan(&system_tools),
     );
+    let winget_error = winget.error;
     if let Some(err) = &winget_error {
         warnings.push(err.clone());
     }
@@ -202,7 +203,7 @@ async fn scan_inventory_with(
 
     let mut apps = detect::merge::merge_sources(
         registry_apps,
-        winget_apps,
+        winget.entries,
         portable_apps,
         &downloads_map,
         config,
@@ -226,12 +227,16 @@ async fn scan_inventory_with(
     {
         warnings.push(msg!(AptIndexOld, date = received.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()));
     }
+    for info in apps.iter_mut().filter_map(|a| a.winget.as_mut()) {
+        info.lookup_failed = !winget.upgrades_read;
+        info.checked_at = winget.upgrades_read.then(|| now.to_rfc3339());
+    }
     for app in &mut apps {
         if let Some(package_id) = config.winget_ids.get(&app.canonical_key)
             && winget_link::is_linkable(app)
             && let Some(result) = confirmed_winget.get(package_id)
         {
-            attach_confirmed_winget(app, winget_link::match_installed(app, package_id, result));
+            attach_confirmed_winget(app, winget_link::match_installed(app, package_id, result), now);
         }
     }
     detect::received::apply(&mut apps, config);
@@ -252,11 +257,13 @@ async fn scan_inventory_with(
     }
     let download_archives = detect::zone::collect_unmatched_download_archives(&downloads_map, &apps);
 
-    if let Some(err) = &winget_error {
-        for app in &mut apps {
-            if app.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none()) && app.github.is_none() {
-                app.check_meta.set_error(Some(err.clone()));
-            }
+    for app in apps.iter_mut().filter(|a| a.github.is_none()) {
+        if let Some(info) = app.winget.as_ref().filter(|w| w.lookup_failed) {
+            let error = match info.confirmed_match {
+                Some(_) => Some(msg!(WingetIdCheckFailed, package_id = &info.package_id)),
+                None => winget_error.clone(),
+            };
+            app.check_meta.set_error(error);
         }
     }
 
@@ -302,8 +309,8 @@ async fn scan_inventory_with(
     (snapshot, warnings)
 }
 
-fn attach_confirmed_winget(app: &mut AppEntry, info: WingetInfo) {
-    app.winget = Some(info);
+fn attach_confirmed_winget(app: &mut AppEntry, info: WingetInfo, now: DateTime<Utc>) {
+    app.winget = Some(WingetInfo { checked_at: (!info.lookup_failed).then(|| now.to_rfc3339()), ..info });
     if !app.sources.contains(&SourceKind::Winget) {
         app.sources.push(SourceKind::Winget);
     }
@@ -861,7 +868,9 @@ fn apply_release_outcome(app: &mut AppEntry, outcome: RepoCheckOutcome, now: Dat
     app.check_meta.rate_limit_reset_at = outcome.rate_limit_reset_at;
     app.check_meta.set_error(outcome.error);
 
-    if let Some(checked_at) = outcome.checked_at {
+    // 보관해 둔 결과 없이 실패했으면 화면에 남아 있는 릴리스를 확인한 시각을 바꾸지 않는다.
+    let keeps_release = app.check_meta.error.is_some() && outcome.release.is_none() && app.release.is_some();
+    if let Some(checked_at) = outcome.checked_at.filter(|_| !keeps_release) {
         app.check_meta.checked_at = Some(checked_at);
     } else if app.check_meta.error.is_none() {
         app.check_meta.checked_at = Some(now.to_rfc3339());
@@ -1667,7 +1676,7 @@ pub async fn set_winget_id(
         && let Some(mut snap) = inv_store.load()?
         && let Some(target) = snap.apps.iter_mut().find(|a| a.id == app_id)
     {
-        attach_confirmed_winget(target, info);
+        attach_confirmed_winget(target, info, Utc::now());
         inv_store.save(&snap)?;
     }
     save_config_and_refresh(paths, &config)?;
@@ -2005,6 +2014,7 @@ mod tests {
             ignored: false,
             skipped_version: None,
             suggest_checked_at: None,
+            earlier_result_at: None,
             suggest_eligible: true,
             disambiguator: None,
             disambiguator_i18n: None,

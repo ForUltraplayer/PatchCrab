@@ -69,6 +69,7 @@
   "tool_scan_error.command_failed": "the command failed",
   "tool_scan_error.timeout": "timed out",
   "tool_scan_error.invalid_output": "unexpected output",
+  "earlier_result_detail": "This check failed, so the earlier result is shown (checked: {time}).",
   "tool_scan_failed": "Couldn't read the {manager} global tool list ({reason}).",
   "system_scan_failed": "Couldn't read the {manager} package list ({reason}).",
   "exclusion.game": "Game",
@@ -372,6 +373,7 @@
   "core.interrupted_rollback": "{app} closed during the rollback, so it couldn't confirm that the previous version is back.",
   "core.progress_preflight": "Checking the plan and update conditions...",
   "core.winget_exit_code": "exit code {code}: {detail}",
+  "core.winget_exit_code_only": "exit code {code}",
   "core.winget_launch_failed": "Couldn't start winget ({exe}): {detail}",
   "core.winget_not_installed": "winget isn't on this PC, so updates for apps listed in winget couldn't be checked. Apps from other sources are still checked. To get winget, install App Installer from Microsoft Store.",
   "core.winget_upgrade_list_failed": "Couldn't get the winget upgrade list: {detail}",
@@ -607,6 +609,7 @@
   "core.result_owner_changed": "The repository owner of this app has changed.",
   "core.result_protected": "This app is set to \"Don't overwrite\".",
   "core.result_plan_drifted": "Nothing was run because the version, release file or hash changed after the plan was made.",
+  "core.result_earlier_winget_unverified": "Nothing was run. The plan is based on an earlier result, so winget has to be checked again before updating, and that check failed: {detail}",
   "core.result_cancelled_before_run": "You canceled before the update started.",
   "core.result_app_missing": "The app is no longer in the list.",
   "core.result_config_kept": {

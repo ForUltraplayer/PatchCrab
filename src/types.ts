@@ -459,6 +459,8 @@ export interface AppEntry {
   status: AppStatus;
   status_reason: string;
   status_reason_i18n?: Message | null;
+  /** 이번 조회에 실패해 이전 결과로 상태를 정했으면 그 결과를 확인한 시각 */
+  earlier_result_at?: string | null;
   management: ManagementChannel;
   sources: SourceKind[];
   install_location: string | null;

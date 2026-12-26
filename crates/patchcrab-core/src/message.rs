@@ -266,6 +266,7 @@ message_codes! {
     ProgressPreflight => "업데이트 계획과 실행 조건을 확인하는 중...",
     // winget 조회
     WingetExitCode => "종료 코드 {code}: {detail}",
+    WingetExitCodeOnly => "종료 코드 {code}",
     WingetLaunchFailed => "winget을 실행하지 못했습니다({exe}): {detail}",
     WingetNotInstalled => "이 PC에 winget이 없어 winget에 등록된 프로그램의 업데이트를 확인하지 못했습니다. 다른 출처의 프로그램은 그대로 확인합니다. winget은 Microsoft Store의 '앱 설치 관리자'를 설치하면 쓸 수 있습니다.",
     WingetUpgradeListFailed => "winget 업데이트 목록을 조회하지 못했습니다: {detail}",
@@ -529,6 +530,7 @@ message_codes! {
     ResultCancelledBeforeRun => "실행하기 전에 작업이 취소되었습니다.",
     ResultAppMissing => "프로그램 목록에서 해당 프로그램을 찾지 못했습니다.",
     ResultConfigKept => "{summary} 기존 설정 파일 {count}개를 유지했습니다.",
+    ResultEarlierWingetUnverified => "이전에 확인한 결과로 만든 계획이라 실행하기 전에 winget에서 다시 확인해야 하지만, 확인하지 못해 실행하지 않았습니다: {detail}",
     WingetRunFailed => "winget을 실행하지 못했습니다: {detail}",
     InstallerLaunchFailed => "설치 파일을 실행하지 못했습니다: {detail}",
     InstallerTaskFailed => "설치 작업을 실행하지 못했습니다: {detail}",

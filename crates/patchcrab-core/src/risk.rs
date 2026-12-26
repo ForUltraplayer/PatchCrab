@@ -1248,6 +1248,7 @@ mod tests {
             ignored: false,
             skipped_version: None,
             suggest_checked_at: None,
+            earlier_result_at: None,
             suggest_eligible: false,
             disambiguator: None,
             disambiguator_i18n: None,

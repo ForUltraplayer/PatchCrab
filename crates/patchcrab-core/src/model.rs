@@ -1180,6 +1180,12 @@ pub struct WingetInfo {
     /// 사용자가 확정한 ID이면 설치본과 대조한 결과. winget이 스스로 연결한 항목은 `None`이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_match: Option<WingetMatch>,
+    /// winget에서 새 버전이 있는지 읽은 시각. 읽은 적이 없으면 `None`이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<String>,
+    /// 마지막 조회에 실패함. `checked_at`이 있으면 그때의 결과를 유지한 것이다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lookup_failed: bool,
 }
 
 /// 이름으로 찾은 winget 패키지와 설치본 대조 결과. 자동으로 연결하지 않는다.
@@ -1275,6 +1281,9 @@ pub struct AppEntry {
     pub status_reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_reason_i18n: Option<Message>,
+    /// 이번 조회에 실패해 이전에 확인한 결과로 `status`를 정했으면 그 결과를 확인한 시각
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_result_at: Option<String>,
     pub management: ManagementChannel,
     pub sources: Vec<SourceKind>,
     pub install_location: Option<String>,

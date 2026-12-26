@@ -84,6 +84,7 @@ import {
   formatAgeDays,
   formatDateShort,
   formatSignatureStatus,
+  formatDateTime,
   formatTimeShort,
   formatSystemScanError,
   formatToolScanError,
@@ -1489,6 +1490,12 @@ export function App() {
     qaState === "ratelimit"
       ? messageText({ code: "winget_header_missing" })
       : messageText(snapshot?.winget_error_i18n, snapshot?.winget_error);
+  // 요청 한도 때문에 이전 결과를 쓰는 항목은 요청 한도 안내에서 따로 알린다.
+  const earlierTimes = apps
+    .filter((a) => !a.check_meta.stale_due_to_rate_limit)
+    .flatMap((a) => a.earlier_result_at ?? [])
+    .sort();
+  const earlierText = earlierTimes.length > 0 ? t("banner.earlier_results", { count: earlierTimes.length, time: formatDateTime(earlierTimes[0]) }) : "";
   const unreadManagers: string[] = [...(snapshot?.tool_scan_errors ?? []), ...(snapshot?.system_scan_errors ?? [])].map((e) => e.manager);
   const isPreviousValue = (app: AppEntry) => unreadManagers.includes(app.management);
   const toolErrorText = [
@@ -1818,6 +1825,21 @@ export function App() {
               <span className="min-w-0 break-words">
                 {snapshot?.winget_error_i18n?.code === "winget_not_installed" ? wingetErrorText : t("banner.winget_failed", { reason: wingetErrorText })}
               </span>
+            </div>
+          )}
+          {earlierText && (
+            <div
+              role="status"
+              data-testid="earlier-banner"
+              className="flex items-start gap-2 px-4 py-2"
+              style={{
+                backgroundColor: "var(--a-banner-bg)",
+                borderBottom: "1px solid var(--a-banner-border)",
+                fontSize: 13,
+              }}
+            >
+              <AlertTriangle aria-hidden="true" size={14} className="mt-0.5 shrink-0" style={{ color: "var(--a-recent)" }} />
+              <span className="min-w-0 break-words">{earlierText}</span>
             </div>
           )}
           {errorMsg && !errorInDialog && (
@@ -2563,6 +2585,11 @@ export function App() {
                                       style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}
                                     >
                                       {messageText(item.disambiguator_i18n, item.disambiguator)}
+                                    </span>
+                                  )}
+                                  {item.earlier_result_at && (
+                                    <span data-testid="row-earlier" className="min-w-0 break-words" style={{ fontSize: 12, color: "var(--a-recent)" }}>
+                                      {t("row.earlier_result")} <span className="inline-block max-w-full">{formatDateTime(item.earlier_result_at)}</span>
                                     </span>
                                   )}
                                   {changeLabel && (

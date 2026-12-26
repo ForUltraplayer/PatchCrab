@@ -353,6 +353,15 @@ async function checkConfirm(lang, theme, size) {
   const shown = await evaluate("document.body.innerText");
   expect(name("limited"), shown.includes("gh auth login") && shown.includes(SHARED[lang]["core.winget_not_installed"]), "요청 한도나 winget이 없을 때의 해결 방법이 없음");
 
+  await go("earlier");
+  await capture(name("earlier"));
+  // 접힌 `최신` 묶음의 하나는 줄이 보이지 않는다.
+  expect(name("earlier"), (await count("[data-testid=row-earlier]")) === 4, "이전 결과로 표시한 프로그램의 수가 다름");
+  expect(name("earlier"), await evaluate(seen("[data-testid=earlier-banner] span")) && (await text("[data-testid=earlier-banner]")).includes("5"), "이전 결과를 보여 준다는 안내가 없음");
+  await go("earlier", "&select=notes");
+  await capture(name("earlier-detail"));
+  expect(name("earlier-detail"), await evaluate(seen("[data-testid=earlier-result]")) && (await text("[data-testid=earlier-result]")).includes("2026"), "상세에 이전 결과를 확인한 시각이 없음");
+
   await go("fifty", "&qaUpdate=confirm");
   await capture(name("confirm50"));
   expect(name("confirm50"), await evaluate(seen("#update-start-reason button")), "실행할 수 없는 이유가 보이지 않음");

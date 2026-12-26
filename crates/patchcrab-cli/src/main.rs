@@ -2340,8 +2340,9 @@ fn print_app_line(lang: Lang, app: &AppEntry, show_security_level: bool) {
     } else {
         String::new()
     };
+    let earlier = app.earlier_result_at.as_ref().map(|at| format!(" | {}", tr!(lang, "line.earlier_result", time = at)));
     println!(
-        "[{}] {} ({}) | {} | {} | {risk}{security_note}{repo_note}",
+        "[{}] {} ({}) | {} | {} | {risk}{security_note}{repo_note}{}",
         label(lang, "status", &app.status),
         name_with_disambiguator(lang, app),
         app.id,
@@ -2352,6 +2353,7 @@ fn print_app_line(lang: Lang, app: &AppEntry, show_security_level: bool) {
             app.latest_version_display.as_deref()
         ),
         label(lang, "management", &app.management),
+        earlier.unwrap_or_default(),
     );
 }
 
@@ -2389,6 +2391,9 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
             reason = text::status_reason_text(lang, app)
         )
     );
+    if let Some(at) = &app.earlier_result_at {
+        println!("  {}", tr!(lang, "earlier_result_detail", time = at));
+    }
     if waits_for_own_release(app) {
         println!("  {}", tr!(lang, "core.own_app_not_updated"));
         println!("  {}", tr!(lang, "update.next_action", action = tr!(lang, "core.next_install_own_release")));

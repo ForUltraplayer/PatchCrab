@@ -18,6 +18,7 @@
   "line.risk_user": "구분: {tier} · 직접 지정 ({reason})",
   "line.security": "보안: {label}",
   "line.security_fix": "보안 수정",
+  "line.earlier_result": "이전에 확인한 결과 ({time})",
   "security.known_exploited": "실제 공격에 악용됨",
   "security.vulnerable": "설치된 버전이 취약함 (심각도 {severity})",
   "security.maker_stated_fix": "제작자가 새 버전에 보안 수정이 있다고 적음",

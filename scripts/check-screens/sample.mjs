@@ -553,6 +553,23 @@ export const SAMPLES = {
       apps: base.snapshot.apps.map((app, i) => (i < 2 ? { ...app, check_meta: { ...app.check_meta, stale_due_to_rate_limit: true, rate_limit_reset_at: "2026-12-26T03:40:00Z" } } : app)),
     },
   },
+  // winget 조회가 실패해 이전 결과를 유지한 목록. 이전 결과가 없는 하나만 확인 필요이다.
+  earlier: {
+    ...base,
+    snapshot: {
+      ...base.snapshot,
+      winget_error: "x",
+      winget_error_i18n: message("winget_upgrade_list_failed", { detail: message("winget_exit_code_only", { code: "-1978335231 (0x8A150001)" }) }),
+      apps: APPS.map((app, i) => {
+        const error_i18n = message("winget_upgrade_list_failed", { detail: message("winget_exit_code_only", { code: "-1978335231 (0x8A150001)" }) });
+        const failed = { ...app, check_meta: { ...app.check_meta, checked_at: null, error: "x", error_i18n } };
+        return i === 1
+          ? { ...failed, status: "needs_check", latest_version_raw: null, latest_version_display: null, status_reason_i18n: message("winget_check_failed", { detail: error_i18n }) }
+          : { ...failed, earlier_result_at: "2026-12-25T07:49:00Z" };
+      }),
+    },
+    summary: { ...base.summary, ...counted(APPS), outdated: counted(APPS).outdated - 1, needs_check: 1 },
+  },
   list: { ...base, running_as_admin: true, qaUninstall: uninstall, qaHistory: history },
   interrupted: {
     ...base,

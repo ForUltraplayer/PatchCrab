@@ -88,6 +88,7 @@ fn sample_snapshot() -> InventorySnapshot {
             ignored: false,
             skipped_version: None,
             suggest_checked_at: None,
+            earlier_result_at: None,
             suggest_eligible: false,
             disambiguator: None,
             disambiguator_i18n: None,
@@ -147,6 +148,7 @@ fn sample_snapshot() -> InventorySnapshot {
             ignored: false,
             skipped_version: None,
             suggest_checked_at: None,
+            earlier_result_at: None,
             suggest_eligible: false,
             disambiguator: None,
             disambiguator_i18n: None,
@@ -295,6 +297,7 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         ignored: false,
         skipped_version: None,
         suggest_checked_at: None,
+        earlier_result_at: None,
         suggest_eligible: true,
         disambiguator: None,
         disambiguator_i18n: None,
@@ -1087,6 +1090,68 @@ fn write_security_cache(dir: &std::path::Path) {
         "pypi": { "fail-tool@1.0.0": { "error": "timeout" } },
     });
     std::fs::write(dir.join("security-cache.json"), cache.to_string()).unwrap();
+}
+
+#[test]
+fn cli_shows_earlier_results_with_their_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut snapshot = sample_snapshot();
+    snapshot.apps.truncate(1);
+    let app = &mut snapshot.apps[0];
+    (app.github, app.release) = (None, None);
+    app.installed_version_raw = Some("1.0.0".into());
+    let at = "2026-12-26T16:49:00+00:00";
+    app.winget = Some(serde_json::from_value(serde_json::json!({
+        "package_id": "Acme.Sample", "installed_version": "1.0.0", "available_version": null, "source": "winget",
+        "local_identifier": null, "checked_at": at, "lookup_failed": true
+    })).unwrap());
+    (app.status, app.earlier_result_at) = (AppStatus::UpToDate, Some(at.into()));
+    let id = app.id.clone();
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&snapshot).unwrap();
+    for (lang, text) in [("ko", "이전에 확인한 결과"), ("en", "Earlier result"), ("ja", "前回の確認結果")] {
+        for args in [vec!["--lang", lang, "list", "--up-to-date"], vec!["--lang", lang, "show", &id]] {
+            let (_, shown) = run_in(tmp.path(), &args);
+            assert!(shown.to_lowercase().contains(&text.to_lowercase()) && shown.contains(at), "{args:?}: {shown}");
+        }
+    }
+}
+
+/// 이 PC의 제거 목록을 읽기만 한다. winget 대신 항상 실패하는 프로그램을 실행한다.
+#[test]
+#[cfg(windows)]
+fn cli_scan_keeps_earlier_results_while_winget_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let apps_dir = tmp.path().join("local/Microsoft/WindowsApps");
+    std::fs::create_dir_all(&apps_dir).unwrap();
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    std::fs::copy(system.join("where.exe"), apps_dir.join("winget.exe")).unwrap();
+
+    let mut snapshot = sample_snapshot();
+    snapshot.apps.truncate(1);
+    let at = "2026-12-26T16:49:00+00:00";
+    let app = &mut snapshot.apps[0];
+    (app.id, app.canonical_key) = ("store-app-11223344".into(), "winget:acme.store".into());
+    (app.github, app.release, app.sources) = (None, None, vec![SourceKind::Winget]);
+    app.registry_arp_id = Some(r"MSIX\Acme.Store_1.0.0.0_x64__acme".into());
+    app.winget = Some(serde_json::from_value(serde_json::json!({
+        "package_id": "Acme.Store", "installed_version": "1.0.0", "available_version": "1.2.0", "source": "winget",
+        "local_identifier": null, "checked_at": at
+    })).unwrap());
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&snapshot).unwrap();
+
+    for _ in 0..2 {
+        let out = command(env!("CARGO_BIN_EXE_pcrab"))
+            .env("PATCHCRAB_DATA_DIR", tmp.path())
+            .env("LOCALAPPDATA", tmp.path().join("local"))
+            .args(["scan", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(20), "{}", String::from_utf8_lossy(&out.stderr));
+        let read: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(read["winget_error"].is_string());
+        let app = read["apps"].as_array().unwrap().iter().find(|a| a["id"] == "store-app-11223344").expect("목록에 남아 있어야 함");
+        assert_eq!((app["status"].as_str(), app["earlier_result_at"].as_str()), (Some("outdated"), Some(at)));
+    }
 }
 
 #[test]

@@ -288,6 +288,7 @@ pub(crate) fn mark_unchanged(apps: &mut [AppEntry], history: &[HistoryRecord]) {
 /// 하나의 프로그램 항목에 대해 상태, 사유, 표시용 최신 버전을 판정한다.
 pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
     evaluate_sources(app, min_release_age_days, now);
+    app.earlier_result_at = earlier_result_at(app);
     apply_executable_version(app);
     if matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
         && let Some(reason) = portable_entry::updated_itself(app)
@@ -321,6 +322,26 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         app.status = AppStatus::NeedsCheck;
         app.set_status_reason(reason);
     }
+}
+
+/// 상태를 정한 자료를 이번에 조회하지 못해 이전 결과를 썼으면 그 결과를 확인한 시각을 돌려준다.
+fn earlier_result_at(app: &AppEntry) -> Option<String> {
+    if app.ignored || app.received_file.is_some() || app.status == AppStatus::Untracked {
+        return None;
+    }
+    if let Some(package) = app.system_package.as_ref().filter(|p| !p.local) {
+        return package.checked_at.clone().filter(|_| package.lookup_error.is_some());
+    }
+    if let Some(package) = app.package.as_ref().filter(|_| matches!(app.management, ManagementChannel::Npm | ManagementChannel::Uv)) {
+        return package.checked_at.clone().filter(|_| package.lookup_error.is_some() && package.latest_version.is_some());
+    }
+    let from_release = app.release.as_ref().is_some_and(|r| app.latest_version_raw.as_deref() == Some(r.version_raw()));
+    if from_release {
+        return app.check_meta.checked_at.clone().filter(|_| app.check_meta.error.is_some());
+    }
+    // 저장소만 연결되어 있고 릴리스를 확인하지 못한 항목의 상태는 winget의 결과가 아니다.
+    let winget = app.winget.as_ref().filter(|w| w.available_version.is_some() || app.github.is_none())?;
+    winget.checked_at.clone().filter(|_| winget.lookup_failed)
 }
 
 /// 프로그램이 스스로 업데이트하면서 설치 정보를 바꾸지 않은 경우를 실행 파일의 버전으로 가려낸다.
@@ -614,7 +635,7 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         app.status = AppStatus::Untracked;
         app.set_status_reason(msg!(GameLauncherItem));
     } else if let Some(err) = app.check_meta.error_message()
-        && app.winget.is_some()
+        && app.winget.as_ref().is_some_and(|w| w.checked_at.is_none() && w.confirmed_match.is_none())
     {
         app.status = AppStatus::NeedsCheck;
         app.set_status_reason(msg!(WingetCheckFailed, detail = err));
@@ -886,6 +907,7 @@ mod tests {
             ignored: false,
             skipped_version: None,
             suggest_checked_at: None,
+            earlier_result_at: None,
             suggest_eligible: false,
             disambiguator: None,
             disambiguator_i18n: None,
@@ -1224,6 +1246,38 @@ mod tests {
         evaluate_app(&mut app, 3, Utc::now());
         assert_eq!(app.status, AppStatus::NeedsCheck);
         assert_eq!(app.status_reason_i18n.as_ref().unwrap().code, crate::message::MessageCode::TagPackageNoRelease);
+    }
+
+    #[test]
+    fn shows_when_a_release_or_package_result_is_an_earlier_one() {
+        let at = "2026-12-26T00:00:00Z";
+        let mut app = base_app(Some("1.0.0"));
+        app.release = Some(release("v1.0.0", &[]));
+        app.check_meta.checked_at = Some(at.into());
+        evaluate_app(&mut app, 3, Utc::now());
+        assert_eq!((app.status, app.earlier_result_at.as_deref()), (AppStatus::UpToDate, None));
+        app.check_meta.set_error(Some(Message::external("timeout")));
+        evaluate_app(&mut app, 3, Utc::now());
+        assert_eq!((app.status, app.earlier_result_at.as_deref()), (AppStatus::UpToDate, Some(at)));
+        // 상태를 winget의 새 결과로 정했으면 GitHub를 확인하지 못한 것과 관계없다.
+        app.winget = Some(crate::model::WingetInfo { available_version: Some("2.0.0".into()), checked_at: Some(at.into()), ..Default::default() });
+        evaluate_app(&mut app, 3, Utc::now());
+        assert_eq!((app.status, app.earlier_result_at.as_deref()), (AppStatus::Outdated, None));
+
+        for manager in ["npm", "uv"] {
+            let mut tool = base_app(Some("1.0.0"));
+            (tool.github, tool.winget) = (None, None);
+            tool.package = Some(serde_json::from_value(serde_json::json!({
+                "manager": manager, "name": "tool", "origin": "public_registry", "latest_version": "1.0.0",
+                "published_at": null, "age_days": null, "checked_at": at, "lookup_error": "timeout",
+                "update_command": null, "command_unavailable": null, "command_parts": []
+            })).unwrap());
+            evaluate_app(&mut tool, 3, Utc::now());
+            assert_eq!((tool.status, tool.earlier_result_at.as_deref()), (AppStatus::UpToDate, Some(at)), "{manager}");
+            tool.package.as_mut().unwrap().latest_version = None;
+            evaluate_app(&mut tool, 3, Utc::now());
+            assert_eq!((tool.status, tool.earlier_result_at), (AppStatus::NeedsCheck, None), "{manager}");
+        }
     }
 
     #[test]

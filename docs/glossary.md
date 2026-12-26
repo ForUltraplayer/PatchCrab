@@ -78,6 +78,7 @@
 | 한국어 | 영어 | 일본어 |
 |---|---|---|
 | 직접 업데이트 필요 | Update it yourself | 手動で更新 |
+| 이전에 확인한 결과 | Earlier result | 前回の確認結果 |
 | 기존 버전 먼저 지움 | Uninstalls first | 先に削除 |
 | 기존 버전 먼저 지울 수 있음 | May uninstall first | 先に削除の可能性 |
 | 관리자 권한 필요 | Needs administrator rights | 管理者権限が必要 |

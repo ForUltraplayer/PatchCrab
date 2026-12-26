@@ -83,6 +83,7 @@ pub fn match_installed(app: &AppEntry, package_id: &str, result: &WingetQueryRes
         installed_scope: None,
         installer_category: None,
         confirmed_match: Some(WingetMatch::CheckFailed),
+        lookup_failed: result.is_err(),
         ..Default::default()
     };
     let Ok(entries) = result else {
@@ -122,16 +123,14 @@ pub fn match_installed(app: &AppEntry, package_id: &str, result: &WingetQueryRes
 /// 확정한 ID들을 `--id --exact`로 조회한다. 실패한 조회는 한 번만 다시 시도한다.
 pub async fn query_installed_ids(ids: BTreeSet<String>) -> HashMap<String, WingetQueryResult> {
     let sem = Arc::new(Semaphore::new(WINGET_QUERY_CONCURRENCY));
+    let exe = winget::resolve_winget_exe();
     let handles: Vec<_> = ids
         .into_iter()
         .map(|id| {
-            let sem = Arc::clone(&sem);
+            let (sem, exe) = (Arc::clone(&sem), exe.clone());
             tokio::spawn(async move {
                 let _permit = sem.acquire().await.expect("semaphore closed");
-                let result = match winget::query_installed_id(&id, Some("winget")).await {
-                    Err(_) => winget::query_installed_id(&id, Some("winget")).await,
-                    ok => ok,
-                };
+                let result = winget::query_installed_id_twice(&exe, &id, Some("winget")).await;
                 (id, result)
             })
         })

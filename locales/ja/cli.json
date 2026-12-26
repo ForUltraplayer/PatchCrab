@@ -18,6 +18,7 @@
   "line.risk_user": "影響: {tier} · 手動指定 ({reason})",
   "line.security": "セキュリティ: {label}",
   "line.security_fix": "セキュリティ修正",
+  "line.earlier_result": "前回の確認結果 ({time})",
   "security.known_exploited": "実際の攻撃で悪用",
   "security.vulnerable": "現在のバージョンに脆弱性あり (深刻度: {severity})",
   "security.maker_stated_fix": "新しいバージョンにセキュリティ修正があると作成者が記載",

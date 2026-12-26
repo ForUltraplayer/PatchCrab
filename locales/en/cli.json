@@ -24,6 +24,7 @@
   "line.risk_user": "Impact: {tier} · set by you ({reason})",
   "line.security": "Security: {label}",
   "line.security_fix": "Security fix",
+  "line.earlier_result": "Earlier result ({time})",
   "security.known_exploited": "Used in real attacks",
   "security.vulnerable": "Installed version is vulnerable (severity: {severity})",
   "security.maker_stated_fix": "The publisher says the new version has a security fix",

@@ -7,7 +7,7 @@
 use crate::detect::merge::apply_config_overrides;
 use crate::detect::registry::{self, RegistryRawEntry};
 use crate::message::Message;
-use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, PackageOrigin, SystemManager, WingetInfo, WingetMatch};
+use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, PackageOrigin, SourceKind, SystemManager, WingetInfo, WingetMatch};
 use crate::origin::{self, OriginRecordStore};
 use crate::security::cache::SecurityCacheStore;
 use crate::state::{AppPaths, ConfigStore, InventoryStore};
@@ -73,8 +73,16 @@ pub async fn rescan(
         renames.extend(by_id);
     }
     carry_over(&mut snapshot, previous, &renames);
+    // 상태는 이어받기 전에 정한 것이므로 다시 정한다.
+    crate::status::mark_unchanged(&mut snapshot.apps, &HistoryStore::new(paths.history_path()).load().unwrap_or_default());
+    let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
+    for app in &mut snapshot.apps {
+        app.origin = origin::compute_origin_summary(app);
+        security::refresh_app(app, &security_cache, config.min_release_age_days, now);
+    }
     // 이어받은 업데이트 방식과 최신 버전도 영향 판정에 쓴다.
     crate::finish_judgements(&mut snapshot.apps, config);
+    sort_apps(&mut snapshot.apps);
     Ok((snapshot, warnings))
 }
 
@@ -194,6 +202,8 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
         .map(|a| (new_key.get(a.canonical_key.as_str()).map_or(a.canonical_key.clone(), |k| k.to_string()), a))
         .collect();
     let winget_failed = snapshot.winget_error.is_some();
+    // 이전 형식의 목록에는 프로그램마다 winget을 읽은 시각이 없다. winget을 정상으로 읽었으면 목록을 만든 시각이 그 시각이다.
+    let listed_at = previous.winget_error.is_none().then(|| previous.scanned_at.clone());
     let failed_tools: Vec<PackageManager> = snapshot.tool_scan_errors.iter().map(|e| e.manager).collect();
     let failed_systems: Vec<SystemManager> = snapshot.system_scan_errors.iter().map(|e| e.manager).collect();
     let mut used_ids: HashSet<String> = snapshot.apps.iter().map(|a| a.id.clone()).collect();
@@ -255,11 +265,8 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
         if let (Some(curr), Some(old_winget)) = (&mut app.winget, &old.winget)
             && curr.package_id == old_winget.package_id
         {
-            if curr.confirmed_match == Some(WingetMatch::CheckFailed)
-                && old.installed_version_raw == app.installed_version_raw
-            {
-                // 조회만 실패했고 설치 버전이 그대로이면 마지막으로 확인한 새 버전을 유지한다.
-                *curr = WingetInfo { confirmed_match: curr.confirmed_match, ..old_winget.clone() };
+            if curr.lookup_failed {
+                *curr = earlier_winget(curr, old_winget, &old.installed_version_raw, &app.installed_version_raw, &listed_at);
             }
             if curr.available_version == old_winget.available_version
                 && curr.installed_version == old_winget.installed_version
@@ -274,10 +281,12 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
         }
         if winget_failed
             && app.winget.is_none()
-            && old.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none())
+            && let Some(before) = old.winget.as_ref().filter(|w| w.confirmed_match.is_none())
         {
-            app.winget = old.winget.clone();
-            app.check_meta.set_error(snapshot.winget_error_i18n.clone());
+            app.winget = Some(earlier_winget(before, before, &old.installed_version_raw, &app.installed_version_raw, &listed_at));
+            if app.github.is_none() {
+                app.check_meta.set_error(snapshot.winget_error_i18n.clone());
+            }
         }
     }
     for mut old in old_apps.into_values() {
@@ -285,9 +294,15 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
             continue;
         }
         // 제거 목록은 다시 읽었으므로, winget에만 나오는 프로그램만 유지한다.
-        let winget_only = old.registry_arp_id.is_none() && old.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none());
-        if winget_failed && winget_only {
-            old.check_meta.set_error(snapshot.winget_error_i18n.clone());
+        // 스토어 프로그램에는 winget이 알려 준 `MSIX\...` 식별자가 있으므로 식별자가 있는지로 가리지 않는다.
+        let in_registry = old.sources.contains(&SourceKind::Registry);
+        let winget_only = old.winget.as_ref().filter(|w| winget_failed && !in_registry && w.confirmed_match.is_none());
+        if let Some(before) = winget_only {
+            let version = &old.installed_version_raw;
+            old.winget = Some(earlier_winget(before, before, version, version, &listed_at));
+            if old.github.is_none() {
+                old.check_meta.set_error(snapshot.winget_error_i18n.clone());
+            }
             snapshot.apps.push(old);
         } else if old.package.as_ref().is_some_and(|p| failed_tools.contains(&p.manager))
             || old.system_package.as_ref().is_some_and(|p| failed_systems.contains(&p.manager))
@@ -295,6 +310,36 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
             // 목록 조회만 실패했으므로 마지막으로 확인한 도구를 유지한다.
             snapshot.apps.push(old);
         }
+    }
+}
+
+/// 이번에 읽지 못한 `now` 대신 쓸 이전 winget 결과. 설치된 버전이 달라졌거나 이전에도 읽지 못했으면 새 버전을 모르는 것으로 둔다.
+fn earlier_winget(
+    now: &WingetInfo,
+    before: &WingetInfo,
+    version_before: &Option<String>,
+    version: &Option<String>,
+    listed_at: &Option<String>,
+) -> WingetInfo {
+    let was_read = !before.lookup_failed && before.confirmed_match != Some(WingetMatch::CheckFailed);
+    // 그때의 새 버전으로 업데이트한 뒤이면 남은 새 버전이 없다.
+    let updated = version.is_some() && *version == before.available_version;
+    let checked_at = before
+        .checked_at
+        .clone()
+        .or_else(|| listed_at.clone().filter(|_| was_read))
+        .filter(|_| updated || version == version_before);
+    if checked_at.is_none() {
+        return WingetInfo { available_version: None, checked_at: None, lookup_failed: true, ..now.clone() };
+    }
+    WingetInfo {
+        installed_version: if updated { version.clone() } else { before.installed_version.clone() },
+        available_version: before.available_version.clone().filter(|_| !updated),
+        // 사용자가 그사이 ID를 확정했으면 이번에 대조하지 못한 것이다.
+        confirmed_match: now.confirmed_match.map(|failed| before.confirmed_match.unwrap_or(failed)),
+        checked_at,
+        lookup_failed: true,
+        ..before.clone()
     }
 }
 
@@ -338,7 +383,7 @@ fn carry_system_package(app: &mut AppEntry, old: &AppEntry) {
 mod tests {
     use super::*;
     use crate::detect::merge::merge_sources;
-    use crate::model::{InstallerKind, UpgradeBehavior};
+    use crate::model::{AppStatus, InstallerKind, UpgradeBehavior};
 
     fn entry(subkey: &str, name: &str, version: &str) -> RegistryRawEntry {
         RegistryRawEntry {
@@ -366,6 +411,118 @@ mod tests {
             "min_release_age_days": 3, "winget_error": null, "warnings": [], "apps": apps
         }))
         .unwrap()
+    }
+
+    const LISTED: &str = "2026-12-26T00:00:00Z";
+    const NOW: &str = "2026-12-27T00:00:00Z";
+
+    /// 이번에 읽은 목록에 이전 목록의 결과를 이어 붙이고 상태를 정한다.
+    fn after(previous: &InventorySnapshot, mut current: InventorySnapshot) -> InventorySnapshot {
+        carry_over(&mut current, previous.clone(), &[]);
+        for app in &mut current.apps {
+            crate::status::evaluate_app(app, 3, Utc::now());
+        }
+        current
+    }
+
+    fn with_winget(entries: Vec<RegistryRawEntry>, available: impl Fn(&str) -> Option<String>) -> InventorySnapshot {
+        let mut read = snapshot(entries, &AppConfig::default());
+        for app in &mut read.apps {
+            app.winget = Some(WingetInfo {
+                package_id: format!("Acme.{}", app.name),
+                installed_version: app.installed_version_raw.clone(),
+                available_version: available(&app.name),
+                checked_at: Some(NOW.into()),
+                ..Default::default()
+            });
+        }
+        read
+    }
+
+    /// 새 버전 목록만 읽지 못한 목록
+    fn failed(entries: Vec<RegistryRawEntry>) -> InventorySnapshot {
+        let mut read = with_winget(entries, |_| None);
+        let error = msg!(WingetUpgradeListFailed, detail = "0x8A150001");
+        (read.winget_error, read.winget_error_i18n) = crate::model::sentence(Some(error.clone()));
+        for app in &mut read.apps {
+            let winget = app.winget.as_mut().unwrap();
+            (winget.checked_at, winget.lookup_failed) = (None, true);
+            app.check_meta.set_error(Some(error.clone()));
+        }
+        read
+    }
+
+    fn states(snapshot: &InventorySnapshot) -> Vec<(&str, AppStatus, Option<&str>)> {
+        let mut states: Vec<_> =
+            snapshot.apps.iter().map(|a| (a.name.as_str(), a.status, a.earlier_result_at.as_deref())).collect();
+        states.sort_by_key(|(name, ..)| *name);
+        states
+    }
+
+    use AppStatus::{NeedsCheck, Outdated, UpToDate};
+
+    #[test]
+    fn keeps_the_earlier_result_with_its_time_while_winget_fails() {
+        let entries = || vec![entry("Current", "Current", "1.0"), entry("Old", "Old", "1.0")];
+        let read = with_winget(entries(), |name| (name == "Old").then(|| "2.0".into()));
+        let good = after(&read, read.clone());
+        assert_eq!(states(&good), [("Current", UpToDate, None), ("Old", Outdated, None)]);
+
+        let once = after(&good, failed(entries()));
+        assert_eq!(states(&once), [("Current", UpToDate, Some(NOW)), ("Old", Outdated, Some(NOW))]);
+        assert!(once.apps.iter().all(|a| a.check_meta.error.is_some()), "실패한 것도 함께 남긴다");
+        // 계속 실패해도 확인한 시각은 처음 읽은 때 그대로이다.
+        assert_eq!(states(&after(&once, failed(entries()))), states(&once));
+        // 다시 읽으면 표시가 없어진다.
+        assert_eq!(states(&after(&once, read)), states(&good));
+
+        // 항목마다 시각을 적지 않던 이전 형식의 목록
+        let mut old_format = good.clone();
+        old_format.apps.iter_mut().for_each(|a| a.winget.as_mut().unwrap().checked_at = None);
+        assert_eq!(states(&after(&old_format, failed(entries()))), [("Current", UpToDate, Some(LISTED)), ("Old", Outdated, Some(LISTED))]);
+        // 그 목록을 만들 때도 실패했으면 이전 결과가 아니다.
+        old_format.winget_error = Some("x".into());
+        assert_eq!(states(&after(&old_format, failed(entries()))), [("Current", NeedsCheck, None), ("Old", NeedsCheck, None)]);
+    }
+
+    #[test]
+    fn needs_a_check_when_no_earlier_result_fits_the_installed_version() {
+        let read = with_winget(vec![entry("Changed", "Changed", "1.0"), entry("Updated", "Updated", "1.0")], |_| Some("2.0".into()));
+        let good = after(&read, read.clone());
+        let current = vec![entry("Changed", "Changed", "1.5"), entry("New", "New", "1.0"), entry("Updated", "Updated", "2.0")];
+        let result = after(&good, failed(current));
+        // `Updated`는 그때 알려 준 새 버전으로 업데이트했다.
+        assert_eq!(states(&result), [("Changed", NeedsCheck, None), ("New", NeedsCheck, None), ("Updated", UpToDate, Some(NOW))]);
+        assert!(result.apps.iter().all(|a| a.winget.as_ref().unwrap().available_version.is_none()));
+    }
+
+    #[test]
+    fn keeps_winget_programs_missing_from_a_failed_list() {
+        let mut read = with_winget(vec![entry("Desktop", "Desktop", "1.0"), entry("Store", "Store", "1.0")], |_| Some("2.0".into()));
+        for app in read.apps.iter_mut().filter(|a| a.name == "Store") {
+            (app.sources, app.registry_arp_id) = (vec![SourceKind::Winget], Some(r"MSIX\Store_1.0_x64__acme".into()));
+        }
+        let good = after(&read, read.clone());
+        let mut current = failed(vec![entry("Desktop", "Desktop", "1.0")]);
+        current.apps[0].winget = None;
+        assert_eq!(states(&after(&good, current)), [("Desktop", Outdated, Some(NOW)), ("Store", Outdated, Some(NOW))]);
+    }
+
+    #[test]
+    fn keeps_the_earlier_match_of_a_confirmed_id() {
+        let confirm = |mut read: InventorySnapshot, found: WingetMatch| {
+            read.winget_error = None;
+            read.apps[0].winget.as_mut().unwrap().confirmed_match = Some(found);
+            read
+        };
+        let entries = || vec![entry("App", "App", "1.0")];
+        for (found, status) in [(WingetMatch::Matched, UpToDate), (WingetMatch::NotMatched, NeedsCheck)] {
+            let good = confirm(with_winget(entries(), |_| None), found);
+            let result = after(&good, confirm(failed(entries()), WingetMatch::CheckFailed));
+            assert_eq!(states(&result), [("App", status, Some(NOW))]);
+        }
+        let never = confirm(failed(entries()), WingetMatch::CheckFailed);
+        assert_eq!(states(&after(&never, never.clone())), [("App", NeedsCheck, None)]);
     }
 
     #[test]
