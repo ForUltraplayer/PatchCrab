@@ -3,5 +3,5 @@
   <path d="M 194 134 C 228 122 246 92 240 52 C 236 26 214 14 188 18 Q 196 56 180 80 Q 166 64 158 48 C 154 42 148 46 147 56 C 144 78 150 104 162 122 Z" fill="#D44A2A"/>
   <path d="M 52 168 L 18 196 M 204 168 L 238 196" fill="none" stroke="#D44A2A" stroke-width="26" stroke-linecap="round"/>
   <path d="M 128 100 L 176 108 C 198 112 210 130 210 156 L 204 194 C 200 218 176 232 128 232 C 80 232 56 218 52 194 L 46 156 C 46 130 58 112 80 108 Z" fill="#D44A2A"/>
-  <path d="M 98 180 L 128 148 L 158 180" fill="none" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 128 112 L 176 164 L 144 164 L 144 212 L 112 212 L 112 164 L 80 164 Z" fill="#FFFFFF"/>
 </svg>
