@@ -668,6 +668,7 @@ export type BlockCode =
   | "asset_version_mismatch"
   | "asset_version_not_newer"
   | "no_executable_asset"
+  | "release_unread"
   | "unsupported_asset_format"
   | "running_process"
   | "service_running"
@@ -749,7 +750,7 @@ export interface AssetChoice {
   size: number;
   download_url: string;
   digest: string | null;
-  kind: "installer_exe" | "installer_msi" | "portable_zip" | "portable_exe" | "unsupported_archive";
+  kind: "installer_exe" | "installer_msi" | "portable_zip" | "portable_exe" | "installer_zip" | "unsupported_archive";
   score: number;
   reason: string;
   reason_i18n?: Message[];

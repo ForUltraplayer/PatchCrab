@@ -1102,7 +1102,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         Some(BlockCode::AssetVersionNotNewer)
     );
 
-    // 13번: 설치형에 zip만 있을 때 우회 불가 차단
+    // 13번: 설치형에 무설치 zip만 있을 때 우회 불가 차단
     let mut zip_only_app = portable_app(
         "fake-ziponly-20202020",
         &tmp.path().join("inst2").to_string_lossy(),
@@ -1112,7 +1112,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
     );
     zip_only_app.sources = vec![SourceKind::Registry];
     zip_only_app.installer_kind = InstallerKind::Exe;
-    zip_only_app.release.as_mut().unwrap().assets[0].name = "Sample-2.0.0-win-x64-installer.zip".into();
+    zip_only_app.release.as_mut().unwrap().assets[0].name = "Sample-2.0.0-win-x64-portable.zip".into();
     save_snap(&paths, vec![zip_only_app]);
     let zo_plan = prepare_update_plan_with_client(
         &paths,
@@ -2628,4 +2628,68 @@ async fn skips_only_the_app_that_does_not_fit_and_reports_run_totals() {
     assert_eq!(of(ids[1]).outcome, HistoryOutcome::Succeeded, "{}", of(ids[1]).reason);
     assert!(totals.into_inner().unwrap().iter().all(|(done, total)| done <= total && *total == plan.download.known_bytes));
     assert_eq!(fs::read_dir(paths.downloads_staging_dir()).map_or(0, Iterator::count), 0);
+}
+
+/// 설치 파일을 ZIP으로만 배포하는 릴리스(CapFrameX 1.9.3)와, 릴리스를 읽지 못한 프로그램
+#[cfg(windows)]
+#[tokio::test]
+async fn runs_the_only_installer_in_a_zip_and_tells_an_unread_release_apart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let ran = tmp.path().join("ran.txt");
+    let installer = tmp.path().join("run.cmd");
+    fs::write(&installer, format!("@echo off\r\necho %~nx1>>\"{0}\"\r\nmore < \"%~1:Zone.Identifier\" >>\"{0}\"\r\nexit /b 0\r\n", ran.display())).unwrap();
+    let good = make_zip_bytes(&[("CapFrameXBootstrapper.exe", b"installer".as_slice()), ("README.txt", b"x")]);
+    let mixed = make_zip_bytes(&[("setup.exe", b"installer".as_slice()), ("tool.exe", b"x")]);
+    let files = HashMap::from([("/good.zip".to_string(), good.clone()), ("/mixed.zip".to_string(), mixed.clone())]);
+    let base = spawn_asset_server(files).await;
+    let runtime = UpdateRuntime {
+        allow_insecure_localhost: true,
+        mock_running_processes: Some(vec![]),
+        mock_installer_command_override: Some(installer.to_string_lossy().into()),
+        mock_reprobed_version: Some("2.0.0".into()),
+        ..fixed_runtime()
+    };
+    let app = |zip: &str, bytes: &[u8]| {
+        let url = format!("{base}/{zip}.zip");
+        let mut app = portable_app("fake-zip-10101010", &tmp.path().join("inst").to_string_lossy(), url, Some(format!("sha256:{}", sha256_hex(bytes))), false);
+        (app.sources, app.installer_kind) = (vec![SourceKind::Registry], InstallerKind::Exe);
+        let assets = &mut app.release.as_mut().unwrap().assets;
+        let portable = appkeep_core::model::ReleaseAsset { name: "release_2.0.0_portable.zip".into(), ..assets[0].clone() };
+        assets[0].name = "release_2.0.0_installer.zip".into();
+        assets.insert(0, portable);
+        app
+    };
+    let plan = async |app: AppEntry| {
+        save_snap(&paths, vec![app]);
+        prepare_update_plan_with_client(&paths, &["fake-zip-10101010".into()], &HashMap::new(), None, Some(&runtime)).await.unwrap()
+    };
+    let run = async |plan_id: &str| {
+        let options = UpdateExecuteOptions::default();
+        execute_update_plan_with_runtime(&paths, plan_id, &options, Arc::new(AtomicBool::new(false)), &runtime, None).await.unwrap().results.remove(0)
+    };
+
+    let ready = plan(app("good", &good)).await;
+    assert_eq!(ready.items[0].asset_candidates.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["release_2.0.0_installer.zip"]);
+    assert_eq!((ready.items[0].block_code, ready.items[0].needs_asset_selection), (None, false));
+    let done = run(&ready.plan_id).await;
+    assert_eq!(done.outcome, HistoryOutcome::Succeeded, "{}", done.reason);
+    assert_eq!((done.artifact_name.as_deref(), done.sha256), (Some("release_2.0.0_installer.zip"), Some(sha256_hex(&good))));
+    let log = fs::read_to_string(&ran).unwrap();
+    assert!(log.contains("CapFrameXBootstrapper.exe") && log.contains("ZoneId=3"), "{log}");
+
+    fs::remove_file(&ran).unwrap();
+    let refused = run(&plan(app("mixed", &mixed)).await.plan_id).await;
+    assert_eq!((refused.outcome, refused.block_code), (HistoryOutcome::Failed, Some(BlockCode::UnsupportedAssetFormat)));
+    assert!(refused.reason.contains("setup.exe, tool.exe") && !ran.exists(), "{}", refused.reason);
+
+    // 요청 한도로 읽지 못한 릴리스를 배포 파일이 없는 것으로 알리지 않는다.
+    let mut unread = app("good", &good);
+    unread.release = None;
+    unread.check_meta.set_error(Some(appkeep_core::msg!(GithubRateLimited)));
+    let unread = plan(unread).await;
+    assert_eq!(unread.items[0].block_code, Some(BlockCode::ReleaseUnread));
+    let result = run(&unread.plan_id).await;
+    assert_eq!(result.block_code, Some(BlockCode::ReleaseUnread));
+    assert!(result.reason.contains("요청 한도"), "{}", result.reason);
 }

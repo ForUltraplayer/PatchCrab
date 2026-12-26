@@ -31,6 +31,7 @@ use crate::update::close::{self, ClosePhase, CloseProgress};
 use crate::update::download::{self, DownloadEvent, DownloadPolicy, FailureKind};
 use crate::update::drivers::{self, DriverService, DriverState, ReadDrivers, ReadPendingFiles};
 use crate::update::host::{self, KeepAwake};
+use crate::update::installer_zip;
 use crate::update::install_state::{self, InstallState, Probe, StateBasis};
 use crate::update::privilege::{self, InstallerProfile};
 use crate::update::reopen::ReopenTarget;
@@ -107,6 +108,8 @@ pub enum BlockCode {
     AssetVersionMismatch,
     AssetVersionNotNewer,
     NoExecutableAsset,
+    /// GitHub 릴리스를 읽지 못해 받을 파일이 있는지 모름
+    ReleaseUnread,
     UnsupportedAssetFormat,
     RunningProcess,
     /// 설치한 뒤 바뀐 무설치 파일을 덮어쓰게 되어 따로 확인해야 함
@@ -179,6 +182,7 @@ impl BlockCode {
                 | BlockCode::AssetVersionMismatch
                 | BlockCode::AssetVersionNotNewer
                 | BlockCode::NoExecutableAsset
+                | BlockCode::ReleaseUnread
                 | BlockCode::UnsupportedAssetFormat
                 | BlockCode::RunningProcess
                 | BlockCode::ServiceRunning
@@ -1060,6 +1064,7 @@ async fn prepare_plan(
                             AssetKind::InstallerExe
                                 | AssetKind::InstallerMsi
                                 | AssetKind::PortableExe
+                                | AssetKind::InstallerZip
                         ) {
                             block_code = Some(BlockCode::UnsupportedAssetFormat);
                             blocked_reason = Some(
@@ -1086,16 +1091,22 @@ async fn prepare_plan(
                 } else {
                     let only_archives =
                         asset::has_only_other_formats(assets, method == UpdateMethod::GithubPortable);
-                    block_code = Some(if only_archives {
-                        BlockCode::UnsupportedAssetFormat
-                    } else {
-                        BlockCode::NoExecutableAsset
+                    let unchecked = || app.check_meta.checked_at.is_none().then(|| msg!(GithubReleaseNotChecked));
+                    let unread = match app.release {
+                        None => app.check_meta.error_message().or_else(unchecked),
+                        Some(_) => None,
+                    };
+                    block_code = Some(match (&unread, only_archives) {
+                        (Some(_), _) => BlockCode::ReleaseUnread,
+                        (None, true) => BlockCode::UnsupportedAssetFormat,
+                        (None, false) => BlockCode::NoExecutableAsset,
                     });
-                    blocked_reason = Some(match (only_archives, cfg!(windows)) {
-                        (true, true) => msg!(OnlyArchivesDownload),
-                        (false, true) => msg!(NoWindowsAssetCheck),
-                        (true, false) => msg!(OtherFormatsOnly),
-                        (false, false) => msg!(NoLinuxAsset),
+                    blocked_reason = Some(match (unread, only_archives, cfg!(windows)) {
+                        (Some(reason), ..) => msg!(ReleaseUnread, reason = reason),
+                        (None, true, true) => msg!(OnlyArchivesDownload),
+                        (None, false, true) => msg!(NoWindowsAssetCheck),
+                        (None, true, false) => msg!(OtherFormatsOnly),
+                        (None, false, false) => msg!(NoLinuxAsset),
                     });
                     VerificationInfo::new(
                         VerificationKind::None,
@@ -2082,14 +2093,18 @@ fn check_safety_gates(
             .unwrap_or_else(|| msg!(WingetUpgradeDeniedPlan));
         return Some((code, reason, msg!(NextUseOwnUpdater)));
     }
-    if let Some(code @ (BlockCode::NoExecutableAsset | BlockCode::UnsupportedAssetFormat | BlockCode::AssetVersionNotNewer)) =
-        item.block_code
+    if let Some(
+        code @ (BlockCode::NoExecutableAsset
+        | BlockCode::ReleaseUnread
+        | BlockCode::UnsupportedAssetFormat
+        | BlockCode::AssetVersionNotNewer),
+    ) = item.block_code
     {
         return Some((
             code,
             stored(&item.blocked_reason, &item.blocked_reason_i18n)
                 .unwrap_or_else(|| msg!(AssetStateNotRunnable)),
-            msg!(NextOpenReleasePage),
+            if code == BlockCode::ReleaseUnread { msg!(NextRefreshList) } else { msg!(NextOpenReleasePage) },
         ));
     }
     if matches!(
@@ -2106,7 +2121,7 @@ fn check_safety_gates(
         if item.method == UpdateMethod::GithubInstaller
             && !matches!(
                 sel.kind,
-                AssetKind::InstallerExe | AssetKind::InstallerMsi | AssetKind::PortableExe
+                AssetKind::InstallerExe | AssetKind::InstallerMsi | AssetKind::PortableExe | AssetKind::InstallerZip
             )
         {
             return Some((
@@ -3177,8 +3192,33 @@ where
         );
     }
 
-    let mut signer_cmp =
-        verify::compare_signers(app.executable_path.as_deref().map(Path::new), &dl.file_path);
+    // 해시는 받은 ZIP으로, 서명은 그 안에서 꺼내 실제로 실행할 파일로 확인한다.
+    let to_check = if sel.kind == AssetKind::InstallerZip {
+        let limits = runtime.zip_limits.clone().unwrap_or_default();
+        installer_zip::extract(&dl.file_path, &staging_root.join("installer"), &limits)
+    } else {
+        Ok(dl.file_path.clone())
+    };
+    let to_check = match to_check {
+        Ok(file) => file,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staging_root);
+            return make_result(
+                item,
+                HistoryOutcome::Failed,
+                None,
+                Some(BlockCode::UnsupportedAssetFormat),
+                e.message(),
+                Some(msg!(NextInstallFromReleasePage)),
+                Some(sel.name.clone()),
+                Some(dl.sha256),
+                SignerComparison::Skipped,
+                None,
+                Vec::new(),
+            );
+        }
+    };
+    let mut signer_cmp = verify::compare_signers(app.executable_path.as_deref().map(Path::new), &to_check);
     rec.log.write(&Event::Verified {
         app_id: &item.app_id,
         sha256: &dl.sha256,
@@ -3619,7 +3659,7 @@ where
         UpdateMethod::GithubInstaller => {
             if !matches!(
                 sel.kind,
-                AssetKind::InstallerExe | AssetKind::InstallerMsi | AssetKind::PortableExe
+                AssetKind::InstallerExe | AssetKind::InstallerMsi | AssetKind::PortableExe | AssetKind::InstallerZip
             ) {
                 let _ = fs::remove_dir_all(&staging_root);
                 return make_result(
@@ -3637,6 +3677,7 @@ where
                 );
             }
 
+            let installer = to_check;
             // Mark of the Web 유지
             let referrer = app
                 .release
@@ -3644,7 +3685,7 @@ where
                 .map(|r| r.html_url.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&dl.final_url);
-            let _ = verify::write_zone_identifier(&dl.file_path, referrer, &dl.final_url);
+            let _ = verify::write_zone_identifier(&installer, referrer, &dl.final_url);
 
             emit(
                 "apply",
@@ -3657,12 +3698,12 @@ where
             let started = Instant::now();
             let mut watch = RunWatch::start(scope, known_entries, runtime, rec);
             // 받은 파일은 실행한 뒤 지우므로 버전을 미리 읽는다.
-            let file_version = crate::detect::pe_version::read_pe_metadata(&dl.file_path)
+            let file_version = crate::detect::pe_version::read_pe_metadata(&installer)
                 .and_then(|m| m.best_version())
                 .map(|v| v.trim().to_string());
             let exec_outcome = if let Some(override_cmd) = &runtime.mock_installer_command_override {
                 let mut cmd = Command::new(override_cmd);
-                cmd.arg(&dl.file_path);
+                cmd.arg(&installer);
                 #[cfg(windows)]
                 cmd.creation_flags(CREATE_NO_WINDOW);
                 match run_watched(cmd, &mut watch.processes).await {
@@ -3670,13 +3711,13 @@ where
                     Err(e) => ShellExecOutcome::Failed(msg!(InstallerLaunchFailed, detail = e)),
                 }
             } else {
-                let is_msi = sel.kind == AssetKind::InstallerMsi;
+                let is_msi = installer_zip::is_msi(&installer);
                 let file_for_exec = if is_msi {
                     PathBuf::from("msiexec.exe")
                 } else {
-                    dl.file_path.clone()
+                    installer.clone()
                 };
-                let params_for_exec = is_msi.then(|| format!("/i \"{}\"", dl.file_path.display()));
+                let params_for_exec = is_msi.then(|| format!("/i \"{}\"", installer.display()));
                 let hidden = runtime.mock_shell_exec_show_hidden;
                 let mut processes = std::mem::replace(&mut watch.processes, ProcessWatch::start(None));
                 let run = tokio::task::spawn_blocking(move || {

@@ -28,6 +28,23 @@ pub enum AssetKind {
     AppImage,
     PortableTar,
     Deb,
+    /// 설치 파일이 든 ZIP. 하나뿐인지는 받은 뒤에 확인한다.
+    InstallerZip,
+}
+
+/// 지금 설치된 프로그램의 형태. 새로 설치할 때는 받을 파일의 형태로 정한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsForm {
+    Portable,
+    /// 설치 파일로 설치한 프로그램. 알고 있는 설치 형식을 먼저 고른다.
+    Installed(InstallerKind),
+}
+
+/// 선택에 쓰는 이 PC와 설치본의 정보
+#[derive(Debug, Clone, Copy)]
+pub struct WindowsHost<'a> {
+    pub arch: &'a str,
+    pub form: WindowsForm,
 }
 
 /// 점수 차이가 이 값 이하이면 사용자가 고르게 한다.
@@ -367,7 +384,7 @@ pub fn asset_scope(name: &str, app_name: &str) -> Option<InstallScope> {
 /// 반환: `(추천 파일, 전체 후보 목록, 사용자 선택 필요 여부)`
 pub fn select_for_host(app: &AppEntry, assets: &[ReleaseAsset]) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
     #[cfg(windows)]
-    return select_assets_for_app(app, assets, std::env::consts::ARCH);
+    return select_for_windows(&own_names(app), assets, windows_host(app, std::env::consts::ARCH));
     #[cfg(not(windows))]
     linux::select(&own_names(app), assets, linux_host(app))
 }
@@ -379,6 +396,16 @@ pub fn has_only_other_formats(assets: &[ReleaseAsset], is_portable_install: bool
     } else {
         linux::has_only_unsupported(assets, std::env::consts::ARCH)
     }
+}
+
+#[cfg(any(windows, test))]
+fn windows_host<'a>(app: &AppEntry, arch: &'a str) -> WindowsHost<'a> {
+    let form = if app.sources == [SourceKind::Portable] {
+        WindowsForm::Portable
+    } else {
+        WindowsForm::Installed(infer_installer_kind(app))
+    };
+    WindowsHost { arch, form }
 }
 
 #[cfg(not(windows))]
@@ -512,18 +539,38 @@ fn classify_asset(lower: &str) -> Option<AssetKind> {
     }
 }
 
-/// 현재 프로그램과 OS·아키텍처·설치 방식·설치 형식에 맞는 Windows 자산을 점수화해 고른다.
+/// 이름에 설치 파일이라고 적힌 ZIP. 그 밖의 ZIP은 대부분 무설치 프로그램이라 받지 않는다.
+fn installer_zips(assets: &[ReleaseAsset]) -> Vec<(&ReleaseAsset, String, AssetKind, Option<FileArch>)> {
+    let named = |lower: &str| {
+        ["setup", "install", "bootstrap"].iter().any(|word| lower.contains(word))
+            && !["portable", "source", "src"].iter().any(|word| lower.contains(word))
+            && !is_debug_file(lower)
+    };
+    assets
+        .iter()
+        .map(|a| (a, a.name.to_ascii_lowercase()))
+        .filter(|(_, lower)| lower.ends_with(".zip") && !is_non_windows_asset(lower) && named(lower))
+        .map(|(a, lower)| {
+            let arch = file_arch(&lower);
+            (a, lower, AssetKind::InstallerZip, arch)
+        })
+        .collect()
+}
+
+/// OS·아키텍처·설치 방식·설치 형식에 맞는 Windows 자산을 점수화해 고른다.
 /// ARM64 PC에서는 정식 ARM64 파일이 없고 정식 x64 파일이 있을 때만 x64 파일을 후보에 넣는다(Windows 11이 에뮬레이션으로 실행).
 /// 반환: `(추천 자산, 전체 후보 목록, 사용자 선택 필요 여부)`
-pub fn select_assets_for_app(
-    app: &AppEntry,
+pub fn select_for_windows(
+    names: &[String],
     assets: &[ReleaseAsset],
-    host_arch: &str,
+    host: WindowsHost<'_>,
 ) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
-    let is_portable_install = app.sources == [SourceKind::Portable];
-    let current_kind = infer_installer_kind(app);
+    let host_arch = host.arch;
+    let (is_portable_install, current_kind) = match host.form {
+        WindowsForm::Portable => (true, InstallerKind::Portable),
+        WindowsForm::Installed(kind) => (false, kind),
+    };
 
-    let names = own_names(app);
     let mut usable = Vec::new();
     for a in assets {
         let lower = a.name.to_ascii_lowercase();
@@ -550,6 +597,9 @@ pub fn select_assets_for_app(
 
         let arch = file_arch(&lower);
         usable.push((a, lower, kind, arch));
+    }
+    if usable.is_empty() && !is_portable_install {
+        usable = installer_zips(assets);
     }
 
     let arm64_host = is_arm64_host(host_arch);
@@ -596,7 +646,7 @@ pub fn select_assets_for_app(
         if is_debug_file(&lower) {
             score -= 60;
         }
-        if names_the_program(&names, &a.name) {
+        if names_the_program(names, &a.name) {
             score += 20;
         }
 
@@ -642,6 +692,7 @@ pub fn select_assets_for_app(
                     score += 40;
                     reasons.push(msg!(AssetInstaller));
                 }
+                (_, AssetKind::InstallerZip) => reasons.push(msg!(AssetInstallerZip)),
                 (_, AssetKind::InstallerMsi) => {
                     score += 35;
                     reasons.push(msg!(AssetMsiInstaller));
@@ -673,12 +724,17 @@ pub fn select_assets_for_app(
         });
     }
 
-    finish_choices(&names, choices)
+    finish_choices(names, choices)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn select_assets_for_app(app: &AppEntry, assets: &[ReleaseAsset], arch: &str) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
+        select_for_windows(&own_names(app), assets, windows_host(app, arch))
+    }
+
     use crate::model::{AppStatus, CheckMeta, ManagementChannel};
 
     pub(super) fn dummy_app(sources: Vec<SourceKind>) -> AppEntry {
@@ -785,6 +841,22 @@ mod tests {
             select_assets_for_app(&dummy_app(vec![SourceKind::Registry]), &tied, "x86_64");
         assert_eq!(list.len(), 2);
         assert!(needs_sel);
+    }
+
+    /// CapFrameX 1.9.3과, 무설치 ZIP만 있는 릴리스
+    #[test]
+    fn takes_a_zip_only_when_it_says_it_holds_an_installer() {
+        let installed = dummy_app(vec![SourceKind::Registry]);
+        let picked = |app: &AppEntry, names: &[&str]| {
+            let files: Vec<_> = names.iter().map(|n| asset(n)).collect();
+            select_assets_for_app(app, &files, "x86_64").1.into_iter().map(|c| (c.name, c.kind)).collect::<Vec<_>>()
+        };
+        let release = ["release_1.9.3_installer.zip", "release_1.9.3_portable.zip", "SHA256SUMS.txt"];
+        assert_eq!(picked(&installed, &release), [("release_1.9.3_installer.zip".to_string(), AssetKind::InstallerZip)]);
+        assert_eq!(picked(&installed, &["zizmor-x86_64-pc-windows-msvc.zip", "sample-installer-src.zip", "sample-installer-macos.zip"]), []);
+        // 바로 실행할 수 있는 설치 파일이 있으면 ZIP은 후보가 아니다.
+        assert_eq!(picked(&installed, &["sample-setup.exe", "sample-setup.zip"]), [("sample-setup.exe".to_string(), AssetKind::InstallerExe)]);
+        assert_eq!(picked(&dummy_app(vec![SourceKind::Portable]), &release[1..2]), [("release_1.9.3_portable.zip".to_string(), AssetKind::PortableZip)]);
     }
 
     #[test]
@@ -981,9 +1053,9 @@ mod tests {
             .unwrap();
         assert!(installer_format_mismatch_warning(&msi_app, alt_exe).is_some());
 
-        // 설치형에 .zip만 있을 때(이름이 installer.zip이어도) 선택 차단
+        // 설치형에 무설치 .zip만 있을 때 선택 차단
         let zip_only = vec![
-            asset("Sample-2.0.0-win-x64-installer.zip"),
+            asset("Sample-2.0.0-win-x64-portable.zip"),
             asset("Sample-2.0.0-win-x64.zip"),
         ];
         let (picked_zip, list_zip, _) = select_assets_for_app(&exe_app, &zip_only, "x86_64");
