@@ -1,7 +1,7 @@
 //! @file winget.rs
 //! @brief `winget list --details --output-locale en-US` 구조화 파싱 · 조회
 
-use crate::message::Message;
+use crate::message::{Message, MessageCode};
 use std::collections::HashMap;
 use tokio::process::Command;
 
@@ -337,6 +337,10 @@ pub async fn scan_winget() -> (Vec<WingetRawEntry>, Option<Message>) {
             Vec::new()
         }
     };
+    // 두 조회가 같은 이유로 실패하므로 한 번만 알린다.
+    if errors.iter().any(|e| e.find(MessageCode::WingetNotInstalled).is_some()) {
+        return (Vec::new(), Some(msg!(WingetNotInstalled)));
+    }
     let error = errors
         .into_iter()
         .reduce(|first, second| msg!(WingetBothFailed, first = first, second = second));
@@ -531,7 +535,10 @@ async fn run_exe_with_code(exe: &str, args: &[&str]) -> Result<WingetOutput, Mes
     let output = cmd
         .output()
         .await
-        .map_err(|e| msg!(WingetLaunchFailed, exe = exe, detail = e))?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => msg!(WingetNotInstalled),
+            _ => msg!(WingetLaunchFailed, exe = exe, detail = e),
+        })?;
     Ok(WingetOutput {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).to_string(),
@@ -704,6 +711,15 @@ Installed Location: \"C:\\Program Files\\Plain Tool\"
         assert!(query_installed_id("Acme.Sample", None).await.is_err());
         assert!(run_winget(&["list"]).await.is_err());
         FAKE_WINGET.with(|exe| *exe.borrow_mut() = None);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_pc_without_winget_is_reported_once() {
+        FAKE_WINGET.with(|exe| *exe.borrow_mut() = Some(r"C:\appkeep-no-such-folder\winget.exe".into()));
+        let (entries, error) = scan_winget().await;
+        FAKE_WINGET.with(|exe| *exe.borrow_mut() = None);
+        assert_eq!((entries.len(), error), (0, Some(msg!(WingetNotInstalled))));
     }
 
     #[test]

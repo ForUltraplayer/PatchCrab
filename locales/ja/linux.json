@@ -24,6 +24,7 @@
   "core.next_reopen_as_admin": "コマンドをコピーし、先頭に sudo を付けてターミナルで実行してください。",
   "core.zip_open_failed": "圧縮ファイルを開けません: {detail}",
   "drop.hint": "実行ファイルまたはフォルダーをここにドロップすると、ポータブルアプリとして登録します。",
+  "list.never_checked_hint": "「更新を確認」を押すと、この PC のパッケージ (apt、flatpak、snap) とポータブルアプリ、npm と uv で入れたツールを探し、各パッケージのリポジトリと GitHub、npm、PyPI で新しいバージョンを調べます。更新は、自分で選んで確認した後にだけ実行します。",
   "register.pick_exe": "実行ファイルを選択",
   "register.path_placeholder": "例: /home/user/Applications/SampleTool.AppImage",
   "register.path_required": "実行ファイルまたはフォルダーのパスを選択するか入力してください。",

@@ -24,6 +24,7 @@
   "core.next_reopen_as_admin": "명령을 복사해 터미널에서 앞에 sudo를 붙여 실행하세요.",
   "core.zip_open_failed": "압축 파일을 열지 못했습니다: {detail}",
   "drop.hint": "여기에 실행 파일이나 폴더를 끌어다 놓으면 무설치 프로그램으로 등록합니다.",
+  "list.never_checked_hint": "업데이트 확인을 누르면 이 PC의 패키지(apt, flatpak, snap)와 무설치 프로그램, npm과 uv로 설치한 도구를 찾아 각 패키지 저장소와 GitHub, npm, PyPI에서 새 버전을 조회합니다. 업데이트는 직접 고르고 확인한 뒤에만 실행합니다.",
   "register.pick_exe": "실행 파일 선택",
   "register.path_placeholder": "예: /home/사용자/Applications/SampleTool.AppImage",
   "register.path_required": "실행 파일 또는 폴더 경로를 선택하거나 입력하세요.",

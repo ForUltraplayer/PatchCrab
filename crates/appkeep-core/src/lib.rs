@@ -437,7 +437,7 @@ async fn run_check(
         }
     }
 
-    let targets: Vec<usize> = snapshot
+    let mut targets: Vec<usize> = snapshot
         .apps
         .iter()
         .enumerate()
@@ -452,6 +452,7 @@ async fn run_check(
         })
         .map(|(idx, _)| idx)
         .collect();
+    oldest_check_first(&snapshot.apps, &mut targets);
 
     if let Some(cb) = on_progress {
         cb(msg!(ProgressCheckingRepos, count = targets.len()));
@@ -483,8 +484,10 @@ async fn run_check(
         let client_ref = Arc::clone(&client);
         let sem_ref = Arc::clone(&sem);
         let include_pre = config.include_prerelease;
+        // 정한 순서대로 시작하도록 자리가 난 뒤에 작업을 만든다.
+        let permit = sem_ref.acquire_owned().await.expect("semaphore closed");
         handles.push(tokio::spawn(async move {
-            let _permit = sem_ref.acquire().await.expect("semaphore closed");
+            let _permit = permit;
             let outcome = check_single_app(&client_ref, &app, include_pre, force).await;
             (idx, outcome)
         }));
@@ -842,6 +845,14 @@ async fn check_single_app(
         link: updated_link,
         release_outcome,
     }
+}
+
+/// 한 번도 확인하지 못한 것, 확인한 지 오래된 것의 순서로 놓는다.
+/// GitHub에 로그인하지 않으면 한 시간에 약 30개만 확인할 수 있어, 순서가 늘 같으면 뒤쪽은 계속 확인하지 못한다.
+fn oldest_check_first(apps: &[AppEntry], targets: &mut [usize]) {
+    targets.sort_by_cached_key(|&i| {
+        apps[i].check_meta.checked_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+    });
 }
 
 fn apply_release_outcome(app: &mut AppEntry, outcome: RepoCheckOutcome, now: DateTime<Utc>) {
@@ -1952,6 +1963,18 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    #[test]
+    fn unchecked_and_oldest_apps_are_checked_first() {
+        let apps = ["2026-12-26T09:00:00+00:00", "", "2026-12-25T09:00:00+00:00", "2026-12-26T08:00:00.123456789+00:00"].map(|at| {
+            let mut app = untracked_entry("a", "A", "P", "1");
+            app.check_meta.checked_at = (!at.is_empty()).then(|| at.into());
+            app
+        });
+        let mut targets = vec![0, 1, 2, 3];
+        oldest_check_first(&apps, &mut targets);
+        assert_eq!(targets, [1, 2, 3, 0]);
+    }
+
     fn untracked_entry(id: &str, name: &str, publisher: &str, version: &str) -> AppEntry {
         AppEntry {
             id: id.into(),
@@ -2006,6 +2029,7 @@ mod tests {
             received_file: None,
             received_copies: Vec::new(),
             system_package: None,
+            itself: false,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -2029,7 +2053,6 @@ mod tests {
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     if n == 0 {
                         return;
-            itself: false,
                     }
                     let req = String::from_utf8_lossy(&buf[..n]).to_string();
                     let path = req

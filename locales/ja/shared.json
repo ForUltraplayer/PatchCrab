@@ -313,7 +313,7 @@
   "core.register_exe_or_folder_only": "登録できるのは実行ファイル (.exe) またはフォルダーのみです。",
   "core.folder_has_no_exe": "フォルダーに実行ファイル (.exe) がありません: {path}",
   "core.async_task_failed": "バックグラウンド処理に失敗しました: {detail}",
-  "core.rate_limit_kept_previous": "GitHub の呼び出し上限に達したため、一部の項目は前回の結果を表示しています。",
+  "core.rate_limit_kept_previous": "GitHub の呼び出し上限に達したため、一部のアプリを確認できませんでした。1 時間後にもう一度確認すると、残りから確認します。GitHub にログインしていない場合は gh auth login でログインしてください。1 時間あたりの上限が 60 回から 5,000 回に増えます。",
   "core.origin_save_failed": "入手元の記録を保存できませんでした: {detail}",
   "core.origin_records_backup_failed": "破損した入手元の記録ファイルを退避できないため、上書きしませんでした: {detail}",
   "core.origin_records_corrupt": "入手元の記録ファイルが破損していたため、{backup_name} として保管し、新しく作成しました ({detail})。",
@@ -352,6 +352,7 @@
   "core.progress_preflight": "計画との一致と実行条件を確認中...",
   "core.winget_exit_code": "終了コード {code}: {detail}",
   "core.winget_launch_failed": "winget を起動できません ({exe}): {detail}",
+  "core.winget_not_installed": "この PC に winget がないため、winget に登録されたアプリの更新を確認できませんでした。ほかの入手元のアプリはそのまま確認します。winget を使うには、Microsoft Store の「アプリ インストーラー」をインストールしてください。",
   "core.winget_upgrade_list_failed": "winget の更新一覧を取得できません: {detail}",
   "core.winget_list_failed": "winget のアプリ一覧を取得できません: {detail}",
   "core.winget_upgrades_missing": "winget の更新一覧から Available Upgrades の値を読み取れません。",
@@ -668,8 +669,8 @@
   "core.next_check_new_asset": "リリースページで新しいバージョンのファイルが公開されているか確認してください。",
   "core.next_install_from_release_page": "リリースページからダウンロードしてインストールしてください。",
   "core.next_open_release_page": "リリースページを開いて確認してください。",
-  "core.next_reopen_or_exclude": "{app} を閉じて通常の権限で開き直すか、この項目を除外して続行してください。",
   "core.next_install_own_release": "リリースページから新しいバージョンをダウンロードし、{app} のアプリとコマンドをすべて終了してからインストールしてください。",
+  "core.next_reopen_or_exclude": "{app} を閉じて通常の権限で開き直すか、この項目を除外して続行してください。",
   "core.next_recreate_plan": "再確認してから更新計画を作り直してください。",
   "core.next_replan": "更新をもう一度確認してから、計画を作り直してください。",
   "core.next_with_warning": "{action} ({warning})",
@@ -823,5 +824,6 @@
   "core.recycle_turned_off": "ごみ箱が無効のため移動しません。",
   "core.recycle_too_large": "ごみ箱の最大容量を超えるため移動しません。",
   "core.recycle_path_too_long": "パスが 260 文字を超えるためごみ箱に移動できません。",
-  "diagnostics.file_type": "ZIP ファイル"
+  "diagnostics.file_type": "ZIP ファイル",
+  "startup.webview_missing": "{app} の画面の表示に必要な Microsoft Edge WebView2 ランタイムがこの PC にありません。\n\nMicrosoft のダウンロードページを開きますか? WebView2 ランタイムをインストールしてから {app} をもう一度起動してください。"
 }

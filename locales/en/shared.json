@@ -323,7 +323,7 @@
   "core.register_exe_or_folder_only": "Only a program file (.exe) or a folder can be added.",
   "core.folder_has_no_exe": "No program file (.exe) in this folder: {path}",
   "core.async_task_failed": "A background task failed: {detail}",
-  "core.rate_limit_kept_previous": "GitHub rate limit reached. Some apps still show the last result.",
+  "core.rate_limit_kept_previous": "The GitHub rate limit was reached, so some apps weren't checked. Check again in an hour and those come first. If you aren't signed in to GitHub, run gh auth login. The limit goes up from 60 to 5,000 requests an hour.",
   "core.origin_save_failed": "Couldn't save source records: {detail}",
   "core.origin_records_backup_failed": "The source record file is damaged and couldn't be set aside, so it wasn't overwritten: {detail}",
   "core.origin_records_corrupt": "The source record file was damaged. It was kept as {backup_name} and a new one was started ({detail}).",
@@ -373,6 +373,7 @@
   "core.progress_preflight": "Checking the plan and update conditions...",
   "core.winget_exit_code": "exit code {code}: {detail}",
   "core.winget_launch_failed": "Couldn't start winget ({exe}): {detail}",
+  "core.winget_not_installed": "winget isn't on this PC, so updates for apps listed in winget couldn't be checked. Apps from other sources are still checked. To get winget, install App Installer from Microsoft Store.",
   "core.winget_upgrade_list_failed": "Couldn't get the winget upgrade list: {detail}",
   "core.winget_list_failed": "Couldn't get the winget app list: {detail}",
   "core.winget_upgrades_missing": "The winget upgrade list has no readable Available Upgrades value.",
@@ -692,8 +693,8 @@
   "core.next_check_new_asset": "Check the release page to see if the new version has been uploaded.",
   "core.next_install_from_release_page": "Download it from the release page and install it yourself.",
   "core.next_open_release_page": "Open the release page and check.",
-  "core.next_reopen_or_exclude": "Close {app} and reopen it without administrator rights, or continue without this app.",
   "core.next_install_own_release": "Download the new version from the release page, close the {app} app and any running commands, then install it.",
+  "core.next_reopen_or_exclude": "Close {app} and reopen it without administrator rights, or continue without this app.",
   "core.next_recreate_plan": "Check for updates again and make a new update plan.",
   "core.next_replan": "Check for updates again and make a new plan.",
   "core.next_with_warning": "{action} ({warning})",
@@ -858,5 +859,6 @@
   "core.recycle_turned_off": "Not moved because the Recycle Bin is turned off.",
   "core.recycle_too_large": "Not moved because it's larger than the Recycle Bin limit.",
   "core.recycle_path_too_long": "Can't move to the Recycle Bin because the path is longer than 260 characters.",
-  "diagnostics.file_type": "ZIP file"
+  "diagnostics.file_type": "ZIP file",
+  "startup.webview_missing": "The Microsoft Edge WebView2 Runtime, which {app} needs to show its window, isn't on this PC.\n\nOpen Microsoft's download page? Install the WebView2 Runtime, then start {app} again."
 }

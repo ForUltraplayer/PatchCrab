@@ -1113,6 +1113,23 @@ fn shell_open(target: &OsStr, failed: Message) -> Result<(), Message> {
     Ok(())
 }
 
+/// Microsoft의 WebView2 다운로드 페이지
+#[cfg(windows)]
+const WEBVIEW_DOWNLOAD: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
+
+/// 화면을 그리는 WebView2가 없으면 창을 만들 수 없어 아무 표시 없이 끝난다. 설치 파일은 WebView2를 함께 설치하지만 무설치 판은 하지 못하므로 받을 곳을 알린다.
+#[cfg(windows)]
+fn explain_missing_webview(paths: &AppPaths) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_YESNO, MessageBoxW};
+    let lang = Lang::resolve(load_config(paths).map(|c| c.language).unwrap_or_default());
+    let wide = |text: &str| OsStr::new(text).encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (text, title) = (wide(&tr!(lang, "startup.webview_missing")), wide(&tr!(lang, "app_name")));
+    if unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING) } == IDYES {
+        let _ = open_external_url(WEBVIEW_DOWNLOAD.into());
+    }
+}
+
 pub fn run() {
     let paths = AppPaths::resolve();
     install_panic_hook(paths.clone());
@@ -1128,6 +1145,11 @@ pub fn run() {
         running_as_admin: sys::is_process_elevated(),
         other_account: sys::is_other_account(),
     });
+    #[cfg(windows)]
+    if tauri::webview_version().is_err() {
+        explain_missing_webview(&paths);
+        return;
+    }
     tauri::Builder::default()
         .manage(BatchSuggestState::default())
         .manage(RunSlot::default())
@@ -1226,7 +1248,7 @@ pub fn run() {
             open_external_url,
         ])
         .build(tauri::generate_context!())
-        .expect("error while running AppKeep desktop application")
+        .expect("error while running the desktop application")
         .run(move |_, event| {
             if let RunEvent::Exit = event {
                 log.write(&Event::AppStopped);

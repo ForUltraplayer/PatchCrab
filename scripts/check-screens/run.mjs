@@ -239,6 +239,8 @@ async function open(sample, lang, theme, [width, height], query = "") {
   // 창은 자료를 읽기 전에도 열려 있으므로, 업데이트 창은 내용이 채워질 때까지 기다린다.
   const ready = query.includes("qaState=loading")
     ? "main progress"
+    : sample.startsWith("first")
+      ? "main h2"
     : query.includes("qaUpdate")
       ? "body:has(.ak-workspace) dialog[open] [data-testid=update-body] > *"
       : /qaSettings|qaHistory|qaUninstall|qaRegister|openReview/.test(query)
@@ -325,6 +327,22 @@ async function checkConfirm(lang, theme, size) {
   await capture(name("loading"));
   expect(name("loading"), await barMoves(), "불러오기 막대가 움직이지 않음");
   expect(name("loading"), await evaluate("[...document.querySelectorAll('header button, header input')].every((e) => e.disabled)"), "불러오는 동안 쓸 수 없는 단추가 켜져 있음");
+
+  await go("first");
+  await capture(name("first"));
+  expect(name("first"), (await count("main button")) === 1 && (await count("main p")) === 2, "첫 화면에 설명이나 확인 단추가 없음");
+  await evaluate("window.dispatchEvent(new Event('offline'))");
+  await sleep(100);
+  expect(name("first"), (await evaluate("document.body.innerText")).includes(TEXTS[lang]["banner.offline_first"]), "확인한 적이 없는데 마지막 확인 결과를 보여 준다고 안내함");
+  await evaluate("window.dispatchEvent(new Event('online')); window.__TAURI_INTERNALS__ = { invoke: () => new Promise(() => {}) }");
+  await click("main button");
+  await capture(name("first-checking"));
+  expect(name("first-checking"), (await text("main")).includes(TEXTS[lang]["list.first_checking"]) && (await count("main progress")) === 1, "처음 확인하는 동안 진행 표시가 없음");
+
+  await go("limited");
+  await capture(name("limited"));
+  const shown = await evaluate("document.body.innerText");
+  expect(name("limited"), shown.includes("gh auth login") && shown.includes(SHARED[lang]["core.winget_not_installed"]), "요청 한도나 winget이 없을 때의 해결 방법이 없음");
 
   await go("fifty", "&qaUpdate=confirm");
   await capture(name("confirm50"));
@@ -656,6 +674,8 @@ async function checkLinux(lang, size) {
     expect(name(scene), !found, `Windows에만 있는 말이 보임: ${found?.[0]}`);
   };
 
+  await open("first_linux", lang, "light", size);
+  await shot("first");
   await go("&select=sample-editor");
   await shot("list");
   expect(name("list"), await evaluate(seen("[data-testid=index-banner] button")), "오래된 패키지 목록 안내가 보이지 않음");

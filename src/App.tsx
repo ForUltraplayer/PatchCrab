@@ -1483,8 +1483,8 @@ export function App() {
     }
   };
 
-  const rateLimited =
-    qaState === "ratelimit" || apps.some((a) => a.check_meta.stale_due_to_rate_limit);
+  const limited = apps.filter((a) => a.check_meta.stale_due_to_rate_limit);
+  const rateLimited = qaState === "ratelimit" || limited.length > 0;
   const wingetErrorText =
     qaState === "ratelimit"
       ? messageText({ code: "winget_header_missing" })
@@ -1685,7 +1685,7 @@ export function App() {
               <span className="inline-flex items-center gap-2">
                 <WifiOff aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
                 <span>
-                  {t("banner.offline", { time: lastCheckedText })}
+                  {snapshot ? t("banner.offline", { time: lastCheckedText }) : t("banner.offline_first")}
                 </span>
               </span>
             </div>
@@ -1702,7 +1702,11 @@ export function App() {
             >
               <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
               <span>
-                {t("banner.rate_limited", { time: lastCheckedText })}
+                {t("banner.rate_limited", {
+                  count: limited.length,
+                  time: formatTimeShort(limited.map((a) => a.check_meta.rate_limit_reset_at).sort().at(-1)),
+                  command: "gh auth login",
+                })}
               </span>
             </div>
           )}
@@ -1812,7 +1816,7 @@ export function App() {
             >
               <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-check)" }} />
               <span className="break-words">
-                {t("banner.winget_failed", { reason: wingetErrorText })}
+                {snapshot?.winget_error_i18n?.code === "winget_not_installed" ? wingetErrorText : t("banner.winget_failed", { reason: wingetErrorText })}
               </span>
             </div>
           )}
@@ -1848,6 +1852,16 @@ export function App() {
             {t("list.loading")}
           </p>
         </main>
+      ) : (!snapshot || snapshot.apps.length === 0) && checking ? (
+        <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <progress aria-label={t("list.first_checking")} className="ak-progress h-2 w-56" />
+          <p role="status" className="m-0" style={{ fontSize: 14 }}>
+            {t("list.first_checking")}
+          </p>
+          <p className="m-0" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
+            {t("list.first_checking_hint")}
+          </p>
+        </main>
       ) : !snapshot || snapshot.apps.length === 0 ? (
         <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <h2 className="m-0 font-semibold" style={{ fontSize: 16 }}>
@@ -1855,6 +1869,9 @@ export function App() {
           </h2>
           <p className="m-0 max-w-xl text-balance" style={{ fontSize: 14, color: "var(--a-ink-muted)" }}>
             {t("list.never_checked_hint")}
+          </p>
+          <p className="m-0 max-w-xl text-balance" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
+            {t("list.first_privacy")}
           </p>
           <button
             type="button"

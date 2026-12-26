@@ -494,6 +494,17 @@ const LINUX_PLAN = {
 
 /** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
 export const SAMPLES = {
+  first: { ...base, snapshot: null, summary: null },
+  first_linux: { ...base, platform: "linux", snapshot: null, summary: null },
+  limited: {
+    ...base,
+    snapshot: {
+      ...base.snapshot,
+      winget_error: "x",
+      winget_error_i18n: message("winget_not_installed"),
+      apps: base.snapshot.apps.map((app, i) => (i < 2 ? { ...app, check_meta: { ...app.check_meta, stale_due_to_rate_limit: true, rate_limit_reset_at: "2026-12-26T03:40:00Z" } } : app)),
+    },
+  },
   list: { ...base, running_as_admin: true, qaUninstall: uninstall, qaHistory: history },
   interrupted: {
     ...base,

@@ -30,6 +30,7 @@
   "core.next_reopen_as_admin": "Copy the command and run it in a terminal with sudo in front.",
   "core.zip_open_failed": "Couldn't open the archive: {detail}",
   "drop.hint": "Drop a program file or folder here to add it as a portable app.",
+  "list.never_checked_hint": "Check for updates finds the packages (apt, flatpak, snap) and portable apps on this PC and the tools you installed with npm and uv, then looks up new versions in their repositories and on GitHub, npm and PyPI. Updates run only after you pick and confirm them.",
   "register.pick_exe": "Choose program file",
   "register.path_placeholder": "Example: /home/user/Applications/SampleTool.AppImage",
   "register.path_required": "Choose or enter the path of a program file or folder.",
