@@ -77,13 +77,14 @@ export function VersionDiff({
     );
   }
 
-  if (isUntracked) {
+  // 최신 버전이 설치된 버전과 같으면 한 번만 적는다.
+  if (isUntracked || (status === "up_to_date" && latest === installed)) {
     return (
       <span
         className={`tabular-nums w-full text-right ${installed.length > 22 ? "break-all leading-tight" : "whitespace-nowrap"}`}
         style={{
           fontSize: 13,
-          color: "var(--a-ink-subtle)",
+          color: isUntracked ? "var(--a-ink-subtle)" : "var(--a-ink-muted)",
         }}
       >
         {installed}

@@ -1935,7 +1935,7 @@ fn cli_reports_an_update_that_was_killed() {
     };
     assert!(killed.status.success());
     let second = next();
-    assert!(second.contains("demo-cli") && second.contains("업데이트 도중에 앱이 꺼져"), "{second}");
+    assert!(second.contains("demo-cli") && second.contains("업데이트 도중에 PatchCrab 앱이 꺼져"), "{second}");
     let history = npm.run(&["history"]).1;
     let record = &history["entries"][0];
     assert_eq!((&record["outcome"], &record["install_state"]), (&"needs_verification".into(), &"kept".into()), "{history}");

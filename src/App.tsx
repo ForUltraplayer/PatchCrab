@@ -1375,9 +1375,10 @@ export function App() {
         ? confirmBaseIds
         : updatePlan?.items.map((i) => i.app_id) ?? selectedUpdateIds;
     const activeIds = baseIds.filter((id) => !nextExcluded.includes(id));
-    setConfirmExcludedIds(nextExcluded);
 
+    // 제외 목록은 계획과 함께 바꾼다. 다시 확인하지 못하면 둘 다 그대로 둔다.
     if (activeIds.length === 0) {
+      setConfirmExcludedIds(nextExcluded);
       setUpdatePlan((prev) => (prev ? { ...prev, items: [] } : null));
       return;
     }
@@ -1388,6 +1389,7 @@ export function App() {
       if (isTauriRuntime()) {
         // 바로 만든 관리자 권한 계획은 다시 판정한다. 제외했던 일반 권한 항목을 되돌려도 관리자 권한으로 실행하지 않는다.
         const plan = await (explicitAdminRef.current ? prepareAdminPlan : prepareConfirmPlan)(activeIds, assetOverrides);
+        setConfirmExcludedIds(nextExcluded);
         setUpdatePlan(plan);
         setConfirmItemCache((prev) => {
           const next = { ...prev };
@@ -1403,6 +1405,7 @@ export function App() {
         const filteredItems = activeIds
           .map((id) => confirmItemCache[id] ?? sourceItems.find((i) => i.app_id === id))
           .filter((it): it is UpdatePlan["items"][number] => Boolean(it));
+        setConfirmExcludedIds(nextExcluded);
         setUpdatePlan((prev) =>
           prev
             ? {
@@ -1969,7 +1972,7 @@ export function App() {
             <div
               role="tablist"
               aria-label={t("list.source_filter")}
-              className="flex items-center gap-1 overflow-x-auto"
+              className="flex flex-wrap items-center gap-1"
             >
               {SOURCE_TABS.filter((tab) => tab.key !== (linux ? "winget" : "system")).map((tab) => {
                 const active = sourceFilter === tab.key;
@@ -2562,8 +2565,9 @@ export function App() {
                                   />
                                 )}
                                 <AppIcon name={item.name} dataUri={icons[item.id]} size={22} />
+                                {/* 영향 이름표가 없는 행은 이름이 그 칸까지 쓴다. */}
                                 <span
-                                  className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5"
+                                  className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 ${showRisk ? "" : "col-span-2"}`}
                                 >
                                   <span
                                     className="max-w-full min-w-0 break-words font-medium"
@@ -2631,8 +2635,8 @@ export function App() {
                                     </span>
                                   )}
                                 </span>
-                                <span data-col="risk" className="ak-col-risk">
-                                  {showRisk && (
+                                {showRisk && (
+                                  <span data-col="risk" className="ak-col-risk">
                                     <span
                                       className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 font-medium whitespace-nowrap"
                                       style={{
@@ -2646,8 +2650,8 @@ export function App() {
                                       <span className="truncate">{riskTierLabel(riskInfo.tier, riskInfo.unclassified)}</span>
                                       {riskInfo.source === "user" && <span>{t("row.set_by_user")}</span>}
                                     </span>
-                                  )}
-                                </span>
+                                  </span>
+                                )}
                                 <span
                                   data-col="source"
                                   className="ak-col-source"

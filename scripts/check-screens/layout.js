@@ -8,7 +8,7 @@
     return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== "hidden" && !el.closest(".sr-only");
   };
   const root = document.querySelector("dialog[open]") ?? document.body;
-  const found = { clipped: [], spill: [], placeholder: [], untranslated: [], overlap: [], squeezed: [], contrast: [] };
+  const found = { clipped: [], spill: [], placeholder: [], untranslated: [], overlap: [], squeezed: [], contrast: [], orphan: [] };
   // `light-dark`와 `color-mix`의 결과까지 읽도록 실제로 칠한 점의 색을 쓴다.
   const dot = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
   const read = new Map();
@@ -41,6 +41,8 @@
     return (light + 0.05) / (dark + 0.05);
   };
   const all = [...root.querySelectorAll("*")].filter(isVisible);
+  // 줄바꿈은 줄을 만드는 상자 단위로 본다.
+  const lines = new Map();
   all.forEach((el) => {
     const own = [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim());
     if (own.length === 0) return;
@@ -57,6 +59,9 @@
       const size = parseFloat(style.fontSize);
       if (value < (size >= 24 || (size >= 18.66 && Number(style.fontWeight) >= 700) ? 3 : 4.5)) found.contrast.push(`${value.toFixed(2)} ${label}`);
     }
+    let block = el;
+    while (block.parentElement && ["inline", "contents"].includes(getComputedStyle(block).display)) block = block.parentElement;
+    lines.set(block, [...(lines.get(block) ?? []), ...own]);
     const range = document.createRange();
     own.forEach((node) => {
       range.selectNodeContents(node);
@@ -76,13 +81,28 @@
         }
         box = box.parentElement;
       }
-      // 옆으로 밀어 볼 수 있고 키보드로도 초점을 둘 수 있는 명령은 창보다 길어도 된다.
-      const scrolls = el.tabIndex === 0 && ["auto", "scroll"].includes(style.overflowX);
-      if (right > innerWidth + 1 && !scrolls) found.spill.push(label);
+      if (right > innerWidth + 1) found.spill.push(label);
     });
     if (/\{\w+\}/.test(text)) found.placeholder.push(label);
     if (document.documentElement.lang !== "ko" && /[가-힣]/.test(text) && !el.closest("[lang=ko]:not(html)")) {
       found.untranslated.push(label);
+    }
+  });
+  // 마지막 줄에 글자 하나만 남는 줄바꿈. 문장 부호는 글자로 세지 않는다.
+  lines.forEach((nodes, block) => {
+    const range = document.createRange();
+    const glyphs = nodes.flatMap((node) =>
+      Array.from(node.data, (char, i) => ({ char, i })).flatMap(({ char, i }) => {
+        if (/[\s\p{P}]/u.test(char) || i >= node.length) return [];
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const [rect] = range.getClientRects();
+        return rect?.width > 0 ? [rect] : [];
+      }),
+    );
+    const lowest = Math.max(...glyphs.map((r) => r.top));
+    if (glyphs.length > 1 && glyphs.filter((r) => r.top > lowest - r.height / 2).length === 1) {
+      found.orphan.push(block.innerText.slice(-40));
     }
   });
   // 진행 막대의 채움과 바탕은 3:1 이상이어야 한다.

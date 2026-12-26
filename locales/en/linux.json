@@ -85,5 +85,6 @@
   "uninstall.start.recycle_bin": "Move to Trash",
   "core.progress_verify": "Verifying the file hash...",
   "unknown_origin.counts": "Not linked to npm, uv, a distribution package, or GitHub.",
-  "update.tool_verified": "{manager} checks it against the repository checksum"
+  "update.tool_verified": "{manager} checks it against the repository checksum",
+  "core.portable_admin_required": "{app} can't write to the app's location, so it won't replace it. Replace it yourself with administrator rights, or move the app to your home folder."
 }

@@ -136,6 +136,8 @@ interface UpdateItemCardProps {
   backupBytes: number | undefined;
   /** 막힌 이유를 짧게 적은 표시 */
   badge: string | null;
+  /** 계획을 관리자 권한으로 실행한다. */
+  elevated: boolean;
   /** 접을 수 있는 줄이면 펼친 상태와 바꾸는 함수. 없으면 항상 펼친다. */
   fold?: { open: boolean; toggle: () => void };
   busy: boolean;
@@ -145,7 +147,7 @@ interface UpdateItemCardProps {
   onProtect: () => void;
 }
 
-export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, fold, busy, closer, onPickAsset, onExclude, onProtect }: UpdateItemCardProps) {
+export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, elevated, fold, busy, closer, onPickAsset, onExclude, onProtect }: UpdateItemCardProps) {
   const id = cardId(item.app_id);
   const folded = fold !== undefined && !fold.open;
   const exclude = (
@@ -175,7 +177,7 @@ export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, fold, bu
               {item.app_name}
             </h3>
             {badge && (
-              <span data-testid="item-blocked-badge" data-warning className="ak-blocked-badge">
+              <span data-testid="item-blocked-badge" data-warning className="ak-blocked-badge" data-tone={item.block_code === "admin_required" ? "admin" : undefined}>
                 {badge}
               </span>
             )}
@@ -188,7 +190,7 @@ export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, fold, bu
       </div>
       {!folded && (
         <div id={`${id}-body`} className="flex flex-col gap-2.5">
-          <ItemFacts item={item} rollbackOff={rollbackOff} backupBytes={backupBytes} busy={busy} closer={closer} />
+          <ItemFacts item={item} rollbackOff={rollbackOff} backupBytes={backupBytes} elevated={elevated} busy={busy} closer={closer} />
           <ItemWarnings item={item} busy={busy} onPickAsset={onPickAsset} onProtect={onProtect} />
         </div>
       )}
@@ -196,7 +198,7 @@ export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, fold, bu
   );
 }
 
-function ItemFacts({ item, rollbackOff, backupBytes, busy, closer }: Pick<UpdateItemCardProps, "item" | "rollbackOff" | "backupBytes" | "busy" | "closer">) {
+function ItemFacts({ item, rollbackOff, backupBytes, elevated, busy, closer }: Pick<UpdateItemCardProps, "item" | "rollbackOff" | "backupBytes" | "elevated" | "busy" | "closer">) {
   const risk = getAppRisk(item);
   const muted = { color: "var(--a-ink-muted)" };
   const behavior = item.upgrade_behavior && t(`upgrade_behavior.${item.upgrade_behavior}`);
@@ -222,7 +224,18 @@ function ItemFacts({ item, rollbackOff, backupBytes, busy, closer }: Pick<Update
         verificationLabel(item)
       ),
     ],
-    [t("update.admin"), <span style={muted}>{item.requires_admin ? t("update.admin_maybe") : t("update.admin_no")}</span>],
+    [
+      t("update.admin"),
+      <span style={muted}>
+        {item.block_code === "admin_required"
+          ? t("update.admin_only")
+          : elevated && !item.blocked_reason
+            ? t("update.admin_runs")
+            : item.requires_admin
+              ? t("update.admin_maybe")
+              : t("update.admin_no")}
+      </span>,
+    ],
     [
       t("update.install_scope"),
       <>
@@ -334,9 +347,10 @@ function ItemWarnings({
       )}
 
       {item.blocked_reason && (
+        // 관리자 권한으로 계속하면 되는 항목은 업데이트할 수 없는 항목처럼 보이지 않게 한다.
         <Warning
-          severe
-          icon={<XCircle aria-hidden="true" size={14} />}
+          severe={item.block_code !== "admin_required"}
+          icon={item.block_code === "admin_required" ? <Shield aria-hidden="true" size={14} /> : <XCircle aria-hidden="true" size={14} />}
           action={
             releaseHref && (
               <ActionButton small onClick={() => void openExternalUrl(releaseHref)}>

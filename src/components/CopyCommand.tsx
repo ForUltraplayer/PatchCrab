@@ -2,18 +2,26 @@
  * @file CopyCommand.tsx
  * @brief 터미널에 붙여 넣을 명령 표시와 복사
  */
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { t } from "../i18n.ts";
 import { ActionButton } from "./DialogParts.tsx";
 
 type CopyState = "idle" | "copied" | "failed";
 
-/** 명령을 단어 중간에서 끊으면 옵션을 잘못 읽게 되므로, 줄을 바꾸지 않고 옆으로 밀어 본다. */
+/**
+ * 끝이 잘리지 않게 줄을 바꾼다. 화면에서만 바뀌고 복사하면 원래의 한 줄이다.
+ * 낱말마다 상자로 나눠 `--scope` 같은 옵션이 붙임표에서 갈라지지 않게 한다. 한 줄보다 긴 낱말만 안에서 끊는다.
+ */
 export function CommandText({ command }: { command: string }) {
   return (
-    <code tabIndex={0} className="ak-command">
-      {command}
+    <code className="ak-command">
+      {command.split(" ").map((word, i) => (
+        <Fragment key={i}>
+          {i > 0 && " "}
+          <span>{word}</span>
+        </Fragment>
+      ))}
     </code>
   );
 }

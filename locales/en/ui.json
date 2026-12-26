@@ -33,7 +33,6 @@
   "origin_evidence.origin_record_candidate": "Download record match (unconfirmed)",
   "origin_match.folder_name_exact": "Install folder ({folder_name}) matches file name ({file_name})",
   "method.github_installer": "Run GitHub installer (opens window)",
-  "method.github_portable": "Replace portable files from GitHub (after backup)",
   "version.unknown": "Unknown version",
   "version.latest_unknown": "Unknown",
   "time.unknown": "unknown",
@@ -136,7 +135,7 @@
   "suggest.again": "Search again",
   "suggest.review": "Review",
   "unknown_origin.heading": "Unknown source: {count}",
-  "unknown_origin.counts": "Unsigned {unsigned} · Unchecked {unchecked} · Signed {signed}",
+  "unknown_origin.counts": "Not signed {unsigned} · Unchecked {unchecked} · Signed {signed}",
   "unknown_origin.has_candidates": "Has matches",
   "unknown_origin.publisher_unknown": "Unknown publisher",
   "unknown_origin.note": "Note: {note}",
@@ -162,7 +161,7 @@
   "row.block.itself": "{app} can't update itself. Download the new version from the release page, close {app}, and install it.",
   "row.block.no_file": "No matching release file for this PC. Download it from the release page.",
   "row.block.upgrade_denied": "Blocked from winget updates. Update inside the app or with its installer.",
-  "row.block.not_found": "winget can't find this app to upgrade. Update inside the app or with its installer.",
+  "row.block.not_found": "winget can't match this app to update it. Update inside the app or with its installer.",
   "row.security_fix": "Security fix",
   "row.set_by_user": "· You",
   "row.owner_changed": "Owner changed",
@@ -288,7 +287,7 @@
   "picker.executables": "Program files",
   "security.no_information_title": "No security information",
   "security.no_information.not_covered": "Security data isn't looked up for this app.",
-  "security.no_information.no_data": "No data for this version. This doesn't mean it has no vulnerabilities.",
+  "security.no_information.no_data": "No vulnerability data for this version. This doesn't mean it has no vulnerabilities.",
   "security.no_information.failed": "Couldn't look up security data.",
   "security.no_information.pending": "Will check remaining data next time.",
   "security.maker_statement": "Publisher notes {version} as a security fix (unconfirmed).",
@@ -342,7 +341,7 @@
   "notes.none": "No release notes.",
   "detail.label": "App details",
   "detail.back": "Back to list",
-  "detail.raw_version": "Version (as published)",
+  "detail.raw_version": "Version",
   "detail.owner_changed": "Owner changed",
   "detail.repo_renamed": "Repository renamed",
   "detail.check_problem": "Something went wrong while checking.",
@@ -359,7 +358,6 @@
   "detail.winget_package": "winget package",
   "detail.linked_by_user": "You chose this repository",
   "detail.no_origin_with_candidates": "Check the possible sources below and link one yourself.",
-  "detail.no_origin": "No source found in the install record or program file.",
   "detail.signer": "Signed by",
   "detail.installed_at": "Installed on",
   "detail.install_scope": "Install scope",
@@ -382,10 +380,9 @@
   "detail.held": "On hold in {manager}",
   "detail.index_time": "Package lists from",
   "detail.release_date": "Release date",
-  "detail.release_date_unknown": "Unknown date",
   "detail.release_date_reason": {
-    "one": "No release date, so the {count}-day wait period couldn't be checked.",
-    "other": "No release date, so the {count}-day wait period couldn't be checked."
+    "one": "{count}-day wait period not checked.",
+    "other": "{count}-day wait period not checked."
   },
   "detail.package_published": "Latest published",
   "detail.checked_at": "Checked at",
@@ -407,7 +404,7 @@
   "detail.tag_package_pick": "Choose a package",
   "detail.tag_package_hint": "Multiple packages share this repository. Choose the one you installed.",
   "winget.title": "winget link",
-  "winget.hint": "Find a matching winget ID if the name differs. Only the ID you confirm is checked.",
+  "winget.hint": "Finds apps listed under a different name in winget.",
   "winget.find": "Find winget ID",
   "winget.finding": "Searching...",
   "winget.none": "No winget package has this name.",
@@ -485,7 +482,10 @@
   "update.title_running": "Updating",
   "update.title_result": "Update results",
   "update.admin_banner": "{app} is running as admin. Reopen it without admin rights, or winget may refuse apps installed for your account.",
-  "update.admin_plan_banner": "Only these updates run as admin.",
+  "update.admin_plan_banner": {
+    "one": "Only this update runs as admin.",
+    "other": "Only these {count} updates run as admin."
+  },
   "update.admin_continue_hint": {
     "one": "{count} app needs admin rights. You'll review it once more.",
     "other": "{count} apps need admin rights. You'll review them once more."
@@ -532,6 +532,8 @@
   "update.both_scopes": "Only the one for {scope} is updated. This PC also has one installed in the other scope.",
   "update.admin_maybe": "May be needed (see the installer)",
   "update.admin_no": "Not needed",
+  "update.admin_runs": "Runs as admin",
+  "update.admin_only": "Runs only as admin",
   "update.running": "Running now",
   "update.services": "Services",
   "update.services_stop": "{services} · Stops during the update, then starts again.",
@@ -547,7 +549,7 @@
     "other": "Just released ({count} days ago)."
   },
   "update.extra_checks": "Before you update",
-  "update.check.allow_owner_change": "Update even though the repository owner changed (different publisher risk)",
+  "update.check.allow_owner_change": "Update despite repository owner change (different publisher risk)",
   "update.check.allow_version_mismatch": "Update even though the file name version differs from the release",
   "update.check.allow_scope_change": "Update even though the install scope may change or add a second copy",
   "update.check.allow_unverified": "Update with a file that can't be verified (no SHA-256)",
@@ -593,20 +595,24 @@
     "other": "Resolve {count} apps that can't be updated."
   },
   "update.start_block.unchecked": {
-    "one": "Select {count} remaining check.",
-    "other": "Select {count} remaining checks."
+    "one": "Check {count} remaining box.",
+    "other": "Check {count} remaining boxes."
   },
   "update.position": "App {current} of {total}",
-  "update.run_bytes": "Downloaded {done} of {total} ({left} left; excludes other tools)",
+  "update.run_bytes": "{done} / {total} ({left} left; excludes other tools)",
   "update.item_bytes": "{done} of {total} · {left} left",
   "update.finished_count": "{outcome}: {count}",
   "update.waiting.installer_window": "Waiting for the installer to close... Check the taskbar if you don't see a window or permission prompt.",
   "update.waiting.admin_approval": "Waiting for winget... Respond to any permission prompt (check the taskbar if hidden).",
-  "update.waiting.leftover_process": "Waiting for a leftover installer or uninstaller window to finish...",
+  "update.waiting.leftover_process": "Waiting for a leftover installer or uninstaller window to close...",
   "update.waiting.windows_prompt": "Installer hasn't started. Check the taskbar if you don't see the prompt.",
   "update.attention_first": {
-    "one": "{count} of {total} runs first (may need clicks or admin approval). The rest run silently.",
-    "other": "{count} of {total} run first (may need clicks or admin approval). The rest run silently."
+    "one": "{count} of {total} runs first (may need clicks or admin). The rest run silently.",
+    "other": "{count} of {total} run first (may need clicks or admin). The rest run silently."
+  },
+  "update.attention_first_elevated": {
+    "one": "{count} of {total} runs first (may need clicks). The rest run silently.",
+    "other": "{count} of {total} run first (may need clicks). The rest run silently."
   },
   "update.behavior": "Current version",
   "update.modified_portable": "{file} has changed since it was installed. The app may have updated itself.",
@@ -660,6 +666,10 @@
     "one": "{count} app may need clicks or admin approval.",
     "other": "All {count} apps may need clicks or admin approval."
   },
+  "update.attention_all_elevated": {
+    "one": "{count} app may need clicks.",
+    "other": "All {count} apps may need clicks."
+  },
   "update.start_block.admin": {
     "one": "Run {count} app as admin or leave it out.",
     "other": "Run {count} apps as admin or leave them out."
@@ -676,7 +686,7 @@
     "one": "Close or leave out {count} running app.",
     "other": "Close or leave out {count} running apps."
   },
-  "update.position_done": "Ran {count} of {total}.",
+  "update.position_done": "Finished {count} of {total}",
   "update.finishing": "Finishing up",
   "update.cancelling": "Canceling...",
   "update.reboot_banner": {
@@ -718,11 +728,11 @@
     "other": "Update {count} apps"
   },
   "update.start_as_admin": {
-    "one": "Update {count} app as admin",
+    "one": "Update as admin",
     "other": "Update {count} apps as admin"
   },
   "history.title": "Update and uninstall history",
-  "history.empty": "No update history yet.",
+  "history.empty": "No update or uninstall history yet.",
   "link.title": "Link GitHub repository",
   "link.address": "Repository",
   "link.submit": "Link and check",

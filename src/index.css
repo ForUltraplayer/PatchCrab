@@ -116,6 +116,8 @@ body {
   background-color: var(--a-bg);
   color: var(--a-ink);
   word-break: keep-all;
+  /* 마지막 줄에 글자 하나만 남지 않게 한다. */
+  text-wrap: pretty;
 }
 
 /* Pretendard에는 일본어 한자가 없어 글자마다 글꼴이 섞인다. 일본어는 일본어 글꼴을 먼저 쓴다. */
@@ -125,6 +127,8 @@ body {
 
 :lang(ja) body {
   word-break: normal;
+  /* 지원하는 브라우저에서는 낱말 가운데에서 줄을 바꾸지 않는다. */
+  word-break: auto-phrase;
   line-break: strict;
 }
 
@@ -487,15 +491,20 @@ dialog::backdrop {
   flex: 1 1 320px;
   min-inline-size: 0;
   max-inline-size: 100%;
-  overflow-x: auto;
   padding: 6px 10px;
   border: 1px solid var(--a-border);
   border-radius: 4px;
   background-color: var(--a-surface-subtle);
   font-family: Consolas, "DejaVu Sans Mono", monospace;
   font-size: 12px;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   user-select: all;
+}
+
+.ak-command > span {
+  display: inline-block;
+  max-inline-size: 100%;
 }
 
 .ak-tag {
@@ -506,6 +515,7 @@ dialog::backdrop {
   color: var(--a-ink-muted);
   font-size: 11px;
   max-inline-size: 100%;
+  white-space: nowrap;
 }
 
 .ak-blocked-badge {
@@ -516,6 +526,12 @@ dialog::backdrop {
   color: var(--a-check);
   font-size: 12px;
   font-weight: 500;
+}
+
+.ak-blocked-badge[data-tone="admin"] {
+  border-color: var(--a-banner-border);
+  background-color: var(--a-banner-bg);
+  color: var(--a-recent);
 }
 
 .ak-select {

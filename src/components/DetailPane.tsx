@@ -293,10 +293,7 @@ export function DetailPane({
           }
         : {
             title: t("common.no_record"),
-            detail:
-              app.origin_candidates && app.origin_candidates.length > 0
-                ? t("detail.no_origin_with_candidates")
-                : t("detail.no_origin"),
+            detail: app.origin_candidates?.length ? t("detail.no_origin_with_candidates") : null,
           };
   const sigDisplay = formatSignatureStatus(app.signature);
   const archivedText = formatArchivedStatus(app.github?.archived);
@@ -411,7 +408,7 @@ export function DetailPane({
                 {t("version.from_file")}
               </div>
             )}
-            {app.status !== "untracked" && !fileVersion && (
+            {app.status !== "untracked" && !fileVersion && !(app.status === "up_to_date" && installedRawText === latestRawText) && (
               <>
                 <span style={{ color: "var(--a-ink-subtle)" }}> → </span>
                 <span
@@ -892,9 +889,11 @@ export function DetailPane({
                 </span>
               )}
             </div>
-            <div style={{ color: "var(--a-ink-muted)" }}>
-              {app.github ? `${evidence.title} · ${evidence.detail}` : evidence.detail}
-            </div>
+            {evidence.detail && (
+              <div style={{ color: "var(--a-ink-muted)" }}>
+                {app.github ? `${evidence.title} · ${evidence.detail}` : evidence.detail}
+              </div>
+            )}
             {!app.github && packageHref && (
               <div className="mt-0.5">
                 <a
@@ -1031,10 +1030,13 @@ export function DetailPane({
             <>
               <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.release_date")}</dt>
               <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
-                <div>{t("detail.release_date_unknown")}</div>
-                <div style={{ color: "var(--a-ink-subtle)" }}>
-                  {t("detail.release_date_reason", { count: minReleaseAgeDays })}
-                </div>
+                <div>{t("unknown")}</div>
+                {/* 최신이거나 대기 기간이 없으면 확인할 것이 없다. */}
+                {app.status !== "up_to_date" && minReleaseAgeDays > 0 && (
+                  <div style={{ color: "var(--a-ink-subtle)" }}>
+                    {t("detail.release_date_reason", { count: minReleaseAgeDays })}
+                  </div>
+                )}
               </dd>
             </>
           )}

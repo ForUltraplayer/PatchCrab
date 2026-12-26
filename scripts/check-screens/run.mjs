@@ -409,6 +409,7 @@ async function checkConfirm(lang, theme, size) {
   expect(name("risky"), await evaluate("document.querySelector('[data-testid=close-all]') === null"), "닫지 않는 프로그램에 닫기 안내가 있음");
   expect(name("risky"), (await count("[data-testid=item-blocked-badge]")) === 2, "업데이트할 수 없는 항목의 표시가 없음");
   expect(name("risky"), /(?=[^]*Sample Studio)(?=[^]*Sample Shell)/.test(await text("[data-testid=blocked-banner]")), "제외할 항목의 이름이 없음");
+  expect(name("risky"), (await count("[data-testid=admin-count]")) === 0, "지금 실행할 수 없는 항목을 방패 줄에서 셈");
   await click(RUN);
   expect(name("risky"), await evaluate("document.activeElement.dataset.testid === 'blocked-banner'"), "꺼진 단추를 눌러도 막힌 이유로 이동하지 않음");
   await evaluate(`document.querySelector("${BODY}").scrollTop = 9000`);
@@ -481,7 +482,7 @@ async function checkConfirm(lang, theme, size) {
       run: {
         ...SAMPLES.closable.qaRun,
         results: SAMPLES.closable.qaRun.results.map((r) =>
-          r.app_id === "editor" ? { ...r, outcome: "user_cancelled", reason_i18n: { code: "result_prompt_cancelled", params: {} } } : r),
+          r.app_id === "editor" ? { ...r, outcome: "user_cancelled", reason_i18n: { code: "result_prompt_cancelled", params: {} }, verified_version: null } : r),
       },
     },
   });
@@ -542,6 +543,23 @@ async function checkConfirm(lang, theme, size) {
   await sleep(200);
   expect(name("admin-switch"), (await sent("prepare_admin_plan")).length === 0 && (await count("[data-testid=continue-as-admin]")) === 1, "되돌린 일반 권한 항목을 관리자 권한 계획에 넣음");
 
+  // 다시 확인하지 못하면 목록과 계획을 모두 그대로 둔다.
+  const failed = { error: { code: "sample_rejected" } };
+  await answer({ prepare_update_plan: failed });
+  await click(labelled("update.exclude_label", notes));
+  await sleep(200);
+  expect(name("recheck-failed"), (await count(labelled("update.include_label", notes))) === 0 && (await count(labelled("update.exclude_label", notes))) === 1 && (await count("[data-testid=update-error]")) === 1, "다시 확인하지 못한 제외가 목록에만 반영됨");
+  await answer({ prepare_update_plan: { ...SAMPLES.admin.qaPlan, plan_id: "rest", items: [driver, subsystem] }, prepare_admin_plan: onlyAdmin });
+  await click(labelled("update.exclude_label", notes));
+  await sleep(200);
+  await answer({ prepare_update_plan: failed });
+  await click(labelled("update.include_label", notes));
+  await sleep(200);
+  expect(name("recheck-failed"), (await count(labelled("update.include_label", notes))) === 1, "다시 확인하지 못한 되돌리기로 항목이 목록과 계획에서 모두 사라짐");
+  await click("[data-testid=start-checks] input");
+  await click(RUN);
+  expect(name("recheck-failed"), (await sent("execute_admin_plan"))[0]?.planId === onlyAdmin.plan_id, "화면의 목록과 다른 계획을 실행함");
+
   // 접힌 묶음: 업데이트 출처 없음, 다운로드 파일, 다운로드 압축 파일
   await go("groups", "&expandGroup=untracked&qaReceived=1&qaShowArchives=1");
   await evaluate("document.querySelector('[data-app-id=setup]').scrollIntoView()");
@@ -552,6 +570,11 @@ async function checkConfirm(lang, theme, size) {
   await evaluate("document.querySelector('.ak-detail-pane details summary')?.scrollIntoView({ block: 'center' })");
   await capture(name("security-quiet"));
   expect(name("security-quiet"), (await text(".ak-detail-pane")).includes(TEXTS[lang]["security.no_information.no_data"]) && !(await text(".ak-detail-pane")).includes(TEXTS[lang]["security.no_information_title"]), "보안 자료가 없다는 안내가 한 줄이 아님");
+  const waitReason = (days) => [TEXTS[lang]["detail.release_date_reason"]].map((t) => (typeof t === "string" ? t : t.other).replace("{count}", days))[0];
+  expect(name("security-quiet"), !(await text(".ak-detail-pane")).includes(waitReason(3)), "최신인 항목에 대기 기간을 확인하지 못했다고 안내함");
+  await go("nowait", "&select=notes");
+  await capture(name("nowait"));
+  expect(name("nowait"), !(await text(".ak-detail-pane")).includes(waitReason(0)), "대기 기간이 0일인데 확인하지 못했다고 안내함");
   await go("groups", "&tab=unknown_origin&expandExcluded=1");
   await evaluate("[...document.querySelectorAll('details > summary')].at(-1).click()");
   await sleep(120);
@@ -629,7 +652,17 @@ async function checkRest(lang, theme, size) {
   await capture(name("result-removed"));
   expect(name("result-removed"), await evaluate(seen("[data-testid=removed-banner] strong")), "삭제된 프로그램 안내가 보이지 않음");
   expect(name("result-removed"), (await text("dialog[open]")).includes("winget install --id Example.Snake3"), "다시 설치하는 명령 없음");
-  expect(name("result-removed"), (await evaluate(`document.querySelector("dialog[open] code").scrollHeight`)) < 40, "명령이 여러 줄로 끊김");
+  // 좁으면 화면에서는 줄을 바꾸지만 복사하는 값은 한 줄이다.
+  const reinstall = "winget install --id Example.Snake3 --exact --scope machine";
+  const shownAndCopied = await evaluate(`(async () => {
+    const copied = [];
+    navigator.clipboard.writeText = async (value) => copied.push(value);
+    const code = document.querySelector("dialog[open] code");
+    code.parentElement.querySelector("button").click();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return [code.textContent, ...copied];
+  })()`);
+  expect(name("result-removed"), JSON.stringify(shownAndCopied) === JSON.stringify([reinstall, reinstall]), `명령이나 복사한 값이 한 줄 그대로가 아님: ${JSON.stringify(shownAndCopied)}`);
   expect(name("result-removed"), /(?=.*3)(?=.*1)(?=.*2)/.test(await text("[data-testid=retry-failed] .ak-banner-text")), "다시 할 수 없는 삭제된 항목의 수가 없음");
   await answer({ open_app_folder: null });
   await click("#update-result-snake3 .ak-btn");

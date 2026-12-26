@@ -6,7 +6,7 @@ import { useState, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, RotateCcw, RotateCw, Shield, XCircle } from "lucide-react";
 import { reopenApp } from "../api.ts";
 import { formatDisplayVersionForUi, outcomeLabel } from "../format.ts";
-import { errorText, messageText, t } from "../i18n.ts";
+import { errorText, messageText, outcomeText, t } from "../i18n.ts";
 import type { UpdateItemResult, UpdateRunSummary } from "../types.ts";
 import {
   leftoverFolder,
@@ -260,7 +260,7 @@ function ResultCard({
         )}
       </div>
       <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-        {rollback === "done" ? t("flash.rolled_back") : messageText(r.reason_i18n, r.reason)}
+        {rollback === "done" ? t("flash.rolled_back") : outcomeText(r.reason_i18n, r.reason)}
       </div>
       {/* 되돌린 뒤에는 업데이트의 결과와 다음 조치가 더 맞지 않는다. */}
       {rollback !== "done" && <ResultDetails result={r} reportsOpen={reportsOpen} onDiagnose={onDiagnose} />}

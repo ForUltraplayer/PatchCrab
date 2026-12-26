@@ -5,7 +5,7 @@
 import { useEffect, useRef } from "react";
 import { RotateCcw } from "lucide-react";
 import { formatDateTime, formatDisplayVersionForUi, outcomeLabel } from "../format.ts";
-import { messageText, t } from "../i18n.ts";
+import { messageText, outcomeText, t } from "../i18n.ts";
 import type { BackupRecord, HistoryRecord } from "../types.ts";
 import { leftoverFolder, recordNotStartedForAdmin, type Rollbacks } from "../updateRun.ts";
 import { CopyCommand } from "./CopyCommand.tsx";
@@ -142,7 +142,7 @@ export function HistoryDialog({
                       )}
                     </div>
                     <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-                      {messageText(entry.message_i18n, entry.message)}
+                      {outcomeText(entry.message_i18n, entry.message)}
                     </div>
                     {entry.install_state && (
                       <div

@@ -125,7 +125,7 @@
   "uninstall.close_first": "実行中: {processes}。閉じてからアンインストールしてください。",
   "uninstall.close_option": "実行時に --close-running を指定すると、先に終了を要求します。",
   "uninstall.closing": "{name} に終了を要求して待っています...",
-  "history.empty": "更新履歴はありません。",
+  "history.empty": "更新とアンインストールの履歴はまだありません。",
   "detail.status": "状態: {status} — {reason}",
   "detail.risk": "更新の影響: {tier} [{source}] — {reason}",
   "detail.risk_user": "手動指定",

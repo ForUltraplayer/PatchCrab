@@ -94,6 +94,12 @@ export function messageText(message: Message | null | undefined, stored?: string
   return t(key as TextKey, params);
 }
 
+/** 결과와 이력의 본문. 삭제되었다는 말은 옆의 설치 상태가 하므로 이유만 적는다. CLI는 전체 문장을 쓴다. */
+export function outcomeText(message: Message | null | undefined, stored: string): string {
+  const reason = message?.code === "result_app_removed" ? message.params?.reason : undefined;
+  return typeof reason === "object" ? messageText(reason) : messageText(message, stored);
+}
+
 function isMessage(value: unknown): value is Message {
   return typeof value === "object" && value !== null && "code" in value;
 }

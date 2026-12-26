@@ -167,7 +167,7 @@ const risky = [
 
 /** 관리자 권한이 필요한 항목이 섞인 계획과, 그 항목만 모아 다시 확인하는 계획 */
 const adminItem = (extra) =>
-  item("driver", "Sample Virtual Display Driver", { requires_admin: true, needs_attention: true, driver: true, update_risk: risk("when_needed", "risk_device_driver"), ...extra });
+  item("driver", "Sample Virtual Display Driver", { requires_admin: true, needs_attention: true, driver: true, install_scope: "machine", update_risk: risk("when_needed", "risk_device_driver"), ...extra });
 const needsAdmin = [
   adminItem({ block_code: "admin_required", blocked_reason: "x", blocked_reason_i18n: message("admin_undeclared") }),
   item("subsystem", "Sample Subsystem", { block_code: "admin_required", blocked_reason: "x", blocked_reason_i18n: message("admin_required_by_package") }),
@@ -717,7 +717,7 @@ export const SAMPLES = {
   },
   reboot: {
     ...base,
-    qaRun: { ...run([result("notes", "Sample Notes", "reboot_required", message("result_version_confirmed"), { verified_version: "1.5.0" }), result("player", "Sample Player", "succeeded", message("result_version_confirmed"), { verified_version: "1.5.0" })]), reboot_required: 1 },
+    qaRun: { ...run([result("notes", "Sample Notes", "reboot_required", message("result_reboot_to_finish"), { verified_version: "1.5.0" }), result("player", "Sample Player", "succeeded", message("result_version_confirmed"), { verified_version: "1.5.0" })]), reboot_required: 1 },
   },
   closable: { ...base, qaPlan: plan(closing.slice(0, 2)), qaRun: run(["editor", "paint"].map((id) => result(id, `Sample ${id === "editor" ? "Editor" : "Paint"}`, "succeeded", message("result_version_confirmed"), { verified_version: "1.5.0" }))) },
   elevated: {
@@ -785,6 +785,12 @@ export const SAMPLES = {
     ...base,
     config: { ...base.config, show_download_archives: true },
     snapshot: { ...base.snapshot, apps: GROUPED_APPS, download_archives: [ARCHIVE] },
+    summary: { ...base.summary, ...counted(GROUPED_APPS) },
+  },
+  // 대기 기간을 두지 않은 설정
+  nowait: {
+    ...base,
+    snapshot: { ...base.snapshot, min_release_age_days: 0, apps: GROUPED_APPS },
     summary: { ...base.summary, ...counted(GROUPED_APPS) },
   },
   // 관리자 권한 계획을 바로 확인받는 항목 하나. `qaNormalPlan`은 점검이 앱의 답으로 쓴다.

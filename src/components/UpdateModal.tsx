@@ -218,8 +218,10 @@ export function UpdateModal({
     (a, b) => Number(SEVERE_CHECKS.includes(b.check)) - Number(SEVERE_CHECKS.includes(a.check)),
   );
   const block = startBlock(items, busy, checked, changingOthers);
-  // 업데이트할 수 없는 항목은 실행하지 않으므로 먼저 실행하는 수에 넣지 않는다.
-  const runnable = items.filter((i) => !i.blocked_reason);
+  // 지금 실행할 수 없는 항목은 먼저 실행하는 수에도, 실행 단추의 수에도 넣지 않는다.
+  const runnable = items.filter((i) => !isItemBlocked(i));
+  // 계획 전체를 관리자 권한으로 실행하므로 항목마다 관리자 확인을 묻지 않는다.
+  const elevated = Boolean(plan?.for_admin || plan?.running_as_admin);
   const adminCount = countAdmin(runnable);
   const attentionCount = countAttention(runnable);
   const notRun = runResult?.not_run ?? [];
@@ -261,7 +263,6 @@ export function UpdateModal({
   const blockedKinds = (["admin", "other", "pick", "close"] as const).filter((kind) => groups[kind].length > 0);
 
   /** 막히지 않아 지금 업데이트할 수 있는 항목의 수 */
-  const startable = items.filter((i) => !isItemBlocked(i)).length;
 
   const showBlock = () => {
     if (block?.kind !== "blocked_items") {
@@ -314,7 +315,7 @@ export function UpdateModal({
       }
     >
       {t("update.admin_continue_hint", { count: adminIds.length })}{" "}
-      {stage === "confirm" && startable > 0 && `${t("update.admin_rest", { count: startable })} `}
+      {stage === "confirm" && runnable.length > 0 && `${t("update.admin_rest", { count: runnable.length })} `}
       {stage === "confirm" && <NameLinks apps={groups.admin} onShow={showItem} />}
     </Banner>
   );
@@ -336,6 +337,7 @@ export function UpdateModal({
       rollbackOff={!keepBackups && rollbackCapable(item.method, apps.find((a) => a.id === item.app_id)?.system_package)}
       backupBytes={backupSizes[item.app_id]}
       badge={badgeOf(item)}
+      elevated={elevated}
       fold={
         foldable
           ? {
@@ -428,15 +430,15 @@ export function UpdateModal({
                 {t("update.high_impact", { count: highImpactCount })}
               </Banner>
             )}
-            {items.length > 1 && (attentionCount > 0 || adminCount > 0) && (
+            {items.length > 1 && (attentionCount > 0 || (!elevated && adminCount > 0)) && (
               <p data-testid="admin-count" className="ak-note">
                 <Shield aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
                 <span>
                   {attentionCount === 0
                     ? t("update.admin_count", { count: adminCount, total: runnable.length })
                     : attentionCount === runnable.length
-                      ? t("update.attention_all", { count: attentionCount })
-                      : t("update.attention_first", { count: attentionCount, total: runnable.length })}
+                      ? t(elevated ? "update.attention_all_elevated" : "update.attention_all", { count: attentionCount })
+                      : t(elevated ? "update.attention_first_elevated" : "update.attention_first", { count: attentionCount, total: runnable.length })}
                 </span>
               </p>
             )}
@@ -495,6 +497,7 @@ export function UpdateModal({
                     : plan.for_admin
                       ? "update.admin_plan_banner"
                       : "update.admin_banner",
+                  { count: items.length },
                 )}
               </Banner>
             )}

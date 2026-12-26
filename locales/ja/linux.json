@@ -24,7 +24,7 @@
   "core.next_reopen_as_admin": "コマンドをコピーし、先頭に sudo を付けてターミナルで実行してください。",
   "core.zip_open_failed": "圧縮ファイルを開けません: {detail}",
   "drop.hint": "実行ファイルまたはフォルダーをここにドロップすると、ポータブルアプリとして登録します。",
-  "list.never_checked_hint": "apt・flatpak・snap・ポータブルアプリと npm・uv ツールを探し、各リポジトリと GitHub・npm・PyPI で更新を確認します。",
+  "list.never_checked_hint": "apt・flatpak・snap・ポータブルアプリと npm・uv ツールを探します。各リポジトリと GitHub・npm・PyPI で更新を確認します。",
   "register.pick_exe": "実行ファイルを選択",
   "register.path_placeholder": "例: /home/user/Applications/SampleTool.AppImage",
   "register.path_required": "実行ファイルまたはフォルダーのパスを選択するか入力してください。",
@@ -49,7 +49,7 @@
   "uninstall.admin": "パスワードの確認画面が表示されることがあります。",
   "banner.running_as_admin": "管理者権限 (root) で実行中です。通常の権限で開き直してください。必要なコマンドにだけ求めます。",
   "update.fullscreen_banner": "全画面のアプリ (ゲームなど) を検出しました。パスワードの確認画面が手前に表示されることがあります。",
-  "update.disk_short": "{name} の更新中に {drive} の空き容量が足りなくなります。必要な容量は約 {needed}、空き容量は {free} です。空き容量を増やすか、この項目を除外してください。",
+  "update.disk_short": "{name} の更新中に {drive} の空き容量が足りなくなります。必要な容量は約 {needed}、空き容量は {free} です。空き容量を増やすか、このアプリを除外してください。",
   "core.result_disk_space_low": "{drive} の空き容量が足りないため、ダウンロードしませんでした (必要 約 {required_mb} MB、空き {free_mb} MB)。",
   "core.reopen_failed": "実行ファイルが見つからないため、開き直せませんでした。直接開いてください。",
   "core.recycle_no_bin": "この場所ではゴミ箱を使えず元に戻せないため移動しません。",
@@ -73,5 +73,6 @@
   "uninstall.start.recycle_bin": "ゴミ箱に移動",
   "core.progress_verify": "ファイルのハッシュを検証中...",
   "unknown_origin.counts": "npm・uv・ディストリビューションのパッケージ・GitHub から入手元が分からないアプリです。",
-  "update.tool_verified": "{manager} がリポジトリのチェックサムと照合"
+  "update.tool_verified": "{manager} がリポジトリのチェックサムと照合",
+  "core.portable_admin_required": "アプリの場所に書き込めないため、{app} は置き換えません。管理者権限で自分で置き換えるか、ホームフォルダーに移動してください。"
 }

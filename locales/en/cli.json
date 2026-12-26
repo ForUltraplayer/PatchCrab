@@ -161,7 +161,7 @@
   "uninstall.close_first": "Running: {processes}. Close it before uninstalling.",
   "uninstall.close_option": "Add --close-running when you run it to ask the app to close first.",
   "uninstall.closing": "Asking {name} to close and waiting...",
-  "history.empty": "No update history.",
+  "history.empty": "No update or uninstall history yet.",
   "detail.status": "Status: {status} — {reason}",
   "detail.risk": "Update impact: {tier} [{source}] — {reason}",
   "detail.risk_user": "set by you",
