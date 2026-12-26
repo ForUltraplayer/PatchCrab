@@ -49,7 +49,7 @@ fs.copyFileSync(CLI, path.join(stage, "bin", exe("appkeep")));
 fs.copyFileSync(path.join(ROOT, "LICENSE"), path.join(licenses, "LICENSE.txt"));
 fs.copyFileSync(path.join(ROOT, "LICENSES/Pretendard-OFL.txt"), path.join(licenses, "Pretendard-OFL.txt"));
 const notices = writeNotices(path.join(licenses, "THIRD-PARTY.txt"));
-console.log(`라이선스 고지: 패키지 ${notices.packages}개, 원문이 없는 패키지 ${notices.missing.length}개`);
+console.log(`라이선스 고지: 패키지 ${notices.packages}개, 원문 ${notices.texts}개`);
 
 const config = `src-tauri/bundle.${WINDOWS ? "windows" : "linux"}.json`;
 run(process.execPath, ["node_modules/@tauri-apps/cli/tauri.js", "build", "--ci", "--bundles", WINDOWS ? "nsis" : "deb,appimage", "--config", config, "--", "--locked"]);

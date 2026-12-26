@@ -30,7 +30,7 @@
 
 Apps you downloaded from GitHub, portable apps you only unzipped, and tools installed with npm or uv have no common place that tells you about new versions. AppKeep puts them in one list together with your winget apps, checks for new versions, and updates only the ones you pick.
 
-- **It finds where an app came from.** AppKeep compares install records, download marks on files, and signatures to link an app to its GitHub repository or winget package. If only the name is similar, it shows a candidate and doesn't link it.
+- **It finds where an app came from.** AppKeep compares install records and download marks on files to link an app to its GitHub repository or winget package. If only the name is similar, it shows a candidate and doesn't link it.
 - **It warns you before it runs anything.** You see in advance which updates remove the current version first, need administrator rights, involve a running app or a service that has to stop, or use a file that can't be verified.
 - **You can roll back.** Portable apps are restored from a backup, and npm and uv tools by reinstalling the previous version. Apps updated with an installer or winget can't be rolled back, and AppKeep says so before you start.
 - **The app and the command line do the same things.** The CLI (`appkeep`) has JSON output and a plan-then-confirm flow, so AI agents can use it too.
@@ -56,7 +56,7 @@ Download one file for your PC from the [releases page](https://github.com/ForUlt
 - **New versions**: AppKeep appears in its own list but doesn't replace itself. Download the new installer from the releases page and run it. Your settings and history are kept.
 - **Uninstall**: Use Windows `Settings` → `Apps`. Your settings, history, and backups are kept unless you select the option in the uninstaller and confirm once more.
 
-The installer is about 11 MB. These are medians of five runs on the development PC (Windows 11 x64, Ryzen 7 9800X3D) with 234 apps in the list: 0.6 seconds from starting the app until the list is ready, about 116 MB of private memory while it's open, including WebView2 (about 430 MB with shared memory), and 9 seconds to check everything again, including 35 linked repositories. Your PC and connection will differ.
+The installer is about 11 MB. These are medians of five runs on the development PC (Windows 11 x64, Ryzen 7 9800X3D) with 234 apps in the list: 0.6 seconds from starting the app until the list is ready, about 116 MB of private memory while it's open, including WebView2 (about 430 MB if shared memory is added up for each process). Signed in to GitHub, the first check took 21 seconds and checking everything again, including 35 linked repositories, took 9 seconds. Your PC and connection will differ.
 
 ARM64 and Linux are previews. The [user guide](docs/guide.en.md#what-was-checked-in-the-previews) lists what has and hasn't been checked.
 

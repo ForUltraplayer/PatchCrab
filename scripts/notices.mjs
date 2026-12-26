@@ -10,7 +10,19 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = path.join(import.meta.dirname, "..");
-const LICENSE_FILE = /^(licen[cs]e|copying|notice|unlicense|copyright)/i;
+const LICENSE_FILE = /licen[cs]e|copying|notice|copyright/i;
+/** 패키지에 원문이 들어 있지 않아 제작자의 저장소에서 받아 둔 것. `webview2-com-sys`에는 Microsoft의 WebView2 로더도 들어 있다. */
+const EXTRA = {
+  "alloc-stdlib": ["alloc-stdlib"],
+  backhand: ["backhand"],
+  dlopen2: ["dlopen2"],
+  dlopen2_derive: ["dlopen2"],
+  "libappindicator-sys": ["libappindicator"],
+  selectors: ["MPL-2.0"],
+  "webview2-com": ["webview2-com"],
+  "webview2-com-macros": ["webview2-com"],
+  "webview2-com-sys": ["webview2-com", "webview2-sdk"],
+};
 
 function licenseTexts(folder, listed) {
   const names = fs.readdirSync(folder, { withFileTypes: true }).filter((f) => f.isFile() && LICENSE_FILE.test(f.name)).map((f) => f.name);
@@ -42,7 +54,6 @@ function crates() {
       version: p.version,
       license: p.license ?? "see license file",
       source: p.repository ?? `https://crates.io/crates/${p.name}`,
-      authors: p.authors.map((a) => a.replace(/\s*<[^>]*>/, "")).filter(Boolean),
       texts: licenseTexts(path.dirname(p.manifest_path), p.license_file),
     }));
 }
@@ -55,20 +66,22 @@ function npmPackages() {
     .map(([place, p]) => {
       const folder = path.join(ROOT, place);
       const info = JSON.parse(fs.readFileSync(path.join(folder, "package.json"), "utf8"));
-      const author = typeof info.author === "string" ? info.author : info.author?.name;
       return {
         name: info.name,
         version: p.version,
         license: p.license ?? info.license ?? "see license file",
         source: `https://www.npmjs.com/package/${info.name}`,
-        authors: author ? [author.replace(/\s*<[^>]*>.*/, "")] : [],
         texts: licenseTexts(folder),
       };
     });
 }
 
 export function writeNotices(target) {
-  const packages = [...crates(), ...npmPackages()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  const packages = [...crates(), ...npmPackages()]
+    .map((p) => ({ ...p, texts: [...p.texts, ...(EXTRA[p.name] ?? []).map((name) => fs.readFileSync(path.join(ROOT, `LICENSES/${name}.txt`), "utf8").trim())] }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  const missing = packages.filter((p) => p.texts.length === 0).map((p) => `${p.name} ${p.version} (${p.license})`);
+  if (missing.length) throw new Error(`라이선스 원문이 없음. 제작자의 저장소에서 받아 LICENSES에 넣고 EXTRA에 적어야 함: ${missing.join(", ")}`);
   // 같은 원문은 한 번만 적고 번호로 가리킨다.
   const texts = [];
   const numberOf = (text) => {
@@ -81,7 +94,7 @@ export function writeNotices(target) {
       `${p.name} ${p.version}`,
       `  License: ${p.license}`,
       `  Source: ${p.source}`,
-      ...(numbers.length ? [`  License text: ${numbers.map((n) => `[${n}]`).join(" ")}`] : [`  License text: not included in the package. Copyright (c) ${p.authors.join(", ") || `the ${p.name} authors`}`]),
+      `  License text: ${numbers.map((n) => `[${n}]`).join(" ")}`,
     ].join("\n");
   });
   const line = "=".repeat(78);
@@ -96,11 +109,10 @@ export function writeNotices(target) {
   ].join("\n\n");
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, `${body}\n`);
-  return { packages: packages.length, texts: texts.length, missing: packages.filter((p) => p.texts.length === 0).map((p) => `${p.name} ${p.version} (${p.license})`) };
+  return { packages: packages.length, texts: texts.length };
 }
 
 if (process.argv[1] === import.meta.filename) {
   const made = writeNotices(path.resolve(process.argv[2] ?? "THIRD-PARTY.txt"));
   console.log(`패키지 ${made.packages}개, 라이선스 원문 ${made.texts}개`);
-  if (made.missing.length) console.log(`패키지에 원문이 없음 ${made.missing.length}개: ${made.missing.join(", ")}`);
 }
