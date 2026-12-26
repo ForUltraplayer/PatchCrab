@@ -2,7 +2,7 @@
 ; @brief Tauri의 설치 틀에 더하는 처리: 설치 폴더, 실행 중인 작업 확인, 터미널에서 쓰는 명령(PATH), 자료 삭제
 ;
 ; 틀은 @tauri-apps/cli 2.13의 installer.nsi를 기준으로 확인했다. 판을 올리면 아래의 이름이 남아 있는지 다시 확인한다.
-;   NSIS_HOOK_PREFINISHPAGE, CheckIfAppIsRunning, $PassiveMode, $UpdateMode, $DeleteAppDataCheckboxState
+;   NSIS_HOOK_PREFINISHPAGE, CheckIfAppIsRunning, GetPreviousInstallLocation, $PreviousInstallDir, MAINBINARYNAME, $PassiveMode, $UpdateMode, $DeleteAppDataCheckboxState
 ; PATH는 여기에서 읽거나 쓰지 않는다. NSIS의 문자열에는 길이 제한이 있어 긴 PATH가 잘릴 수 있으므로 CLI가 바꾼다.
 
 ; 이름을 바꿀 때는 docs/releasing.md의 목록을 따른다.
@@ -33,13 +33,35 @@
     System::Call 'kernel32::CloseHandle(p r0)'
     ${If} $1 = 0
       ${If} ${Silent}
+      ${OrIf} $PassiveMode = 1
+        ; 누를 사람이 없으므로 창을 남기지 않고 오류로 끝낸다. `Abort`는 멈춘 화면에서 닫기를 기다린다.
         !insertmacro WriteErrorToConsole "$(stillWorking)$\n"
-      ${Else}
-        MessageBox MB_ICONEXCLAMATION|MB_OK "$(stillWorking)"
+        SetErrorLevel 2
+        Quit
       ${EndIf}
+      MessageBox MB_ICONEXCLAMATION|MB_OK "$(stillWorking)"
       Abort "$(stillWorking)"
     ${EndIf}
   ${EndIf}
+!macroend
+
+; 폴더가 사용자 PATH에 있을 때만 뺀다. PATH를 읽지 못하면 없는 것으로 보고 그대로 둔다.
+; `installer-path`의 종료 코드는 crates/patchcrab-cli/src/user_path.rs에 있다(0: 있음 또는 바꿈, 3: 없음 또는 바꿀 것 없음).
+!macro RemoveFromPath folder
+  nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" installer-path has "${folder}"'
+  Pop $0
+  ${If} $0 == 0
+    nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" installer-path remove "${folder}"'
+    Pop $0
+  ${Else}
+    StrCpy $0 3
+  ${EndIf}
+!macroend
+
+; 새로 여는 터미널이 바뀐 PATH를 쓰게 한다.
+; `SendMessage /TIMEOUT`은 응답하지 않는 창마다 그 시간을 다 기다린다. 2(SMTO_ABORTIFHUNG)를 주면 멈춘 창을 건너뛴다.
+!macro TellPathChanged
+  System::Call 'user32::SendMessageTimeoutW(p ${HWND_BROADCAST}, i ${WM_SETTINGCHANGE}, p 0, w "Environment", i 2, i 1000, p 0)'
 !macroend
 
 ; 제품 이름과 설치 방식이 정해진 뒤이고 언어를 넣기 전이라, 페이지와 함수를 여기에 둔다.
@@ -58,13 +80,24 @@
 
   Var PathWanted
   Var PathCheckbox
+  Var PathChanged
+  Var PreviousBin
 
   Function PrepareInstall
     !insertmacro LeaveDataFolder
-    ; 이전 버전을 먼저 지우고 설치해도 전에 고른 값을 이어받는다.
+    ; 화면 없이 진행하면 같은 버전을 먼저 제거하는데, 거기에서 멈추면 틀이 메시지 창을 띄운다.
+    ${If} $PassiveMode = 1
+      !insertmacro StopWhileWorking
+    ${EndIf}
+    ; 이전 버전을 먼저 지우고 설치하면 PATH의 항목과 제거 정보가 없어지므로 지금 읽어 둔다.
     StrCpy $PathWanted 0
-    ${If} ${FileExists} "$INSTDIR\bin\${CLI_NAME}.exe"
-      nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" installer-path has'
+    StrCpy $PreviousBin ""
+    Call GetPreviousInstallLocation
+    ${If} $PreviousInstallDir != ""
+      StrCpy $PreviousBin "$PreviousInstallDir\bin"
+    ${EndIf}
+    ${If} ${FileExists} "$PreviousBin\${CLI_NAME}.exe"
+      nsExec::Exec '"$PreviousBin\${CLI_NAME}.exe" installer-path has'
       Pop $0
       ${If} $0 == 0
         StrCpy $PathWanted 1
@@ -72,8 +105,50 @@
     ${EndIf}
   FunctionEnd
 
+  ; `$PathWanted`에 맞게 PATH를 바꾼다. 바꿀 것이 없으면 쓰지도 알리지도 않는다.
+  Function ApplyPath
+    StrCpy $PathChanged 0
+    StrCpy $1 0
+    ; 이전과 다른 폴더에 설치했으면 이전 폴더의 명령이 먼저 실행되지 않게 뺀다.
+    ${If} $PreviousBin != ""
+    ${AndIf} $PreviousBin != "$INSTDIR\bin"
+      !insertmacro RemoveFromPath "$PreviousBin"
+      ${If} $0 == 0
+        StrCpy $PathChanged 1
+      ${ElseIf} $0 != 3
+        StrCpy $1 1
+      ${EndIf}
+    ${EndIf}
+    ${If} $PathWanted = 1
+      nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" installer-path add'
+      Pop $0
+    ${Else}
+      !insertmacro RemoveFromPath "$INSTDIR\bin"
+    ${EndIf}
+    ${If} $0 == 0
+      StrCpy $PathChanged 1
+    ${ElseIf} $0 != 3
+      StrCpy $1 1
+    ${EndIf}
+    ${If} $PathChanged = 1
+      !insertmacro TellPathChanged
+    ${EndIf}
+    ${If} $1 = 1
+    ${AndIf} $PassiveMode <> 1
+      MessageBox MB_ICONEXCLAMATION|MB_OK "$(pathFailed)"
+    ${EndIf}
+  FunctionEnd
+
   Function PathPage
+    ; 이전 설치를 찾지 못했어도 이 폴더가 이미 PATH에 있으면 선택한 것으로 표시한다.
+    nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" installer-path has'
+    Pop $0
+    ${If} $0 == 0
+      StrCpy $PathWanted 1
+    ${EndIf}
+    ; 화면 없이 진행하면 전에 고른 값을 그대로 쓴다.
     ${If} $PassiveMode = 1
+      Call ApplyPath
       Abort
     ${EndIf}
     !insertmacro MUI_HEADER_TEXT "$(pathTitle)" "$(pathSubtitle)"
@@ -100,16 +175,11 @@
   Function PathPageLeave
     ${NSD_GetState} $PathCheckbox $0
     ${If} $0 = ${BST_CHECKED}
-      nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" installer-path add'
+      StrCpy $PathWanted 1
     ${Else}
-      nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" installer-path remove'
+      StrCpy $PathWanted 0
     ${EndIf}
-    Pop $0
-    ${If} $0 == 0
-      SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
-    ${Else}
-      MessageBox MB_ICONEXCLAMATION|MB_OK "$(pathFailed)"
-    ${EndIf}
+    Call ApplyPath
   FunctionEnd
 !macroend
 
@@ -124,7 +194,9 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ; 틀은 이 처리를 마친 뒤에 앱이 실행 중인지 확인한다. 거기에서 멈추면 앱은 남고 PATH만 바뀌므로 먼저 확인한다.
   !insertmacro StopWhileWorking
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\bin\${CLI_NAME}.exe" "${PRODUCTNAME} CLI"
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $PassiveMode <> 1
@@ -133,9 +205,10 @@
     StrCpy $DeleteAppDataCheckboxState 0
   ${EndIf}
   ${If} $UpdateMode <> 1
-    nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" installer-path remove'
-    Pop $0
-    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+    !insertmacro RemoveFromPath "$INSTDIR\bin"
+    ${If} $0 == 0
+      !insertmacro TellPathChanged
+    ${EndIf}
   ${EndIf}
 !macroend
 

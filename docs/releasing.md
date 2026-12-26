@@ -58,6 +58,8 @@
 
 8. 게시한 뒤 README의 릴리스 주소가 열리는지, 설치한 PatchCrab이 목록에서 자신의 저장소와 연결되는지 확인함
 
+- 저장소가 공개 상태인데 `REPORTS_OPEN`이 `true`가 아니면 4번의 워크플로가 아무것도 만들지 않고 끝남
+- 빌드 출처 증명은 초안을 올리기 전에 만들어지며 공개 기록에 남음. 초안을 지워도 그 파일들의 이름과 SHA-256은 지워지지 않으므로, 사용자에게는 게시한 릴리스의 파일만 안내함
 - 초안에 문제가 있으면 `gh release delete v0.1.0 --yes`로 초안을 지우고, 고친 뒤 4번부터 다시 함. 지우지 않으면 같은 이름의 초안이 하나 더 생김
 - 게시한 버전의 파일은 바꾸지 않음. 이미 받은 사람의 해시와 달라지므로 버전을 올려 새로 냄
 
@@ -75,19 +77,31 @@
 
 ## 설치 확인
 
-실제로 쓰는 PC가 아니라 지워도 되는 가상 머신에서 확인함
+워크플로가 Windows x64와 ARM64에서 `.github/scripts/test-installer.ps1`로 실제로 설치하고 제거해 확인함. 하나라도 실패하면 초안을 만들지 않음. 결과와 화면은 실행 결과의 `verify-windows-<x64 · arm64>`에 있음
+
+| 자동으로 확인하는 상황 | 기준 |
+|---|---|
+| 창 없이 설치(`/S`) | 설치 위치 · 앱 등록 1개 · 사용자 PATH 그대로 · `pcrab --version`과 앱이 실행됨 |
+| `installer-path add` · `remove` | PATH의 다른 항목과 값의 종류가 그대로임 |
+| 자료를 둔 채 다시 설치 | 설정 · 기록 · 백업 그대로 · 앱 등록 1개 |
+| 다른 프로그램을 바꾸는 중(`run.lock` 잠김) | 설치와 제거가 오류로 끝나고 파일과 PATH가 그대로임 |
+| 창 없이 제거(`/S`) | 프로그램과 PATH의 그 항목만 없어짐 |
+| PATH 화면 | 처음에는 꺼져 있음 · 고르면 추가하고 다음 설치에서 기억함 · 끄면 뺌 |
+| `/P` 설치 · 다른 폴더에 설치 | PATH의 선택이 유지됨 · 이전 폴더의 항목은 새 폴더로 바뀜 |
+| 제거 화면 | 앱을 닫지 않으면 아무것도 바꾸지 않고 멈춤 · 자료 삭제는 한 번 더 물은 뒤 `예`일 때만 함 |
+
+- 이 스크립트는 `CI` 환경 변수가 없으면 아무것도 하지 않고 끝남. 실제로 쓰는 PC에서는 이 변수를 넣어 실행하지 않음
+- 창 없이 설치하면 다른 폴더를 지정해도 PATH를 바꾸지 않음. 이전 폴더의 항목이 있으면 그대로 남음
+
+자동으로 확인하지 못하는 아래 상황은 실제로 쓰는 PC가 아니라 지워도 되는 가상 머신에서 확인함
 
 | 상황 | 확인할 것 |
 |---|---|
-| 처음 설치 | 설치 화면의 언어. `%LOCALAPPDATA%\Programs\PatchCrab`에 설치됨. 앱이 열리고 첫 화면에 설명이 나옴 |
-| PATH를 선택하지 않음 | 사용자 PATH가 설치 전과 같음 |
-| PATH를 선택함 | 새 터미널에서 `pcrab --version` 실행됨. 다시 설치하면 선택이 유지됨. 제거하면 그 항목만 빠짐 |
+| 내려받은 파일을 처음 실행 | SmartScreen 안내가 README의 설명과 같음 |
+| 설치 화면 | 언어가 Windows의 표시 언어와 맞음. 글이 잘리지 않음 |
+| 새 터미널 | PATH를 고른 뒤 여는 터미널에서 `pcrab --version`이 실행됨 |
 | WebView2 없음 | 설치 파일은 WebView2를 받아 설치함. 무설치 앱은 받을 곳을 안내함 |
 | 이전 버전 위에 설치 | 설정과 기록이 남음. 앱이 하나만 등록됨 |
-| 앱이나 CLI가 실행 중 | 닫을지 물음. 업데이트나 삭제 중이면 설치하지 않고 멈춤 |
-| 제거(선택하지 않음) | `%APPDATA%\PatchCrab`과 `%LOCALAPPDATA%\PatchCrab`이 남음 |
-| 제거(자료 삭제 선택) | 한 번 더 물은 뒤 두 폴더를 지움. `아니요`를 고르면 남음 |
-| 창 없이 설치(`/S`) | PATH를 바꾸지 않음 |
 
 ## 이름을 바꿀 때 고칠 곳
 
@@ -104,7 +118,7 @@
 | 식별자 | `src-tauri/tauri.conf.json`의 `identifier` | WebView2 자료 폴더(`%LOCALAPPDATA%\<식별자>`)가 새로 생기고 이전 폴더는 남음. 화면 테마처럼 다시 고를 수 있는 값만 들어 있어 옮기지 않음 |
 | `deb` 패키지 이름 | `product.rs`의 `DEB_PACKAGE`. Tauri가 제품 이름에서 만듦 | apt는 이전 패키지를 다른 패키지로 봄. 공개한 뒤에 바꾸면 이전 이름을 `conflicts`와 `replaces`에 넣음 |
 | 저장소 주소 | `product.rs`의 `REPOSITORY` · `tauri.conf.json`의 `homepage` · 루트 `Cargo.toml`의 `repository` · `.github/ISSUE_TEMPLATE/config.yml` · `README*.md` · `CONTRIBUTING*.md` · `SECURITY.md` · `docs/cli.md` | GitHub은 이전 주소를 새 주소로 넘기지만, 이전 이름으로 새 저장소를 만들면 끊김. 로컬의 `origin`도 새 주소로 바꿈 |
-| 확인 스크립트와 워크플로 | `.github/scripts/verify-windows.ps1` · `verify-linux.sh`의 창 제목, 실행 파일, 자료 폴더 · `.github/workflows/*.yml` · `scripts/check-screens` | 바꾸지 않으면 창이나 파일을 찾지 못해 실패함 |
+| 확인 스크립트와 워크플로 | `.github/scripts/verify-windows.ps1` · `test-installer.ps1` · `verify-linux.sh`의 창 제목, 실행 파일, 자료 폴더 · `.github/workflows/*.yml` · `scripts/check-screens` | 바꾸지 않으면 창이나 파일을 찾지 못해 실패함 |
 | 문서 | `README*.md` · `docs/*.md` · `CONTRIBUTING*.md` · `SECURITY.md` · `CHANGELOG.md` · 이슈 양식 · 화면 그림 | 조사가 이름의 받침에 맞는지 확인함. PatchCrab은 받침이 있어 `PatchCrab이`, `PatchCrab을`, `PatchCrab으로`로 씀 |
 
 아이콘을 바꿀 때는 `src-tauri/icons`의 원본 `icon.svg`(32px 이상)와 `icon-small.svg`(24px 이하)를 교체하고 `node scripts/icons.mjs`를 실행함. `icon.ico`, `icon.png`, `32x32.png`, `128x128.png`가 다시 만들어지며, 앱, 설치 파일, 제거 프로그램, `deb`, AppImage, README의 로고가 모두 이 파일을 씀

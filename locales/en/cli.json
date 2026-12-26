@@ -347,6 +347,7 @@
   "help.diagnose": "Create a diagnostics file (ZIP) to attach to a problem report. Includes only recently failed apps by default; without --out it only lists the contents",
   "help.installer-path": "Used by the installer to change the user PATH.",
   "help.installer-path.action": "Check, add or remove the PATH entry",
+  "help.installer-path.folder": "Folder. If omitted, the folder this command is in",
   "help.diagnose.id": "App ID to include",
   "help.diagnose.out": "File to save (.zip)",
   "help.diagnose.all_apps": "Also include a summary of every installed app"

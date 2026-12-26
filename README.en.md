@@ -52,7 +52,7 @@ Download one file for your PC from the [releases page](https://github.com/ForUlt
 | Ubuntu 24.04 or later, without installing | `PatchCrab_<version>_linux_<x64 or arm64>.AppImage` | Make it executable, then run it |
 
 - **WebView2**: On Windows, PatchCrab uses the Microsoft Edge WebView2 Runtime to show its window. Windows 11 and most Windows 10 PCs already have it. If it's missing, the installer downloads it from Microsoft, which is the only time installing needs the internet. The portable ZIP doesn't install it but shows where to get it.
-- **Command line**: The last page of the installer asks whether to add the `pcrab` command to your PATH. If you leave it off, PATH isn't changed. The `deb` installs `/usr/bin/pcrab`.
+- **Command line**: After copying the files, the installer asks whether to add the `pcrab` command to your PATH. If you leave it off, PATH isn't changed. The `deb` installs `/usr/bin/pcrab`.
 - **New versions**: PatchCrab appears in its own list but doesn't replace itself. Download the new installer from the releases page and run it. Your settings and history are kept.
 - **Uninstall**: Use Windows `Settings` → `Apps`. Your settings, history, and backups are kept unless you select the option in the uninstaller and confirm once more.
 

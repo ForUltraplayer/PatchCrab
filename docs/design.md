@@ -22,10 +22,10 @@
 | 로컬 로그 | 한 줄에 사건 하나를 적는 JSON 파일을 직접 작성 | 정해 둔 사건만 받으며 다른 프로세스의 명령줄, 헤더, 환경 변수를 받는 사건은 없음 · 오류 문장은 적기 전에 가림 · 여러 프로세스가 같은 파일에 덧붙일 수 있음 | `tracing` · `tracing-appender`(크기 기준 넘김 없음, 자유 문장 기록이라 가릴 값을 놓치기 쉬움, 미시험) · `log` · `flexi_logger`(의존성 추가, 여러 프로세스의 파일 넘김을 따로 맞춰야 함, 미시험) |
 | Linux 화면 | Tauri v2의 WebKitGTK 4.1 | Windows와 같은 화면 코드 사용 | GTK · Qt로 따로 작성(화면을 두 번 만들어야 함, 미시험) |
 | Windows 배포 형식 | NSIS 설치 파일(현재 사용자용) · 무설치 ZIP(`scripts/package.mjs`) | 관리자 권한 없이 설치 · 앱과 CLI를 한 파일로 배포 · Tauri가 만드는 설치 틀 사용 | MSI(현재 사용자용 설치와 언어 선택에 제약, 미시험) · MSIX(서명 필수이고 다른 프로그램의 폴더를 다루는 데 제한이 있음, 미시험) |
-| PATH | 설치 마지막 화면에서 선택(기본 꺼짐) · CLI의 숨은 명령이 사용자 PATH를 수정 | 사용자가 모르게 바꾸지 않음 · NSIS의 문자열 길이 제한으로 긴 PATH가 잘리는 것을 피함 · 앱 폴더가 아닌 `bin`만 넣어 `uninstall.exe`가 명령이 되지 않음 | 항상 추가(동의 없는 변경) · NSIS 스크립트에서 직접 수정(긴 PATH가 잘릴 수 있음) |
+| PATH | 파일을 설치한 다음 화면에서 선택(기본 꺼짐) · CLI의 숨은 명령이 사용자 PATH를 수정 | 사용자가 모르게 바꾸지 않음 · NSIS의 문자열 길이 제한으로 긴 PATH가 잘리는 것을 피함 · 앱 폴더가 아닌 `bin`만 넣어 `uninstall.exe`가 명령이 되지 않음 | 항상 추가(동의 없는 변경) · NSIS 스크립트에서 직접 수정(긴 PATH가 잘릴 수 있음) |
 | PatchCrab 자신의 업데이트 | 목록에는 표시하고 업데이트는 릴리스 페이지로 안내(`own_app`) | 설치 파일이 실행 중인 PatchCrab을 끝내므로 결과를 확인하고 기록할 프로세스가 남지 않음 | Tauri updater(서명 키 관리와 별도 배포 정보 필요, 미시험) · 도우미 프로세스로 교체(이번 범위 제외) |
 | 외부 라이브러리 고지 | `scripts/notices.mjs`가 빌드할 때 `cargo metadata`와 `package-lock.json`에서 생성 | 도구 추가 없음 · 배포 파일에 든 버전과 일치 | `cargo-about`(npm 패키지를 다루지 않고 설치 필요, 미시험) |
-| Linux 배포 형식 | `deb` · AppImage(`src-tauri/tauri.linux.conf.json`) | `deb`는 의존 패키지와 메뉴 등록을 apt가 처리 · AppImage는 설치하지 않고 실행 | flatpak · snap(격리된 환경에서는 PC의 apt와 다른 프로그램을 다루는 데 제한이 있음, 미시험) · rpm(이번 범위 제외) |
+| Linux 배포 형식 | `deb` · AppImage(`src-tauri/tauri.linux.conf.json` · `src-tauri/bundle.linux.json`) | `deb`는 의존 패키지와 메뉴 등록을 apt가 처리 · AppImage는 설치하지 않고 실행 | flatpak · snap(격리된 환경에서는 PC의 apt와 다른 프로그램을 다루는 데 제한이 있음, 미시험) · rpm(이번 범위 제외) |
 | Linux 관리자 권한 | 앱은 `pkexec`, CLI는 `sudo`로 명령 하나만 실행 | 인증 창에 실행할 명령이 보임 · 앱 전체를 관리자 권한으로 실행하지 않음 | PackageKit(apt만 다루어 flatpak · snap과 방법이 나뉨 · 의존성 추가, 미시험) · 권한 있는 상시 서비스(상시 실행 없음 원칙과 맞지 않음) |
 | Linux 빌드 확인 | GitHub Actions `ubuntu-24.04-arm` · `ubuntu-24.04`(`.github/workflows/linux-build.yml`)와 `.github/scripts/verify-linux.sh` | 직접 실행할 때만 동작 · 같은 스크립트를 PC의 Ubuntu에서도 실행 가능 | x64에서 ARM64로 교차 빌드(ARM64용 WebKitGTK 필요, 결과 실행 불가, 미시험) |
 | Windows ARM64 빌드 | GitHub Actions `windows-11-arm` 실행기(`.github/workflows/windows-build.yml`) | 개발 PC에 도구 추가 설치 불필요 · 빌드한 파일을 ARM64에서 바로 실행 · 시험 | x64 PC에서 교차 빌드(MSVC ARM64 도구 설치 필요, 결과 실행 불가, 미시험) |
@@ -98,7 +98,7 @@
 - `npm run check:screens`가 모든 장면의 글자(4.5:1, 큰 글자 3:1)와 진행 막대(3:1)의 명암비를 실제로 그린 색에서 계산함
 - 상태는 색만으로 구분하지 않고 아이콘과 글자를 함께 표시함
 - 창 뒤를 가리는 반투명 검정은 두 화면에 모두 맞아 토큰으로 두지 않음
-- 아이콘은 `scripts/icons.mjs`가 `src-tauri/icons`의 `icon.svg`와 `icon-small.svg`에서 만듦. 24px 이하는 선이 굵고 화살표를 단순하게 한 `icon-small.svg`로 그림
+- 아이콘은 `scripts/icons.mjs`가 `src-tauri/icons`의 `icon.svg`와 `icon-small.svg`에서 만듦. 24px 이하는 선이 굵고 기둥이 있는 화살표를 넣은 `icon-small.svg`로 그림
 
 ## 기능별 상세 동작
 

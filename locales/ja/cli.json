@@ -314,6 +314,7 @@
   "help.diagnose": "問題の報告に添付する診断ファイル (ZIP) を作成。既定では最近失敗したアプリの情報のみを含み、--out がなければ内容の一覧だけを表示",
   "help.installer-path": "インストーラーがユーザーの PATH を変更するときに使うコマンドです。",
   "help.installer-path.action": "PATH の確認、追加、削除",
+  "help.installer-path.folder": "フォルダー。省略するとこのコマンドがあるフォルダー",
   "help.diagnose.id": "含めるアプリの ID",
   "help.diagnose.out": "保存先のファイル (.zip)",
   "help.diagnose.all_apps": "インストール済みの全アプリの概要も含める"

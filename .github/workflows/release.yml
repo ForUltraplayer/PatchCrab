@@ -24,7 +24,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: windows, arch: x64, runner: windows-latest, host: x86_64-pc-windows-msvc }
+          - { os: windows, arch: x64, runner: windows-2025, host: x86_64-pc-windows-msvc }
           - { os: windows, arch: arm64, runner: windows-11-arm, host: aarch64-pc-windows-msvc }
           - { os: linux, arch: x64, runner: ubuntu-24.04, host: x86_64-unknown-linux-gnu }
           - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, host: aarch64-unknown-linux-gnu }
@@ -48,6 +48,8 @@ jobs:
 
       # 배포 파일에 다른 실행의 결과가 섞이지 않도록 캐시를 쓰지 않는다.
       - name: Check branch, version and tools
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run this workflow on main, not $GITHUB_REF"; exit 1; }
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
@@ -56,6 +58,8 @@ jobs:
           [ "$actual" = "$VERSION" ] || { echo "::error::Cargo.toml has $actual, not $VERSION"; exit 1; }
           grep -qF "## [$VERSION]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $VERSION"; exit 1; }
           [ "$(node -p process.arch)" = "$ARCH" ]
+          # 공개한 저장소에서 이 값을 켜지 않고 만들면 앱에 제보하기 단추가 없다.
+          [ "$PRIVATE" = true ] || grep -qx 'pub const REPORTS_OPEN: bool = true;' <(tr -d '\r' < crates/patchcrab-core/src/diagnostics/bundle.rs) || { echo "::error::Set REPORTS_OPEN to true in diagnostics/bundle.rs before releasing from a public repository"; exit 1; }
 
       - name: Install desktop build packages
         if: matrix.os == 'linux'
@@ -81,6 +85,12 @@ jobs:
         if: matrix.os == 'windows'
         shell: pwsh
         run: ./.github/scripts/verify-windows.ps1 -Arch $env:ARCH -BinDir target/release -OutDir verify
+
+      # 실제로 설치하고 제거한다. 이 PC는 실행이 끝나면 없어진다.
+      - name: Test Windows installer
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: ./.github/scripts/test-installer.ps1 -Arch $env:ARCH -Version $env:VERSION -ReleaseDir release -OutDir verify
 
       - name: Verify Linux packages
         if: matrix.os == 'linux'

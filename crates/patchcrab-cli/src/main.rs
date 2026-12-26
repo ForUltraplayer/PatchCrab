@@ -76,6 +76,7 @@ enum Commands {
     #[command(hide = true)]
     InstallerPath {
         action: user_path::PathAction,
+        folder: Option<String>,
     },
 
     Diagnose {
@@ -1964,7 +1965,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
         }
 
         #[cfg(windows)]
-        Commands::InstallerPath { action } => Ok(user_path::run(action)),
+        Commands::InstallerPath { action, folder } => Ok(user_path::run(action, folder)),
 
         Commands::Diagnose { id, out, all_apps } => {
             let language = serde_json::to_value(lang)?;
