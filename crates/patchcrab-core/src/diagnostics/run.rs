@@ -320,7 +320,7 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
 
     let snapshot = InventoryStore::new(paths.inventory_path()).load().ok().flatten();
     let app = snapshot.as_ref().and_then(|s| s.apps.iter().find(|a| a.id == marked.id));
-    let applied = !matches!(marker.stage.as_str(), "preflight" | "close" | "stop_services" | "download" | "verify" | "backup");
+    let applied = !matches!(marker.stage.as_str(), "preflight" | "close" | "stop_services" | "download" | "verify" | "backup" | "wait_prompt");
     let (state, basis, version) = match app {
         Some(app) if applied => probe(app, snapshot.as_ref().map_or(&[], |s| s.apps.as_slice()), &marked, runtime).await,
         _ if applied => (InstallState::Unknown, None, None),
@@ -401,6 +401,7 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
         version_after: version,
         target_version: marked.to_version.clone(),
         winget_log: None,
+        install_sign: None,
     });
     let _ = fs::remove_file(&path);
     let message = match stopped_services.is_empty() {

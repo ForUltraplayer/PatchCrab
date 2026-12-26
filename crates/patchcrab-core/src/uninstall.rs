@@ -1023,6 +1023,7 @@ fn record_history(
         version_after: None,
         target_version: None,
         winget_log: None,
+        install_sign: None,
     });
     match saved {
         Ok(Some(path)) => Some(msg!(HistoryCorruptPreserved, path = path)),

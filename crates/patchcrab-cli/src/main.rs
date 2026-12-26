@@ -654,7 +654,6 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             | Commands::Update { yes: true, .. }
             | Commands::Uninstall { yes: true, .. }
             | Commands::Rollback { dry_run: false, .. }
-            | Commands::Backups { action: Some(BackupsAction::Remove { yes: true, .. }) }
     );
     let tell_interrupted = |found: Option<Interruption>| {
         if let Some(found) = found {
@@ -2054,40 +2053,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             dry_run,
         } => {
             if dry_run {
-                let all = update_backup::list_backups_for_app(&paths.backups_dir(), &id);
-                let active: Vec<_> = all
-                    .iter()
-                    .filter(|b| b.rolled_back_at.is_none())
-                    .collect();
-                let target_bk = if active.is_empty() {
-                    if let Some(req_id) = backup.as_deref()
-                        && all
-                            .iter()
-                            .any(|b| b.backup_id == req_id && b.rolled_back_at.is_some())
-                    {
-                        return Err(PatchCrabError::InvalidInput(msg!(BackupAlreadyUsed, backup_id = req_id)));
-                    }
-                    return Err(PatchCrabError::NotFound(msg!(NoBackupFor, app_id = id)));
-                } else if let Some(req_id) = backup.as_deref() {
-                    let found = all
-                        .iter()
-                        .find(|b| b.backup_id == req_id)
-                        .ok_or_else(|| {
-                            PatchCrabError::NotFound(msg!(BackupNotFound, backup_id = req_id))
-                        })?;
-                    if found.rolled_back_at.is_some() {
-                        return Err(PatchCrabError::InvalidInput(msg!(BackupAlreadyUsed, backup_id = req_id)));
-                    }
-                    if found.backup_id != active[0].backup_id {
-                        return Err(PatchCrabError::InvalidInput(msg!(
-                            BackupOrderRequired,
-                            backup_id = &active[0].backup_id
-                        )));
-                    }
-                    found.clone()
-                } else {
-                    active[0].clone()
-                };
+                let target_bk = update_backup::choose_for_rollback(&paths.backups_dir(), &id, backup.as_deref())?;
                 if cli.json {
                     print_json(&RollbackOutput {
                         schema_version: SCHEMA_VERSION,
@@ -2153,7 +2119,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                 if !list.keep_backups {
                     println!("{}", tr!(lang, "backups.off"));
                 }
-                if list.over_limit {
+                if list.keep_backups && list.over_limit {
                     println!("{}", tr!(lang, "backups.over_limit"));
                 }
                 for b in &list.backups {
@@ -2162,19 +2128,22 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                 Ok(EXIT_OK)
             }
             BackupsAction::Remove { ids, yes } => {
+                // 잠그면서 남은 백업을 정리하기 전에 읽어야, 그때 지워진 백업을 없는 ID로 보지 않는다.
                 let list = stored_backups::list_stored(&paths, &config).backups;
                 if let Some(unknown) = ids.iter().find(|id| !list.iter().any(|b| b.backup_id == **id)) {
                     return Err(PatchCrabError::NotFound(msg!(StoredBackupNotFound, backup_id = unknown)));
                 }
-                let left_without_backup = stored_backups::left_without_backup(&list, &ids);
-                let (backups, failed) = if yes {
+                let failed = if yes {
                     let (lock, interrupted) = RunLock::acquire(&paths).await?;
                     tell_interrupted(interrupted);
-                    let done = stored_backups::remove_stored(&lock, &paths, &ids)?;
-                    (done.removed, done.failed)
+                    stored_backups::remove_stored(&lock, &paths, &ids).failed
                 } else {
-                    (list.into_iter().filter(|b| ids.contains(&b.backup_id)).collect(), Vec::new())
+                    Vec::new()
                 };
+                // 실행을 시작하면서 먼저 정리된 백업도 지운 것으로 센다.
+                let done: Vec<_> = ids.iter().filter(|id| !failed.iter().any(|f| f.backup_id == **id)).cloned().collect();
+                let left_without_backup = stored_backups::left_without_backup(&list, &done);
+                let backups: Vec<_> = list.into_iter().filter(|b| done.contains(&b.backup_id)).collect();
                 let code = match (yes, failed.is_empty()) {
                     (false, _) => EXIT_CONFIRM_REQUIRED,
                     (true, false) => EXIT_PARTIAL_FAILURE,
@@ -2205,7 +2174,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                     if !left_without_backup.is_empty() {
                         println!("{}", tr!(lang, "backups.last", names = left_without_backup.join(", ")));
                     }
-                    println!("{}", tr!(lang, "backups.confirm", command = format!("pcrab backups remove {} --yes", ids.join(" "))));
+                    println!("{}", tr!(lang, "backups.confirm", command = format!("pcrab backups remove {} --yes", quoted(&ids))));
                 }
                 Ok(code)
             }
@@ -2321,6 +2290,17 @@ fn find_app_in_inventory(inv_store: &InventoryStore, id: &str) -> patchcrab_core
         .into_iter()
         .find(|a| a.id == id)
         .ok_or_else(|| PatchCrabError::NotFound(Message::external(id)))
+}
+
+/// 그대로 붙여 넣어 실행할 수 있게, 빈칸이나 기호가 있는 ID를 따옴표로 묶는다. 남은 파일의 ID는 폴더 이름이다.
+fn quoted(ids: &[String]) -> String {
+    let plain = |id: &str| id.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let quote = |id: &String| match cfg!(windows) {
+        _ if plain(id) => id.clone(),
+        true => format!("\"{id}\""),
+        false => format!("'{}'", id.replace('\'', r"'\''")),
+    };
+    ids.iter().map(quote).collect::<Vec<_>>().join(" ")
 }
 
 fn print_backup(lang: Lang, b: &StoredBackup) {

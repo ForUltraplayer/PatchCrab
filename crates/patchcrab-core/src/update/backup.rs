@@ -5,6 +5,7 @@ use crate::message::{Message, MessageCode};
 use crate::model::SCHEMA_VERSION;
 use crate::state::write_json_atomic;
 use crate::update::host;
+use crate::update::install_sign::InstallSign;
 use crate::update::install_state::{InstallState, StateBasis};
 use crate::update::system::SystemRevert;
 use crate::update::tool::ToolReinstall;
@@ -15,6 +16,11 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+/// 백업 폴더마다 있는 기록
+const META: &str = "meta.json";
+/// 지우는 동안 백업을 옮겨 두는 폴더
+pub(crate) const REMOVING: &str = "_removing";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreservedConfigFile {
@@ -55,8 +61,23 @@ pub struct BackupRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_revert: Option<SystemRevert>,
     /// 백업을 보관하지 않는 설정에서 만든 백업. 이 버전이 설치된 것을 확인하면 지운다.
+    /// 파일을 모두 바꾼 뒤에만 적는다. 일부만 바뀌었을 수 있는 백업에는 없으므로 저절로 지워지지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_after: Option<String>,
+}
+
+impl BackupRecord {
+    /// 바꿀 파일의 목록까지 저장한 백업. 그 전에 꺼졌으면 되돌리는 데 쓸 수 없다.
+    /// npm · uv · flatpak · snap은 파일을 복사하지 않아 목록이 없다.
+    pub(crate) fn is_complete(&self) -> bool {
+        let lists_files = !self.overwritten_files.is_empty() || !self.added_files.is_empty();
+        lists_files || self.reinstall.is_some() || self.system_revert.is_some()
+    }
+
+    /// 되돌리는 데 쓸 수 있고 아직 쓰지 않은 백업
+    pub(crate) fn is_active(&self) -> bool {
+        self.rolled_back_at.is_none() && self.is_complete()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +163,9 @@ pub struct HistoryRecord {
     pub install_state: Option<InstallState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_basis: Option<StateBasis>,
+    /// 이전 버전을 등록하는 설치 파일이 실제로 설치했는지 확인한 근거. 이 값이 없던 버전의 기록에는 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_sign: Option<InstallSign>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -509,8 +533,17 @@ fn create_version_record(
 }
 
 pub fn save_backup_meta(record: &BackupRecord) -> Result<()> {
-    write_json_atomic(&Path::new(&record.backup_dir).join("meta.json"), record)
+    cut_here();
+    write_json_atomic(&Path::new(&record.backup_dir).join(META), record)?;
+    cut_here();
+    Ok(())
 }
+
+/// 시험에서 이 자리에 왔을 때 프로세스가 꺼진 것처럼 멈춘다.
+#[cfg(not(test))]
+fn cut_here() {}
+#[cfg(test)]
+use tests::cut_here;
 
 /// 기존 사용자 설정 파일인지 판별한다(기존 파일이 있을 때만 보존 대상).
 pub fn is_user_config_file(rel: &Path) -> bool {
@@ -774,6 +807,7 @@ pub fn apply_portable_overlay_with_hooks(
                 fail_rollback_on_rel,
             );
         }
+        cut_here();
         if let Err(err) = place_file(&src, &dst) {
             return handle_overlay_failure(
                 backup,
@@ -1048,26 +1082,81 @@ pub fn snapshot_pre_rollback_state(backup: &BackupRecord, guard_dir: &Path) -> R
     })
 }
 
-/// 아직 되돌리지 않은 활성 백업만 최신순으로 반환한다.
+/// 되돌리는 데 쓸 수 있는 백업만 최신순으로 반환한다.
 pub fn list_active_backups_for_app(backups_dir: &Path, app_id: &str) -> Vec<BackupRecord> {
-    list_backups_for_app(backups_dir, app_id)
-        .into_iter()
-        .filter(|b| b.rolled_back_at.is_none())
-        .collect()
+    list_backups_for_app(backups_dir, app_id).into_iter().filter(BackupRecord::is_active).collect()
 }
 
-/// 백업 루트 내부인지 확인한 뒤 불필요한 백업 폴더를 안전하게 삭제한다.
+/// 되돌릴 백업을 정한다. ID를 주지 않으면 가장 최신 백업이고, 파일이 섞이지 않게 최신 백업부터만 되돌릴 수 있다.
+pub fn choose_for_rollback(backups_dir: &Path, app_id: &str, backup_id: Option<&str>) -> Result<BackupRecord> {
+    let all = list_backups_for_app(backups_dir, app_id);
+    let latest = all.iter().find(|b| b.is_active());
+    let Some(id) = backup_id else {
+        return latest.cloned().ok_or_else(|| PatchCrabError::NotFound(msg!(NoBackupFor, app_id = app_id)));
+    };
+    match (all.iter().find(|b| b.backup_id == id), latest) {
+        (Some(found), _) if found.rolled_back_at.is_some() => {
+            Err(PatchCrabError::InvalidInput(msg!(BackupAlreadyUsed, backup_id = id)))
+        }
+        (Some(found), _) if !found.is_complete() => Err(PatchCrabError::InvalidInput(msg!(BackupListMissing))),
+        (Some(found), Some(latest)) if found.backup_id != latest.backup_id => {
+            Err(PatchCrabError::InvalidInput(msg!(BackupOrderRequired, backup_id = &latest.backup_id)))
+        }
+        (Some(found), _) => Ok(found.clone()),
+        (None, None) => Err(PatchCrabError::NotFound(msg!(NoBackupFor, app_id = app_id))),
+        (None, Some(_)) => Err(PatchCrabError::NotFound(msg!(BackupNotFound, backup_id = id))),
+    }
+}
+
+/// 바꾼 파일이 없거나 이미 복원해 필요 없는 백업을 지운다.
+/// 기록부터 지워, 폴더를 다 지우지 못해도 되돌릴 수 있는 백업으로 보이지 않는다.
 pub fn delete_backup_dir(backups_dir: &Path, backup: &BackupRecord) -> Result<bool> {
-    if !backups_dir.is_dir() {
+    let dir = Path::new(&backup.backup_dir);
+    if !backups_dir.is_dir() || check_inside_root(dir, &fs::canonicalize(backups_dir)?)?.is_none() {
         return Ok(false);
     }
+    remove_meta(dir)?;
+    let moved = move_out(backups_dir, dir)?;
+    let _ = dir.parent().map(fs::remove_dir);
+    delete_moved(backups_dir, &moved)?;
+    Ok(true)
+}
+
+fn remove_meta(dir: &Path) -> Result<()> {
+    match fs::remove_file(dir.join(META)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// 지울 백업을 백업 폴더 안의 `_removing`으로 옮긴다. 사용 중인 파일이 있으면 여기에서 멈추므로 백업이 반만 지워지지 않는다.
+pub(crate) fn move_out(backups_dir: &Path, dir: &Path) -> Result<PathBuf> {
     let canon_root = fs::canonicalize(backups_dir)?;
-    remove_dir_inside_root(Path::new(&backup.backup_dir), &canon_root)
+    check_inside_root(dir, &canon_root)?;
+    let holding = backups_dir.join(REMOVING);
+    fs::create_dir_all(&holding)?;
+    let moved = holding.join(dir.file_name().unwrap_or_default());
+    if dir != moved {
+        remove_dir_inside_root(&moved, &canon_root)?;
+        cut_here();
+        fs::rename(dir, &moved)?;
+        cut_here();
+    }
+    Ok(moved)
+}
+
+/// `_removing`으로 옮긴 백업을 지운다. 기록이 남아 있으면 바꾼 파일의 목록을 아직 넘기지 않은 것이므로 기록부터 지운다.
+pub(crate) fn delete_moved(backups_dir: &Path, moved: &Path) -> Result<()> {
+    remove_meta(moved)?;
+    cut_here();
+    let removed = remove_dir_inside_root(moved, &fs::canonicalize(backups_dir)?);
+    let _ = fs::remove_dir(backups_dir.join(REMOVING));
+    removed.map(|_| ())
 }
 
 /// 백업 폴더의 기록. 복사하다가 멈춘 폴더에는 없다.
 pub(crate) fn read_backup_meta(dir: &Path) -> Option<BackupRecord> {
-    let mut record: BackupRecord = serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).ok()?).ok()?;
+    let mut record: BackupRecord = serde_json::from_str(&fs::read_to_string(dir.join(META)).ok()?).ok()?;
     // meta.json에 적힌 경로 문자열 대신 실제로 읽은 폴더 경로를 신뢰한다.
     record.backup_dir = dir.to_string_lossy().to_string();
     record.payload_dir = dir.join("payload").to_string_lossy().to_string();
@@ -1149,6 +1238,10 @@ pub(crate) fn plan_prune(backups_dir: &Path, max_count_per_app: usize, max_total
                 removable_candidates.push((actual_dir, rec));
                 continue;
             }
+            // 쓸 수 없거나 곧 지울 백업이 최신 자리를 차지해 보관한 백업을 밀어내지 않게 한다.
+            if !rec.is_complete() || rec.delete_after.is_some() {
+                continue;
+            }
             if active_seen == 0 {
                 // 앱별 최신 활성 백업은 어떤 상한 조건에서도 보존한다.
                 plan.remaining_bytes = plan.remaining_bytes.saturating_add(rec.size_bytes);
@@ -1174,26 +1267,6 @@ pub(crate) fn plan_prune(backups_dir: &Path, max_count_per_app: usize, max_total
         plan.remove.push((actual_dir, rec));
     }
     Ok(plan)
-}
-
-/// [`plan_prune`]이 고른 백업을 지운다. 백업 루트 내부의 실제 폴더만 삭제한다.
-pub fn prune_backups(
-    backups_dir: &Path,
-    max_count_per_app: usize,
-    max_total_mb: u64,
-) -> Result<usize> {
-    let plan = plan_prune(backups_dir, max_count_per_app, max_total_mb)?;
-    if plan.remove.is_empty() {
-        return Ok(0);
-    }
-    let canon_root = fs::canonicalize(backups_dir)?;
-    let mut removed = 0usize;
-    for (dir, _) in plan.remove {
-        if remove_dir_inside_root(&dir, &canon_root)? {
-            removed += 1;
-        }
-    }
-    Ok(removed)
 }
 
 /// 링크나 정션이 아닌 폴더
@@ -1351,9 +1424,33 @@ pub(crate) fn sanitize_path_segment(raw: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testing::program;
+    use crate::update::stored_backups::prune;
+    use std::cell::Cell;
+
+    thread_local! {
+        static STEPS_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn cut_here() {
+        match STEPS_LEFT.get() {
+            Some(0) => {
+                STEPS_LEFT.set(None);
+                panic!("꺼짐");
+            }
+            left => STEPS_LEFT.set(left.map(|n| n - 1)),
+        }
+    }
+
+    /// `work`를 하는 동안 `steps`번째 단계에서 프로세스가 꺼진 것처럼 멈춘다. 끝까지 갔으면 참이다.
+    pub(crate) fn finishes_within(steps: usize, work: impl FnOnce()) -> bool {
+        STEPS_LEFT.set(Some(steps));
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_ok();
+        STEPS_LEFT.set(None);
+        done
+    }
 
     #[test]
     fn overlay_preserves_user_data_and_rolls_back_on_failure() {
@@ -1414,7 +1511,7 @@ mod tests {
         );
 
         // 보관 개수 정리
-        let removed = prune_backups(&backups, 1, 1024).unwrap();
+        let removed = prune(&backups, 1, 1024).unwrap();
         assert_eq!(removed, 1);
     }
 
@@ -1503,7 +1600,7 @@ mod tests {
         )
         .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(15));
-        let bk2 = create_portable_backup(
+        let mut bk2 = create_portable_backup(
             "demo-55555555",
             "Demo",
             Some("2.0.0"),
@@ -1511,10 +1608,13 @@ mod tests {
             &backups,
         )
         .unwrap();
+        bk2.overwritten_files = vec!["app.exe".into()];
+        save_backup_meta(&bk2).unwrap();
 
         // meta.json의 backup_dir 문자열을 외부 경로로 변조
         let mut tampered = bk1.clone();
         tampered.backup_dir = innocent_outside.to_string_lossy().to_string();
+        tampered.overwritten_files = vec!["app.exe".into()];
         fs::write(
             Path::new(&bk1.backup_dir).join("meta.json"),
             serde_json::to_vec_pretty(&tampered).unwrap(),
@@ -1522,7 +1622,7 @@ mod tests {
         .unwrap();
 
         // 용량 상한이 0MB라도 앱별 최신 백업(bk2)은 남아야 하고 외부 폴더는 절대 지우지 말아야 함
-        let _ = prune_backups(&backups, 1, 0).unwrap();
+        let _ = prune(&backups, 1, 0).unwrap();
         assert!(innocent_outside.join("important.txt").exists());
         assert!(Path::new(&bk2.backup_dir).exists());
         assert!(!Path::new(&bk1.backup_dir).exists());
@@ -1585,6 +1685,7 @@ mod tests {
                 version_after: None,
                 target_version: None,
                 winget_log: None,
+                install_sign: None,
             })
             .unwrap();
         assert!(corrupt_path.is_some());

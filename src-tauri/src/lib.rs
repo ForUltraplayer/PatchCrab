@@ -1072,7 +1072,7 @@ async fn remove_backups(
 ) -> Result<RemovedBackups, Message> {
     let paths = AppPaths::resolve();
     let running = begin_run(&app_handle, &slot, &paths, RunControl::default()).await?;
-    Ok(stored_backups::remove_stored(running.lock(), &paths, &backup_ids)?)
+    Ok(stored_backups::remove_stored(running.lock(), &paths, &backup_ids))
 }
 
 /// 업데이트 확인 창을 연 뒤에 따로 부른다. 파일이 많으면 오래 걸릴 수 있다.

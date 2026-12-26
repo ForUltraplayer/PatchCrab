@@ -1852,9 +1852,12 @@ fn cli_lists_and_deletes_backups_only_after_confirmation() {
     std::fs::write(app.join("a.bin"), vec![1; 2048]).unwrap();
     let make = || {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        patchcrab_core::update::backup::create_portable_backup(id, "Alpha Tool", Some("1.0.0"), &app, &paths.backups_dir()).unwrap().backup_id
+        let mut made = patchcrab_core::update::backup::create_portable_backup(id, "Alpha Tool", Some("1.0.0"), &app, &paths.backups_dir()).unwrap();
+        made.overwritten_files = vec!["a.bin".into()];
+        patchcrab_core::update::backup::save_backup_meta(&made).unwrap();
+        made
     };
-    let (first, second) = (make(), make());
+    let (first, second) = (make().backup_id, make().backup_id);
     let (_, list) = run(&["backups", "list"]);
     assert_eq!((list["backups"].as_array().unwrap().len(), &list["total_bytes"], &list["keep_backups"]), (2, &4096.into(), &true.into()), "{list}");
 
@@ -1871,6 +1874,47 @@ fn cli_lists_and_deletes_backups_only_after_confirmation() {
     assert_eq!((code, &done["executed"], &done["freed_bytes"], &done["left_without_backup"]), (Some(0), &true.into(), &2048.into(), &serde_json::json!([])), "{done}");
     assert_eq!(run(&["backups"]).1["backups"][0]["backup_id"], second.as_str());
     assert_eq!(run(&["backups", "remove", &second, "--yes"]).0, Some(0));
+
+    // 실행을 시작하면서 먼저 정리되는 임시 백업도 지운 것으로 세고, 함께 고른 나머지를 이어서 지운다.
+    let (older, mut temporary) = (make().backup_id, make());
+    temporary.delete_after = Some("1.0.0".into());
+    patchcrab_core::update::backup::save_backup_meta(&temporary).unwrap();
+    let (code, done) = run(&["backups", "remove", &temporary.backup_id, &older, "--yes"]);
+    assert_eq!((code, &done["freed_bytes"], &done["left_without_backup"]), (Some(0), &4096.into(), &serde_json::json!(["Alpha Tool"])), "{done}");
+    assert_eq!(run(&["backups"]).1["backups"], serde_json::json!([]));
+
+    // 지우지 못한 백업의 프로그램은 되돌릴 수 없게 된 것이 아니다.
+    let stuck = make().backup_id;
+    let blocked = paths.backups_dir().join("_removing").join(&stuck);
+    std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    std::fs::write(&blocked, "").unwrap();
+    let (code, failed) = run(&["backups", "remove", &stuck, "--yes"]);
+    assert_eq!((code, &failed["left_without_backup"], &failed["backups"]), (Some(20), &serde_json::json!([]), &serde_json::json!([])), "{failed}");
+    std::fs::remove_file(&blocked).unwrap();
+    assert_eq!(run(&["backups", "remove", &stuck, "--yes"]).0, Some(0));
+
+    // 빈칸이 있는 폴더 이름도 그대로 붙여 넣어 실행할 수 있게 보여 준다. 보관하지 않으면 한도는 알리지 않는다.
+    let half = paths.backups_dir().join(id).join("copy of bk 1");
+    std::fs::create_dir_all(&half).unwrap();
+    let text = run_in(&dir, &["backups", "remove", "copy of bk 1", "bk-1"]).1;
+    assert!(!text.contains("backups remove"), "{text}");
+    let text = run_in(&dir, &["backups", "remove", "copy of bk 1"]).1;
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    assert!(text.contains(&format!("pcrab backups remove {quote}copy of bk 1{quote} --yes")), "{text}");
+    std::fs::remove_dir(&half).unwrap();
+    let mut large = make();
+    large.size_bytes = 1 << 40;
+    patchcrab_core::update::backup::save_backup_meta(&large).unwrap();
+    let before = patchcrab_core::load_config(&paths).unwrap();
+    let lines = |keep_backups: bool| {
+        let config = patchcrab_core::model::AppConfig { keep_backups, ..before.clone() };
+        std::fs::write(paths.config_path(), serde_json::to_string(&config).unwrap()).unwrap();
+        run_in(&dir, &["backups"]).1.lines().count()
+    };
+    // 제목, 한도 초과나 보관하지 않음 가운데 하나, 백업 한 줄
+    assert_eq!((lines(true), lines(false)), (3, 3));
+    lines(true);
+    assert_eq!(run(&["backups", "remove", &large.backup_id, "--yes"]).0, Some(0));
 
     // 지운 백업을 가리키는 기록이 남아 있어도 오류가 아니라 되돌릴 백업이 없다고 알린다. 폴더를 통째로 지운 때도 같다.
     let history = serde_json::json!({ "schema_version": "2.0", "entries": [{

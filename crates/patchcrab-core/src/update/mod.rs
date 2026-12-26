@@ -12,6 +12,7 @@ pub mod handoff;
 pub mod installer_zip;
 pub mod placed_files;
 pub mod host;
+pub mod install_sign;
 pub mod install_state;
 pub mod privilege;
 pub mod reopen;

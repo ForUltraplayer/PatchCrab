@@ -34,6 +34,7 @@ use crate::update::download::{self, DownloadEvent, DownloadPolicy, FailureKind};
 use crate::update::drivers::{self, DriverService, DriverState, ReadDrivers, ReadPendingFiles};
 use crate::update::host::{self, KeepAwake};
 use crate::update::installer_zip;
+use crate::update::install_sign::{InstallSign, Traces};
 use crate::update::install_state::{self, InstallState, Probe, StateBasis};
 use crate::update::placed_files::PlacedFilesStore;
 use crate::update::privilege::{self, InstallerProfile};
@@ -50,7 +51,7 @@ use crate::update::winget_code;
 use crate::update::tool;
 use crate::update::verify::{self, SignerComparison, ZipLimits};
 use crate::{PatchCrabError, DEFAULT_CACHE_TTL_SECS, Result, detect, load_config, paths, product, refresh, version};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -571,6 +572,9 @@ pub struct UpdateItemResult {
     /// 보관한 winget 로그 사본의 파일 이름
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winget_log: Option<String>,
+    /// 이전 버전을 등록하는 설치 파일이 실제로 설치했는지 확인한 근거
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_sign: Option<InstallSign>,
     /// 삭제된 프로그램을 다시 설치하는 명령
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reinstall_command: Option<String>,
@@ -675,6 +679,8 @@ pub struct UpdateRuntime {
     pub mock_installer_command_override: Option<String>,
     pub mock_free_disk_bytes: Option<u64>,
     pub mock_shell_exec_show_hidden: bool,
+    /// Windows의 확인 창에서 취소한 것으로 한다.
+    pub mock_prompt_cancelled: bool,
     pub mock_running_as_admin: Option<bool>,
     pub mock_other_account: Option<bool>,
     /// winget이 로그를 쓰는 폴더. 가짜 winget을 쓰면서 지정하지 않으면 로그를 찾지 않는다.
@@ -682,6 +688,8 @@ pub struct UpdateRuntime {
     pub zip_limits: Option<ZipLimits>,
     /// 실제 제거 목록 대신 읽을 값
     pub read_registry: Option<ReadRegistry>,
+    /// 등록을 마지막으로 쓴 시각 대신 읽을 값
+    pub read_written_at: Option<ReadWrittenAt>,
     /// 등록된 드라이버 대신 읽을 값
     pub read_drivers: Option<ReadDrivers>,
     pub read_pending_files: Option<ReadPendingFiles>,
@@ -707,6 +715,7 @@ pub struct UpdateRuntime {
 
 pub type ReadFreeDisk = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 pub type ReadRegistry = Arc<dyn Fn() -> Vec<RegistryRawEntry> + Send + Sync>;
+pub type ReadWrittenAt = Arc<dyn Fn(&str) -> Option<DateTime<Utc>> + Send + Sync>;
 
 impl UpdateRuntime {
     pub(crate) fn winget_exe(&self) -> String {
@@ -715,6 +724,10 @@ impl UpdateRuntime {
 
     pub(crate) fn registry(&self) -> Vec<RegistryRawEntry> {
         self.read_registry.as_ref().map_or_else(registry::scan_registry, |read| read())
+    }
+
+    pub(crate) fn written_at(&self, arp_id: &str) -> Option<DateTime<Utc>> {
+        self.read_written_at.as_ref().map_or_else(|| registry::written_at(arp_id), |read| read(arp_id))
     }
 
     fn driver_state(&self) -> DriverState {
@@ -2556,7 +2569,7 @@ where
                     let revert =
                         SystemRevert { package: (*package).clone(), version: item.from_version.clone(), revision, updated_to };
                     let record = backup::create_system_record(&paths.backups_dir(), app, revert).ok()?;
-                    let _ = backup::prune_backups(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
+                    let _ = stored_backups::prune(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
                     Some(record.backup_id)
                 });
             // 함께 바뀐 패키지의 설정 파일은 첫 항목에 적는다.
@@ -2848,7 +2861,7 @@ where
                 updated_to: installed.clone(),
             };
             let record = backup::create_reinstall_record(&paths.backups_dir(), app, reinstall).ok()?;
-            let _ = backup::prune_backups(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
+            let _ = stored_backups::prune(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
             Some(record.backup_id)
         })
         .flatten();
@@ -3636,8 +3649,6 @@ where
                 }
             };
 
-            // 바꾸기 전에 저장되는 값이라, 도중에 꺼져도 보관하지 않을 백업임을 안다.
-            bk.delete_after = item.to_version.clone().filter(|_| !config.keep_backups);
             let portable_store = PortableVersionStore::new(paths.portable_versions_path());
             bk.executable_path = installed_exe_path
                 .as_ref()
@@ -3737,6 +3748,12 @@ where
                 }
             };
 
+            // 파일을 모두 바꾼 뒤에만 적는다. 바꾸다 꺼졌거나 복원하지 못한 백업은 표시가 없어 저절로 지워지지 않는다.
+            if !config.keep_backups {
+                bk.delete_after = item.to_version.clone();
+                // 저장하지 못하면 백업이 남을 뿐이고, 사용자가 목록에서 지울 수 있다.
+                let _ = backup::save_backup_meta(&bk);
+            }
             // 저장하지 못하면 다음 업데이트에서 없어진 파일을 알리지 못할 뿐이다.
             let leftover_files = if bk.is_single_file {
                 Vec::new()
@@ -3745,7 +3762,7 @@ where
             };
             // 곧 지울 백업 때문에 사용자가 보관한 백업을 지우지 않는다.
             if config.keep_backups {
-                let _ = backup::prune_backups(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
+                let _ = stored_backups::prune(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
             }
             let _ = fs::remove_dir_all(&staging_root);
 
@@ -3852,7 +3869,9 @@ where
             let file_version = crate::detect::pe_version::read_pe_metadata(&installer)
                 .and_then(|m| m.best_version())
                 .map(|v| v.trim().to_string());
-            let exec_outcome = if let Some(override_cmd) = &runtime.mock_installer_command_override {
+            let exec_outcome = if runtime.mock_prompt_cancelled {
+                ShellExecOutcome::UserCancelled
+            } else if let Some(override_cmd) = &runtime.mock_installer_command_override {
                 let mut cmd = Command::new(override_cmd);
                 cmd.arg(&installer);
                 #[cfg(windows)]
@@ -3932,20 +3951,11 @@ where
                 winget_log: None,
             });
             let (attempt, ended_well) = match exec_outcome {
-                // 이미 관리자 권한이면 권한을 묻지 않으므로 실행 확인에서 취소한 것이다.
-                ShellExecOutcome::UserCancelled if runtime.running_as_admin() => (
-                    result(HistoryOutcome::UserCancelled, Some(BlockCode::UserCancelled), msg!(ResultPromptCancelled), None),
-                    false,
-                ),
-                ShellExecOutcome::UserCancelled => (
-                    result(
-                        HistoryOutcome::UserCancelled,
-                        Some(BlockCode::ElevationDeclined),
-                        msg!(ResultElevationDeclined),
-                        Some(msg!(NextApproveAdmin)),
-                    ),
-                    false,
-                ),
+                // 설치 파일이 시작되지 않았으므로 설치 상태를 다시 읽지 않는다. 그사이 다른 이유로 바뀐 버전을 이 실행의 결과로 보지 않게 한다.
+                // 실행 확인과 관리자 권한 요청 가운데 어느 창에서 취소했는지는 Windows가 알려 주지 않는다.
+                ShellExecOutcome::UserCancelled => {
+                    return result(HistoryOutcome::UserCancelled, Some(BlockCode::UserCancelled), msg!(ResultPromptCancelled), None);
+                }
                 ShellExecOutcome::Exited(code) if sys::is_elevation_missing_code(code) => (
                     result(
                         HistoryOutcome::Failed,
@@ -4000,7 +4010,7 @@ where
             let attempt = UpdateItemResult { exit_code, ..attempt };
             let concluded = conclude(item, app, attempt, settled, watch.program_dir.as_deref());
             let concluded = UpdateItemResult { scope_change: watch.scope_change(app, runtime), ..concluded };
-            explain_unchanged_version(concluded, app, file_version.as_deref())
+            explain_unchanged_version(concluded, app, file_version.as_deref(), || watch.install_sign(app, known_entries, runtime))
         }
         UpdateMethod::GithubDeb => {
             let res = Box::pin(run_deb_update(rec, item, app, &dl.file_path, &dl.sha256, runtime, options, emit)).await;
@@ -4046,6 +4056,7 @@ struct RunWatch {
     missing_before: bool,
     /// 실행하기 직전의 제거 목록 등록 이름(소문자). 대신 넣은 버전을 쓰는 시험에서는 비교하지 않는다.
     entries_before: Option<HashSet<String>>,
+    traces_before: Traces,
 }
 
 impl RunWatch {
@@ -4067,8 +4078,15 @@ impl RunWatch {
                 .with_on_root(Arc::new(move |pid, started_at| rec.child(pid, started_at))),
             program_dir,
             missing_before,
+            traces_before: Traces::read(scope.app, known_entries, entries.as_deref(), runtime),
             entries_before: entries.map(|e| e.iter().map(|e| e.arp_id.to_ascii_lowercase()).collect()),
         }
+    }
+
+    /// 실행하는 동안 프로그램이 실제로 설치되었는지 확인한다.
+    fn install_sign(&self, app: &AppEntry, known_entries: &HashSet<String>, runtime: &UpdateRuntime) -> InstallSign {
+        let entries = self.entries_before.is_some().then(|| runtime.registry());
+        Traces::read(app, known_entries, entries.as_deref(), runtime).since(&self.traces_before)
     }
 
     /// 실행하는 동안 다른 범위에 같은 프로그램의 등록이 새로 생겼는지 확인한다.
@@ -4309,7 +4327,12 @@ fn app_file_name(id: &str) -> String {
 
 /// 설치는 끝났으나 목표 버전이 되지 않았을 때, 제작자가 올린 설치 파일 자체에 이전 버전이 적혀 있는지 본다.
 /// 받은 파일이 그 릴리스의 파일임을 GitHub의 해시로 확인했으면 설치한 것으로 끝낸다.
-fn explain_unchanged_version(mut result: UpdateItemResult, app: &AppEntry, file_version: Option<&str>) -> UpdateItemResult {
+fn explain_unchanged_version(
+    mut result: UpdateItemResult,
+    app: &AppEntry,
+    file_version: Option<&str>,
+    install_sign: impl FnOnce() -> InstallSign,
+) -> UpdateItemResult {
     let same = |a: &str, b: &str| version::compare_versions(a, b) == version::VersionCompare::Equal;
     if result.outcome == HistoryOutcome::NeedsVerification
         && matches!(result.install_state, Some(InstallState::Kept | InstallState::Changed))
@@ -4318,6 +4341,12 @@ fn explain_unchanged_version(mut result: UpdateItemResult, app: &AppEntry, file_
         && same(file, installed)
         && !same(file, target)
     {
+        let sign = install_sign();
+        result.install_sign = Some(sign);
+        // 종료 코드가 0이어도 설치 창에서 취소했을 수 있다. 설치된 흔적이 없으면 확인하지 못한 것으로 둔다.
+        if sign == InstallSign::NotFound {
+            return result;
+        }
         let published = app.release.as_ref().filter(|r| r.version_raw() == target).zip(result.artifact_name.as_deref());
         let published = published.and_then(|(release, name)| release_file_sha256(release, name));
         if result.exit_code == Some(0) && published.is_some() && published == result.sha256 {
@@ -4565,6 +4594,7 @@ fn make_result(
         network_failed: false,
         scope_change: None,
         winget_log: None,
+        install_sign: None,
         reinstall_command: None,
         reopen_command: None,
         services: Vec::new(),
@@ -4620,6 +4650,7 @@ fn record_history_nonfatal(
         version_after: res.verified_version.clone(),
         target_version: res.to_version.clone(),
         winget_log: res.winget_log.clone(),
+        install_sign: res.install_sign,
     }) {
         Ok(Some(corrupt_path)) => warnings.push(msg!(HistoryCorruptPreserved, path = corrupt_path)),
         Ok(None) => {}
@@ -4799,37 +4830,7 @@ pub fn rollback_app_with_runtime(
     backup_id: Option<&str>,
     runtime: &UpdateRuntime,
 ) -> Result<RollbackOutcome> {
-    let all_backups = backup::list_backups_for_app(&paths.backups_dir(), app_id);
-    let active_backups: Vec<&BackupRecord> = all_backups
-        .iter()
-        .filter(|b| b.rolled_back_at.is_none())
-        .collect();
-    if active_backups.is_empty() {
-        if let Some(req_id) = backup_id
-            && all_backups.iter().any(|b| b.backup_id == req_id && b.rolled_back_at.is_some())
-        {
-            return Err(PatchCrabError::InvalidInput(msg!(BackupAlreadyUsed, backup_id = req_id)));
-        }
-        return Err(PatchCrabError::NotFound(msg!(NoBackupFor, app_id = app_id)));
-    }
-
-    let latest_active = active_backups[0];
-    let mut backup = match backup_id {
-        Some(req_id) => {
-            if let Some(found) = all_backups.iter().find(|b| b.backup_id == req_id) {
-                if found.rolled_back_at.is_some() {
-                    return Err(PatchCrabError::InvalidInput(msg!(BackupAlreadyUsed, backup_id = req_id)));
-                }
-                if found.backup_id != latest_active.backup_id {
-                    return Err(PatchCrabError::InvalidInput(msg!(BackupOrderRequired, backup_id = &latest_active.backup_id)));
-                }
-                found.clone()
-            } else {
-                return Err(PatchCrabError::NotFound(msg!(BackupNotFound, backup_id = req_id)));
-            }
-        }
-        None => latest_active.clone(),
-    };
+    let mut backup = backup::choose_for_rollback(&paths.backups_dir(), app_id, backup_id)?;
 
     let inv_store = InventoryStore::new(paths.inventory_path());
     let mut snap_opt = inv_store.load()?;
@@ -4891,6 +4892,10 @@ pub fn rollback_app_with_runtime(
         .join("_rollback_tmp")
         .join(format!("{}-{}", backup.backup_id, Utc::now().timestamp_millis()));
     let guard = backup::snapshot_pre_rollback_state(&backup, &guard_dir)?;
+    // 되돌리다 멈추면 일부 파일만 바뀌므로, 그 뒤에 백업이 저절로 지워지지 않게 한다.
+    if backup.delete_after.take().is_some() {
+        backup::save_backup_meta(&backup)?;
+    }
 
     if let Err(err) =
         backup::restore_portable_backup_with_hook(&backup, runtime.fail_rollback_on_rel.as_deref())
@@ -4971,6 +4976,7 @@ fn finish_rollback(paths: &AppPaths, backup: BackupRecord) -> RollbackOutcome {
         version_after: None,
         target_version: None,
         winget_log: None,
+        install_sign: None,
     }) {
         Ok(Some(corrupt)) => Some(msg!(HistoryCorruptPreserved, path = corrupt)),
         Ok(None) => None,
