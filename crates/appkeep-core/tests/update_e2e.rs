@@ -42,6 +42,16 @@ fn make_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
     buf
 }
 
+/// 시험을 실행하는 PC의 권한, 계정, 네트워크에 따라 결과가 달라지지 않게 한다. GitHub 실행기는 관리자 권한이다.
+fn fixed_runtime() -> UpdateRuntime {
+    UpdateRuntime {
+        mock_running_as_admin: Some(false),
+        mock_other_account: Some(false),
+        mock_internet_lost: Some(false),
+        ..Default::default()
+    }
+}
+
 async fn spawn_asset_server(files: HashMap<String, Vec<u8>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -227,7 +237,7 @@ async fn portable_update_succeeds_preserves_data_and_rolls_back() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -239,7 +249,7 @@ async fn portable_update_succeeds_preserves_data_and_rolls_back() {
         allow_insecure_localhost: true,
         mock_running_processes: Some(vec![]),
         mock_reprobed_version: Some("2.0.0".into()),
-        ..Default::default()
+        ..fixed_runtime()
     };
     let run = execute_update_plan_with_runtime(
         &paths,
@@ -294,7 +304,7 @@ async fn portable_blocks_plan_drift_running_app_owner_change_and_restores_on_mid
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -307,7 +317,7 @@ async fn portable_blocks_plan_drift_running_app_owner_change_and_restores_on_mid
         &UpdateRuntime {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec!["demo.exe".into()]),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -326,7 +336,7 @@ async fn portable_blocks_plan_drift_running_app_owner_change_and_restores_on_mid
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             fail_portable_on_rel: Some("sub.dll".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -349,7 +359,7 @@ async fn portable_blocks_plan_drift_running_app_owner_change_and_restores_on_mid
         &UpdateRuntime {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -374,7 +384,7 @@ async fn portable_blocks_plan_drift_running_app_owner_change_and_restores_on_mid
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -387,7 +397,7 @@ async fn portable_blocks_plan_drift_running_app_owner_change_and_restores_on_mid
         &UpdateRuntime {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -495,7 +505,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -514,7 +524,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
             winget_exe: Some(fake_winget.to_string_lossy().into()),
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("1.0.0".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -552,7 +562,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -568,7 +578,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_installer_command_override: Some(fake_cancel.to_string_lossy().into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -586,7 +596,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
             mock_running_processes: Some(vec![]),
             mock_installer_command_override: Some(fake_reboot.to_string_lossy().into()),
             mock_reprobed_version: Some("2.0.0".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -627,7 +637,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -641,7 +651,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("2.0.0".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -659,7 +669,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
         Some(&bk_id),
         &UpdateRuntime {
             mock_running_processes: Some(vec!["tool.exe".into()]),
-            ..Default::default()
+            ..fixed_runtime()
         },
     );
     assert!(rb_running.is_err());
@@ -677,7 +687,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
         &UpdateRuntime {
             mock_running_processes: Some(vec![]),
             fail_rollback_on_rel: Some("tool.exe".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
     );
     assert!(rb_mid_fail.is_err());
@@ -710,7 +720,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -726,7 +736,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
             mock_running_processes: Some(vec![]),
             fail_portable_on_rel: Some("z_extra.dll".into()),
             fail_rollback_on_rel: Some("tool.exe".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -754,7 +764,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("3.0.0".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -799,7 +809,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
                 None,
                 Some(&UpdateRuntime {
                     mock_running_processes: Some(vec![]),
-                    ..Default::default()
+                    ..fixed_runtime()
                 }),
             )
             .await
@@ -813,7 +823,7 @@ async fn portable_single_exe_keeps_name_preserves_config_checks_zip_signer_and_g
                     allow_insecure_localhost: true,
                     mock_running_processes: Some(vec![]),
                     mock_reprobed_version: Some("2.0.0".into()),
-                    ..Default::default()
+                    ..fixed_runtime()
                 },
                 None,
             )
@@ -920,7 +930,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -937,7 +947,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
             winget_exe: Some(wg_reboot_for_install.to_string_lossy().into()),
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("2.0.0".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -962,7 +972,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         &UpdateRuntime {
             winget_exe: Some(wg_cancel.to_string_lossy().into()),
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -979,7 +989,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         &UpdateRuntime {
             winget_exe: Some(wg_inuse.to_string_lossy().into()),
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -996,7 +1006,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         &UpdateRuntime {
             winget_exe: Some(wg_prog.to_string_lossy().into()),
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1016,7 +1026,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         &UpdateRuntime {
             winget_exe: Some(wg_reb.to_string_lossy().into()),
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1046,7 +1056,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1064,7 +1074,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         Arc::new(AtomicBool::new(false)),
         &UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1095,7 +1105,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1114,7 +1124,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         Arc::new(AtomicBool::new(false)),
         &UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1149,7 +1159,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1163,7 +1173,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_installer_command_override: Some(fake_5.to_string_lossy().into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1207,7 +1217,7 @@ async fn repro_noop_portable_outcomes_delete_unused_backup_and_preserve_prior_ba
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1221,7 +1231,7 @@ async fn repro_noop_portable_outcomes_delete_unused_backup_and_preserve_prior_ba
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("2.0.0".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1246,7 +1256,7 @@ async fn repro_noop_portable_outcomes_delete_unused_backup_and_preserve_prior_ba
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1260,7 +1270,7 @@ async fn repro_noop_portable_outcomes_delete_unused_backup_and_preserve_prior_ba
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             fail_portable_on_rel: Some("extra.dll".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1311,7 +1321,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1325,7 +1335,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("2.0.0".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1349,7 +1359,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1363,7 +1373,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("3.0.0".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1378,7 +1388,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
         Some(&bk1),
         &UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
     );
     assert!(skip_err.is_err(), "오래된 백업을 바로 되돌릴 수 없어야 함");
@@ -1390,7 +1400,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
         Some(&bk2),
         &UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
     )
     .unwrap();
@@ -1402,7 +1412,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
             Some(&bk2),
             &UpdateRuntime {
                 mock_running_processes: Some(vec![]),
-                ..Default::default()
+                ..fixed_runtime()
             },
         )
         .is_err(),
@@ -1416,7 +1426,7 @@ async fn repro_rollback_enforces_latest_only_sequence_and_marks_used() {
         Some(&bk1),
         &UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
     )
     .unwrap();
@@ -1499,7 +1509,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1514,7 +1524,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: None,
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1627,7 +1637,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1641,7 +1651,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: None,
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1671,7 +1681,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         Some(&bk2),
         &UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
     )
     .unwrap();
@@ -1688,7 +1698,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         Some(&bk1),
         &UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
     )
     .unwrap();
@@ -1813,7 +1823,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1827,7 +1837,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: None,
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1961,7 +1971,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -1978,7 +1988,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: None,
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -1998,7 +2008,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -2012,7 +2022,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("5.1".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -2085,7 +2095,7 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
         None,
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -2099,7 +2109,7 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
             allow_insecure_localhost: true,
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: None,
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -2140,7 +2150,7 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
         Some(&bk_id),
         &UpdateRuntime {
             mock_running_processes: Some(vec![]),
-            ..Default::default()
+            ..fixed_runtime()
         },
     )
     .unwrap();
@@ -2236,7 +2246,7 @@ Available Upgrades:
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
             mock_running_as_admin: Some(true),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -2288,7 +2298,7 @@ Available Upgrades:
             mock_running_processes: Some(vec![]),
             mock_running_as_admin: Some(true),
             mock_reprobed_version: Some("3.0.0".into()),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -2314,7 +2324,7 @@ Available Upgrades:
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
             mock_running_as_admin: Some(true),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -2331,7 +2341,7 @@ Available Upgrades:
         Some(&UpdateRuntime {
             mock_running_processes: Some(vec![]),
             mock_running_as_admin: Some(false),
-            ..Default::default()
+            ..fixed_runtime()
         }),
     )
     .await
@@ -2353,7 +2363,7 @@ Available Upgrades:
                 winget_exe: Some(wg_admin.to_string_lossy().into()),
                 mock_running_processes: Some(vec![]),
                 mock_running_as_admin: Some(false),
-                ..Default::default()
+                ..fixed_runtime()
             },
             None,
         )
@@ -2390,7 +2400,7 @@ Available Upgrades:
             winget_exe: Some(wg_mismatch.to_string_lossy().into()),
             mock_running_processes: Some(vec![]),
             mock_running_as_admin: Some(false),
-            ..Default::default()
+            ..fixed_runtime()
         },
         None,
     )
@@ -2468,7 +2478,7 @@ Available Upgrades:
     let planning = UpdateRuntime {
         mock_running_processes: Some(vec![]),
         mock_running_as_admin: Some(false),
-        ..Default::default()
+        ..fixed_runtime()
     };
     let plan = prepare_update_plan_with_client(&paths, &ids, &HashMap::new(), None, Some(&planning)).await.unwrap();
     // 계획을 만든 뒤 목록에서 없어진 프로그램은 진행 알림 없이 실패로 끝난다.
@@ -2488,7 +2498,7 @@ Available Upgrades:
             mock_running_processes: Some(vec![]),
             mock_reprobed_version: Some("2.0.0".into()),
             mock_running_as_admin: Some(admin),
-            ..Default::default()
+            ..fixed_runtime()
         };
         async move {
             let events = std::sync::Mutex::new(Vec::<UpdateProgressEvent>::new());
@@ -2497,7 +2507,7 @@ Available Upgrades:
                 &paths,
                 &plan_id,
                 // 관리자 권한에서는 현재 사용자용 프로그램의 범위를 따로 확인받는다. 여기서는 진행 표시만 본다.
-                &UpdateExecuteOptions { allow_scope_change: true, ..Default::default() },
+                &UpdateExecuteOptions { allow_scope_change: admin, ..Default::default() },
                 Arc::new(AtomicBool::new(false)),
                 &runtime,
                 Some(&record),
@@ -2549,7 +2559,7 @@ async fn skips_only_the_app_that_does_not_fit_and_reports_run_totals() {
         mock_running_processes: Some(vec![]),
         mock_reprobed_version: Some("2.0.0".into()),
         free_disk: Some(Arc::new(|_| Some(1 << 30))),
-        ..Default::default()
+        ..fixed_runtime()
     };
     let plan = prepare_update_plan_with_client(&paths, &ids.map(String::from), &HashMap::new(), None, Some(&runtime))
         .await

@@ -127,6 +127,7 @@ impl Pc {
             mock_running_processes: Some(vec![]),
             mock_running_as_admin: Some(false),
             mock_other_account: Some(false),
+            mock_internet_lost: Some(false),
             read_registry: Some(Arc::new(move || {
                 fs::read_dir(&arp)
                     .unwrap()
