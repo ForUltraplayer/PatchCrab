@@ -659,6 +659,64 @@ async function checkRest(lang, theme, size) {
   await click("dialog[open] .ak-dialog-foot .ak-btn");
   expect(name("settings"), (await count("dialog[open]")) === 0 && (await count("header ~ div [role=alert]")) === 0, "창을 닫은 뒤에 오류가 남음");
 
+  // 백업: 큰 것부터 보여 주고, 확인받은 백업만 지운다.
+  const backupTitle = "[data-testid=backup-settings] h2";
+  const showBackups = () => evaluate("document.querySelector('[data-testid=backup-settings]').scrollIntoView()");
+  expect(name("backups-none"), (await go("folders", "&qaSettings=1"), await text(backupTitle)).endsWith("0 MB") && (await count("[data-testid=backup-list]")) === 0, "백업이 없을 때 크기가 0이 아니거나 목록이 있음");
+  await go("backups", "&qaSettings=1");
+  await showBackups();
+  await capture(name("backups"));
+  expect(name("backups"), (await text(backupTitle)).endsWith("2.4 GB") && (await text("[data-testid=backup-list] li")).includes("Sample Subtitle Editor 4.0.10"), "전체 용량이나 가장 큰 백업이 맞지 않음");
+  expect(name("backups"), Boolean(await text("[data-testid=backups-over-limit]")) && (await scrollers()) <= 1 && (await evaluate("(({ scrollHeight, clientHeight }) => scrollHeight <= clientHeight + 1)(document.querySelector('dialog[open]'))")), "한도를 넘은 안내가 없거나 스크롤이 둘 이상임");
+  await click("[data-testid=backup-list] li button");
+  await capture(name("backups-ask"));
+  expect(name("backups-ask"), (await text("[data-testid=backup-ask]")).includes("Sample Subtitle Editor 4.0.10") && Boolean(await text("[data-testid=backup-last]")) && await evaluate(seen("[data-testid=backup-ask-yes]")), "마지막 백업이라는 안내나 확인 버튼이 보이지 않음");
+  await click("[data-testid=backup-ask] .ak-btn:not([data-testid])");
+  expect(name("backups-ask"), (await count("[data-testid=backup-ask]")) === 0 && (await count("[data-testid=backup-list] li")) === 5, "취소해도 확인이 남거나 목록이 바뀜");
+  await evaluate("[...document.querySelectorAll('[data-testid=backup-list] input')].slice(1, 3).forEach((e) => e.click())");
+  await click("[data-testid=backup-delete-selected]");
+  const { qaBackups } = SAMPLES.backups;
+  const left = qaBackups.backups.filter((b) => !["bk-2", "bk-3"].includes(b.backup_id));
+  await answer({ remove_backups: { removed: [], failed: [] }, list_backups: { ...qaBackups, backups: left }, load_update_history: { entries: [], backups_by_app: {} } });
+  await click("[data-testid=backup-ask-yes]");
+  await sleep(150);
+  expect(name("backups-removed"), JSON.stringify(await sent("remove_backups")) === '[{"backupIds":["bk-2","bk-3"]}]' && !(await text("[data-testid=backup-list]")).includes("Sample Notes") && (await count("[data-testid=backup-ask]")) === 0, "고른 백업만 지우지 않거나 목록이 그대로임");
+
+  await go("backups", "&qaSettings=1");
+  await type("#backup-count-input", "1");
+  await answer({ preview_backup_limits: [qaBackups.backups[2]], remove_backups: { removed: [], failed: [] }, list_backups: qaBackups, load_update_history: { entries: [], backups_by_app: {} }, update_settings: { error: { code: "settings_save_failed_sample" } } });
+  await click(RUN);
+  await capture(name("backups-limit"));
+  expect(name("backups-limit"), (await text("[data-testid=backup-ask]")).includes("Sample Notes 1.3.0") && await evaluate(seen("[data-testid=backup-ask-yes]")) && (await sent("update_settings")).length + (await sent("remove_backups")).length === 0, "한도를 줄일 때 지울 백업을 보여 주고 확인받지 않음");
+  await click("[data-testid=backup-ask-yes]");
+  await sleep(150);
+  expect(name("backups-limit"), JSON.stringify(await sent("remove_backups")) === '[{"backupIds":["bk-3"]}]' && (await sent("update_settings"))[0]?.backupMaxCount === 1, "확인한 뒤 지우고 저장하지 않음");
+
+  await go("backups", "&qaSettings=1");
+  await click("#keep-backups-input");
+  await showBackups();
+  await capture(name("backups-off"));
+  expect(name("backups-off"), Boolean(await text("[data-testid=backups-off]")) && (await count("#backup-count-input")) === 0, "백업을 보관하지 않는데 한도가 남아 있음");
+  await answer({ update_settings: { error: { code: "settings_save_failed_sample" } }, list_backups: qaBackups });
+  await click(RUN);
+  expect(name("backups-off"), (await sent("update_settings"))[0]?.keepBackups === false && (await sent("preview_backup_limits")).length === 0, "보관하지 않는 설정을 저장하지 않음");
+
+  await go("backups", "&qaUpdate=confirm");
+  await capture(name("backup-estimate"));
+  expect(name("backup-estimate"), (await text("[data-testid=backup-estimate]")).includes("2.3 GB"), "만들 백업의 예상 크기가 없음");
+  await go("unkept", "&qaUpdate=confirm");
+  await evaluate("document.querySelector('[data-testid=ready-item] button[aria-expanded=false]')?.click()");
+  await sleep(120);
+  await capture(name("backup-unkept"));
+  expect(name("backup-unkept"), (await text("dialog[open]")).includes(TEXTS[lang]["update.rollback_off"]), "백업을 보관하지 않아 되돌릴 수 없다는 표시가 없음");
+
+  await go("ownversion", "&select=flute");
+  await capture(name("own-version"));
+  expect(name("own-version"), (await text("[data-testid=own-version]")).includes("1.2") && (await text("[data-testid=detail-version]")).includes("1.3") && !(await text("[data-testid=detail-version]")).includes("1.2"), "설치한 릴리스 버전이 아니거나 프로그램에 적힌 버전이 없음");
+  await go("ownversion", "&qaUpdate=result");
+  await capture(name("own-version-result"));
+  expect(name("own-version-result"), (await text("#update-result-flute")).includes("1.2"), "결과에 프로그램에 적힌 버전이 없음");
+
   await go("list");
   await evaluate(`[...document.querySelectorAll(".ak-detail-pane button")].find((b) => b.innerText === ${JSON.stringify(TEXTS[lang]["action.link_repo"])}).click()`);
   await sleep(120);

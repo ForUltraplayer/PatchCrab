@@ -15,6 +15,8 @@
 | npm · uv tools | Open the `npm · uv` tab → check a tool with an update → `Review updates` → verify the command and install location before running |
 | Confirm a winget ID | Select an app that isn't linked → `Find winget ID` in the details → read the version and any caution → `Confirm this ID` |
 | Uninstall an app | Select an app → `Uninstall...` at the bottom of the details (also in the right-click menu) → review the method, location, and undo option before running |
+| See and delete backups | `Settings` → `Backups` → click the bin on a backup, or select several and click `Delete` → confirm |
+| Stop keeping backups | `Settings` → turn off `Keep backups after updating` → `Save` (updated portable apps and npm · uv tools can't be rolled back) |
 | Create a diagnostics file | `Create diagnostics file` at the bottom of `Settings` or on a failed result → check the files and hidden details → `Choose where to save` (the folder opens when it's done) |
 | Security-fix evidence | Select an entry marked `Security fix` → read the reason at the top of the detail pane → expand `Evidence` |
 | Manual registration & unknown source | Click `Add app` or drag and drop an exe/folder (never moves, runs, or deletes files); inspect signature states under `Unknown source` |

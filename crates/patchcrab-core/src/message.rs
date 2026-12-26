@@ -378,6 +378,7 @@ message_codes! {
     BackupAlreadyUsed => "이미 되돌리기를 완료한 백업입니다: {backup_id}",
     NoBackupFor => "되돌릴 백업이 없습니다: {app_id}",
     BackupOrderRequired => "파일이 섞이지 않도록 가장 최근 백업({backup_id})부터 차례대로 되돌려야 합니다.",
+    StoredBackupNotFound => "백업이 없습니다: {backup_id}",
     BackupNotFound => "되돌릴 백업을 찾지 못했습니다: {backup_id}",
     RollbackHistoryFailed => "되돌리기는 완료되었지만 기록 저장에 실패했습니다: {detail}",
     RolledBack => "백업을 사용해 이전 버전으로 되돌렸습니다.",

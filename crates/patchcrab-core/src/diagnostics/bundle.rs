@@ -358,6 +358,7 @@ async fn system(language: &str, config: &AppConfig, snapshot: Option<&InventoryS
             "min_release_age_days": config.min_release_age_days,
             "include_prerelease": config.include_prerelease,
             "show_download_archives": config.show_download_archives,
+            "keep_backups": config.keep_backups,
             "backup_max_count": config.backup_max_count,
             "backup_max_mb": config.backup_max_mb,
             "portable_dirs": config.portable_dirs.len(),

@@ -118,6 +118,16 @@
   "update.not_run": "{count} not started (not failures):",
   "update.retry_failed": "To retry only the failed apps: {command}",
   "update.admin_command": "For items that need administrator rights, prepare them again in an administrator terminal: {command}",
+  "backups.off": "Backups aren't kept after an update.",
+  "backups.removed": {
+    "one": "Deleted {count} backup · {size}",
+    "other": "Deleted {count} backups · {size}"
+  },
+  "backups.to_remove": {
+    "one": "{count} backup to delete · {size}",
+    "other": "{count} backups to delete · {size}"
+  },
+  "backups.confirm": "To delete, run: {command}",
   "rollback.preview": "Rollback preview: {name} -> {version} ({backup_id})",
   "rollback.done": "Rolled back: {name} (backup {backup_id})",
   "uninstall.in_progress_cli": "Uninstalling... If an uninstaller opens, follow its steps.",
@@ -290,6 +300,11 @@
   "help.risk": "Set the update impact of an app or return to automatic",
   "help.risk.tier": "Impact to set (easy = low, one-by-one = medium, when-needed = high)",
   "help.risk.reset": "Clear your setting and return to automatic",
+  "help.backups": "Show or delete backups",
+  "help.backups.list": "Show backups and their size",
+  "help.backups.remove": "Delete backups",
+  "help.backups.remove.ids": "Backup IDs to delete",
+  "help.backups.remove.yes": "Delete the backups. Without it, only show what would be deleted",
   "help.history": "Show update and rollback history",
   "help.history.id": "Filter by app ID",
   "help.dirs": "Manage folders searched for portable apps",

@@ -14,7 +14,8 @@ use crate::update::install_state::{self, InstallState, StateBasis};
 use crate::update::run_lock::RunLock;
 use crate::update::runner::{OutcomeCounts, UpdateRuntime, winget_reinstall_command};
 use crate::update::services::{self, ProgramService, ServiceOutcome};
-use crate::update::{staging, sys};
+use crate::update::{staging, stored_backups, sys};
+use crate::load_config;
 use crate::version::{self, VersionCompare};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -254,7 +255,11 @@ pub async fn recover(paths: &AppPaths) -> Option<Interruption> {
 
 /// 잠금을 쥔 채로 확인과 기록, 목록 갱신까지 끝낸다.
 pub(crate) async fn settle(lock: &RunLock, paths: &AppPaths) -> Option<Interruption> {
-    let found = inspect(lock, paths, &UpdateRuntime::default()).await?;
+    let found = inspect(lock, paths, &UpdateRuntime::default()).await;
+    if found.as_ref().is_none_or(|f| !f.still_running) {
+        stored_backups::sweep(lock, paths);
+    }
+    let found = found?;
     if !found.still_running && found.install_state != Some(InstallState::Kept) {
         // 목록에는 바뀌기 전의 버전이 남아 있다. 읽지 못하면 다음 확인 때 바뀐다.
         let _ = crate::refresh::refresh_inventory(paths, std::slice::from_ref(&found.app_id)).await;
@@ -349,6 +354,7 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
     let backup_id = backup::list_active_backups_for_app(&paths.backups_dir(), &marked.id)
         .into_iter()
         .next()
+        .filter(|_| load_config(paths).unwrap_or_default().keep_backups)
         .filter(|b| marker.kind == RunKind::Update && applied && b.created_at >= marker.started_at)
         .map(|b| b.backup_id);
     log.write(&Event::ItemFinished(ItemFinished {

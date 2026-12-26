@@ -10,6 +10,12 @@ use patchcrab_core::update::{RunningProcess, UpdateItemResult, UpdateMethod, Upd
 use patchcrab_core::uninstall::{AutostartEntry, UninstallPlan, UninstallResult};
 use patchcrab_i18n::{Lang, label, message_or, tr};
 
+/// 1 GB보다 작으면 MB로 적는다.
+pub fn size(bytes: u64) -> String {
+    let megabytes = bytes as f64 / (1024.0 * 1024.0);
+    if megabytes < 1024.0 { format!("{megabytes:.1} MB") } else { format!("{:.1} GB", megabytes / 1024.0) }
+}
+
 /// 받은 파일을 확인하는 방법. 업데이트 창(`UpdateItemCard.tsx`)과 같은 문장을 쓴다.
 pub fn verification(lang: Lang, item: &UpdatePlanItem) -> String {
     use UpdateMethod::{Apt, Flatpak, Npm, Snap, Uv};

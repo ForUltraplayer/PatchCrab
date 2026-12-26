@@ -1,14 +1,15 @@
 /**
  * @file SettingsDialog.tsx
- * @brief 표시 언어, 테마(시스템/밝음/어두움), 최소 경과일, 사전 릴리스, 무설치 탐색 폴더, 문제 해결 설정 대화상자
+ * @brief 표시 언어, 테마(시스템/밝음/어두움), 최소 경과일, 사전 릴리스, 백업, 무설치 탐색 폴더, 문제 해결 설정 대화상자
  */
 import { useEffect, useRef, useState } from "react";
 import { FolderPlus, Trash2 } from "lucide-react";
-import { isTauriRuntime, pickFolder } from "../api.ts";
+import { isTauriRuntime, listBackups, pickFolder, previewBackupLimits } from "../api.ts";
 import { LANGUAGES, t } from "../i18n.ts";
-import type { AppConfig, Language, LanguageSetting } from "../types.ts";
+import type { AppConfig, BackupList, Language, LanguageSetting, StoredBackup } from "../types.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
+import { BackupSettings } from "./BackupSettings.tsx";
 import { ActionButton, CloseButton, DialogError, PathText } from "./DialogParts.tsx";
 
 interface SettingsDialogProps {
@@ -32,8 +33,11 @@ interface SettingsDialogProps {
     showDownloadArchives: boolean,
     backupMaxCount: number,
     backupMaxMb: number,
+    keepBackups: boolean,
     language: LanguageSetting,
   ) => Promise<void>;
+  /** 모두 지웠는지 돌려준다. 지우지 못한 이유는 `error`로 온다. */
+  onRemoveBackups: (backupIds: string[]) => Promise<boolean>;
 }
 
 export function SettingsDialog({
@@ -50,6 +54,7 @@ export function SettingsDialog({
   onThemeChange,
   onClose,
   onSave,
+  onRemoveBackups,
 }: SettingsDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const diagnoseRef = useRef<HTMLButtonElement>(null);
@@ -60,7 +65,29 @@ export function SettingsDialog({
   const [showArchives, setShowArchives] = useState(Boolean(config.show_download_archives));
   const [backupCount, setBackupCount] = useState(config.backup_max_count ?? 3);
   const [backupMb, setBackupMb] = useState(config.backup_max_mb ?? 1024);
+  const [keepBackups, setKeepBackups] = useState(config.keep_backups ?? true);
+  const [backups, setBackups] = useState<BackupList | null>(null);
+  const [overLimit, setOverLimit] = useState<StoredBackup[]>([]);
   const [language, setLanguage] = useState<LanguageSetting>(config.language ?? "system");
+
+  const readBackups = () => listBackups().then(setBackups, () => setBackups(null));
+
+  /** 값을 바꾸면 앞서 물은 내용이 맞지 않으므로 거둔다. */
+  const changeLimits =
+    <T,>(change: (value: T) => void) =>
+    (value: T) => {
+      setOverLimit([]);
+      change(value);
+    };
+
+  const save = () => onSave(minAge, includePre, dirs, showArchives, backupCount, backupMb, keepBackups, language);
+
+  const confirmAndSave = async () => {
+    const changed = backupCount !== (config.backup_max_count ?? 3) || backupMb !== (config.backup_max_mb ?? 1024);
+    const removed = keepBackups && changed ? await previewBackupLimits(backupCount, backupMb).catch(() => []) : [];
+    setOverLimit(removed);
+    if (removed.length === 0) await save();
+  };
 
   // 고친 값은 창을 처음 열 때만 채운다. 진단 창에서 돌아올 때 다시 채우면 저장하지 않은 값이 사라진다.
   useEffect(() => {
@@ -72,6 +99,9 @@ export function SettingsDialog({
     setShowArchives(Boolean(config.show_download_archives));
     setBackupCount(config.backup_max_count ?? 3);
     setBackupMb(config.backup_max_mb ?? 1024);
+    setKeepBackups(config.keep_backups ?? true);
+    setOverLimit([]);
+    void readBackups();
     setLanguage(config.language ?? "system");
   }, [open, config]);
 
@@ -135,7 +165,7 @@ export function SettingsDialog({
       </h1>
       <DialogError error={error} onDismiss={onDismissError} testId="settings-error" />
 
-      <div data-testid="settings-body" className="app-scroll min-h-0 flex-auto space-y-4 overflow-y-auto px-5 py-4" style={{ fontSize: 13 }}>
+      <div data-testid="settings-body" className="app-scroll relative min-h-0 flex-auto space-y-4 overflow-y-auto px-5 py-4" style={{ fontSize: 13 }}>
         {/* 표시 언어(저장한 뒤 적용) */}
         <div className="flex items-center justify-between gap-4">
           <label htmlFor="language-select" className="font-medium">
@@ -234,57 +264,28 @@ export function SettingsDialog({
           />
         </label>
 
-        {/* 무설치 백업 보관 기준 */}
-        <div className="space-y-2 pt-2" style={{ borderTop: "1px solid var(--a-border)" }}>
-          <div className="flex items-center justify-between gap-4">
-            <label htmlFor="backup-count-input" className="font-medium">
-              {t("settings.backup_count")}
-            </label>
-            <div className="ak-number">
-              <input
-                id="backup-count-input"
-                type="number"
-                min={1}
-                max={20}
-                value={backupCount}
-                onChange={(e) =>
-                  setBackupCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
-                }
-                className="tabular-nums h-8 w-full rounded-md px-2 text-right"
-                style={{
-                  backgroundColor: "var(--a-bg)",
-                  border: "1px solid var(--a-border-strong)",
-                  color: "var(--a-ink)",
-                }}
-              />
-              <span style={{ color: "var(--a-ink-muted)" }}>{t("settings.backup_count_unit")}</span>
-            </div>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <label htmlFor="backup-mb-input" className="font-medium">
-              {t("settings.backup_size")}
-            </label>
-            <div className="ak-number">
-              <input
-                id="backup-mb-input"
-                type="number"
-                min={64}
-                max={51200}
-                value={backupMb}
-                onChange={(e) =>
-                  setBackupMb(Math.max(64, Math.min(51200, Number(e.target.value) || 64)))
-                }
-                className="tabular-nums h-8 w-full rounded-md px-2 text-right"
-                style={{
-                  backgroundColor: "var(--a-bg)",
-                  border: "1px solid var(--a-border-strong)",
-                  color: "var(--a-ink)",
-                }}
-              />
-              <span style={{ color: "var(--a-ink-muted)" }}>{t("settings.backup_size_unit")}</span>
-            </div>
-          </div>
-        </div>
+        <BackupSettings
+          list={backups}
+          keep={keepBackups}
+          count={backupCount}
+          mb={backupMb}
+          busy={busy}
+          overLimit={overLimit}
+          onKeep={changeLimits(setKeepBackups)}
+          onCount={changeLimits(setBackupCount)}
+          onMb={changeLimits(setBackupMb)}
+          onRemove={async (ids) => {
+            await onRemoveBackups(ids);
+            await readBackups();
+          }}
+          onRemoveAndSave={async () => {
+            const done = await onRemoveBackups(overLimit.map((b) => b.backup_id));
+            setOverLimit([]);
+            if (done) await save();
+            await readBackups();
+          }}
+          onKeepLimits={() => setOverLimit([])}
+        />
 
         {/* 무설치 탐색 폴더 */}
         <div className="pt-2" style={{ borderTop: "1px solid var(--a-border)" }}>
@@ -370,9 +371,7 @@ export function SettingsDialog({
         <button
           type="button"
           disabled={busy}
-          onClick={() =>
-            void onSave(minAge, includePre, dirs, showArchives, backupCount, backupMb, language)
-          }
+          onClick={() => void confirmAndSave()}
           className="ak-run-btn min-h-8 cursor-pointer rounded-md px-3 font-medium"
           style={{ fontSize: 13 }}
         >

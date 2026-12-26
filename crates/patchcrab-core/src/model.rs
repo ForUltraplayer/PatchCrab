@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const SCHEMA_VERSION: &str = "2.0";
 
+fn default_keep_backups() -> bool {
+    true
+}
+
 fn default_backup_max_count() -> usize {
     3
 }
@@ -1500,6 +1504,9 @@ pub struct AppConfig {
     /// 다운로드 보관함(미매칭 압축 파일) 표시 여부
     #[serde(default)]
     pub show_download_archives: bool,
+    /// 무설치 프로그램을 업데이트한 뒤에도 백업을 보관할지. 끄면 업데이트하는 동안에만 둔다.
+    #[serde(default = "default_keep_backups")]
+    pub keep_backups: bool,
     /// 앱별 무설치 백업 최대 보관 개수
     #[serde(default = "default_backup_max_count")]
     pub backup_max_count: usize,
@@ -1557,6 +1564,7 @@ impl Default for AppConfig {
             skipped_versions: BTreeMap::new(),
             protected: BTreeSet::new(),
             show_download_archives: false,
+            keep_backups: default_keep_backups(),
             backup_max_count: default_backup_max_count(),
             backup_max_mb: default_backup_max_mb(),
             risk_overrides: BTreeMap::new(),

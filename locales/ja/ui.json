@@ -660,5 +660,16 @@
   "settings.remove_dir": "{path} を検索対象から外す",
   "language.ko": "한국어",
   "language.en": "English",
-  "language.ja": "日本語"
+  "language.ja": "日本語",
+  "backups.keep": "更新後もバックアップを残す",
+  "backups.no_rollback": "更新したアプリを元に戻せなくなります。",
+  "backups.select": "バックアップを選択: {name}",
+  "backups.delete_one": "バックアップを削除: {name}",
+  "backups.delete": "削除",
+  "backups.delete_and_save": "削除して保存",
+  "backups.delete_selected": "選択した {count} 件を削除 · {size}",
+  "backups.delete_confirm": "バックアップ {count} 件 ({size}) を削除しますか?",
+  "backups.limit_confirm": "新しい上限ではバックアップ {count} 件 ({size}) を削除します。",
+  "update.backup_estimate": "バックアップのサイズ: 約 {size}",
+  "update.rollback_off": "不可 (バックアップを残さない設定)"
 }

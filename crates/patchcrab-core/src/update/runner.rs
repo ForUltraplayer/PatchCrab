@@ -42,6 +42,7 @@ use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::services::{self, ProgramService, ServiceControl, ServiceOutcome, ServiceRestore, Stopped};
 use crate::update::space::{self, DownloadEstimate};
+use crate::update::stored_backups;
 use crate::update::staging::{self, MakeProtected, Staging};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
 use crate::update::system::{self, NoRoot, SystemRevert, SystemRunner};
@@ -1318,9 +1319,10 @@ async fn prepare_plan(
             close_block: running.close_block(),
             services: running.services,
             running: running.processes,
-            can_rollback: method.is_tool()
-                || method == UpdateMethod::GithubPortable
-                || app.system_package.as_ref().is_some_and(SystemPackage::can_revert),
+            can_rollback: config.keep_backups
+                && (method.is_tool()
+                    || method == UpdateMethod::GithubPortable
+                    || app.system_package.as_ref().is_some_and(SystemPackage::can_revert)),
             owner_changed,
             owner_change_detail,
             owner_change_detail_i18n,
@@ -2548,7 +2550,7 @@ where
             let now = run.find(package);
             let changed = now.is_some_and(|now| now.version != item.from_version || now.revision != package.revision);
             let backup_id = now
-                .filter(|now| changed && !now.unfinished && package.can_revert())
+                .filter(|now| config.keep_backups && changed && !now.unfinished && package.can_revert())
                 .and_then(|now| package.revision.clone().zip(now.revision.clone()))
                 .and_then(|(revision, updated_to)| {
                     let revert =
@@ -2837,7 +2839,7 @@ where
         };
     };
     let changed = &installed != from;
-    let backup_id = changed
+    let backup_id = (changed && config.keep_backups)
         .then(|| {
             let reinstall = tool::ToolReinstall {
                 manager: pkg.manager,
@@ -3634,6 +3636,8 @@ where
                 }
             };
 
+            // 바꾸기 전에 저장되는 값이라, 도중에 꺼져도 보관하지 않을 백업임을 안다.
+            bk.delete_after = item.to_version.clone().filter(|_| !config.keep_backups);
             let portable_store = PortableVersionStore::new(paths.portable_versions_path());
             bk.executable_path = installed_exe_path
                 .as_ref()
@@ -3739,11 +3743,10 @@ where
             } else {
                 PlacedFilesStore::new(paths.placed_files_dir()).replace(&effective_stage, &bk).unwrap_or_default()
             };
-            let _ = backup::prune_backups(
-                &paths.backups_dir(),
-                config.backup_max_count,
-                config.backup_max_mb,
-            );
+            // 곧 지울 백업 때문에 사용자가 보관한 백업을 지우지 않는다.
+            if config.keep_backups {
+                let _ = backup::prune_backups(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
+            }
             let _ = fs::remove_dir_all(&staging_root);
 
             emit(
@@ -3775,7 +3778,7 @@ where
                 Some(sel.name.clone()),
                 Some(dl.sha256),
                 signer_cmp,
-                Some(bk.backup_id),
+                Some(bk.backup_id.clone()).filter(|_| config.keep_backups),
                 overlay_outcome.preserved_config_files,
             );
             result.leftover_files = leftover_files;
@@ -3799,6 +3802,13 @@ where
                         Some(prev) => msg!(NextWithWarning, action = prev, warning = warn),
                         None => warn,
                     }));
+            }
+            if !config.keep_backups {
+                if result.outcome == HistoryOutcome::Succeeded {
+                    stored_backups::discard(paths, &bk);
+                } else if result.next_action_i18n.as_ref().is_some_and(|m| m.code == MessageCode::NextCheckFolderRollback) {
+                    (result.next_action, result.next_action_i18n) = sentence(Some(msg!(NextCheckVersionManually)));
+                }
             }
             result
         }

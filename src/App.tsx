@@ -47,6 +47,7 @@ import {
   prepareUpdatePlan,
   recoverInterrupted,
   registerManualApp,
+  removeBackups,
   rollbackApp,
   runBatchSuggest,
   runCheck,
@@ -260,6 +261,7 @@ const DEFAULT_CONFIG: AppConfig = {
   show_download_archives: false,
   backup_max_count: 3,
   backup_max_mb: 1024,
+  keep_backups: true,
   risk_overrides: {},
   notes: {},
   origin_hidden: [],
@@ -1202,6 +1204,7 @@ export function App() {
     showDownloadArchives: boolean,
     backupMaxCount: number,
     backupMaxMb: number,
+    keepBackups: boolean,
     languageSetting: LanguageSetting,
   ) => {
     setBusy(true);
@@ -1214,6 +1217,7 @@ export function App() {
         showDownloadArchives,
         backupMaxCount,
         backupMaxMb,
+        keepBackups,
         languageSetting,
       );
       applyLanguage(res.language);
@@ -1222,9 +1226,32 @@ export function App() {
       if (res.summary) setSummary(res.summary);
       setSettingsOpen(false);
       flash(t("flash.settings_saved"));
+      // 백업을 보관하지 않으면 되돌리기 버튼도 없앤다.
+      await refreshHistory();
     } catch (err) {
       setErrorMsg(errorText(err));
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveBackups = async (backupIds: string[]) => {
+    if (changingRef.current) return false;
+    changingRef.current = true;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const { failed } = await removeBackups(backupIds);
+      if (failed.length > 0) {
+        setErrorMsg(failed.map((f) => t("backups.remove_failed", { name: f.app_name, message: messageText(f.message_i18n, f.message) })).join(" "));
+      }
+      return failed.length === 0;
+    } catch (err) {
+      setErrorMsg(errorText(err));
+      return false;
+    } finally {
+      await refreshHistory();
+      changingRef.current = false;
       setBusy(false);
     }
   };
@@ -3096,6 +3123,7 @@ export function App() {
 
       <UpdateModal
         open={updateModalOpen}
+        keepBackups={config.keep_backups ?? true}
         stage={updateStage}
         plan={updatePlan}
         excludedItems={confirmExcludedIds
@@ -3214,6 +3242,7 @@ export function App() {
           dismissError();
         }}
         onSave={handleSaveSettings}
+        onRemoveBackups={handleRemoveBackups}
       />
 
       <DiagnosticsDialog target={diagnosticsTarget} onClose={() => setDiagnosticsTarget(null)} />

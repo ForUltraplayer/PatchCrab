@@ -46,6 +46,8 @@ const EXAMPLES: &[&str] = &[
     "update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json",
     "protect sample-app-1a2b3c4d --dry-run --json",
     "rollback sample-app-1a2b3c4d --dry-run --json",
+    "backups --json",
+    "backups remove bk-20260101000000-123 --yes --json",
     "uninstall sample-app-1a2b3c4d --json",
     "uninstall sample-app-1a2b3c4d --plan uninstall-20260101000000-0123456789ab --yes --json",
     "history --limit 20 --json",

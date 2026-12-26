@@ -7,6 +7,7 @@ import type {
   HistoryRecord,
   Message,
   OutcomeCounts,
+  StoredBackup,
   UpdateExecuteOptions,
   UpdateItemResult,
   UpdatePlan,
@@ -102,6 +103,13 @@ export function blockGroups(items: readonly UpdatePlanItem[], adminIds: readonly
 }
 
 /** npm · uv 도구는 파일이 아니라 설치 명령을 실행한다. */
+/** 이 백업들을 지우면 더는 되돌릴 수 없는 프로그램의 이름 */
+export function lastBackups(backups: readonly StoredBackup[], ids: readonly string[]): string[] {
+  const usable = backups.filter((b) => b.restorable && b.app_id);
+  const kept = new Set(usable.filter((b) => !ids.includes(b.backup_id)).map((b) => b.app_id));
+  return [...new Map(usable.filter((b) => !kept.has(b.app_id)).map((b) => [b.app_id, b.app_name])).values()];
+}
+
 export function isToolItem(item: Pick<UpdatePlanItem, "method">): boolean {
   return item.method === "npm" || item.method === "uv";
 }

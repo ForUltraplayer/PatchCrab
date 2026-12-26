@@ -462,6 +462,7 @@
   "core.backup_already_used": "This backup has already been rolled back: {backup_id}",
   "core.no_backup_for": "No backup to roll back to: {app_id}",
   "core.backup_order_required": "To avoid mixing files, roll back in order starting with the latest backup ({backup_id}).",
+  "core.stored_backup_not_found": "Backup not found: {backup_id}",
   "core.backup_not_found": "Backup not found: {backup_id}",
   "core.rollback_history_failed": "Rolled back, but the history couldn't be saved: {detail}",
   "core.rolled_back": "Rolled back to the previous version from a backup.",
@@ -868,5 +869,10 @@
   "core.recycle_too_large": "Not moved because it's larger than the Recycle Bin limit.",
   "core.recycle_path_too_long": "Can't move to the Recycle Bin because the path is longer than 260 characters.",
   "diagnostics.file_type": "ZIP file",
-  "startup.webview_missing": "The Microsoft Edge WebView2 Runtime, which {app} needs to show its window, isn't on this PC.\n\nOpen Microsoft's download page? Install the WebView2 Runtime, then start {app} again."
+  "startup.webview_missing": "The Microsoft Edge WebView2 Runtime, which {app} needs to show its window, isn't on this PC.\n\nOpen Microsoft's download page? Install the WebView2 Runtime, then start {app} again.",
+  "backups.title": "Backups · {size}",
+  "backups.over_limit": "Over the limit. Each app's latest backup is kept.",
+  "backups.leftover": "leftover files",
+  "backups.last": "You won't be able to roll back: {names}",
+  "backups.remove_failed": "Couldn't delete the backup of {name}: {message}"
 }

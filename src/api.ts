@@ -8,6 +8,7 @@ import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { browserLanguage, t } from "./i18n.ts";
 import type {
+  BackupList,
   BatchLinkInput,
   BatchSuggestPayload,
   BatchSuggestProgress,
@@ -21,8 +22,10 @@ import type {
   LanguageSetting,
   QaPayload,
   RegisterAppPayload,
+  RemovedBackups,
   RollbackPayload,
   RunningProcess,
+  StoredBackup,
   SuggestPayload,
   UpdateExecuteOptions,
   UpdatePlan,
@@ -62,6 +65,8 @@ let cachedQaExtras: {
   qaClose?: QaPayload["qaClose"];
   qaInterrupted?: QaPayload["qaInterrupted"];
   qaDiagnostics?: DiagnosticsPreview;
+  qaBackups?: BackupList;
+  qaBackupSizes?: Record<string, number>;
 } = {};
 
 export function getQaExtras() {
@@ -90,6 +95,8 @@ export async function loadInitialState(): Promise<InitialPayload> {
       qaClose: data.qaClose,
       qaInterrupted: data.qaInterrupted,
       qaDiagnostics: data.qaDiagnostics,
+      qaBackups: data.qaBackups,
+      qaBackupSizes: data.qaBackupSizes,
     };
     return {
       language: browserLanguage(),
@@ -283,6 +290,7 @@ export async function updateSettings(
   showDownloadArchives?: boolean,
   backupMaxCount?: number,
   backupMaxMb?: number,
+  keepBackups?: boolean,
   language?: LanguageSetting,
 ): Promise<InitialPayload> {
   if (!isTauriRuntime()) {
@@ -295,6 +303,7 @@ export async function updateSettings(
     showDownloadArchives: showDownloadArchives ?? null,
     backupMaxCount: backupMaxCount ?? null,
     backupMaxMb: backupMaxMb ?? null,
+    keepBackups: keepBackups ?? null,
     language: language ?? null,
   });
 }
@@ -479,6 +488,29 @@ export async function loadUpdateHistory(
     appId: appId ?? null,
     limit: limit ?? null,
   });
+}
+
+const NO_BACKUPS: BackupList = { total_bytes: 0, keep_backups: true, max_count: 3, max_mb: 1024, over_limit: false, backups: [] };
+
+export async function listBackups(): Promise<BackupList> {
+  return isTauriRuntime() ? invoke<BackupList>("list_backups") : (cachedQaExtras.qaBackups ?? NO_BACKUPS);
+}
+
+/** 이 한도로 바꾸면 지워질 백업 */
+export async function previewBackupLimits(maxCount: number, maxMb: number): Promise<StoredBackup[]> {
+  return isTauriRuntime() ? invoke<StoredBackup[]>("preview_backup_limits", { maxCount, maxMb }) : [];
+}
+
+export async function removeBackups(backupIds: string[]): Promise<RemovedBackups> {
+  if (!isTauriRuntime()) {
+    throw new Error(t("desktop_only.settings"));
+  }
+  return invoke<RemovedBackups>("remove_backups", { backupIds });
+}
+
+/** 업데이트하면 만들 백업의 크기. 백업을 만들지 않는 프로그램은 들어 있지 않다. */
+export async function estimateBackupSizes(appIds: string[]): Promise<Record<string, number>> {
+  return isTauriRuntime() ? invoke<Record<string, number>>("estimate_backup_sizes", { appIds }) : (cachedQaExtras.qaBackupSizes ?? {});
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
