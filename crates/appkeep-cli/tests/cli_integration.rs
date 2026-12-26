@@ -1665,7 +1665,7 @@ fn cli_refuses_to_run_while_the_app_holds_the_lock() {
     let plan = npm.run(&["update", id]).1;
     let plan_id = plan["plan_id"].as_str().unwrap();
 
-    let lock = appkeep_core::update::RunLock::acquire(&paths).unwrap();
+    let lock = appkeep_core::update::RunLock::hold(&paths).unwrap();
     let before = npm.calls().len();
     let (code, refused) = npm.execute(&[id], plan_id);
     assert_ne!(code, Some(0));

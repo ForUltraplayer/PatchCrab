@@ -110,7 +110,9 @@ pub fn find_registered<'a>(
         return Registered::Same(same);
     }
     let path = |raw: &Option<String>| raw.as_deref().map(normalize_exe_path_key).filter(|p| !p.is_empty());
-    let (own_dir, own_exe) = (path(&app.install_location), path(&app.executable_path));
+    // 여러 프로그램이 함께 쓰는 제거 도우미는 같은 프로그램이라는 근거가 되지 않는다.
+    let main_exe = |raw: &Option<String>| path(raw).filter(|p| !pe_version::is_helper_exe(Path::new(p)));
+    let (own_dir, own_exe) = (path(&app.install_location), main_exe(&app.executable_path));
     let new: Vec<_> = entries
         .iter()
         .filter(|e| !known.contains(&e.arp_id.to_ascii_lowercase()))
@@ -119,7 +121,7 @@ pub fn find_registered<'a>(
         .iter()
         .filter(|e| {
             (own_dir.is_some() && path(&e.install_location) == own_dir)
-                || (own_exe.is_some() && path(&e.executable_path) == own_exe)
+                || (own_exe.is_some() && main_exe(&e.executable_path) == own_exe)
         })
         .collect();
     let publisher = |raw: &Option<String>| raw.as_deref().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty());
@@ -132,14 +134,19 @@ pub fn find_registered<'a>(
             _ => true,
         })
         .collect();
+    // 폴더도 여러 프로그램이 함께 쓸 수 있어 이름이나 게시자까지 같아야 이어진 것으로 본다.
+    let related = |e: &RegistryRawEntry| {
+        let same_publisher = own_publisher.is_some() && publisher(&e.publisher) == own_publisher;
+        same_publisher || zone::same_program_name(&e.display_name, &app.name)
+    };
     let certain = |e: &RegistryRawEntry| {
         own_publisher.is_some() && publisher(&e.publisher).is_some() && zone::is_distinct_name(&app.name)
     };
     match (same_place.as_slice(), same_name.as_slice()) {
-        ([one], _) => Registered::Replaced(one),
+        ([one], _) if related(one) => Registered::Replaced(one),
         ([], [one]) if certain(one) => Registered::Replaced(one),
         ([], []) => Registered::Missing,
-        // 이름만 같고 게시자를 모르면 같은 프로그램인지 정하지 않는다.
+        // 위치만 같거나, 이름만 같고 게시자를 모르면 같은 프로그램인지 정하지 않는다.
         _ => Registered::Ambiguous,
     }
 }
@@ -383,6 +390,40 @@ mod tests {
         // 게시자를 모르면 정하지 않고, 영문 부분만 같은 다른 이름은 이어진 것으로 보지 않는다.
         assert_eq!(moved("맵 트래커", "맵 트래커", None).1, StateBasis::RegistryAmbiguous);
         assert_eq!(moved("지도 Viewer", "사진 Viewer", Some("예시 회사")).0, Probe::Gone);
+    }
+
+    /// 여러 프로그램이 함께 쓰는 폴더나 제거 도우미가 같다고 다른 프로그램의 설정을 이어받지 않는다.
+    #[test]
+    fn a_shared_place_alone_does_not_make_the_same_program() {
+        let other = entry(r"ARP\Machine\X64\Other", "Other", "1.0");
+        let read = |place: &dyn Fn(&mut RegistryRawEntry), name: &str, publisher: Option<&str>| {
+            let mut old = entry(r"ARP\Machine\X64\{4}", "Alpha Tool", "1.0");
+            let mut new = entry(r"ARP\Machine\X64\New", name, "2.0");
+            new.publisher = publisher.map(Into::into);
+            place(&mut old);
+            place(&mut new);
+            let app = app(&old);
+            let known = known(&[&old, &other]);
+            let entries = [other.clone(), new];
+            match find_registered(&app, &known, &entries) {
+                Registered::Replaced(_) => "replaced",
+                Registered::Ambiguous => "ambiguous",
+                Registered::Missing => "missing",
+                Registered::Same(_) => "same",
+            }
+        };
+        let folder = |e: &mut RegistryRawEntry| e.install_location = Some(r"C:\Tools\".into());
+        let main = |e: &mut RegistryRawEntry| e.executable_path = Some(r"C:\Tools\launcher.exe".into());
+        let helper = |e: &mut RegistryRawEntry| e.executable_path = Some(r"C:\Common\uninstall.exe".into());
+        for place in [&folder as &dyn Fn(&mut RegistryRawEntry), &main] {
+            assert_eq!(read(place, "Beta Player", Some("Someone")), "ambiguous");
+            assert_eq!(read(place, "Beta Player", None), "ambiguous");
+            // 이름이 바뀌었어도 게시자가 같거나, 게시자 표기가 달라졌어도 이름이 같으면 이어진 것이다.
+            assert_eq!(read(place, "Alpha Studio", Some("Acme")), "replaced");
+            assert_eq!(read(place, "Alpha Tool 2.0", Some("Acme Inc.")), "replaced");
+        }
+        assert_eq!(read(&helper, "Beta Player", Some("Someone")), "missing");
+        assert_eq!(read(&helper, "Beta Player", Some("Acme")), "missing");
     }
 
     #[cfg(windows)]

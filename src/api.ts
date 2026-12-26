@@ -130,6 +130,14 @@ export async function recoverInterrupted(): Promise<InterruptedPayload | null> {
   return invoke<InterruptedPayload | null>("recover_interrupted");
 }
 
+/** 새 실행을 시작하기 전에 도중에 꺼진 실행을 확인했을 때 온다. */
+export async function listenInterrupted(handler: (found: InterruptedPayload) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<InterruptedPayload>("run-interrupted", (event) => {
+    handler(event.payload);
+  });
+}
+
 /** 기록하지 못한 오류를 다시 오류로 만들지 않는다. */
 export function reportUiError(error: UiError): void {
   if (isTauriRuntime()) invoke("report_ui_error", { ...error }).catch(() => {});

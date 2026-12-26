@@ -4,7 +4,7 @@
 mod help;
 mod text;
 
-use appkeep_core::diagnostics::{bundle, log::install_panic_hook, run::recover};
+use appkeep_core::diagnostics::{bundle, log::install_panic_hook, run::{Interruption, recover}};
 use appkeep_core::model::{
     AppEntry, AppStatus, InstallScope, LookupStatus, ManagementChannel, NoInformationReason, OriginEvidenceCode,
     RegisterOutcome, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, ToolScanError,
@@ -587,9 +587,14 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             | Commands::Uninstall { yes: true, .. }
             | Commands::Rollback { dry_run: false, .. }
     );
-    if changes && let Some(found) = recover(&paths).await {
-        let reason = message(lang, &found.message_i18n);
-        eprintln!("{}", tr!(lang, "interrupted.notice", name = &found.app_name, message = reason));
+    let tell_interrupted = |found: Option<Interruption>| {
+        if let Some(found) = found {
+            let reason = message(lang, &found.message_i18n);
+            eprintln!("{}", tr!(lang, "interrupted.notice", name = &found.app_name, message = reason));
+        }
+    };
+    if changes {
+        tell_interrupted(recover(&paths).await);
     }
     let mut config = load_config(&paths)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
@@ -1409,7 +1414,8 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
         }
 
         Commands::Uninstall { id, plan: Some(plan_id), yes: true, close_running, force_close } => {
-            let lock = RunLock::acquire(&paths)?;
+            let (lock, interrupted) = RunLock::acquire(&paths).await?;
+            tell_interrupted(interrupted);
             // Ctrl+C는 제거 프로그램을 끝내지 않고 기다리기만 멈춘다.
             let stop = Arc::new(AtomicBool::new(false));
             let stop_sig = Arc::clone(&stop);
@@ -1727,7 +1733,8 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     }
                 }
             };
-            let lock = RunLock::acquire(&paths)?;
+            let (lock, interrupted) = RunLock::acquire(&paths).await?;
+            tell_interrupted(interrupted);
             let run = execute_update_plan(
                 &lock,
                 &paths,
@@ -1955,7 +1962,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 return Ok(EXIT_OK);
             }
 
-            let outcome = rollback_any(&RunLock::acquire(&paths)?, &paths, &id, backup.as_deref()).await?;
+            let (lock, interrupted) = RunLock::acquire(&paths).await?;
+            tell_interrupted(interrupted);
+            let outcome = rollback_any(&lock, &paths, &id, backup.as_deref()).await?;
             if cli.json {
                 print_json(&RollbackOutput {
                     schema_version: SCHEMA_VERSION,

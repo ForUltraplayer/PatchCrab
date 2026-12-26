@@ -283,6 +283,66 @@ async fn refuses_what_the_running_account_cannot_install_even_if_the_plan_was_ma
     }
 }
 
+/// winget의 정보에는 범위가 없고 제거 목록에만 있는 프로그램
+#[tokio::test]
+async fn uses_the_registered_scope_when_winget_does_not_know_it() {
+    let pc = Pc::new();
+    let ran = pc.path("ran.txt");
+    let runtime = pc.runtime(&format!("echo %*>>\"{}\"\r\nexit /b {FAILED}", ran.display()));
+    let cases = [
+        ("OnlyUser", "- Architecture: x64\n  Scope: user\n", Some(BlockCode::ScopeUnsupported), None),
+        // 범위를 넘기지 않으면 winget의 기본 설정이 현재 사용자용을 먼저 고른다.
+        ("Both", "- Architecture: x64\n  Scope: user\n- Architecture: x64\n  Scope: machine\n", None, Some("--scope machine")),
+        ("Plain", "- Architecture: x64\n", None, None),
+    ];
+    for (name, installers, blocked, argument) in cases {
+        let _ = fs::remove_file(&ran);
+        let folder = pc.path(&format!("manifests-cache/manifests/a/Acme/{name}/2.0.0"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("1"), format!("InstallerType: nullsoft\nInstallers:\n{installers}")).unwrap();
+        let mut app = pc.install_in("Machine", name, None);
+        app.winget.as_mut().unwrap().installed_scope = None;
+        let plan = pc.plan(vec![app], &runtime).await;
+        assert_eq!(plan.items[0].block_code, blocked, "{name}");
+        pc.run(&plan, &UpdateExecuteOptions::default(), &runtime).await;
+        let command = fs::read_to_string(&ran).unwrap_or_default();
+        assert_eq!(command.is_empty(), blocked.is_some(), "{name}");
+        assert_eq!(command.contains("--scope"), argument.is_some(), "{name}: {command}");
+        assert!(argument.is_none_or(|a| command.contains(a)), "{name}: {command}");
+    }
+}
+
+/// 설치 프로그램은 AppKeep의 관리자 권한을 물려받아 모든 사용자용으로 하나 더 설치할 수 있다.
+#[tokio::test]
+async fn asks_before_an_admin_window_updates_an_app_of_the_current_user() {
+    let pc = Pc::new();
+    let ran = pc.path("ran.txt");
+    let runtime = |admin: bool| UpdateRuntime {
+        mock_running_as_admin: Some(admin),
+        ..pc.runtime(&format!("echo ran>>\"{}\"\r\nexit /b {FAILED}", ran.display()))
+    };
+    let allow = UpdateExecuteOptions { allow_scope_change: true, ..Default::default() };
+    let cases = [
+        ("Unsure", "User", ScopeSupport::Unlisted, true, true),
+        ("Unsure", "User", ScopeSupport::Unlisted, false, false),
+        ("Certain", "User", ScopeSupport::Listed, true, false),
+        ("Shared", "Machine", ScopeSupport::Unlisted, true, false),
+    ];
+    for (name, scope, support, admin, asks) in cases {
+        let app = pc.install_in(scope, name, Some(facts(support)));
+        let plan = pc.plan(vec![app.clone()], &runtime(admin)).await;
+        assert_eq!((plan.items[0].scope_warning.is_some(), plan.items[0].block_code), (asks, None), "{name} {admin}");
+        // 일반 권한으로 만든 계획을 관리자 권한 창에서 실행해도 확인을 거친다.
+        let elsewhere = pc.plan(vec![app], &runtime(false)).await;
+        for (options, runs) in [(UpdateExecuteOptions::default(), !asks), (allow.clone(), true)] {
+            let _ = fs::remove_file(&ran);
+            let result = pc.run(&elsewhere, &options, &runtime(admin)).await.results.remove(0);
+            assert_eq!(ran.exists(), runs, "{name} {admin}: {}", result.reason);
+            assert_eq!(result.block_code == Some(BlockCode::ScopeDiffers), !runs, "{name} {admin}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn tells_a_declined_prompt_from_missing_rights() {
     let pc = Pc::new();

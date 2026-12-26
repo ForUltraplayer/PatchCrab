@@ -12,6 +12,8 @@ use std::sync::OnceLock;
 pub struct KnownFolders {
     pub machine: Vec<String>,
     pub user: Vec<String>,
+    /// 설치하고 남은 설치 파일이 있는 곳. 프로그램의 위치를 알려 주지 않는다.
+    pub downloads: Vec<String>,
 }
 
 impl KnownFolders {
@@ -25,7 +27,7 @@ impl KnownFolders {
         let path = format!("{}\\", normalize_exe_path_key(path).trim_end_matches('\\'));
         let within = |roots: &[String]| roots.iter().any(|root| path.starts_with(root.as_str()));
         // 스토어 앱은 현재 사용자용이어도 Program Files\WindowsApps에 있어 근거가 되지 않는다.
-        if path.contains(r"\windowsapps\") {
+        if path.contains(r"\windowsapps\") || within(&self.downloads) {
             None
         } else if within(&self.machine) {
             Some(InstallScope::Machine)
@@ -39,7 +41,7 @@ impl KnownFolders {
 fn read_known_folders() -> KnownFolders {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{
-        FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64,
+        FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64,
         FOLDERID_ProgramFilesX86, FOLDERID_RoamingAppData, FOLDERID_Windows, SHGetKnownFolderPath,
     };
     use windows_sys::core::{GUID, PWSTR};
@@ -65,6 +67,7 @@ fn read_known_folders() -> KnownFolders {
         .filter_map(read)
         .collect(),
         user: [FOLDERID_Profile, FOLDERID_LocalAppData, FOLDERID_RoamingAppData].iter().filter_map(read).collect(),
+        downloads: read(&FOLDERID_Downloads).into_iter().collect(),
     }
 }
 
@@ -137,6 +140,7 @@ mod tests {
         let folders = KnownFolders {
             machine: vec![r"d:\program files\".into()],
             user: vec![r"d:\users\홍길동\".into()],
+            downloads: vec![r"d:\users\홍길동\downloads\".into(), r"e:\받은 파일\".into()],
         };
         let scope = |arp, winget, path| judge(&app(arp, winget, path), &folders);
         let machine = Some(r"ARP\Machine\X64\Sample");
@@ -154,6 +158,15 @@ mod tests {
         let mut leftover = app(machine, None, Some(r"D:\Program Files\Sample"));
         leftover.executable_path = Some(r"D:\Users\홍길동\Downloads\sample-setup.exe".into());
         assert_eq!(judge(&leftover, &folders).scope, InstallScope::Machine);
+        // 설치 위치를 모르고 설치 파일의 위치만 있으면 근거로 세지 않는다.
+        for (arp, scope) in [(machine, InstallScope::Machine), (None, InstallScope::Unknown)] {
+            for setup in [r"D:\Users\홍길동\Downloads\sample-setup.exe", r"E:\받은 파일\sample-setup.exe"] {
+                let mut unplaced = app(arp, None, None);
+                unplaced.executable_path = Some(setup.into());
+                let judged = judge(&unplaced, &folders);
+                assert_eq!((judged.scope, judged.evidence.len()), (scope, usize::from(arp.is_some())), "{setup}");
+            }
+        }
     }
 
     #[cfg(windows)]

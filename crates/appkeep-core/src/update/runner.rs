@@ -235,6 +235,9 @@ pub struct UpdatePlanItem {
     /// 다른 범위로도 설치되어 있음. winget에는 업데이트할 범위를 지정한다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub both_scopes: bool,
+    /// winget에 넘길 `--scope` 값
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_argument: Option<String>,
     /// winget으로 업데이트하는 항목의 설치 권한과 범위
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer: Option<InstallerFacts>,
@@ -732,7 +735,7 @@ pub async fn prepare_update_plan_with_client(
         targets
             .iter()
             .filter(|(_, method)| *method == UpdateMethod::Winget)
-            .filter_map(|(app, _)| Some((app.id.clone(), app.winget.clone()?)))
+            .filter_map(|(app, _)| winget_manifest::target(app))
             .collect(),
         WingetCheckSource {
             client: github_client,
@@ -772,6 +775,8 @@ pub async fn prepare_update_plan_with_client(
         let install_scope = scope::judge(app, KnownFolders::system()).scope;
         let facts = winget_check.installer.filter(|_| method == UpdateMethod::Winget);
         let both_scopes = method == UpdateMethod::Winget && has_other_scope(app, &snapshot.apps);
+        let scope_argument =
+            if both_scopes || must_name_scope(app, method) { winget_scope_argument(install_scope, facts) } else { None };
         let mut scope_warning = None;
 
         let (selected_asset, asset_candidates, needs_asset_selection, verification) = match method {
@@ -787,7 +792,7 @@ pub async fn prepare_update_plan_with_client(
                 {
                     block_code = Some(BlockCode::ScopeUnsupported);
                     blocked_reason = Some(msg!(ScopeUnsupportedBlocked, scope = name));
-                } else if both_scopes && winget_scope_argument(install_scope, facts).is_none() {
+                } else if both_scopes && scope_argument.is_none() {
                     block_code = Some(BlockCode::ScopeAmbiguous);
                     blocked_reason = Some(msg!(ScopeAmbiguousBlocked));
                 }
@@ -975,6 +980,10 @@ pub async fn prepare_update_plan_with_client(
             sentence(installer_format_warning);
         let (blocked_reason, blocked_reason_i18n) = sentence(blocked_reason);
         let (owner_change_detail, owner_change_detail_i18n) = sentence(owner_change_detail);
+        let asset_name = selected_asset.as_ref().map(|a| a.name.as_str());
+        if scope_warning.is_none() && running_as_admin && admin_may_widen_scope(app, method, install_scope, facts, asset_name) {
+            scope_warning = Some(msg!(AdminScopeUncertain));
+        }
         let (scope_warning, scope_warning_i18n) = sentence(scope_warning);
         let (modified_warning, modified_warning_i18n) = sentence(modified_warning);
         items.push(UpdatePlanItem {
@@ -1010,6 +1019,7 @@ pub async fn prepare_update_plan_with_client(
             requires_admin,
             install_scope,
             both_scopes,
+            scope_argument: scope_argument.map(Into::into),
             installer: facts,
             scope_warning,
             scope_warning_i18n,
@@ -1499,7 +1509,43 @@ fn has_other_scope(app: &AppEntry, apps: &[AppEntry]) -> bool {
     apps.iter().any(|a| a.id != app.id && id(a).as_ref() == Some(&own_id) && entry_scope(a).is_some_and(|s| s != own_scope))
 }
 
-/// 두 범위에 모두 설치되어 있을 때 winget에 넘길 `--scope` 값.
+/// winget은 MSIX와 무설치의 범위를 패키지 정보가 아니라 스스로 정한다.
+fn winget_sets_scope(app: &AppEntry) -> bool {
+    let category = app.winget.as_ref().and_then(|w| w.installer_category.as_deref()).unwrap_or_default();
+    ["portable", "msix"].iter().any(|c| category.trim().eq_ignore_ascii_case(c))
+}
+
+/// 제거 목록으로는 범위를 알지만 winget의 정보에는 없는 프로그램. winget이 범위를 모르면 다른 범위의 설치 파일을 빼지 않고
+/// 기본 설정에 따라 현재 사용자용을 먼저 고른다. `--scope`를 넘기면 winget도 그 범위의 제거 목록에서 설치된 프로그램을 찾는다.
+fn must_name_scope(app: &AppEntry, method: UpdateMethod) -> bool {
+    method == UpdateMethod::Winget
+        && app.winget.as_ref().is_some_and(|w| w.installed_scope.is_none())
+        && app.registry_arp_id.as_deref().and_then(scope::of_entry).is_some()
+        && !winget_sets_scope(app)
+}
+
+/// 관리자 권한으로 실행하면 설치 프로그램도 그 권한을 물려받아, 현재 사용자용 프로그램을 모든 사용자용으로 하나 더 설치할 수 있다.
+/// 새 설치 파일이 현재 사용자용으로 정해져 있으면 그렇지 않다.
+fn admin_may_widen_scope(
+    app: &AppEntry,
+    method: UpdateMethod,
+    scope: InstallScope,
+    facts: Option<InstallerFacts>,
+    asset_name: Option<&str>,
+) -> bool {
+    scope == InstallScope::User
+        && match method {
+            UpdateMethod::Winget => {
+                !winget_sets_scope(app) && facts.is_none_or(|f| f.scope_support != ScopeSupport::Listed)
+            }
+            UpdateMethod::GithubInstaller => {
+                asset_name.and_then(|name| asset::asset_scope(name, &app.name)) != Some(InstallScope::User)
+            }
+            _ => false,
+        }
+}
+
+/// winget에 넘길 `--scope` 값.
 /// winget은 이 값을 받으면 범위가 적혀 있지 않은 설치 파일까지 빼므로, 새 버전에 그 범위가 있을 때만 쓸 수 있다.
 fn winget_scope_argument(scope: InstallScope, facts: Option<InstallerFacts>) -> Option<&'static str> {
     facts.filter(|f| f.scope_support == ScopeSupport::Listed)?;
@@ -1539,9 +1585,7 @@ fn privilege_block(
         return Some((BlockCode::AdminRequired, msg!(WingetPackagedServiceNeedsAdmin), next));
     }
     // winget은 무설치와 MSIX에 `--scope machine`을 지정하면 관리자 권한을 요구한다.
-    let category = app.winget.as_ref().and_then(|w| w.installer_category.as_deref()).unwrap_or_default();
-    let needs_admin = ["portable", "msix"].iter().any(|c| category.trim().eq_ignore_ascii_case(c));
-    if !running_as_admin && both_scopes && scope == InstallScope::Machine && needs_admin {
+    if !running_as_admin && both_scopes && scope == InstallScope::Machine && winget_sets_scope(app) {
         return Some((BlockCode::AdminRequired, msg!(WingetAdminRequired), msg!(NextRunAsAdminOrOwnUpdater)));
     }
     None
@@ -1712,7 +1756,10 @@ fn check_safety_gates(
             msg!(NextAllowVersionMismatch),
         ));
     }
-    if item.scope_warning.is_some() && !options.allow_scope_change {
+    // 일반 권한으로 만든 계획을 관리자 권한 창에서 실행할 수 있어 지금 권한으로 다시 본다.
+    let asset_name = item.selected_asset.as_ref().map(|a| a.name.as_str());
+    let widens = running_as_admin && admin_may_widen_scope(app, item.method, item.install_scope, item.installer, asset_name);
+    if (item.scope_warning.is_some() || widens) && !options.allow_scope_change {
         return Some((BlockCode::ScopeDiffers, msg!(ResultScopeDiffers), msg!(NextAllowScopeChange)));
     }
     if item.verification.kind == VerificationKind::None && !options.allow_unverified {
@@ -1892,9 +1939,7 @@ where
         // 계획에 표시된 버전을 고정해 실행 시점의 임의 최신 버전 설치를 방지한다.
         cmd.args(["--version", target_ver]);
     }
-    if item.both_scopes
-        && let Some(scope) = winget_scope_argument(item.install_scope, item.installer)
-    {
+    if let Some(scope) = item.scope_argument.as_deref() {
         cmd.args(["--scope", scope]);
     }
     cmd.args([
@@ -3723,6 +3768,7 @@ mod tests {
             requires_admin: false,
             install_scope: InstallScope::Unknown,
             both_scopes: false,
+            scope_argument: None,
             installer: None,
             scope_warning: None,
             scope_warning_i18n: None,
@@ -3744,6 +3790,22 @@ mod tests {
             update_risk: crate::model::UpdateRiskInfo::default(),
             fingerprint: "fp".into(),
         }
+    }
+
+    /// GitHub 설치 파일은 이름에 현재 사용자용이라고 적힌 때만 범위가 정해진 것으로 본다.
+    #[test]
+    fn an_admin_window_trusts_only_installers_named_for_the_current_user() {
+        let raw = crate::detect::winget::WingetRawEntry { id: "Acme.Sample".into(), name: "Sample".into(), ..Default::default() };
+        let config = crate::model::AppConfig::default();
+        let app = crate::detect::merge::merge_sources(vec![], vec![raw], vec![], &HashMap::new(), &config).remove(0);
+        let widens = |scope, method, name| admin_may_widen_scope(&app, method, scope, None, Some(name));
+        let (user, github) = (InstallScope::User, UpdateMethod::GithubInstaller);
+        assert!(widens(user, github, "Sample-2.0-x64-setup.exe"));
+        assert!(widens(user, github, "Sample-2.0-x64-machine.msi"));
+        assert!(!widens(user, github, "SampleUserSetup-x64-user.exe"));
+        assert!(!widens(InstallScope::Machine, github, "Sample-2.0-x64-setup.exe"));
+        // 무설치 파일은 지금 폴더에서 바꾸므로 범위가 달라지지 않는다.
+        assert!(!widens(user, UpdateMethod::GithubPortable, "Sample-2.0.zip"));
     }
 
     #[test]

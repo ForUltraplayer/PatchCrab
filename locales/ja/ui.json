@@ -421,7 +421,7 @@
   "update.check.allow_recent": "最短経過日数に達していないリリースであることを確認しました ({apps})。",
   "update.check.allow_owner_change": "リポジトリの所有者が変わったことを確認しました ({apps})。",
   "update.check.allow_version_mismatch": "ファイル名のバージョンがリリースのバージョンと異なることを確認しました ({apps})。",
-  "update.check.allow_scope_change": "選択したファイルのインストール範囲が現在のアプリと異なり、もう 1 つインストールされる可能性があることを確認しました ({apps})。",
+  "update.check.allow_scope_change": "インストール範囲が変わるか、もう一つインストールされる可能性があることを確認しました ({apps})。",
   "update.check.allow_unverified": "SHA-256 の検証情報がないファイルであることを確認し、続行します ({apps})。",
   "update.check.allow_protected": "「上書きしない」に設定したアプリの上書きを今回のみ許可します ({apps})。",
   "update.check.allow_uninstall_previous": "現在のバージョンが先に削除され、失敗するとアプリがなくなる可能性があることを確認しました ({apps})。",

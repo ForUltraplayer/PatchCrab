@@ -5,7 +5,8 @@
 
 use crate::detect::winget_link::is_valid_package_id;
 use crate::github::GitHubClient;
-use crate::model::{ElevationRequirement, InstallerFacts, ScopeSupport, UpgradeBehavior, WingetInfo};
+use crate::detect::scope;
+use crate::model::{AppEntry, ElevationRequirement, InstallerFacts, ScopeSupport, UpgradeBehavior, WingetInfo};
 use crate::detect::winget;
 use std::collections::HashMap;
 use std::fs;
@@ -34,6 +35,15 @@ pub struct WingetCheckSource<'a> {
     pub client: Option<&'a GitHubClient>,
     pub cache_dir: Option<&'a Path>,
     pub winget_exe: Option<String>,
+}
+
+/// 확인할 항목. winget의 정보에 범위가 없으면 제거 목록에서 읽은 범위를 쓴다. winget도 제거 목록의 위치를 범위로 쓴다.
+pub fn target(app: &AppEntry) -> Option<(String, WingetInfo)> {
+    let mut info = app.winget.clone()?;
+    if info.installed_scope.is_none() {
+        info.installed_scope = app.registry_arp_id.as_deref().and_then(scope::of_entry).map(|s| format!("{s:?}"));
+    }
+    Some((app.id.clone(), info))
 }
 
 /// 새 버전이 있는 항목의 업데이트 방식과, 업데이트 명령이 설치본을 찾는지 확인한다. 이미 읽은 값은 다시 조회하지 않는다.

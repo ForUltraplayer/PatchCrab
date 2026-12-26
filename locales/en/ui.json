@@ -499,7 +499,7 @@
   "update.check.allow_recent": "I understand these releases are below the minimum release age ({apps}).",
   "update.check.allow_owner_change": "I understand the repository owner has changed ({apps}).",
   "update.check.allow_version_mismatch": "I understand the version in the file name differs from the release version ({apps}).",
-  "update.check.allow_scope_change": "I understand that the selected file has a different install scope and may install a second app ({apps}).",
+  "update.check.allow_scope_change": "I understand that the install scope may change or a second copy may be installed ({apps}).",
   "update.check.allow_unverified": "I understand there is no SHA-256 checksum for these files and want to continue ({apps}).",
   "update.check.allow_protected": "Allow overwriting \"Don't overwrite\" apps this one time ({apps}).",
   "update.check.allow_uninstall_previous": "I understand the current version is removed first, and the app may be gone if the update fails ({apps}).",

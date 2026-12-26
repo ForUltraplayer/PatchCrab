@@ -65,11 +65,6 @@ fn read_marker(paths: &AppPaths) -> Option<Marker> {
     serde_json::from_slice(&fs::read(marker_path(paths)).ok()?).ok()
 }
 
-/// 도중에 꺼진 실행의 설치 · 제거 프로그램이 아직 실행 중인지. 실행 잠금을 쥔 동안에만 뜻이 있다.
-pub(crate) fn has_live_installer(paths: &AppPaths) -> bool {
-    read_marker(paths).is_some_and(|m| m.has_live_child())
-}
-
 fn marker_path(paths: &AppPaths) -> PathBuf {
     paths.cache_dir.join("running.json")
 }
@@ -118,12 +113,15 @@ impl Recorder {
     }
 
     /// 적지 못해도 실행은 계속한다. 도중에 꺼졌을 때 알려 주지 못할 뿐이다.
+    /// 쓰는 도중에 꺼져도 이전 내용이나 새 내용 가운데 하나는 남도록, 다른 파일에 쓴 뒤 한 번에 바꾼다.
     fn save(&self, marker: &Marker) {
         let write = || -> std::io::Result<()> {
             if let Some(parent) = self.path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(&self.path, serde_json::to_vec(marker)?)
+            let written = self.path.with_extension("json.new");
+            fs::write(&written, serde_json::to_vec(marker)?)?;
+            fs::rename(&written, &self.path)
         };
         let _ = write();
     }
@@ -226,7 +224,12 @@ pub struct Interruption {
 /// 도중에 꺼진 실행이 있으면 상태를 확인해 기록에 남기고, 오래된 임시 폴더를 지운다.
 /// 다른 창이나 CLI가 실행 중이면 아무것도 하지 않는다.
 pub async fn recover(paths: &AppPaths) -> Option<Interruption> {
-    let found = recover_with(paths, &UpdateRuntime::default()).await?;
+    settle(&RunLock::hold(paths).ok()?, paths).await
+}
+
+/// 잠금을 쥔 채로 확인과 기록, 목록 갱신까지 끝낸다.
+pub(crate) async fn settle(lock: &RunLock, paths: &AppPaths) -> Option<Interruption> {
+    let found = inspect(lock, paths, &UpdateRuntime::default()).await?;
     if !found.still_running && found.install_state != Some(InstallState::Kept) {
         // 목록에는 바뀌기 전의 버전이 남아 있다. 읽지 못하면 다음 확인 때 바뀐다.
         let _ = crate::refresh::refresh_inventory(paths, std::slice::from_ref(&found.app_id)).await;
@@ -234,14 +237,18 @@ pub async fn recover(paths: &AppPaths) -> Option<Interruption> {
     Some(found)
 }
 
+/// 목록은 갱신하지 않는다. 시험에서 가짜 winget과 제거 목록으로 확인할 때 쓴다.
 pub async fn recover_with(paths: &AppPaths, runtime: &UpdateRuntime) -> Option<Interruption> {
+    inspect(&RunLock::hold(paths).ok()?, paths, runtime).await
+}
+
+async fn inspect(lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> Option<Interruption> {
     let path = marker_path(paths);
     let has_leftovers = fs::read_dir(paths.downloads_staging_dir()).is_ok_and(|mut d| d.next().is_some());
     if !path.is_file() && !has_leftovers {
         return None;
     }
-    let lock = RunLock::acquire_for_recovery(paths).ok()?;
-    download::clean_leftovers(&lock, paths);
+    download::clean_leftovers(lock, paths);
     let Some((marker, marked)) = read_marker(paths).and_then(|m| Some((m.clone(), m.app?))) else {
         // 항목을 시작하기 전에 꺼졌거나 쓰는 도중에 끊긴 파일이다.
         let _ = fs::remove_file(&path);

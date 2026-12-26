@@ -120,14 +120,14 @@ struct Partial {
     path: PathBuf,
     file: File,
     bytes: u64,
-    /// 같은 파일인지 확인할 수 있는 값. 없으면 이어받지 않는다.
-    etag: Option<String>,
+    /// 같은 파일인지 확인할 수 있는 값과 처음 응답이 알린 전체 크기. 하나라도 없으면 이어받지 않는다.
+    source: Option<(String, u64)>,
 }
 
 impl Partial {
-    fn restart(&mut self, etag: Option<String>) -> std::io::Result<()> {
+    fn restart(&mut self, source: Option<(String, u64)>) -> std::io::Result<()> {
         self.file = File::create(&self.path)?;
-        (self.bytes, self.etag) = (0, etag);
+        (self.bytes, self.source) = (0, source);
         Ok(())
     }
 }
@@ -177,7 +177,7 @@ pub async fn download_file_with_sha256(
     let name = dest_path.file_name().and_then(|n| n.to_str()).unwrap_or("download");
     let path = dest_path.with_file_name(format!("{name}.part"));
     let file = File::create(&path).map_err(|e| DownloadFailure::disk(&e))?;
-    let mut partial = Partial { path, file, bytes: 0, etag: None };
+    let mut partial = Partial { path, file, bytes: 0, source: None };
 
     let request = Request { client, first, allow_insecure_localhost, cancel: &cancel, policy, on_event };
     let result = request.run(&mut partial).await;
@@ -244,7 +244,7 @@ impl Request<'_> {
             }
             let wait = asked.unwrap_or(self.policy.first_delay * 2u32.pow(attempt));
             attempt += 1;
-            let resumable = partial.bytes > 0 && partial.etag.is_some();
+            let resumable = partial.bytes > 0 && partial.source.is_some();
             self.emit(DownloadEvent::Retry { attempt, max: self.policy.retries, wait, resumable, failure });
             self.unless_cancelled(tokio::time::sleep(wait)).await?;
         }
@@ -253,11 +253,11 @@ impl Request<'_> {
     /// 리다이렉트된 주소는 서명이 곧 만료되므로 시도할 때마다 원래 주소부터 다시 따라간다.
     async fn attempt(&self, partial: &mut Partial) -> Result<String, Interrupted> {
         let invalid = |message| Interrupted::Stop(DownloadFailure::new(FailureKind::Invalid, message));
-        let resume = partial.etag.clone().filter(|_| partial.bytes > 0);
+        let resume = partial.source.clone().filter(|_| partial.bytes > 0);
         let mut current = self.first.clone();
         for _ in 0..=MAX_REDIRECTS {
             let mut request = self.client.get(current.as_str()).header(USER_AGENT, APP_USER_AGENT);
-            if let Some(etag) = &resume {
+            if let Some((etag, _)) = &resume {
                 request = request.header(RANGE, format!("bytes={}-", partial.bytes)).header(IF_RANGE, etag);
             }
             let response = self
@@ -273,7 +273,7 @@ impl Request<'_> {
                 current = validate_download_url(next.as_str(), self.allow_insecure_localhost).map_err(Interrupted::Stop)?;
                 continue;
             }
-            self.receive(response, partial, resume.as_deref()).await?;
+            self.receive(response, partial, resume.as_ref()).await?;
             return Ok(current.to_string());
         }
         Err(invalid(msg!(DownloadRedirectLimit)))
@@ -283,7 +283,7 @@ impl Request<'_> {
         &self,
         mut response: Response,
         partial: &mut Partial,
-        resume: Option<&str>,
+        resume: Option<&(String, u64)>,
     ) -> Result<(), Interrupted> {
         let disk = |e: std::io::Error| Interrupted::Stop(DownloadFailure::disk(&e));
         let status = response.status();
@@ -294,25 +294,29 @@ impl Request<'_> {
         let total = match status {
             StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => {
                 let headers = response.headers();
-                let same_file = strong_etag(headers).is_none_or(|etag| Some(etag.as_str()) == resume);
+                let source = strong_etag(headers).zip(content_range(headers).map(|(_, total)| total));
                 match content_range(headers) {
                     Some((start, total))
-                        if status == StatusCode::PARTIAL_CONTENT && resume.is_some() && same_file && start == partial.bytes =>
+                        if status == StatusCode::PARTIAL_CONTENT
+                            && resume.is_some()
+                            && source.as_ref() == resume
+                            && start == partial.bytes =>
                     {
                         self.emit(DownloadEvent::Resumed { from: start });
                         Some(total)
                     }
-                    // 요청한 위치와 다르면 섞지 않고 처음부터 다시 받는다.
+                    // 위치나 전체 크기가 다르거나 같은 파일이라고 확인되지 않으면 섞지 않고 처음부터 다시 받는다.
                     _ => {
                         partial.restart(None).map_err(disk)?;
                         return Err(Interrupted::Retry(http, None));
                     }
                 }
             }
-            _ if status.is_success() => {
+            StatusCode::OK => {
                 // 이어받기를 요청했어도 200이면 파일이 바뀌었거나 이어받기를 지원하지 않는 것이다.
-                partial.restart(strong_etag(response.headers())).map_err(disk)?;
-                response.content_length()
+                let total = response.content_length();
+                partial.restart(strong_etag(response.headers()).zip(total)).map_err(disk)?;
+                total
             }
             StatusCode::REQUEST_TIMEOUT
             | StatusCode::TOO_MANY_REQUESTS
@@ -341,6 +345,9 @@ impl Request<'_> {
         match total {
             Some(total) if total != partial.bytes => {
                 Err(network(msg!(DownloadInterrupted, detail = format!("{} / {total} bytes", partial.bytes))))
+            }
+            _ if partial.bytes == 0 => {
+                Err(Interrupted::Stop(DownloadFailure::new(FailureKind::Invalid, msg!(DownloadEmpty))))
             }
             _ => Ok(()),
         }

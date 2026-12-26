@@ -436,7 +436,8 @@ async fn run_check(
         .apps
         .iter()
         .filter(|app| only_ids.map_or(!app.ignored, |ids| ids.contains(&app.id)))
-        .filter_map(|app| Some((app.id.clone(), app.winget.clone().filter(|w| w.available_version.is_some())?)))
+        .filter_map(detect::winget_manifest::target)
+        .filter(|(_, winget)| winget.available_version.is_some())
         .collect();
     let winget_client = Arc::clone(&client);
     let winget_checks = tokio::spawn(async move {

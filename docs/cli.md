@@ -221,14 +221,18 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 ### 설치 범위와 실행 권한
 
 - `install_scope`는 `machine`(모든 사용자용), `user`(현재 사용자용), `unknown`(확인하지 못함) 중 하나임. 판정 근거는 `show`의 `install_scope.evidence`에 있음
-- `scope_warning`이 있으면 선택한 파일의 범위가 지금 프로그램과 다름. 그대로 실행하면 하나 더 설치될 수 있으므로 `--asset`으로 같은 범위의 파일을 고르고, 그래도 실행하려면 `--allow-scope-change`를 더함
+- `scope_warning`이 있으면 그대로 실행했을 때 범위가 바뀌거나 하나 더 설치될 수 있음. 원인은 `scope_warning_i18n.code`로 구분함
+  - `asset_scope_differs`: 선택한 파일의 범위가 지금 프로그램과 다름. `--asset`으로 같은 범위의 파일을 고름
+  - `admin_scope_uncertain`: 관리자 권한으로 실행 중이고, 현재 사용자용 프로그램의 새 설치 파일이 현재 사용자용으로 정해져 있지 않음. 일반 권한 터미널에서 다시 실행함
+- 그래도 실행하려면 `--allow-scope-change`를 더함. 일반 권한으로 만든 계획을 관리자 권한 터미널에서 실행하면 계획에 `scope_warning`이 없어도 같은 확인을 거침
+- `scope_argument`가 있으면 winget에 그 값을 `--scope`로 넘김
 - 결과의 `scope_change`가 있으면 범위가 바뀌었거나(`moved`) 하나 더 설치된 것임(`added`). `added`이면 쓰지 않는 쪽을 `uninstall`로 삭제함
 
 | `block_code` | 원인 | 할 일 |
 |---|---|---|
 | `scope_unsupported` | 새 버전에 지금 범위의 설치 파일이 없음 | 지금 버전을 계속 쓰거나, 삭제한 뒤 다른 범위로 새로 설치함 |
 | `scope_ambiguous` | 두 범위에 모두 설치되어 있고 어느 쪽이 업데이트될지 정할 수 없음 | 쓰지 않는 쪽을 삭제한 뒤 다시 확인함 |
-| `scope_differs` | 선택한 파일의 범위가 다르고 `--allow-scope-change`가 없음 | 다른 파일을 고르거나 옵션을 더함 |
+| `scope_differs` | 범위가 바뀌거나 하나 더 설치될 수 있고 `--allow-scope-change`가 없음 | 관리자 권한이면 일반 권한 터미널에서 다시 실행함. 아니면 다른 파일을 고르거나 옵션을 더함 |
 | `other_account` | 로그인한 사용자와 다른 계정으로 실행 중임 | 로그인한 계정의 일반 권한 터미널에서 다시 실행함 |
 | `admin_context_prohibited` | 관리자 권한에서 설치할 수 없는 프로그램임 | 일반 권한 터미널에서 다시 실행함 |
 | `admin_required` | 관리자 권한이 필요함 | 관리자 권한 터미널에서 다시 실행하거나 프로그램 안의 업데이트 기능을 사용함 |
@@ -240,6 +244,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 
 - 앱이나 다른 터미널에서 업데이트, 삭제, 되돌리기를 실행하는 중이면 실행하지 않고 `error_i18n.code`가 `another_run_active`인 오류와 종료 코드 `1`로 끝남. 앞의 실행이 끝난 뒤 다시 실행함
 - 앱이 꺼진 뒤에도 설치 프로그램이 계속 실행 중이면 `interrupted_still_running` 오류와 종료 코드 `1`로 끝남. 설치 프로그램이 끝난 뒤 다시 실행함
+- 이전 실행이 도중에 꺼졌으면 그 결과를 먼저 확인해 표준 오류(stderr)에 알리고 `history`에 남긴 뒤 새 실행을 시작함
 - 조회와 계획 만들기는 다른 실행 중에도 할 수 있음
 
 ### 실행 중인 프로그램 닫기
@@ -446,7 +451,7 @@ appkeep show missing-00000000 --json
 | `2.0` 내 7차 추가 필드 | 프로그램: `version_evidence`(버전 확인 근거) · `downloads_file` · `received_file` · `received_copies` · `no_update_file`<br>저장소 · 릴리스: `github.package` · `github.packages` · `release.file_version`<br>winget: `winget.confirmed_match`(`matched` · `not_matched` · `check_failed`)<br>요약: `summary.received_files`(받은 파일은 `summary.total` 등 다른 개수에서 제외)<br>계획: `method`의 `npm` · `uv` 값, `command` · `install_location`, `block_code`의 `admin_required` 값<br>백업 · 기록: `backup.reinstall`, `outcome`의 `uninstalled` 값<br>설정: `winget_ids` · `link_packages` · `received_shown` | 버전 번호 · 기존 필드 의미 유지 |
 | `2.0` 내 10차 추가 필드 | 프로그램: `executable_version.version`(실행 파일 버전) · `executable_version.same_product`(실행 파일의 제품 이름과 프로그램 이름 일치 여부)<br>상태 사유 코드: `executable_up_to_date` · `executable_version_unclear`<br>진행 상황: `item_index` · `item_total` · `completed` · `waiting_for` | 버전 번호 · 기존 필드 의미 유지 · `installed_version_raw`는 설치 정보의 값 유지 |
 | `2.0` 내 11차 추가 필드 | 프로그램: `winget.installed_architecture` · `winget.upgrade_behavior` · `winget.found_by_id`<br>계획: `needs_attention` · `upgrade_behavior` · `running`(`pid` · `started_at` · `name` · `path` · `started_by` · `close_block`) · `running_unknown` · `close_block`, `block_code`의 `uninstalls_previous` · `winget_upgrade_denied` · `winget_package_not_found` 값<br>결과 · 기록: `install_state` · `state_basis` · `exit_code` · `installer_exit_code` · `reinstall_command`<br>실행 요약: `removed` · `not_run` · `refresh_error`<br>진행 상황: `stage`의 `close` · `wait_finish` · `refresh` 값, `waiting_for`의 `leftover_process` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
-| `2.0` 내 12차 추가 필드 | 프로그램: `install_scope`(`scope` · `evidence`) · `winget.installer`(`elevation` · `scope_support` · `packaged_service`)<br>계획: `install_scope` · `both_scopes` · `installer` · `scope_warning` · `other_account` · `download`(`known_bytes` · `unknown_items` · `shortages`), `block_code`의 `disk_space_low` · `other_account` · `scope_unsupported` · `scope_ambiguous` · `scope_differs` · `elevation_declined` · `elevation_missing` 값<br>결과 · 기록: `scope_change` · `winget_log` · `run_id` · `version_after`(기록만)<br>실행 요약: `run_id` · `not_run[].reason`의 `network_lost` 값<br>진행 상황: `run_downloaded_bytes` · `run_total_bytes` | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
+| `2.0` 내 12차 추가 필드 | 프로그램: `install_scope`(`scope` · `evidence`) · `winget.installer`(`elevation` · `scope_support` · `packaged_service`)<br>계획: `install_scope` · `both_scopes` · `scope_argument` · `installer` · `scope_warning` · `other_account` · `download`(`known_bytes` · `unknown_items` · `shortages`), `block_code`의 `disk_space_low` · `other_account` · `scope_unsupported` · `scope_ambiguous` · `scope_differs` · `elevation_declined` · `elevation_missing` 값<br>결과 · 기록: `scope_change` · `winget_log` · `run_id` · `version_after`(기록만)<br>실행 요약: `run_id` · `not_run[].reason`의 `network_lost` 값<br>진행 상황: `run_downloaded_bytes` · `run_total_bytes` | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 
 ## 데이터 저장 위치
 

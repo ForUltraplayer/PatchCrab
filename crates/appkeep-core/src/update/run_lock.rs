@@ -1,7 +1,7 @@
 //! @file run_lock.rs
 //! @brief 앱과 CLI를 통틀어 업데이트 · 삭제 · 되돌리기를 한 번에 하나만 실행하게 하는 파일 잠금
 
-use crate::diagnostics::run;
+use crate::diagnostics::run::{self, Interruption};
 use crate::state::AppPaths;
 use crate::{AppKeepError, Result};
 use std::fs::{self, File, TryLockError};
@@ -14,17 +14,19 @@ pub struct RunLock {
 }
 
 impl RunLock {
+    /// 새 실행을 시작할 때 쓴다. 도중에 꺼진 실행이 남아 있으면 그 결과부터 확인해 기록하고 함께 돌려준다.
+    /// 새 실행이 이전 표시를 덮어쓰지 않도록, 확인한 뒤에도 잠금을 놓지 않는다.
     /// 다른 창이나 명령이 실행 중이거나, 앱이 꺼진 뒤에도 그때의 설치 프로그램이 실행 중이면 [`AppKeepError::Busy`]이다.
-    pub fn acquire(paths: &AppPaths) -> Result<Self> {
-        let lock = Self::acquire_for_recovery(paths)?;
-        if run::has_live_installer(paths) {
-            return Err(AppKeepError::Busy(msg!(InterruptedStillRunning)));
+    pub async fn acquire(paths: &AppPaths) -> Result<(Self, Option<Interruption>)> {
+        let lock = Self::hold(paths)?;
+        match run::settle(&lock, paths).await {
+            Some(found) if found.still_running => Err(AppKeepError::Busy(found.message_i18n)),
+            found => Ok((lock, found)),
         }
-        Ok(lock)
     }
 
-    /// 도중에 꺼진 실행을 확인할 때만 쓴다. 남아 있는 설치 프로그램은 부른 쪽에서 확인한다.
-    pub(crate) fn acquire_for_recovery(paths: &AppPaths) -> Result<Self> {
+    /// 도중에 꺼진 실행을 확인하지 않고 잠그기만 한다. 새 실행은 [`Self::acquire`]로 시작한다.
+    pub fn hold(paths: &AppPaths) -> Result<Self> {
         let path = paths.run_lock_path();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -46,12 +48,12 @@ mod tests {
     fn refuses_a_second_holder_and_recovers_without_deleting_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::from_root(dir.path().join("a"));
-        let first = RunLock::acquire(&paths).unwrap();
-        assert!(matches!(RunLock::acquire(&paths), Err(AppKeepError::Busy(_))));
+        let first = RunLock::hold(&paths).unwrap();
+        assert!(matches!(RunLock::hold(&paths), Err(AppKeepError::Busy(_))));
         // 다른 데이터 폴더의 실행은 막지 않는다.
-        assert!(RunLock::acquire(&AppPaths::from_root(dir.path().join("b"))).is_ok());
+        assert!(RunLock::hold(&AppPaths::from_root(dir.path().join("b"))).is_ok());
         drop(first);
         assert!(paths.run_lock_path().is_file());
-        assert!(RunLock::acquire(&paths).is_ok());
+        assert!(RunLock::hold(&paths).is_ok());
     }
 }

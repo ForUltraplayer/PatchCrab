@@ -421,7 +421,7 @@
   "update.check.allow_recent": "최소 경과일이 지나지 않은 최근 출시 릴리스임을 확인했습니다({apps}).",
   "update.check.allow_owner_change": "저장소 소유자가 바뀐 것을 확인했습니다({apps}).",
   "update.check.allow_version_mismatch": "배포 파일 이름의 버전과 릴리스 버전이 다른 것을 확인했습니다({apps}).",
-  "update.check.allow_scope_change": "선택한 파일의 설치 범위가 지금 프로그램과 다르며, 하나 더 설치될 수 있음을 확인했습니다({apps}).",
+  "update.check.allow_scope_change": "설치 범위가 바뀌거나 하나 더 설치될 수 있음을 확인했습니다({apps}).",
   "update.check.allow_unverified": "SHA-256 검증 정보가 없는 파일임을 확인했고 그대로 진행합니다({apps}).",
   "update.check.allow_protected": "덮어쓰기 방지를 설정한 프로그램을 이번 한 번만 덮어쓰도록 허용합니다({apps}).",
   "update.check.allow_uninstall_previous": "기존 버전을 먼저 지우며, 실패하면 프로그램이 없어질 수 있음을 확인했습니다({apps}).",

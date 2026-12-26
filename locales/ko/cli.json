@@ -218,7 +218,7 @@
   "help.update.allow_protected": "덮어쓰기 방지를 설정한 프로그램도 진행",
   "help.update.allow_recent": "최소 경과일이 지나지 않은 최근 출시 릴리스도 진행",
   "help.update.allow_version_mismatch": "배포 파일 이름의 버전이 릴리스 버전과 달라도 진행 (설치된 버전 이하인 파일은 이 옵션으로도 실행하지 않음)",
-  "help.update.allow_scope_change": "설치 범위가 지금 프로그램과 다른 파일도 진행",
+  "help.update.allow_scope_change": "설치 범위가 바뀌거나 하나 더 설치될 수 있는 업데이트도 진행",
   "help.update.allow_uninstall_previous": "기존 버전을 먼저 지우는 업데이트도 진행 (실패하면 프로그램이 없어질 수 있음)",
   "help.update.close_running": "실행 중인 프로그램에 닫기를 요청한 뒤 진행 (저장 여부를 물으면 대답할 때까지 기다림)",
   "help.update.force_close": "닫히지 않으면 강제로 끝냄 (저장하지 않은 내용이 사라짐, --close-running과 함께 지정)",

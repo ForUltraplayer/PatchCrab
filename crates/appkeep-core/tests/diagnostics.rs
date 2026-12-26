@@ -179,7 +179,7 @@ async fn tells_what_happened_to_a_run_that_was_cut_off() {
 
     // 다른 창이 실행 중이면 끊긴 것이 아니다.
     cut_off(RunKind::Update, "apply", None);
-    let lock = RunLock::acquire(&pc.paths).unwrap();
+    let lock = RunLock::hold(&pc.paths).unwrap();
     assert_eq!(recover_with(&pc.paths, &runtime).await, None);
     drop(lock);
     assert!(recover_with(&pc.paths, &runtime).await.is_some());
@@ -240,6 +240,30 @@ async fn a_cut_off_run_does_not_log_the_name_of_a_private_tool() {
     assert!(!text.contains("secret-corp"), "{text}");
 }
 
+/// 앱을 다시 켜지 않고 새 실행을 시작해도, 그 전에 꺼진 실행의 결과를 확인해 남긴 뒤에 시작한다.
+#[tokio::test]
+async fn a_new_run_settles_the_one_that_was_cut_off_first() {
+    let pc = Pc::new();
+    let (old, next) = (pc.install("한글 도구"), pc.install("Next"));
+    pc.save(vec![old.clone(), next.clone()]);
+    let rec = Recorder::start(&pc.paths, RunKind::Update, 1, None);
+    let cut_off = rec.run_id.clone();
+    rec.item(&old, "winget", Some("2.0.0"));
+    rec.stage(&old.id, "download");
+    std::mem::forget(rec);
+
+    let (lock, found) = RunLock::acquire(&pc.paths).await.unwrap();
+    assert_eq!(found.map(|f| (f.run_id, f.app_name)), Some((cut_off.clone(), old.name.clone())));
+    let rec = Recorder::start(&pc.paths, RunKind::Update, 1, None);
+    rec.item(&next, "winget", Some("2.0.0"));
+    let records = HistoryStore::new(pc.paths.history_path()).load().unwrap();
+    assert_eq!(records.iter().map(|r| r.run_id.as_deref()).collect::<Vec<_>>(), [Some(cut_off.as_str())]);
+    // 새 실행의 표시는 그대로 있고, 끝나면 이전 실행을 다시 알리지 않는다.
+    assert!(pc.paths.cache_dir.join("running.json").is_file());
+    drop((rec, lock));
+    assert!(RunLock::acquire(&pc.paths).await.unwrap().1.is_none());
+}
+
 #[tokio::test]
 async fn waits_for_an_installer_that_outlived_the_app() {
     let pc = Pc::new();
@@ -264,14 +288,14 @@ async fn waits_for_an_installer_that_outlived_the_app() {
     let found = recover_with(&pc.paths, &runtime).await.unwrap();
     assert!(found.still_running && found.install_state.is_none());
     // 그 설치 프로그램이 끝나기 전에는 새 업데이트도 시작하지 않는다.
-    assert!(RunLock::acquire(&pc.paths).is_err());
+    assert!(RunLock::acquire(&pc.paths).await.is_err());
     assert!(HistoryStore::new(pc.paths.history_path()).load().unwrap().is_empty());
     installer.kill().unwrap();
     installer.wait().unwrap();
     // 끝난 뒤에는 결과를 확인하고 기록에 남긴다.
     let found = recover_with(&pc.paths, &runtime).await.unwrap();
     assert_eq!((found.still_running, found.install_state), (false, Some(InstallState::Kept)));
-    assert!(RunLock::acquire(&pc.paths).is_ok());
+    assert!(RunLock::acquire(&pc.paths).await.unwrap().1.is_none());
 }
 
 #[test]

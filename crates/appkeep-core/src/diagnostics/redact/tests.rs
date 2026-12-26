@@ -33,6 +33,83 @@ fn hides_user_folders_in_every_spelling() {
     ]);
 }
 
+/// 같은 이름이 구분자 하나를 두고 이어져도 모두 가린다.
+#[test]
+fn hides_a_name_that_repeats_right_after_itself() {
+    let redactor = Redactor::with_names([("john", "<user>"), ("User", "<user>"), ("Computer", "<computer>")]);
+    for (before, after) in [
+        (r"C:\Program Files\john\john\app.exe", r"C:\Program Files\<user>\<user>\app.exe"),
+        ("john john,john", "<user> <user>,<user>"),
+        // 가린 자리의 글자와 이름이 같아도 다시 가리지 않는다.
+        (r"C:\Users\User\AppData", r"C:\Users\<user>\AppData"),
+        ("scope user on this computer", "scope user on this computer"),
+    ] {
+        let once = redactor.apply(before).text;
+        assert_eq!(once, after);
+        assert_eq!(redactor.apply(&once).text, after);
+    }
+}
+
+/// 두 글자 이름은 흔하지만 다른 낱말에도 섞여 있으므로 따로 떨어져 있을 때만 가린다.
+#[test]
+fn hides_short_names_only_when_they_stand_alone() {
+    let korean = Redactor::with_names([("민수", "<user>"), ("go", "<user>"), ("C", "<user>")]);
+    for (before, after) in [
+        (r"DESK\민수", r"DESK\<user>"),
+        (r#"{"p":"C:\\Program Files\\민수\\a.exe"}"#, r#"{"p":"C:\\Program Files\\<user>\\a.exe"}"#),
+        ("소유자 민수, '민수' (민수)", "소유자 <user>, '<user>' (<user>)"),
+        ("민수의 PC와 국민수첩", "민수의 PC와 국민수첩"),
+        (r"\ubbfc\uc218 \uad6d\ubbfc\uc218\ucca9", r"<user> \uad6d\ubbfc\uc218\ucca9"),
+        (r"DESK\go go google", r"DESK\<user> <user> google"),
+        // 패키지 ID · 버전 · 옵션 · 드라이브는 원인을 찾는 데 필요하다.
+        ("--id Acme.go --go=1 v1.go-2 go.exe", "--id Acme.go --go=1 v1.go-2 go.exe"),
+        (r"C:\Program Files\Tool", r"C:\Program Files\Tool"),
+    ] {
+        let once = korean.apply(before).text;
+        assert_eq!(once, after);
+        assert_eq!(korean.apply(&once).text, after);
+    }
+}
+
+#[test]
+fn hides_every_spelling_of_a_network_share() {
+    check(&[
+        (r"path:\\files\team\setup.exe", r"path:\\<server>\<share>\setup.exe"),
+        (r"\\?\UNC\files\team\setup.exe", r"\\?\UNC\<server>\<share>\setup.exe"),
+        (r#""\\\\?\\UNC\\files\\team\\a.exe""#, r#""\\\\?\\UNC\\<server>\\<share>\\a.exe""#),
+        ("file://files.company.com/team/a.exe", "file://<server>/<share>/a.exe"),
+        ("file:////files/team/a.exe", "file:////<server>/<share>/a.exe"),
+        (r"https:\/\/example.com\/a", r"https:\/\/example.com\/a"),
+        (r"\\?\C:\Program Files\Tool", r"\\?\C:\Program Files\Tool"),
+        (r#"{"p":"C:\\Windows\\System32\\a.dll"}"#, r#"{"p":"C:\\Windows\\System32\\a.dll"}"#),
+    ]);
+}
+
+/// 사람이나 회사의 이름이 들어 있을 수 있는 폴더는 깊이만 남긴다.
+#[test]
+fn hides_folder_names_outside_the_standard_places() {
+    check(&[
+        (r"D:\김철수_개인\Tools\app.exe", r"D:\<folder>\<folder>\app.exe"),
+        (r#"{"p":"D:\\김철수 개인\\my app.exe"}"#, r#"{"p":"D:\\<folder>\\my app.exe"}"#),
+        (r"D:\OneDrive - 회사명\a\setup.exe /quiet", r"D:\<folder>\<folder>\setup.exe /quiet"),
+        (r"C:\Users\kim\OneDrive - 회사명\문서\a.txt", r"C:\Users\<user>\OneDrive - <folder>\문서\a.txt"),
+        ("d:/work/회사/a.log and E:/x/b.log", "d:/<folder>/<folder>/a.log and E:/<folder>/b.log"),
+        (r"\\files\team\김철수\setup.exe", r"\\<server>\<share>\<folder>\setup.exe"),
+        ("file:///D:/회사/a.txt", "file:///D:/<folder>/a.txt"),
+        // 경로만 든 값은 마지막 폴더까지 가린다.
+        (r"D:\김철수_개인\Tools", r"D:\<folder>\<folder>"),
+        (r"D:\김철수 개인\", r"D:\<folder>\"),
+        (r"D:\app.exe", r"D:\app.exe"),
+        (r"D:\", r"D:\"),
+        // 표준 폴더와 원인을 찾는 데 필요한 값은 남긴다.
+        (r"C:\Program Files (x86)\Acme\Tool\a.exe", r"C:\Program Files (x86)\Acme\Tool\a.exe"),
+        (r"C:\ProgramData\Acme\x", r"C:\ProgramData\Acme\x"),
+        (r"C:\Windows\Installer\b06c6d.msi", r"C:\Windows\Installer\b06c6d.msi"),
+        (r"ARP\Machine\X64\{23A3C2D3} 7.6.11.0 0x8A150006 Acme.Tool", r"ARP\Machine\X64\{23A3C2D3} 7.6.11.0 0x8A150006 Acme.Tool"),
+        (r"HKLM:\SOFTWARE\Acme\Tool", r"HKLM:\SOFTWARE\Acme\Tool"),
+    ]);
+}
+
 #[test]
 fn hides_names_outside_paths() {
     check(&[
@@ -79,6 +156,5 @@ fn trims_addresses_and_hides_unconfirmed_repositories() {
         ("http://10.0.0.5/x and http://127.0.0.1:80/", "http://<internal> and http://<internal>"),
         (r"\\files\team\setup.exe", r"\\<server>\<share>\setup.exe"),
         (r#"{"p":"\\\\files\\team\\setup.exe"}"#, r#"{"p":"\\\\<server>\\<share>\\setup.exe"}"#),
-        (r"\\?\C:\Tools", r"\\?\C:\Tools"),
     ]);
 }

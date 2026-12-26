@@ -242,7 +242,7 @@
   "help.update.allow_protected": "Allow apps set to \"Don't overwrite\"",
   "help.update.allow_recent": "Allow releases below the minimum release age",
   "help.update.allow_version_mismatch": "Allow a file whose version differs from the release version (files not newer than the installed version stay blocked)",
-  "help.update.allow_scope_change": "Allow a file whose install scope differs from the installed app",
+  "help.update.allow_scope_change": "Also run updates that could change the install scope or install a second copy",
   "help.update.allow_uninstall_previous": "Allow updates that remove the current version first (if one fails, the app may be gone)",
   "help.update.close_running": "Ask running apps to close first (waits for your answer if one asks to save)",
   "help.update.force_close": "End apps that don't close (unsaved work is lost; requires --close-running)",

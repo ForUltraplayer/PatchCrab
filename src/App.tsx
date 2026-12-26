@@ -36,6 +36,7 @@ import {
   linkReposBatch,
   listenBatchSuggestProgress,
   listenFileDrop,
+  listenInterrupted,
   listenUpdateProgress,
   loadInitialState,
   loadUpdateHistory,
@@ -119,6 +120,7 @@ import type {
   BatchLinkInput,
   BatchSuggestProgress,
   HistoryRecord,
+  InterruptedPayload,
   Interruption,
   InventorySnapshot,
   Language,
@@ -381,20 +383,19 @@ export function App() {
     setLanguage(next);
   }, []);
 
-  /** 도중에 꺼진 업데이트나 삭제가 있으면 확인한 결과를 배너로 알린다. */
-  const noticeInterrupted = useCallback(async () => {
-    try {
-      const found = await recoverInterrupted();
-      if (!found) return;
-      setInterruption(found.interruption);
-      if (found.snapshot) {
-        setSnapshot(found.snapshot);
-        setSummary(found.summary);
-      }
-    } catch (err) {
-      setErrorMsg(errorText(err));
+  /** 도중에 꺼진 업데이트나 삭제를 확인한 결과를 배너로 알린다. */
+  const showInterrupted = useCallback((found: InterruptedPayload) => {
+    setInterruption(found.interruption);
+    if (found.snapshot) {
+      setSnapshot(found.snapshot);
+      setSummary(found.summary);
     }
   }, []);
+
+  const noticeInterrupted = useCallback(async () => {
+    const found = await recoverInterrupted();
+    if (found) showInterrupted(found);
+  }, [showInterrupted]);
 
   const flash = useCallback((msg: string) => {
     setNotice(msg);
@@ -501,6 +502,10 @@ export function App() {
     let unlistenBatch: (() => void) | undefined;
     let unlistenUpdate: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
+    let unlistenInterrupted: (() => void) | undefined;
+    void listenInterrupted(showInterrupted).then((fn) => {
+      unlistenInterrupted = fn;
+    });
     void listenBatchSuggestProgress((p) => {
       setBatchProgress(p);
     }).then((fn) => {
@@ -539,8 +544,9 @@ export function App() {
       unlistenBatch?.();
       unlistenUpdate?.();
       unlistenDrop?.();
+      unlistenInterrupted?.();
     };
-  }, []);
+  }, [showInterrupted]);
 
   const apps = snapshot?.apps ?? [];
 

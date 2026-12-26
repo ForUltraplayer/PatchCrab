@@ -218,7 +218,7 @@
   "help.update.allow_protected": "「上書きしない」に設定したアプリも許可",
   "help.update.allow_recent": "最短経過日数に達していないリリースも許可",
   "help.update.allow_version_mismatch": "ファイル名のバージョンがリリースと異なる場合も許可 (現在のバージョン以下のブロックは解除不可)",
-  "help.update.allow_scope_change": "インストール範囲が現在のアプリと異なるファイルも続行",
+  "help.update.allow_scope_change": "インストール範囲が変わるか、もう一つインストールされる可能性がある更新も実行",
   "help.update.allow_uninstall_previous": "現在のバージョンを先に削除する更新も許可 (失敗するとアプリがなくなる可能性あり)",
   "help.update.close_running": "実行中のアプリに終了を要求してから続行 (保存の確認には応答するまで待機)",
   "help.update.force_close": "終了しない場合は強制終了 (保存していない内容は失われます。--close-running と併用)",

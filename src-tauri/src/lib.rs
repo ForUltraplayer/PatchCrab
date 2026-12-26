@@ -12,7 +12,7 @@ use appkeep_core::model::{
 };
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
-    BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunSlot, RunningProcess,
+    BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
     UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, backup as update_backup, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen_program, execute_update_plan as core_execute_update_plan,
     prepare_update_plan as core_prepare_update_plan, rollback_any, sys,
@@ -195,20 +195,32 @@ fn load_initial_state() -> Result<InitialPayload, Message> {
     })
 }
 
+/// 목록을 읽지 못해도 도중에 꺼진 실행의 결과는 알린다.
+fn interrupted_payload(paths: &AppPaths, interruption: Interruption) -> InterruptedPayload {
+    let view = reload_view(paths).ok();
+    let (snapshot, summary) = view.map(|v| (v.snapshot, v.summary)).unzip();
+    InterruptedPayload { interruption, snapshot, summary }
+}
+
 /// 도중에 꺼진 업데이트나 삭제가 있으면 결과를 확인해 알린다. 바뀐 목록도 함께 돌려준다.
 #[tauri::command]
-async fn recover_interrupted() -> Result<Option<InterruptedPayload>, Message> {
+async fn recover_interrupted() -> Option<InterruptedPayload> {
     let paths = AppPaths::resolve();
-    let Some(interruption) = recover(&paths).await else {
-        return Ok(None);
-    };
-    let config = load_config(&paths)?;
-    let mut snapshot = InventoryStore::new(paths.inventory_path()).load()?;
-    if let Some(snap) = snapshot.as_mut() {
-        hydrate_snapshot_for_view(&paths, &config, snap);
+    recover(&paths).await.map(|found| interrupted_payload(&paths, found))
+}
+
+/// 새 실행을 시작한다. 그 전에 꺼진 실행이 있었으면, 새 실행의 성공 여부와 관계없이 화면에 알린다.
+async fn begin_run<'a>(
+    app_handle: &tauri::AppHandle,
+    slot: &'a RunSlot,
+    paths: &AppPaths,
+    control: RunControl,
+) -> Result<RunGuard<'a>, Message> {
+    let running = slot.begin(paths, control).await?;
+    if let Some(found) = running.interrupted() {
+        let _ = app_handle.emit("run-interrupted", &interrupted_payload(paths, found.clone()));
     }
-    let summary = snapshot.as_ref().map(summarize_snapshot);
-    Ok(Some(InterruptedPayload { interruption, snapshot, summary }))
+    Ok(running)
 }
 
 #[tauri::command]
@@ -548,13 +560,14 @@ async fn preview_uninstall(app_id: String) -> Result<UninstallPlan, Message> {
 
 #[tauri::command]
 async fn execute_uninstall(
+    app_handle: tauri::AppHandle,
     slot: tauri::State<'_, RunSlot>,
     state: tauri::State<'_, UninstallState>,
     app_id: String,
     plan_id: String,
 ) -> Result<UninstallPayload, Message> {
     let paths = AppPaths::resolve();
-    let running = slot.begin(&paths, RunControl::default())?;
+    let running = begin_run(&app_handle, &slot, &paths, RunControl::default()).await?;
     let stop = Arc::new(AtomicBool::new(false));
     if let Ok(mut slot) = state.stop_waiting.lock() {
         *slot = Some(Arc::clone(&stop));
@@ -693,7 +706,7 @@ async fn execute_update_plan(
 ) -> Result<UpdateRunPayload, Message> {
     let control = RunControl::default();
     let paths = AppPaths::resolve();
-    let running = state.begin(&paths, control.clone())?;
+    let running = begin_run(&app_handle, &state, &paths, control.clone()).await?;
     let handle = app_handle.clone();
     let progress = move |ev: appkeep_core::update::UpdateProgressEvent| {
         let _ = handle.emit("update-progress", &ev);
@@ -791,12 +804,13 @@ fn reopen_app(state: tauri::State<'_, CloseState>, app_id: String) -> Result<(),
 
 #[tauri::command]
 async fn rollback_app(
+    app_handle: tauri::AppHandle,
     slot: tauri::State<'_, RunSlot>,
     app_id: String,
     backup_id: Option<String>,
 ) -> Result<RollbackPayload, Message> {
     let paths = AppPaths::resolve();
-    let running = slot.begin(&paths, RunControl::default())?;
+    let running = begin_run(&app_handle, &slot, &paths, RunControl::default()).await?;
     let outcome = rollback_any(running.lock(), &paths, &app_id, backup_id.as_deref()).await?;
     let snapshot = InventoryStore::new(paths.inventory_path())
         .load()?

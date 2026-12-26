@@ -19,6 +19,9 @@ pub struct Redacted {
 struct Name {
     pattern: Regex,
     label: &'static str,
+    /// 두 글자 이하의 이름은 다른 낱말에 섞여 있을 때가 많아 더 엄격하게 본다.
+    short: bool,
+    ascii: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -44,9 +47,28 @@ static PAIR: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static URL: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?i)\b([a-z][a-z0-9+.\-]*)://([^\s"'<>\\|]+)"#));
+/// 앞의 낱말은 `path:\\서버`처럼 붙여 쓴 것이다. 한 글자면 JSON으로 바뀐 드라이브(`C:\\Users`)이므로 두 글자부터 본다.
 static UNC: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r#"(^|[\s"'=(,\[])(\\{2}|\\{4})([^\\/\s"'<>|:*?.][^\\/\s"'<>|:*?]*)(\\{1,2})([^\\/\s"'<>|:*?]+)"#)
+    regex(&format!(r#"(^|[\s"'=(,\[;|]|[A-Za-z0-9_]{{2,}}:)(\\{{2}}|\\{{4}}){SHARE}"#))
 });
+static LONG_UNC: LazyLock<Regex> = LazyLock::new(|| regex(&format!(r#"((?:\\{{2}}|\\{{4}})[?.]\\{{1,2}}(?i:UNC))(\\{{1,2}}){SHARE}"#)));
+/// 서버와 공유 이름. 공유 이름의 빈칸은 뒤에 `\`가 이어질 때만 이름의 일부로 본다.
+const SHARE: &str = r#"([^\\/\s"'<>|:*?.][^\\/\s"'<>|:*?]*)(\\{1,2})(?:[^\\/"'<>|:*?\r\n]+(\\{1,2})|[^\\/\s"'<>|:*?]+)"#;
+/// 경로가 시작하는 자리. `https://`나 `HKLM:\`은 앞에 글자가 더 있어 드라이브가 아니다.
+static PATH_START: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:(?:^|[^A-Za-z0-9])[A-Za-z]:|<share>)(\\{1,4}|/)"));
+static STANDARD_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)^(?:windows|program files(?: \((?:x86|arm)\))?|programdata|users|documents and settings|progra~\d|docume~\d)$")
+});
+/// 폴더 이름에도 점이 들어가므로 알려진 확장자로만 파일을 구분한다.
+static FILE_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)^.*?\.(?:exe|msi|msp|mst|msix|msixbundle|appx|appxbundle|cab|zip|7z|rar|gz|xz|tar|tgz|iso|nupkg|whl|jar|",
+        r"dll|sys|ocx|pdb|inf|com|bat|cmd|ps1|vbs|js|mjs|py|lnk|ico|png|log|jsonl?|ya?ml|toml|xml|ini|cfg|config|reg|",
+        r"txt|md|html?|csv|db|dat|bin|tmp|part|bak|old)(?:[^A-Za-z0-9]|$)"
+    ))
+});
+/// 회사 계정의 OneDrive 폴더는 사용자 폴더 안에 있어도 회사 이름이 붙는다.
+static ONEDRIVE: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?i)(OneDrive - )([^\\/:*?"<>|\r\n]+)"#));
 static USER_DIR: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r#"(?i)((?:\\|/|%5c|%2f)(?:users|documents and settings|docume~\d)(?:\\u005c|\\|/|%5c|%2f)+)((?:\\u[0-9a-f]{4}|[^\\/"'<>|:*?\r\n])+)"#,
@@ -67,24 +89,31 @@ impl Redactor {
     pub fn system() -> Self {
         let read = |name: &str| std::env::var(name).unwrap_or_default();
         let profile = read("USERPROFILE");
-        let folder = profile.rsplit(['\\', '/']).next().unwrap_or_default().to_string();
+        let last = |path: &str| path.rsplit(['\\', '/']).next().unwrap_or_default().to_string();
         Self::with_names([
             (read("USERNAME"), "<user>"),
-            (folder, "<user>"),
+            (last(&profile), "<user>"),
+            (last(&short_path(&profile)), "<user>"),
             (read("COMPUTERNAME"), "<computer>"),
             (read("USERDOMAIN"), "<domain>"),
             (read("USERDNSDOMAIN"), "<domain>"),
         ])
     }
 
-    /// 두 글자 이하의 이름은 다른 낱말에 섞여 있을 때가 많아 경로에 있을 때만 가린다.
+    /// `User`처럼 가린 자리에 쓰는 말과 같은 이름은 누구인지 알려 주지 않고, 가리면 `user` 같은 값까지 사라져 빼 둔다.
     pub fn with_names<'a>(names: impl IntoIterator<Item = (impl AsRef<str> + 'a, &'static str)>) -> Self {
         let mut seen = HashSet::new();
         let names = names
             .into_iter()
             .map(|(name, label)| (name.as_ref().trim().to_string(), label))
-            .filter(|(name, _)| name.chars().count() > 2 && seen.insert(name.to_lowercase()))
-            .map(|(name, label)| Name { pattern: name_pattern(&name), label })
+            .filter(|(name, _)| !["", "user", "computer", "domain"].contains(&name.to_lowercase().as_str()))
+            .filter(|(name, _)| seen.insert(name.to_lowercase()))
+            .map(|(name, label)| Name {
+                pattern: name_pattern(&name),
+                label,
+                short: name.chars().count() <= 2,
+                ascii: name.is_ascii(),
+            })
             .collect();
         Self { names, public_repos: HashSet::new() }
     }
@@ -112,25 +141,59 @@ impl Redactor {
         text = replace(text, &SCHEME, &|c| Some(format!("{} <redacted>", &c[1])));
         text = replace(text, &URL, &|c| self.url(&c[1], &c[2]));
         text = replace(text, &PAIR, &|c| secret_pair(&c[1], &c[2], &c[3]));
-        text = replace(text, &UNC, &|c| Some(format!("{}{}<server>{}<share>", &c[1], &c[2], &c[4])));
+        let share = |c: &Captures| {
+            let end = c.get(5).map_or("", |m| m.as_str());
+            // JSON으로 바뀐 `HKLM:\\SOFTWARE`는 레지스트리 경로이다.
+            let registry = ["hklm:", "hkcu:", "hkcr:", "hku:", "hkcc:"].contains(&c[1].to_ascii_lowercase().as_str());
+            (!registry).then(|| format!("{}{}<server>{}<share>{end}", &c[1], &c[2], &c[4]))
+        };
+        text = replace(text, &LONG_UNC, &share);
+        text = replace(text, &UNC, &share);
         text = replace(text, &USER_DIR, &|c| user_dir(&c[1], &c[2]));
         text = replace(text, &SID, &|_| Some("<sid>".into()));
         text = replace(text, &EMAIL, &|_| Some("<email>".into()));
+        text = replace(text, &ONEDRIVE, &|c| Some(format!("{}<folder>", &c[1])));
         for name in &self.names {
-            text = replace(text, &name.pattern, &|c| {
-                let part = |i: usize| c.get(i).map_or("", |m| m.as_str());
-                Some(format!("{}{}{}", part(1), name.label, part(2)))
-            });
+            // 앞뒤 글자를 함께 찾으면 `john\john`의 두 번째 이름을 놓치므로, 이름만 찾고 앞뒤는 따로 본다.
+            let source = std::mem::take(&mut text);
+            text = name
+                .pattern
+                .replace_all(&source, |c: &Captures| {
+                    let at = c.get(0).map_or(0..0, |m| m.range());
+                    if name.stands_alone(&source[..at.start], &c[0], &source[at.end..]) {
+                        count += 1;
+                        name.label.to_string()
+                    } else {
+                        c[0].to_string()
+                    }
+                })
+                .into_owned();
         }
-        Redacted { text, count }
+        let (text, folders) = hide_folders(&text);
+        Redacted { text, count: count + folders }
+    }
+
+    /// 폴더 경로만 든 값. 마지막 이름도 파일이 아니라 폴더이다.
+    pub fn apply_folder(&self, path: &str) -> Redacted {
+        let Redacted { text, count } = self.apply(&format!("{}\\", path.trim_end_matches(['\\', '/'])));
+        Redacted { text: text.trim_end_matches('\\').to_string(), count }
     }
 
     /// 계정과 `?` · `#` 뒤를 지우고, 공개된 것을 확인하지 못한 저장소와 내부 주소는 이름까지 가린다.
     fn url(&self, scheme: &str, rest: &str) -> Option<String> {
         let kept = rest.split(['?', '#']).next().unwrap_or_default();
+        if scheme.eq_ignore_ascii_case("file") {
+            let address = kept.trim_start_matches('/');
+            let slashes = &kept[..kept.len() - address.len()];
+            let mut parts = address.splitn(3, '/');
+            let (server, shared) = (parts.next().unwrap_or_default(), parts.next().map_or("", |_| "/<share>"));
+            // `file:///C:/...`는 이 PC의 경로이므로 경로 규칙에 맡긴다.
+            let local = slashes.len() == 1 || server.is_empty() || server.eq_ignore_ascii_case("localhost");
+            let tail = parts.next().map_or(String::new(), |tail| format!("/{tail}"));
+            return (!local).then(|| format!("{scheme}://{slashes}<server>{shared}{tail}"));
+        }
         let (authority, path) = kept.split_at(kept.find('/').unwrap_or(kept.len()));
         let host = authority.rsplit('@').next().unwrap_or_default();
-        // `file:///C:/...`는 이 PC의 경로이므로 경로 규칙에 맡긴다.
         if host.is_empty() {
             return None;
         }
@@ -196,13 +259,110 @@ fn name_pattern(name: &str) -> Regex {
     if short.len() >= 3 {
         forms.push(format!(r"{short}~\d"));
     }
-    let forms = forms.join("|");
-    // 한글 이름 뒤에는 조사가 바로 붙으므로 영문과 숫자로만 된 이름만 낱말 경계를 본다.
-    if name.is_ascii() {
-        regex(&format!(r"(?i)(^|[^A-Za-z0-9])(?:{forms})([^A-Za-z0-9]|$)"))
-    } else {
-        regex(&format!(r"(?i)()(?:{forms})()"))
+    regex(&format!("(?i){}", forms.join("|")))
+}
+
+impl Name {
+    /// 찾은 자리가 다른 낱말의 일부가 아니라 이름인지 앞뒤 글자로 정한다.
+    fn stands_alone(&self, before: &str, found: &str, after: &str) -> bool {
+        // 이미 가린 자리
+        if before.ends_with('<') && after.starts_with('>') {
+            return false;
+        }
+        // 주소의 `%5C` · `%20`은 글자가 아니라 구분자이다.
+        let coded = |at: &[u8]| matches!(at, [b'%', b'0'..=b'7', hex] if hex.is_ascii_hexdigit());
+        let coded_before = before.len() >= 3 && coded(&before.as_bytes()[before.len() - 3..]);
+        let coded_after = after.len() >= 3 && coded(&after.as_bytes()[..3]);
+        let sides = [
+            before.chars().next_back().filter(|_| !coded_before),
+            after.chars().next().filter(|_| !coded_after),
+        ];
+        match (self.short, self.ascii) {
+            // 한글 이름 뒤에는 조사가 바로 붙으므로 영문과 숫자로만 된 이름만 낱말 경계를 본다.
+            (false, false) => true,
+            (false, true) => sides.iter().flatten().all(|c| !c.is_ascii_alphanumeric()),
+            (true, false) => {
+                // `\uXXXX`와 `%XX`로 적힌 글자가 이어지면 다른 낱말의 일부이다.
+                let continues = (found.starts_with("\\u") && after.starts_with("\\u"))
+                    || (found.starts_with('%') && after.starts_with('%') && !coded_after);
+                !continues && sides.iter().flatten().all(|c| !c.is_alphanumeric())
+            }
+            // `Acme.go`나 `--go`처럼 패키지 ID와 옵션에 든 것은 남긴다.
+            (true, true) => {
+                let near_path = coded_before || coded_after || sides.iter().flatten().any(|c| "\\/\"'".contains(*c));
+                (found.len() > 1 || near_path)
+                    && sides.iter().flatten().all(|c| c.is_whitespace() || "\\/\"'()[],".contains(*c))
+            }
+        }
     }
+}
+
+/// 표준 폴더 밖의 경로는 드라이브와 파일 이름, 폴더의 깊이만 남긴다. 폴더 이름에 사람이나 회사의 이름이 들어 있을 수 있다.
+/// 문장 안의 경로가 어디서 끝나는지는 정확히 알 수 없어, 빈칸이 든 마지막 폴더 이름은 뒷부분이 남을 수 있다.
+fn hide_folders(text: &str) -> (String, usize) {
+    let (mut out, mut at, mut count) = (String::with_capacity(text.len()), 0, 0);
+    while let Some(start) = PATH_START.captures_at(text, at) {
+        let first = start.get(1).map_or(0..0, |m| m.range());
+        let slash = text[first.clone()].starts_with('/');
+        // JSON으로 바뀐 글에서는 구분자가 `\\`이고, 하나뿐인 `\`는 `\n`이나 `\"`이다.
+        let least = if first.len() == 1 { 1 } else { 2 };
+        // `D:`나 `\\?\D:`로 시작하는 값
+        let leading = first.start <= 6 && !text[..first.start].contains(char::is_whitespace);
+        out.push_str(&text[at..first.end]);
+        at = first.end;
+        let (mut depth, mut standard) = (0, false);
+        loop {
+            let rest = &text[at..];
+            let end = rest.find(['\\', '/', ':', '*', '?', '"', '|', '\r', '\n']).unwrap_or(rest.len());
+            let (name, after) = rest.split_at(end);
+            let separator = after.len() - after.trim_start_matches(if slash { ['\\', '/'] } else { ['\\'; 2] }).len();
+            let file = FILE_NAME.find(name).map(|m| name[..m.end()].trim_end_matches(|c: char| !c.is_ascii_alphanumeric()).len());
+            let hidden = name.is_empty() || (name.starts_with('<') && name.ends_with('>'));
+            // `setup.exe /quiet`의 `/`는 구분자가 아니다.
+            let ends = separator < least || file.is_some_and(|len| name[len..].starts_with(char::is_whitespace));
+            if !ends {
+                standard |= depth == 0 && STANDARD_FOLDER.is_match(name);
+                if standard || hidden {
+                    out.push_str(name);
+                } else {
+                    out.push_str("<folder>");
+                    count += 1;
+                }
+                out.push_str(&after[..separator]);
+                at += end + separator;
+                depth += 1;
+                continue;
+            }
+            if !standard && !hidden && file.is_none() {
+                // 값 전체가 경로이면 빈칸까지 이름이고, 문장 안이면 첫 낱말까지만 이름으로 본다.
+                let alone = leading && after.is_empty();
+                let len = if alone { name.len() } else { name.find([' ', '\t', '\'', ',', ';', ')', ']']).unwrap_or(name.len()) };
+                if len > 0 && !name[..len].starts_with('<') && !STANDARD_FOLDER.is_match(&name[..len]) {
+                    out.push_str("<folder>");
+                    count += 1;
+                    at += len;
+                }
+            }
+            break;
+        }
+    }
+    out.push_str(&text[at..]);
+    (out, count)
+}
+
+/// Windows가 만든 짧은 이름(`ADMINI~1`)의 경로. 한글 이름은 규칙으로 짐작할 수 없는 글자로 바뀌어 직접 묻는다.
+#[cfg(windows)]
+fn short_path(path: &str) -> String {
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let mut buffer = [0u16; 1024];
+    let len = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    String::from_utf16_lossy(buffer.get(..len).unwrap_or_default())
+}
+
+#[cfg(not(windows))]
+fn short_path(_path: &str) -> String {
+    String::new()
 }
 
 #[cfg(test)]

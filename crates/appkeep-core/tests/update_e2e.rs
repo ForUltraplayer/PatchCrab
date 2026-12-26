@@ -2496,7 +2496,8 @@ Available Upgrades:
             let summary = execute_update_plan_with_runtime(
                 &paths,
                 &plan_id,
-                &UpdateExecuteOptions::default(),
+                // 관리자 권한에서는 현재 사용자용 프로그램의 범위를 따로 확인받는다. 여기서는 진행 표시만 본다.
+                &UpdateExecuteOptions { allow_scope_change: true, ..Default::default() },
                 Arc::new(AtomicBool::new(false)),
                 &runtime,
                 Some(&record),

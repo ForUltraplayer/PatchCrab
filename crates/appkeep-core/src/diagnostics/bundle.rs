@@ -76,7 +76,7 @@ impl Builder {
     fn text(&mut self, name: &str, text: &str) {
         // 로그를 쓸 때 이미 가린 곳도 사용자에게는 가려진 곳이다.
         let marks = |text: &str| {
-            ["<user>", "<computer>", "<domain>", "<redacted>", "<sid>", "<email>", "<repo>", "<internal>", "<server>", PRIVATE]
+            ["<user>", "<computer>", "<domain>", "<redacted>", "<sid>", "<email>", "<repo>", "<internal>", "<server>", "<folder>", PRIVATE]
                 .iter()
                 .map(|mark| text.matches(mark).count())
                 .sum::<usize>()
@@ -92,7 +92,10 @@ impl Builder {
             match value {
                 Value::String(text) => *text = redactor.apply(text).text,
                 Value::Array(items) => items.iter_mut().for_each(|v| walk(redactor, v)),
-                Value::Object(fields) => fields.values_mut().for_each(|v| walk(redactor, v)),
+                Value::Object(fields) => fields.iter_mut().for_each(|(name, v)| match v {
+                    Value::String(path) if name == "install_location" => *path = redactor.apply_folder(path).text,
+                    v => walk(redactor, v),
+                }),
                 _ => {}
             }
         }

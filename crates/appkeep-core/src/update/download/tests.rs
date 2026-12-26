@@ -204,6 +204,37 @@ async fn starts_over_when_the_file_changed_or_cannot_be_resumed() {
     }
 }
 
+/// 같은 파일이라고 확인되지 않은 나머지 부분은 이어 붙이지 않는다.
+#[tokio::test]
+async fn joins_the_rest_only_when_the_server_proves_it_is_the_same_file() {
+    let new = || body().into_iter().rev().collect::<Vec<u8>>();
+    let longer = || [new(), vec![7; 100]].concat();
+    for (etag, body_sent) in [("", new()), ("W/\"v1\"", new()), ("\"v1\"", longer())] {
+        let (partial, full) = (body_sent.clone(), body_sent.clone());
+        let server = Server::start(move |request, hit| match hit {
+            0 => cut(&body(), 8000, "\"v1\""),
+            _ if request.contains("range: bytes=") => rest(&partial, 8000, etag),
+            _ => whole(&full, "\"v2\""),
+        })
+        .await;
+        let ran = get(&server, quick(), Arc::default()).await;
+        assert_eq!(ran.result.as_ref().unwrap().sha256, sha(&body_sent), "{etag}");
+        assert_eq!(ran.resumed_from(), None, "{etag}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_or_unexpected_success_is_a_failure() {
+    let empty = [("Content-Length", "0".to_string())];
+    for (status, headers) in [("204 No Content", &[][..]), ("200 OK", &empty[..]), ("200 OK", &[][..]), ("202 Accepted", &empty[..])] {
+        let headers = headers.to_vec();
+        let server = Server::start(move |_, _| vec![head(status, &headers)]).await;
+        let ran = get(&server, quick(), Arc::default()).await;
+        assert!(ran.result.is_err(), "{status}");
+        assert_eq!(ran.left_behind(), 0, "{status}");
+    }
+}
+
 #[tokio::test]
 async fn retries_only_passing_errors_and_waits_as_the_server_asks() {
     let busy = Server::start(|_, hit| match hit {
@@ -300,7 +331,7 @@ fn cleans_only_day_old_folders_that_appkeep_made() {
     let old = make("한글-앱-11111111-20260101010101123", 25);
     let recent = make("sample-22222222-20260101010101123", 23);
     let other = make("my-folder", 48);
-    let lock = RunLock::acquire(&paths).unwrap();
+    let lock = RunLock::hold(&paths).unwrap();
     clean_leftovers(&lock, &paths);
     assert!(!old.exists());
     assert!(recent.exists() && other.exists());
