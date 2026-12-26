@@ -5,12 +5,13 @@
 <h1 align="center">AppKeep</h1>
 
 <p align="center">
-  <strong>A Windows update tracker that lists installed apps and new releases from GitHub, portable folders, winget, npm, and uv in one place</strong>
+  <strong>A Windows and Linux update tracker that lists installed apps and new releases from GitHub, portable folders, winget, npm, and uv in one place</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/ARM64-Windows%2011%20preview-lightgrey" alt="Windows 11 ARM64 preview">
+  <img src="https://img.shields.io/badge/Linux-Ubuntu%2024.04%20preview-lightgrey" alt="Linux (Ubuntu 24.04) preview">
   <img src="https://img.shields.io/badge/Built%20with-Tauri%20v2%20%C2%B7%20Rust-orange" alt="Tauri v2 · Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License"></a>
 </p>
@@ -27,7 +28,7 @@
 
 ---
 
-AppKeep is a Windows desktop app and CLI (`appkeep`) that brings installed software and new versions from GitHub releases, portable folders, winget packages, and global npm/uv tools into one unified list.
+AppKeep is a Windows desktop app and CLI (`appkeep`) that brings installed software and new versions from GitHub releases, portable folders, winget packages, and global npm/uv tools into one unified list. On Linux (Ubuntu-focused, preview), it lists apt, flatpak, and snap packages instead of winget.
 
 As an optional indicator, it marks a row with `Security fix` only when an available update resolves a confirmed vulnerability in the installed version. It is not a security suite or antivirus and does not aim to audit every vulnerability.
 
@@ -52,6 +53,7 @@ As an optional indicator, it marks a row with `Security fix` only when an availa
 - **Update impact filter & `Unknown source` view**: Shows each app as `Low impact`, `Medium impact`, `High impact`, or `Unknown impact` (you can change it), and lets you filter by impact and use `Select all`. Updates that uninstall the current version first count as `High impact`. `High impact` is left out of `Select all` unless `High` is the only filter you turned on. Includes an `Unknown source` view sorted with unsigned binaries first, searchable single-line notes (up to 200 chars), and drag-and-drop `Add app`.
 - **Downloaded files kept apart**: Installers and older executables left in the Downloads folder are folded into `Downloaded files`, so they aren't mistaken for installed apps. AppKeep never moves or deletes them.
 - **npm & uv tool updates**: Shows installed version, latest version, and publish date for global tools in the same list and updates them together with other apps. It installs the exact version shown and can roll back by reinstalling the previous one. Only tools installed from the public npm registry or PyPI are updated.
+- **apt, flatpak, and snap on Linux (preview)**: Lists only the packages you installed yourself, not the ones that came with the distribution. If packages you didn't select would change or be removed, AppKeep shows them first and asks for a separate confirmation. It asks for administrator rights only for the one command that needs them. AppImages, archives, single executables, and `.deb` files from GitHub are updated too.
 - **Uninstall**: Runs the registered uninstaller, Windows Installer, or winget, or moves a portable app to the Recycle Bin. You review one app at a time, and AppKeep then checks whether it is really gone.
 - **Confirmed security-fix indicator (secondary feature)**: Labels `Security fix` only when an available update resolves a confirmed vulnerability and floats those entries to the top of `Update available`. The detail pane shows the reason and collapsible `Evidence` (IDs, severity, vulnerable range, fixed version, source, check time, link).
 - **Offline-first UI & agent-friendly CLI**: Renders with locally bundled assets (Pretendard subset woff2 and `lucide-react`) with no CDN or webfont requests. The shared-core `appkeep` CLI supports `--json` (`schema_version: "2.0"`), `--dry-run`, and structured exit codes.
@@ -63,14 +65,17 @@ No prebuilt release binaries are published yet. Follow [Building from Source](#b
 
 | Item | Details |
 |---|---|
-| OS | Windows 10/11 (x64)<br>Windows 11 (ARM64, preview) |
-| Runtime | Windows WebView2 Runtime |
-| Config path | `%APPDATA%\AppKeep\config.json` |
-| Data path | `%LOCALAPPDATA%\AppKeep` (overridable via `APPKEEP_DATA_DIR`) |
-| Log path | `%LOCALAPPDATA%\AppKeep\logs` (safe to delete once the app is closed) |
+| OS | Windows 10/11 (x64)<br>Windows 11 (ARM64, preview)<br>Linux (x64 and ARM64, Ubuntu 24.04 or later, preview) |
+| Runtime | Windows: WebView2 Runtime<br>Linux: WebKitGTK 4.1 (installed with the `deb`, bundled in the AppImage) |
+| Config path | Windows: `%APPDATA%\AppKeep\config.json`<br>Linux: `~/.config/appkeep/config.json` |
+| Data path | Windows: `%LOCALAPPDATA%\AppKeep`<br>Linux: `~/.local/share/appkeep` and `~/.cache/appkeep`<br>(overridable via `APPKEEP_DATA_DIR`) |
+| Log path | Windows: `%LOCALAPPDATA%\AppKeep\logs`<br>Linux: `~/.local/share/appkeep/logs`<br>(safe to delete once the app is closed) |
 
 > [!NOTE]
-> **ARM64 support is a preview.** The build, automated tests, CLI, and app window were checked on a Windows 11 ARM64 virtual machine in GitHub Actions. Nobody has used it on a real ARM64 PC yet, and no app update or uninstall has been run to completion there. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
+> **Windows ARM64 support is a preview.** The build, automated tests, CLI, and app window were checked on a Windows 11 ARM64 virtual machine in GitHub Actions. Nobody has used it on a real ARM64 PC yet, and no app update or uninstall has been run to completion there. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
+
+> [!NOTE]
+> **Linux support is a preview.** Updates and uninstalls of apt, flatpak, snap, npm, uv, AppImage, and archive installs were run to completion on Ubuntu 24.04 (x64). On ARM64, the build, automated tests, CLI, `deb` install and removal, and app window were checked on an Ubuntu 24.04 virtual machine in GitHub Actions. The window was checked on a virtual display only; nobody has used it on a real GNOME or KDE desktop yet. dnf and rpm are not supported. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
 
 ## Quick Start
 
@@ -129,6 +134,15 @@ appkeep diagnose
 appkeep diagnose --out appkeep-diagnostics.zip
 ```
 
+The commands are the same on Linux. New apt versions come from the package lists on your PC, so refresh them first if they are old.
+
+```bash
+# Download the apt package lists again (asks for your sudo password)
+appkeep refresh-index
+appkeep check
+appkeep list --source apt --outdated
+```
+
 See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--lang` rules, JSON `_i18n` code fields, exit codes, `schema_version` history, and data storage paths.
 
 ## Reference
@@ -144,6 +158,8 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 | NVD (`services.nvd.nist.gov`) | CVE IDs only (max 5 per check) | `check` · `Check for updates` |
 | winget package repository (`raw.githubusercontent.com`) | ID and new version number of winget packages that have an update | `check` · `Check for updates` |
 | GitHub Search API (`api.github.com`) | App name being searched | User click · `suggest` |
+| Linux: flatpak remotes · snap store | Whatever `flatpak` and `snapd` send when they ask for new versions | `check` · `Check for updates` |
+| Linux: apt repositories | Whatever `apt-get update` sends | `refresh-index` · clicking `Refresh package lists` |
 
 - **Never reads browser download history or browsing history.**
 - The installed-app list is never sent in one request. Computer name, user name, and install paths are never sent.
@@ -167,6 +183,7 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 - **Apps AppKeep doesn't close**: Games, apps with anti-cheat, Windows components, drivers, services, and runtimes such as Python. Close them yourself, then update.
 - **Uninstall limits**: Settings and saved files may remain, and AppKeep does not look for leftover folders. Only portable apps moved to the Recycle Bin can be restored. Drivers, runtimes, and Windows components are blocked.
 - **winget ID limits**: winget matches by name, so a preview package (Beta, Nightly) can also match. Confirming the wrong one may switch your app to that edition on the next update, so such matches carry a caution.
+- **Linux limits**: Security information isn't checked for distribution packages. apt packages and apps installed from a `.deb` can't be rolled back. To get administrator rights from the app, your desktop needs a program that shows the password prompt (a PolicyKit authentication agent).
 - Security information and update impact tiers (`Low impact`, `Medium impact`, `High impact`, `Unknown impact`) are independent. `High impact` apps are excluded from `Select all` even for a security fix (unless `High` is the only impact filter turned on).
 - A maker calling a release a security fix never triggers `Security fix` or shortens the 3-day `Just released` waiting period.
 - See [docs/security-data.md](docs/security-data.md) (Korean) for remaining limits (dependencies not scanned, 9 supported winget products, latest 100 GitHub advisories, npm GHSA/origin caveats).
@@ -217,6 +234,39 @@ Without `CARGO_TARGET_DIR`, release binaries appear in `.\target\release\`. Laun
 
 ```powershell
 .\target\release\appkeep-desktop.exe
+```
+
+### Linux
+
+Install these packages first on Ubuntu 24.04. The AppImage and `deb` may not run on distributions older than the one they were built on.
+
+```bash
+# Packages needed to build
+sudo apt install build-essential curl file libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils
+
+# Install dependencies and run automated tests
+npm install --no-audit --no-fund
+npm run build
+cargo test --workspace
+npm test
+
+# CLI
+cargo build --release -p appkeep-cli
+
+# Desktop app (deb and AppImage)
+npx tauri build --bundles deb,appimage
+```
+
+The results appear in `target/release/appkeep`, `target/release/bundle/deb`, and `target/release/bundle/appimage`. For `npm run check:screens`, set `BROWSER_PATH` to the executable of a Chromium-based browser.
+
+```bash
+# Install and remove the deb
+sudo apt install ./target/release/bundle/deb/AppKeep_*.deb
+sudo apt remove app-keep
+
+# Run the AppImage
+chmod +x target/release/bundle/appimage/AppKeep_*.AppImage
+./target/release/bundle/appimage/AppKeep_*.AppImage
 ```
 
 ## Contributing Translations

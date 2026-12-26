@@ -12,6 +12,9 @@
 | winget 프로그램 | CISA KEV(`www.cisa.gov`) · NVD(`services.nvd.nist.gov`) | CISA: 없음 · NVD: CVE 번호만 | `kev_map.rs` 표 대상 제품만 NVD 버전 범위 비교 |
 | 실제 공격 여부 | CISA KEV 목록 | 없음(전체 목록 다운로드 후 로컬 대조) | 위 확인 취약점과 식별 번호 일치 시에만 표시 |
 | winget 업데이트 방식 | winget 공식 패키지 저장소(`raw.githubusercontent.com/microsoft/winget-pkgs`) | 새 버전이 있는 winget 패키지의 ID · 새 버전 번호(주소에 포함) | 패키지 정보의 `UpgradeBehavior` · 설치 범위 · 필요한 권한 · winget이 저장해 둔 사본이 있으면 전송 없음 |
+| flatpak 앱(Linux) | 설치된 원격 저장소(flathub 등) | `flatpak remote-ls --updates`가 저장소에 보내는 값 | 새 버전 확인만 · 보안 정보 미조회 |
+| snap 패키지(Linux) | snap 스토어 | `snapd`가 새 버전을 물을 때 보내는 값 | 새 버전 확인만 · 보안 정보 미조회 |
+| apt 패키지(Linux) | 이 PC의 패키지 목록 | `check`: 없음 · `refresh-index`나 `패키지 목록 새로 받기` 실행 시: `apt-get update`가 저장소에 보내는 값 | 새 버전 확인만 · 보안 정보 미조회 |
 | 저장소 후보 검색 | GitHub 검색 API(`api.github.com`) | 검색 대상 프로그램 이름 | 사용자 클릭 또는 `suggest` 실행 시에만 전송 · 자동 연결 없음 |
 
 - 설치 목록 전체를 한 번에 보내지 않으며, 컴퓨터 이름 · 사용자 이름 · 설치 경로도 보내지 않음
@@ -19,6 +22,7 @@
 - winget ID 후보는 사용자가 `winget ID 찾기`를 누르거나 `suggest --winget`을 실행할 때만 찾으며, 프로그램 이름을 `winget search --source winget` 명령에 넘김
 - 업데이트를 확인할 때 새 버전이 있는 winget 패키지의 ID를 `winget list --id <ID> --exact` 명령에 넘김
 - npm · uv 도구를 업데이트하면 `npm`과 `uv`가 각자의 저장소에서 패키지를 내려받음
+- Linux에서 apt · flatpak · snap 패키지를 업데이트하면 각 관리자가 설정된 저장소에서 패키지를 내려받음. AppKeep은 저장소 설정을 바꾸지 않음
 - 파일 해시로 버전을 판정할 때는 이 PC에서 해시를 비교하며 해시를 보내지 않음
 - 보안 자료는 `check` 실행 또는 화면의 `업데이트 확인` 클릭 시에만 조회하고 24시간 보관하며, 다시 조회하지 못하면 이전 자료와 확인 시각을 표시함
 - npm 설정에 다른 저장소가 지정된 도구와 git · 로컬 폴더 · 파일 주소로 설치했다고 확인된 도구의 이름은 npm 저장소나 PyPI에 보내지 않음
@@ -31,13 +35,13 @@
 
 | 구분 | 위치 | 만드는 때 |
 |---|---|---|
-| 로그 | `%LOCALAPPDATA%\AppKeep\logs\*.jsonl` | 앱과 CLI를 실행하는 동안 |
+| 로그 | Windows: `%LOCALAPPDATA%\AppKeep\logs\*.jsonl`<br>Linux: `~/.local/share/appkeep/logs/*.jsonl` | 앱과 CLI를 실행하는 동안 |
 | winget 로그 사본 | `%LOCALAPPDATA%\AppKeep\logs\winget\*.log` | winget 명령이 실패했을 때 |
 | 진단 파일(ZIP) | 사용자가 고른 위치 | 화면의 `진단 파일 만들기` 또는 `appkeep diagnose --out`을 실행했을 때만 |
 
 | 진단 파일의 내용 | 파일 |
 |---|---|
-| AppKeep · Windows · WebView2 · winget · npm · uv의 버전, 표시 언어, 권한, 설정 요약 | `system.json` |
+| AppKeep · Windows · WebView2 · winget · npm · uv의 버전, 표시 언어, 권한, 설정 요약<br>Linux: 배포판 이름과 버전 · 커널 · apt · flatpak · snap의 버전 | `system.json` |
 | 문제가 난 프로그램의 버전, 설치 형식 · 범위 · 위치, 업데이트 출처 | `apps.json` |
 | 그 프로그램의 가장 최근 계획(고른 파일, 다른 후보, 막힌 이유) | `plan.json` |
 | 그 프로그램의 기록 | `history.json` |
@@ -46,7 +50,7 @@
 
 | 가리는 내용 | 표시 |
 |---|---|
-| Windows 사용자 이름 · PC 이름 · 도메인 이름 | `<user>` · `<computer>` · `<domain>` |
+| Windows와 Linux의 사용자 이름 · PC 이름 · 도메인 이름 | `<user>` · `<computer>` · `<domain>` |
 | 사용자 SID · 메일 주소 | `<sid>` · `<email>` |
 | 토큰 · 비밀번호 · 키 · 인증 헤더 · 쿠키, 주소의 사용자 정보와 쿼리 | `<redacted>` |
 | 사내 주소 · 공유 폴더의 서버와 공유 이름 | `<internal>` · `<server>` · `<share>` |
@@ -60,6 +64,7 @@
 - 가린 폴더는 드라이브, 파일 이름, 폴더의 깊이만 남음. 예: `D:\<folder>\<folder>\app.exe`
 - Windows, Program Files, ProgramData, 사용자 폴더 안의 폴더 이름과 모든 파일 이름은 남음
 - 문장 안에서 빈칸이 든 폴더 이름으로 경로가 끝나면 어디까지가 이름인지 알 수 없어 뒷부분이 남을 수 있음
+- Linux에서는 `/home`, `/media`, `/run/media`, `/run/user` 아래의 이름과 홈 폴더 안의 폴더 이름을 가리고, `/usr`나 `/opt` 같은 시스템 폴더의 이름은 남김. `localhost`나 `ubuntu`처럼 배포판이 정한 PC 이름은 가리지 않음
 - 이름은 경로와 문장에서 가림. JSON의 필드 이름과 정해진 코드, winget 패키지 ID, 등록 이름, 프로그램 이름, 배포 파일 이름, 버전에서는 가리지 않음. 계정이 `admin`, PC가 `MSI`여도 `running_as_admin`과 `MSI.Afterburner`는 그대로 남음
 - 폴더 이름이 `.com`이나 `.old` 같은 확장자로 끝나고 뒤에 빈칸이 이어지면 파일로 보아 남을 수 있음
 - `user=js`처럼 `=`에 붙은 두 글자 영문 이름은 남을 수 있음
@@ -68,11 +73,15 @@
 ### 지우는 방법
 
 1. AppKeep과 실행 중인 `appkeep` 명령을 끝냄
-2. `%LOCALAPPDATA%\AppKeep\logs` 폴더를 지움. 다음에 실행하면 새로 만듦
+2. Windows는 `%LOCALAPPDATA%\AppKeep\logs`, Linux는 `~/.local/share/appkeep/logs` 폴더를 지움. 다음에 실행하면 새로 만듦
 3. 진단 파일은 저장한 위치에서 직접 지움
 
 ```powershell
 Remove-Item -Recurse "$env:LOCALAPPDATA\AppKeep\logs"
+```
+
+```bash
+rm -r ~/.local/share/appkeep/logs
 ```
 
 - 업데이트 기록(`history.json`)은 이 폴더에 없으므로 그대로 남음
@@ -96,6 +105,7 @@ Remove-Item -Recurse "$env:LOCALAPPDATA\AppKeep\logs"
 | 정보 없음의 뜻 | 취약점 부재 의미 아님 · 조회 대상 아님/자료 없음/조회 실패/조회 대기(미조회 자료 남음) 구분 표시 |
 | 하위 패키지 범위 | 도구 자체 취약점만 확인 · 함께 설치된 하위 패키지 미확인 |
 | winget 적용 범위 | `kev_map.rs` 표의 9종 제품(7-Zip · WinRAR · Notepad++ · Git · WPS Office · TeamViewer · Chrome · Firefox(ESR 포함) · Thunderbird) 및 KEV 등재 취약점만 확인 |
+| 배포판 패키지(Linux) | apt · flatpak · snap 패키지의 취약점 미조회 · `조회 대상 아님`으로 표시 |
 | GitHub 보안 공지 범위 | 저장소당 최근 100건 조회 · 배포 파일 이름의 버전으로 비교하는 프로그램은 공지의 버전과 형식이 달라 미비교 · 자유 서술 범위 해석 불가 시 `해당 여부 확인 필요` 표시 |
 | npm 실제 공격 판정 | CVE 번호 미포함 · KEV에 동일 GHSA 번호 기재 시에만 확인 |
 | npm 출처 판별 | git · 압축 파일 설치 기록 미보관 · 설치된 버전이 저장소에 없으면 다른 출처 표시(이름 · 버전 모두 동일 시 구분 불가) |

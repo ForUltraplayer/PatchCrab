@@ -13,6 +13,7 @@
 - 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `origin-hide`, `received-show`, `register`, `unregister`, `dirs add`, `dirs remove`)은 모두 `--dry-run`을 지원함
 - `show` · `list` JSON에 출처 요약(`origin`), 서명(`signature`), 설치 날짜(`installed_at`), 최초 발견일(`first_seen_at`), 메모(`note`), 외부 소개(`descriptions`), 출처 후보(`origin_candidates`), 숨김(`origin_hidden`), 직접 등록(`manual_registered`), 보관 여부(`github.archived`)를 포함함
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음
+- Windows와 Linux(시험판)에서 명령, 옵션, 종료 코드, JSON 형식이 같음. winget에 관한 내용은 Windows에서만, apt와 flatpak, snap에 관한 내용은 Linux에서만 적용됨. Linux에서 다른 점은 아래 `Linux에서 사용` 절에 모음
 - `--source github` · `--source winget` 필터는 GitHub · winget 동시 관리(`both`) 항목을 포함함(`--source both`는 기존 호환 유지)
 - npm · uv 도구도 `update`로 업데이트하며 `show`의 `package.update_command`와 같은 명령을 실행함. 이 값이 없는 도구(다른 출처, 옮길 수 없는 설치 옵션)는 실행할 수 없음
 - 업데이트 순서는 설치 창의 클릭이나 관리자 권한 확인이 필요할 수 있는 항목이 먼저이고, 창 없이 끝나는 항목이 뒤임. npm 자신은 npm 도구 가운데 마지막임
@@ -48,8 +49,9 @@
 
 | 명령 | 인자 · 옵션 | 설명 |
 |---|---|---|
-| `scan` | 없음 | 레지스트리 · winget · 무설치 폴더 · npm/uv 전역 도구 탐색 및 프로그램 목록 저장(확정한 winget ID는 winget으로 조회) |
-| `check` | `--id <ID>` · `--force` · `--no-rescan` | GitHub 릴리스 · winget 업데이트 · 보안 자료 확인(`--force` 시 1시간 동안 보관한 이전 확인 결과를 쓰지 않고 ETag 조건부 재확인, `--no-rescan` 시 프로그램 탐색 생략) |
+| `scan` | 없음 | 레지스트리 · winget · 무설치 폴더 · npm/uv 전역 도구 탐색 및 프로그램 목록 저장(확정한 winget ID는 winget으로 조회)<br>Linux: apt · flatpak · snap 패키지 · 무설치 폴더 · npm/uv 전역 도구 탐색 |
+| `check` | `--id <ID>` · `--force` · `--no-rescan` | GitHub 릴리스 · winget 업데이트 · 보안 자료 확인(`--force` 시 1시간 동안 보관한 이전 확인 결과를 쓰지 않고 ETag 조건부 재확인, `--no-rescan` 시 프로그램 탐색 생략)<br>Linux: apt는 이 PC의 패키지 목록과 비교, flatpak · snap은 저장소에 조회 |
+| `refresh-index` | 없음 | Linux 전용. `sudo apt-get update`로 apt의 패키지 목록을 새로 받음(프로그램은 업데이트하지 않음)<br>아래 `Linux에서 사용` 참조 |
 | `list` | `--outdated` · `--recent` · `--needs-check` · `--up-to-date` · `--untracked` · `--ignored` · `--unlinked` · `--unknown-origin` · `--status <값>` · `--security` · `--source <값>` · `--risk <값>` · `--received` · `--query <검색어>` · `--limit <N>` | 저장된 프로그램 목록 필터링 출력(`--received`는 받은 파일만 표시, `--query`는 이름 · 게시자 · 저장소 · 패키지 ID · 메모 검색, `--unknown-origin`은 서명 없음 우선 정렬) |
 | `show` | `<id>` | 상세 정보(버전 · 업데이트 영향 · 출처 근거 · 소유자 변경 · 서명 · 메모 · 소개 · 릴리스 노트 원문) 조회 |
 | `suggest` | `<id>` 또는 `--all` · `--winget` · `--limit <N>` · `--force` · `--no-wait` | 미연결 프로그램 이름으로 GitHub 저장소 후보 검색(자동 연결 없음 · `--all`은 게임/드라이버/런타임/Windows 구성 요소 제외, 부분 저장 · 재개 지원, `--no-wait` 시 한도 도달 즉시 부분 저장 후 중단)<br>`<id> --winget`은 같은 이름의 winget 패키지를 최대 12개까지 설치된 프로그램과 대조하여 표시 |
@@ -57,8 +59,8 @@
 | `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 확정한 winget ID만, `--package`는 선택한 패키지만 취소 |
 | `ignore` | `<id>` · `--undo` · `--dry-run` | 프로그램 무시 목록 추가 또는 해제(`--undo`) |
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
-| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
-| `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램은 백업 복원, npm · uv 도구는 이전 버전 재설치(가장 최근 백업부터 순서대로만 가능) |
+| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--allow-system-changes`(Linux) · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
+| `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램은 백업 복원, npm · uv 도구는 이전 버전 재설치(가장 최근 백업부터 순서대로만 가능)<br>Linux: flatpak은 이전 커밋, snap은 이전 리비전으로 되돌림. apt와 `.deb`로 설치한 프로그램은 되돌릴 수 없음 |
 | `protect` | `<id>` · `--undo` · `--dry-run` | 직접 수정한 프로그램의 `덮어쓰기 방지` 설정 또는 해제(`--undo`) |
 | `risk` | `<id> [<tier> \| --reset]` · `--dry-run` | 업데이트 영향 수동 지정 또는 자동 판정 복원(`--reset`) |
 | `history` | `--id <ID>` · `--limit <N>` | 업데이트 · 되돌리기 · 삭제 기록 조회 |
@@ -67,7 +69,7 @@
 | `origin-hide` | `<id>` · `--undo` · `--dry-run` | 출처 모름 묶음에서만 숨김 또는 해제(`--undo` · 기존 `ignore`와 분리) |
 | `received-show` | `<id>` · `--undo` · `--dry-run` | 받은 파일을 프로그램 목록에 표시하거나 되돌림(`--undo` · 파일 미이동) |
 | `uninstall` | `<id>` · `--plan <plan_id>` · `--yes` · `--close-running` · `--force-close` | 기본은 실행하지 않고 삭제 계획 발급 · `--plan`과 `--yes` 지정 시 계획이 현재 상태와 같을 때만 실행하고 실제로 없어졌는지 확인 |
-| `register` | `<path>` · `--name <이름>` · `--repo <owner/repo>` · `--dry-run` | 실행 파일(`.exe`) 또는 폴더를 무설치 프로그램으로 직접 등록(파일 미이동 · 미실행 · 미삭제, 중복 시 기존 항목 반환) |
+| `register` | `<path>` · `--name <이름>` · `--repo <owner/repo>` · `--dry-run` | 실행 파일(Windows는 `.exe`, Linux는 실행 권한이 있는 파일) 또는 폴더를 무설치 프로그램으로 직접 등록(파일 미이동 · 미실행 · 미삭제, 중복 시 기존 항목 반환) |
 | `unregister` | `<id>` · `--dry-run` | 직접 등록한 무설치 프로그램을 AppKeep 목록에서만 해제(파일 삭제 없음) |
 | `diagnose` | `[id]` · `--out <파일.zip>` · `--all-apps` | 제보할 때 붙이는 진단 파일 생성(`--out` 생략 시 들어갈 내용만 표시 · ID 생략 시 최근에 실패한 프로그램)<br>아래 `진단 파일` 참조 |
 
@@ -76,7 +78,7 @@
 | 옵션 | 허용 값 | 비고 |
 |---|---|---|
 | `--status` | `outdated` · `recent` · `needs-check` · `up-to-date` · `untracked` · `ignored` | `list` 상태 필터 |
-| `--source` | `github` · `winget` · `both` · `unmanaged` · `npm` · `uv` | `github` · `winget`은 `both` 포함 |
+| `--source` | `github` · `winget` · `both` · `unmanaged` · `npm` · `uv` · `apt` · `flatpak` · `snap` | `github` · `winget`은 `both` 포함<br>`apt` · `flatpak` · `snap`은 Linux 전용. GitHub에 연결한 `.deb` 프로그램은 `github` |
 | `--risk` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통 · 모름) · `when-needed` 또는 `when_needed`(영향 큼) · `unknown`(영향 모름만) | 밑줄 형식 별칭 허용 |
 | `risk <tier>` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통) · `when-needed` 또는 `when_needed`(영향 큼) | 밑줄 형식 별칭 허용 |
 
@@ -240,6 +242,9 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `elevation_declined` | 관리자 권한 확인을 거절함 | 다시 실행하고 확인 창에서 허용함 |
 | `elevation_missing` | 권한이 없어 설치 파일이 끝까지 실행되지 못함 | 관리자 권한 터미널에서 다시 실행함 |
 | `disk_space_low` | 받거나 설치할 공간이 모자람 | `download.shortages`의 드라이브에 공간을 만든 뒤 다시 실행함 |
+| `system_changes` | Linux: 고르지 않은 apt 패키지가 함께 바뀌거나 지워짐 | 계획의 `also_changed`를 확인한 뒤 `--allow-system-changes`를 더함 |
+| `system_conflict` | Linux: 고른 패키지나 배포판에 필요한 패키지가 지워지거나, apt가 업데이트할 수 없다고 판단함 | 옵션으로 실행할 수 없음. `reason`에 적힌 패키지를 확인함 |
+| `system_locked` | Linux: 다른 프로그램이 60초 넘게 apt를 쓰고 있음 | 그 프로그램이 끝난 뒤 다시 실행함 |
 
 ### 동시에 실행했을 때
 
@@ -290,7 +295,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 
 | 필드 | 내용 |
 |---|---|
-| `state_basis` | `install_state`를 정한 근거: `registry_entry` · `registry_replaced` · `registry_missing` · `registry_ambiguous` · `registry_unreadable` · `conflict` · `winget_found` · `winget_missing` · `winget_unavailable` · `file_found` · `file_missing` · `file_unreachable` · `tool_list` · `still_running` |
+| `state_basis` | `install_state`를 정한 근거: `registry_entry` · `registry_replaced` · `registry_missing` · `registry_ambiguous` · `registry_unreadable` · `conflict` · `winget_found` · `winget_missing` · `winget_unavailable` · `file_found` · `file_missing` · `file_unreachable` · `tool_list` · `system_package_list` · `still_running` |
 | `exit_code` | 실행한 명령의 종료 코드(부호 있는 10진수) |
 | `installer_exit_code` | winget이 알린 설치 파일의 종료 코드 |
 | `reinstall_command` | 다시 설치하는 명령. AppKeep이 실행하지는 않음 |
@@ -310,10 +315,10 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `item_index` · `item_total` | 계획에서 이 항목의 순서(1부터) · 계획의 전체 항목 수 |
 | `completed` | 끝난 항목의 결과별 개수: `succeeded` · `reboot_required` · `user_cancelled` · `needs_verification` · `failed` |
 | `stage` | `close`(프로그램 닫기) · `preflight` · `download` · `verify` · `backup` · `apply` · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
-| `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치가 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`null`: 기다리는 창 없음 |
+| `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치나 apt · flatpak · snap 명령이 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`null`: 기다리는 창 없음 |
 | `cancellable` | `true`이면 `Ctrl+C`를 두 번 눌러 바로 취소할 수 있음. 한 번은 지금 항목을 마친 뒤 멈춤 |
 | `downloaded_bytes` · `total_bytes` | 받은 크기 · 전체 크기(모르면 `null`) |
-| `run_downloaded_bytes` · `run_total_bytes` | 이번 실행에서 AppKeep이 직접 받는 파일 전체의 받은 크기 · 전체 크기. winget, npm, uv가 받는 크기는 들어 있지 않음 |
+| `run_downloaded_bytes` · `run_total_bytes` | 이번 실행에서 AppKeep이 직접 받는 파일 전체의 받은 크기 · 전체 크기. winget, npm, uv, apt, flatpak, snap이 받는 크기는 들어 있지 않음 |
 
 - 아래는 형식을 보이기 위한 예시이며 실제 실행 결과가 아님
 
@@ -336,6 +341,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `registered` | 등록된 제거 프로그램을 창이 보이게 실행 | 불가 |
 | `msi` | `msiexec /x <제품 코드>` | 불가 |
 | `winget` | `winget uninstall --id <ID> --exact` | 불가 |
+| `apt` · `flatpak` · `snap` | Linux: `apt-get remove` · `flatpak uninstall` · `snap remove`를 실행. 함께 지워지는 패키지는 계획의 `also_removed`에 있음 | 불가 |
 | `recycle_bin` | 실행 파일 또는 프로그램 폴더를 휴지통으로 이동 | 휴지통에서 복원 |
 | `tool_command` | 실행하지 않음. `command`를 복사해 터미널에서 실행 | — |
 
@@ -388,7 +394,7 @@ appkeep diagnose sample-app-1a2b3c4d --out "C:\Temp\appkeep-diagnostics.zip" --j
 ## 언어 선택
 
 - 화면과 CLI는 한국어(`ko`) · 영어(`en`) · 일본어(`ja`)를 지원함
-- 언어 결정 순서: `--lang` → 저장한 앱 설정(`config.json`의 `language`) → Windows 표시 언어(미지원 언어는 영어)
+- 언어 결정 순서: `--lang` → 저장한 앱 설정(`config.json`의 `language`) → Windows 표시 언어, Linux는 `LC_ALL` · `LC_MESSAGES` · `LANG` 순서로 값이 있는 첫 변수(미지원 언어는 영어)
 - 앱 설정의 `언어`에서 바꾸고 `저장`하면 바로 적용되며 CLI도 같은 설정을 따름
 - CLI에서 한 번만 바꾸려면 `--lang`을 사용하며 저장된 설정보다 우선함
 - `--lang`에 `ko`, `en`, `ja` 외의 값을 넣으면 종료 코드 `2`로 종료함
@@ -453,6 +459,81 @@ appkeep show missing-00000000 --json
 | `2.0` 내 10차 추가 필드 | 프로그램: `executable_version.version`(실행 파일 버전) · `executable_version.same_product`(실행 파일의 제품 이름과 프로그램 이름 일치 여부)<br>상태 사유 코드: `executable_up_to_date` · `executable_version_unclear`<br>진행 상황: `item_index` · `item_total` · `completed` · `waiting_for` | 버전 번호 · 기존 필드 의미 유지 · `installed_version_raw`는 설치 정보의 값 유지 |
 | `2.0` 내 11차 추가 필드 | 프로그램: `winget.installed_architecture` · `winget.upgrade_behavior` · `winget.found_by_id`<br>계획: `needs_attention` · `upgrade_behavior` · `running`(`pid` · `started_at` · `name` · `path` · `started_by` · `close_block`) · `running_unknown` · `close_block`, `block_code`의 `uninstalls_previous` · `winget_upgrade_denied` · `winget_package_not_found` 값<br>결과 · 기록: `install_state` · `state_basis` · `exit_code` · `installer_exit_code` · `reinstall_command`<br>실행 요약: `removed` · `not_run` · `refresh_error`<br>진행 상황: `stage`의 `close` · `wait_finish` · `refresh` 값, `waiting_for`의 `leftover_process` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 12차 추가 필드 | 프로그램: `install_scope`(`scope` · `evidence`) · `winget.installer`(`elevation` · `scope_support` · `packaged_service`)<br>계획: `install_scope` · `both_scopes` · `scope_argument` · `installer` · `scope_warning` · `other_account` · `download`(`known_bytes` · `unknown_items` · `shortages`), `block_code`의 `disk_space_low` · `other_account` · `scope_unsupported` · `scope_ambiguous` · `scope_differs` · `elevation_declined` · `elevation_missing` 값<br>결과 · 기록: `scope_change` · `winget_log` · `run_id` · `version_after`(기록만)<br>실행 요약: `run_id` · `not_run[].reason`의 `network_lost` 값<br>진행 상황: `run_downloaded_bytes` · `run_total_bytes` | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
+| `2.0` 내 13차 추가 필드(Linux) | 프로그램: `system_package`(`manager` · `name` · `branch` · `arch` · `user_install` · `origin` · `available_version` · `revision` · `available_revision` · `held` · `phased` · `auto_update` · `waiting_for_close` · `essential` · `local` · `index_time` · `checked_at` · `lookup_error` · `unfinished` · `runtimes`), `management` · `sources` · `origin.kind`의 `apt` · `flatpak` · `snap` 값<br>목록 전체: `system_scan_errors`(`manager` · `code`)<br>계획: `also_changed`(`name` · `from` · `to`), `method`의 `apt` · `flatpak` · `snap` · `github_deb` 값, `block_code`의 `system_changes` · `system_conflict` · `system_locked` 값<br>결과: `state_basis`의 `system_package_list` 값<br>삭제 계획: `also_removed`, `method`의 `apt` · `flatpak` · `snap` 값 | 버전 번호 · 기존 필드 의미 유지 · Windows에서는 값이 없음 |
+
+## Linux에서 사용
+
+- Linux 지원은 시험판이며 Ubuntu 24.04에서 확인함. dnf와 rpm은 지원하지 않음
+- 일반 사용자로 실행함. `sudo appkeep`으로 실행하면 root의 폴더에 자료를 저장하므로 사용하지 않음
+
+### 새 버전 확인
+
+1. `appkeep check`를 실행함. apt 패키지는 이 PC에 받아 둔 패키지 목록과 비교하고, flatpak과 snap은 저장소에 물어봄
+2. apt의 패키지 목록이 오래되었으면 `appkeep refresh-index`를 먼저 실행함. 목록을 받은 시각은 `show <id> --json`의 `system_package.index_time`에 있음
+3. `refresh-index`는 비밀번호를 물을 수 있음. 다른 프로그램이 목록을 받는 중이면 60초까지 기다림. 저장소 한 곳이라도 받지 못하면 오류와 종료 코드 `1`로 끝남
+
+```bash
+appkeep refresh-index
+appkeep check --json
+appkeep list --source apt --outdated --json
+```
+
+- 목록에는 사용자가 직접 설치한 apt 패키지, flatpak 앱, 실행할 앱이 있는 snap만 있음. 배포판 기본 패키지와 라이브러리, 커널은 없음
+- flatpak 런타임은 설치 범위마다 `Flatpak Runtime` 항목 하나로 묶음
+- apt나 snap에서 보류한 패키지는 `ignored`, 배포판이 단계적으로 배포 중이라 이 PC의 차례가 아닌 apt 패키지는 `recent`로 분류함
+- 설치나 삭제가 중간에 멈춘 apt 패키지는 `needs_check`이고 `system_package.unfinished`가 `true`임. `sudo dpkg --configure -a`를 실행한 뒤 다시 확인함
+
+### 업데이트
+
+1. `appkeep update <id>... --json`으로 계획을 만듦. apt 패키지는 실제로 설치하지 않고 모의 실행하여 함께 바뀌는 패키지를 `also_changed`에 넣음. `to`가 없으면 지워지는 패키지임
+2. `also_changed`가 있으면 내용을 확인하고, 실행할 때 `--allow-system-changes`를 더함
+3. `requires_admin`이 `true`인 항목은 실행할 때 `sudo`가 비밀번호를 물음. 비밀번호를 물을 터미널이 없으면 실행하지 못하고 `elevation_missing`으로 끝남
+4. `appkeep update <id>... --plan <plan_id> --yes --json`을 실행함. 같은 관리자의 항목은 한 명령으로 함께 실행함
+
+- 아래는 시험용 패키지로 실제 실행한 계획에서 값이 없는 필드를 뺀 것임. `akbreaks`를 업데이트하면 고르지 않은 `akuses`와 `akold`가 지워짐
+
+```json
+{
+  "plan_id": "plan-ef28a400b52d",
+  "also_changed": [
+    { "name": "akuses", "from": "1.0" },
+    { "name": "akold", "from": "1.0" }
+  ],
+  "items": [
+    {
+      "app_name": "akbreaks",
+      "from_version": "1.0",
+      "to_version": "2.0",
+      "method": "apt",
+      "command": "apt-get install --only-upgrade akbreaks=2.0",
+      "requires_admin": true,
+      "needs_attention": true,
+      "can_rollback": false
+    }
+  ]
+}
+```
+
+- 이 계획을 `--allow-system-changes` 없이 실행하면 아무것도 바꾸지 않고 `block_code`가 `system_changes`인 결과와 종료 코드 `11`로 끝남
+
+| `method` | 실행 내용 | 관리자 권한 |
+|---|---|---|
+| `apt` | `apt-get install --only-upgrade <이름>=<버전>`. 고친 설정 파일은 그대로 둠 | 필요함 |
+| `flatpak` | `flatpak update` | 모든 사용자용만 필요함 |
+| `snap` | `snap refresh`. 실행 중인 프로그램은 먼저 닫아야 함 | 필요함 |
+| `github_deb` | GitHub 릴리스의 `.deb`를 받아 이름, CPU, 버전, 해시를 확인한 뒤 `apt-get install`로 설치함 | 필요함 |
+| `github_portable` | AppImage, `tar.gz` · `tar.xz` · `zip`, 단일 실행 파일을 받아 교체함 | 요청하지 않음. 쓸 수 없는 위치이면 `admin_required`로 끝남 |
+
+- apt와 flatpak으로 설치한 프로그램은 실행 중에도 업데이트하며 닫지 않음. 다시 실행하면 새 버전이 적용됨
+- `--close-running`은 창에 닫기를 요청하는 대신 프로세스에 끝내기(`SIGTERM`)를 요청함. 저장 여부를 묻는 창이 떴는지는 알 수 없으므로 30초 안에 끝나지 않으면 닫지 못한 것으로 처리함
+
+### 삭제
+
+1. `appkeep uninstall <id> --json`으로 계획을 만듦. apt에서 함께 지워지는 패키지가 있으면 `also_removed`에 있음
+2. 내용을 확인하고 `appkeep uninstall <id> --plan <plan_id> --yes --json`을 실행함. 함께 지워지는 패키지도 이 확인으로 지움
+
+- apt의 설정 파일은 남음. 설정까지 지우려면 `sudo apt purge <이름>`을 직접 실행함
+- 배포판에 필요한 패키지와 flatpak 런타임은 삭제할 수 없음
 
 ## 데이터 저장 위치
 
@@ -460,6 +541,15 @@ appkeep show missing-00000000 --json
 |---|---|---|
 | 설정 (`config.json`) | `%APPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
 | 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 무설치 버전 기록 (`portable-versions.json`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) · 로그 (`logs/`) · 실행 잠금 (`run.lock`) · 실행 중 표시 (`running.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
+
+| Linux 구분 | 기본 경로 | 재정의 |
+|---|---|---|
+| 설정 (`config.json`) | `~/.config/appkeep` | `XDG_CONFIG_HOME` · `APPKEEP_DATA_DIR` |
+| 다시 만들 수 있는 파일: `cache.json` · `security-cache.json` · `icons/` · `plans/` · `downloads/` | `~/.cache/appkeep` | `XDG_CACHE_HOME` · `APPKEEP_DATA_DIR` |
+| 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` | `~/.local/share/appkeep` | `XDG_DATA_HOME` · `APPKEEP_DATA_DIR` |
+
+- `APPKEEP_DATA_DIR`이 있으면 위 파일을 모두 그 폴더 하나에 저장하며 XDG 변수보다 우선함
+- 무설치 프로그램은 `/opt`(3단계 아래까지), `~/Applications`(2단계 아래까지), `~/.local/bin`, `~/bin`, `/usr/local/bin`과 `dirs add`로 추가한 폴더에서 찾음
 
 - GitHub 토큰은 실행할 때 `gh auth token`으로 받아 메모리에서만 사용하며 위 파일과 로그에 남기지 않음
 - `gh` CLI가 없거나 로그인되지 않은 상태에서도 비인증 모드로 동작함

@@ -5,12 +5,13 @@
 <h1 align="center">AppKeep</h1>
 
 <p align="center">
-  <strong>GitHub · 무설치 · winget · npm · uv 프로그램의 설치 내역과 새 버전을 한 목록에서 확인하는 Windows 업데이트 도구</strong>
+  <strong>GitHub · 무설치 · winget · npm · uv 프로그램의 설치 내역과 새 버전을 한 목록에서 확인하는 Windows · Linux 업데이트 도구</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/ARM64-Windows%2011%20%EC%8B%9C%ED%97%98%ED%8C%90-lightgrey" alt="Windows 11 ARM64 시험판">
+  <img src="https://img.shields.io/badge/Linux-Ubuntu%2024.04%20%EC%8B%9C%ED%97%98%ED%8C%90-lightgrey" alt="Linux(Ubuntu 24.04) 시험판">
   <img src="https://img.shields.io/badge/Built%20with-Tauri%20v2%20%C2%B7%20Rust-orange" alt="Tauri v2 · Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License"></a>
 </p>
@@ -27,7 +28,7 @@
 
 ---
 
-AppKeep은 GitHub 릴리스로 직접 받은 프로그램, 무설치 프로그램, winget 패키지, npm · uv 전역 도구의 설치 내역과 새 버전을 한 목록에서 보여 주는 Windows 데스크톱 앱과 CLI(`appkeep`)입니다.
+AppKeep은 GitHub 릴리스로 직접 받은 프로그램, 무설치 프로그램, winget 패키지, npm · uv 전역 도구의 설치 내역과 새 버전을 한 목록에서 보여 주는 Windows 데스크톱 앱과 CLI(`appkeep`)입니다. Linux(우분투 중심, 시험판)에서는 winget 대신 apt, flatpak, snap 패키지를 함께 보여 줍니다.
 
 받을 수 있는 업데이트로 해결되는 확인된 취약점이 있을 때만 `보안 수정`을 부가 기능으로 표시합니다. 보안 프로그램이나 백신이 아니며, 취약점 전수 점검을 목적으로 하지 않습니다.
 
@@ -52,6 +53,7 @@ AppKeep은 GitHub 릴리스로 직접 받은 프로그램, 무설치 프로그�
 - **업데이트 영향 필터 & `출처 모름` 정리**: 프로그램마다 `영향 작음`, `영향 보통`, `영향 큼`, `영향 모름`을 표시하고, 영향별로 걸러 보거나 `모두 선택`할 수 있습니다. 기존 버전을 먼저 지우는 업데이트는 `영향 큼`으로 판정합니다. `영향 큼`은 `모두 선택`에서 빠지며, `큼`만 걸러 볼 때는 함께 선택할 수 있습니다. `출처 모름` 묶음(서명 없음 우선 정렬), 한 줄 메모(200자 이하, 검색 포함), 드래그 앤 드롭 `직접 등록`도 제공합니다.
 - **받은 파일 분리**: 다운로드 폴더에 남은 설치 파일과 이전 실행 파일은 `받은 파일`로 따로 접어 두어 설치된 프로그램으로 오해하지 않게 합니다. 파일을 옮기거나 지우지 않습니다.
 - **npm · uv 도구 업데이트**: 전역 도구의 설치된 버전, 최신 버전, 배포 날짜를 같은 목록에 표시하고, 다른 프로그램과 함께 선택해 업데이트합니다. 화면에 표시한 버전을 정확히 지정해 설치하며, 이전 버전을 다시 설치해 되돌릴 수 있습니다. npm 공개 저장소와 PyPI에서 설치한 도구만 실행합니다.
+- **Linux의 apt · flatpak · snap (시험판)**: 직접 설치한 패키지만 목록에 표시하고 배포판 기본 패키지는 뺍니다. 고르지 않은 패키지가 함께 바뀌거나 지워지면 먼저 보여 주고 따로 확인받습니다. 관리자 권한은 필요한 명령 하나에만 요청합니다. GitHub에서 받은 AppImage, 압축 파일, 단일 실행 파일, `.deb`도 업데이트합니다.
 - **프로그램 삭제**: 등록된 제거 프로그램, Windows Installer, winget으로 삭제하거나 무설치 프로그램을 휴지통으로 옮깁니다. 한 번에 하나씩 내용을 확인한 뒤 실행하고, 실제로 없어졌는지 다시 확인합니다.
 - **부가 기능: 확인된 `보안 수정` 표시**: 받을 수 있는 업데이트로 해결되는 확인된 취약점이 있을 때만 목록에 `보안 수정`을 표시하고 `업데이트 있음` 안에서 위에 둡니다. 상세 화면에서 이유와 접어 둔 `근거`(식별 번호, 심각도, 버전 범위, 수정 버전, 자료, 확인 시각, 원문 링크)를 확인할 수 있습니다.
 - **오프라인 UI & 에이전트용 CLI**: 로컬 번들(Pretendard 서브셋 woff2, `lucide-react`)만으로 동작하며 외부 웹폰트나 CDN을 요청하지 않습니다. 핵심 판정 로직을 공유하는 `appkeep` CLI가 `--json`(`schema_version: "2.0"`), `--dry-run`, 종료 코드를 지원합니다.
@@ -63,14 +65,17 @@ AppKeep은 GitHub 릴리스로 직접 받은 프로그램, 무설치 프로그�
 
 | 항목 | 내용 |
 |---|---|
-| 운영체제 | Windows 10/11 (x64)<br>Windows 11 (ARM64, 시험판) |
-| 필수 런타임 | Windows WebView2 런타임 |
-| 설정 경로 | `%APPDATA%\AppKeep\config.json` |
-| 데이터 경로 | `%LOCALAPPDATA%\AppKeep` (`APPKEEP_DATA_DIR`로 재정의 가능) |
-| 로그 경로 | `%LOCALAPPDATA%\AppKeep\logs` (앱을 끈 뒤 폴더를 지워도 됨) |
+| 운영체제 | Windows 10/11 (x64)<br>Windows 11 (ARM64, 시험판)<br>Linux (x64 · ARM64, Ubuntu 24.04 이상, 시험판) |
+| 필수 런타임 | Windows: WebView2 런타임<br>Linux: WebKitGTK 4.1(`deb`는 함께 설치, AppImage는 파일에 포함) |
+| 설정 경로 | Windows: `%APPDATA%\AppKeep\config.json`<br>Linux: `~/.config/appkeep/config.json` |
+| 데이터 경로 | Windows: `%LOCALAPPDATA%\AppKeep`<br>Linux: `~/.local/share/appkeep` · `~/.cache/appkeep`<br>(`APPKEEP_DATA_DIR`로 재정의 가능) |
+| 로그 경로 | Windows: `%LOCALAPPDATA%\AppKeep\logs`<br>Linux: `~/.local/share/appkeep/logs`<br>(앱을 끈 뒤 폴더를 지워도 됨) |
 
 > [!NOTE]
-> **ARM64는 시험판입니다.** GitHub Actions의 Windows 11 ARM64 가상 머신에서 빌드, 자동 테스트, CLI 실행, 창 표시까지 확인했습니다. 사람이 실제 ARM64 PC에서 사용해 본 적은 없으며, 프로그램 업데이트와 삭제를 끝까지 실행해 보지도 않았습니다. 확인한 범위는 [docs/design.md](docs/design.md#지원-플랫폼)에 있습니다.
+> **Windows ARM64는 시험판입니다.** GitHub Actions의 Windows 11 ARM64 가상 머신에서 빌드, 자동 테스트, CLI 실행, 창 표시까지 확인했습니다. 사람이 실제 ARM64 PC에서 사용해 본 적은 없으며, 프로그램 업데이트와 삭제를 끝까지 실행해 보지도 않았습니다. 확인한 범위는 [docs/design.md](docs/design.md#지원-플랫폼)에 있습니다.
+
+> [!NOTE]
+> **Linux는 시험판입니다.** Ubuntu 24.04(x64)에서 apt, flatpak, snap, npm, uv, AppImage, 압축 파일의 업데이트와 삭제를 끝까지 실행해 확인했습니다. ARM64는 GitHub Actions의 Ubuntu 24.04 가상 머신에서 빌드, 자동 테스트, CLI 실행, `deb` 설치와 삭제, 창 표시까지 확인했습니다. 창은 가상 화면에서만 확인했고, 실제 GNOME · KDE 바탕 화면에서 사용해 본 적은 없습니다. dnf와 rpm은 지원하지 않습니다. 확인한 범위는 [docs/design.md](docs/design.md#지원-플랫폼)에 있습니다.
 
 ## 빠른 시작
 
@@ -129,6 +134,15 @@ appkeep diagnose
 appkeep diagnose --out appkeep-diagnostics.zip
 ```
 
+Linux에서도 명령은 같습니다. apt가 아는 새 버전은 이 PC의 패키지 목록이 기준이므로, 오래되었으면 먼저 새로 받습니다.
+
+```bash
+# apt 패키지 목록 새로 받기 (sudo 비밀번호 필요)
+appkeep refresh-index
+appkeep check
+appkeep list --source apt --outdated
+```
+
 전체 명령, 옵션, `--lang` 규칙, JSON `_i18n` 코드 필드, 종료 코드, `schema_version` 이력, 데이터 저장 위치는 [docs/cli.md](docs/cli.md)에서 확인할 수 있습니다.
 
 ## 세부 레퍼런스
@@ -144,6 +158,8 @@ appkeep diagnose --out appkeep-diagnostics.zip
 | NVD (`services.nvd.nist.gov`) | CVE 번호만(1회 확인 최대 5건) | `check` · `업데이트 확인` |
 | winget 패키지 저장소 (`raw.githubusercontent.com`) | 새 버전이 있는 winget 패키지의 ID와 새 버전 번호 | `check` · `업데이트 확인` |
 | GitHub 검색 API (`api.github.com`) | 검색 대상 프로그램 이름 | 사용자 클릭 · `suggest` 실행 |
+| Linux: flatpak 원격 저장소 · snap 스토어 | `flatpak`과 `snapd`가 새 버전을 물을 때 직접 보내는 값 | `check` · `업데이트 확인` |
+| Linux: apt 저장소 | `apt-get update`가 직접 보내는 값 | `refresh-index` · `패키지 목록 새로 받기` 클릭 |
 
 - **브라우저 다운로드 기록과 방문 기록은 읽지 않습니다.**
 - 설치 목록 전체를 한 번에 보내지 않으며, 컴퓨터 이름, 사용자 이름, 설치 경로도 보내지 않습니다.
@@ -167,6 +183,7 @@ appkeep diagnose --out appkeep-diagnostics.zip
 - **닫지 않는 프로그램**: 게임, 안티치트가 있는 프로그램, Windows 구성 요소, 드라이버, 서비스, Python 같은 실행 환경은 닫지 않습니다. 직접 닫은 뒤 업데이트하세요.
 - **삭제의 한계**: 설정과 저장 파일은 남을 수 있으며 남은 폴더를 찾아 지우지 않습니다. 휴지통으로 옮긴 무설치 프로그램만 되돌릴 수 있습니다. 드라이버, 런타임, Windows 구성 요소는 삭제할 수 없게 막습니다.
 - **winget ID 확정의 한계**: winget은 이름으로 대조하므로 시험판(Beta, Nightly) 패키지도 일치로 나올 수 있습니다. 잘못 확정하면 업데이트할 때 다른 종류로 바뀔 수 있어 후보에 주의 문구를 표시합니다.
+- **Linux의 한계**: 배포판 패키지의 보안 정보는 확인하지 않습니다. apt 패키지와 `.deb`로 설치한 프로그램은 되돌릴 수 없습니다. 앱에서 관리자 권한을 얻으려면 비밀번호 확인 창을 띄우는 프로그램(PolicyKit 인증 프로그램)이 바탕 화면에 있어야 합니다.
 - 보안 정보와 업데이트 영향(`영향 작음`, `영향 보통`, `영향 큼`, `영향 모름`)은 서로 영향을 주지 않습니다. `영향 큼` 프로그램은 보안 수정이어도 `모두 선택`에 포함하지 않습니다(영향 필터에서 `큼`만 선택한 경우 제외).
 - 제작자가 릴리스 노트에 보안 수정이라고 적은 것만으로는 `보안 수정`을 표시하거나 3일 대기(`최근 출시`)를 줄이지 않습니다.
 - 세부 한계(하위 패키지 미확인, winget 적용 제품 9종, GitHub 최근 100건 조회, npm GHSA/출처 판별 한계)는 [docs/security-data.md](docs/security-data.md)에서 확인할 수 있습니다.
@@ -217,6 +234,39 @@ cargo build --release -p appkeep-desktop --features tauri/custom-protocol
 
 ```powershell
 .\target\release\appkeep-desktop.exe
+```
+
+### Linux
+
+Ubuntu 24.04에서 아래 패키지를 먼저 설치합니다. AppImage와 `deb`는 빌드한 배포판보다 오래된 배포판에서 실행되지 않을 수 있습니다.
+
+```bash
+# 빌드에 필요한 패키지
+sudo apt install build-essential curl file libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils
+
+# 의존성 설치 · 자동 테스트
+npm install --no-audit --no-fund
+npm run build
+cargo test --workspace
+npm test
+
+# CLI
+cargo build --release -p appkeep-cli
+
+# 데스크톱 앱 (deb · AppImage)
+npx tauri build --bundles deb,appimage
+```
+
+결과물은 `target/release/appkeep`, `target/release/bundle/deb`, `target/release/bundle/appimage`에 생성됩니다. `npm run check:screens`는 `BROWSER_PATH`에 Chromium 계열 브라우저의 실행 파일을 지정해야 합니다.
+
+```bash
+# deb 설치 · 삭제
+sudo apt install ./target/release/bundle/deb/AppKeep_*.deb
+sudo apt remove app-keep
+
+# AppImage 실행
+chmod +x target/release/bundle/appimage/AppKeep_*.AppImage
+./target/release/bundle/appimage/AppKeep_*.AppImage
 ```
 
 ## 번역 참여
