@@ -15,6 +15,8 @@ interface VersionDiffProps {
   status: AppStatus;
   /** 설치 정보는 이전 버전이지만 실행 파일로 최신임을 확인했을 때의 파일 버전 */
   fileVersion?: string | null;
+  /** 앱에서 업데이트할 수 없는 항목. 새 버전을 눈에 띄게 하면 바로 할 수 있는 것처럼 보인다. */
+  manual?: boolean;
 }
 
 function splitChangePoint(from: string, to: string): { same: string; changed: string } {
@@ -43,6 +45,7 @@ export function VersionDiff({
   latestDisplay,
   status,
   fileVersion,
+  manual = false,
 }: VersionDiffProps) {
   const installed = formatVersionForUi(installedRaw, installedDisplay);
   const hasLatest = Boolean((latestDisplay ?? latestRaw ?? "").trim());
@@ -112,7 +115,7 @@ export function VersionDiff({
   }
 
   const diff = splitChangePoint(installed, latest);
-  const showEmphasis = (isOutdated || isRecent) && diff.changed.length > 0;
+  const showEmphasis = !manual && (isOutdated || isRecent) && diff.changed.length > 0;
   const useTwoLines =
     installed.length > 10 || latest.length > 10 || installed.length + latest.length > 17;
 

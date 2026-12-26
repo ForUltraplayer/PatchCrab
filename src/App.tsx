@@ -74,12 +74,14 @@ import { LinkRepoDialog } from "./components/LinkRepoDialog.tsx";
 import { RegisterAppDialog } from "./components/RegisterAppDialog.tsx";
 import { SettingsDialog, type ThemePreference } from "./components/SettingsDialog.tsx";
 import { UninstallDialog } from "./components/UninstallDialog.tsx";
+import { ActionButton } from "./components/DialogParts.tsx";
 import { UpdateModal, type UpdateModalStage } from "./components/UpdateModal.tsx";
 import { VersionDiff } from "./components/VersionDiff.tsx";
 import {
   GROUP_ORDER,
   fileBasedVersion,
   formatAgeDays,
+  formatDateShort,
   formatSignatureStatus,
   formatTimeShort,
   formatSystemScanError,
@@ -90,6 +92,7 @@ import {
   riskReasonText,
   riskTierColors,
   riskTierLabel,
+  runtimeCount,
   safeHttpsUrl,
   signatureSortRank,
 } from "./format.ts";
@@ -105,15 +108,22 @@ import {
 } from "./i18n.ts";
 import {
   IMPACTS,
+  canSkipVersion,
+  canUpdate,
   countHidden,
   countImpacts,
+  isRuntimeBundle,
   isSystemManager,
+  isUpdateRow,
   keepSelectable,
   matchesImpact,
   pickDetail,
+  removesPrevious,
+  runBarHint,
   selectAllState,
   selectAllTargets,
   selectBlock,
+  selectionAfterRun,
   toggleSelectAll,
   type CheckState,
   type Impact,
@@ -173,13 +183,15 @@ function SelectCell({
   const block = selectBlock(app);
   if (!block) {
     return (
-      <input
-        type="checkbox"
-        checked={checked}
-        aria-label={t("row.select", { name: app.name })}
-        onChange={onToggle}
-        className="h-4 w-4 cursor-pointer"
-      />
+      <label className="ak-row-check cursor-pointer">
+        <input
+          type="checkbox"
+          checked={checked}
+          aria-label={t("row.select", { name: app.name })}
+          onChange={onToggle}
+          className="h-4 w-4 cursor-pointer"
+        />
+      </label>
     );
   }
   const Icon = BLOCK_ICONS[block];
@@ -190,7 +202,7 @@ function SelectCell({
       aria-label={reason}
       title={reason}
       data-select-block={block}
-      className="inline-flex h-4 w-4 items-center justify-center"
+      className="ak-row-check"
       style={{ color: "var(--a-ink-subtle)" }}
     >
       <Icon aria-hidden="true" size={14} />
@@ -202,7 +214,7 @@ function SelectCell({
 function SelectAllBox({ state, count, onToggle }: { state: CheckState; count: number; onToggle: () => void }) {
   return (
     <label
-      className="inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap"
+      className="inline-flex h-full shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap"
       style={{ fontSize: 13 }}
     >
       <input
@@ -344,6 +356,9 @@ export function App() {
   );
 
   const [query, setQuery] = useState(params.get("query") ?? "");
+  const searching = query.trim() !== "";
+  /** 검색하는 동안 접은 묶음. 평소의 접힘 상태는 바꾸지 않아 검색을 지우면 그대로 돌아온다. */
+  const [closedInSearch, setClosedInSearch] = useState<string[]>([]);
   // 새로 확인해도 유지하고, 앱을 다시 켜면 전체로 시작한다.
   const [impactFilter, setImpactFilter] = useState<Impact[]>(() => parseImpacts(params.get("impact")));
   const [receivedExpanded, setReceivedExpanded] = useState(params.get("qaReceived") === "1");
@@ -383,6 +398,14 @@ export function App() {
       return "system";
     }
   });
+
+  useEffect(() => setClosedInSearch([]), [query]);
+
+  const toggleGroup = (key: AppStatus | "received") => {
+    if (searching) setClosedInSearch((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+    else if (key === "received") setReceivedExpanded((prev) => !prev);
+    else setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const searchRef = useRef<HTMLInputElement>(null);
   const listScrollRef = useRef<HTMLDivElement>(null);
@@ -685,15 +708,22 @@ export function App() {
     [filtered],
   );
 
+  /** 접힌 묶음에 찾는 프로그램이 숨지 않도록 검색하는 동안에는 모두 펼친다. */
+  const isGroupOpen = useCallback(
+    (status: AppStatus) => (searching ? !closedInSearch.includes(status) : expandedGroups[status]),
+    [searching, closedInSearch, expandedGroups],
+  );
+  const receivedOpen = searching ? !closedInSearch.includes("received") : receivedExpanded;
+
   const visibleApps = useMemo(
     () =>
       sourceFilter === "unknown_origin"
         ? filtered
         : [
-            ...grouped.flatMap((g) => (expandedGroups[g.status] ? g.items : [])),
-            ...(receivedExpanded ? received : []),
+            ...grouped.flatMap((g) => (isGroupOpen(g.status) ? g.items : [])),
+            ...(receivedOpen ? received : []),
           ],
-    [sourceFilter, filtered, grouped, expandedGroups, received, receivedExpanded],
+    [sourceFilter, filtered, grouped, isGroupOpen, received, receivedOpen],
   );
 
   const selected = useMemo(
@@ -785,14 +815,19 @@ export function App() {
   useEffect(() => {
     if (!selected?.id || !listScrollRef.current) return;
     if (!keyboardNavRef.current && initialScrollParam > 0) return;
+    const moved = keyboardNavRef.current;
     keyboardNavRef.current = false;
     const escaped = CSS.escape(selected.id);
     const el = listScrollRef.current.querySelector<HTMLElement>(`[data-app-id="${escaped}"]`);
     el?.scrollIntoView({ block: "nearest" });
+    // 화면 읽기 프로그램과 Space, Enter도 이동한 행을 따르게 한다.
+    if (moved) el?.focus({ preventScroll: true });
   }, [selected?.id, initialScrollParam]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // 창이 열려 있으면 뒤의 목록을 움직이지 않는다.
+      if (document.querySelector("dialog[open]")) return;
       const target = e.target as HTMLElement | null;
       const inInput =
         target?.tagName === "INPUT" ||
@@ -824,7 +859,8 @@ export function App() {
         setSelectedId(visibleApps[nextIdx < 0 ? 0 : nextIdx].id);
         return;
       }
-      if (!inInput && e.key === "Enter" && selected && target?.tagName !== "BUTTON" && target?.tagName !== "A") {
+      const onSelectedRow = target?.dataset.appId === selected?.id;
+      if (!inInput && e.key === "Enter" && selected && (onSelectedRow || (target?.tagName !== "BUTTON" && target?.tagName !== "A"))) {
         if (window.innerWidth < 840) {
           setMobileDetailOpen(true);
         } else {
@@ -1373,10 +1409,13 @@ export function App() {
       applyCheckResult(res);
       setUpdateRunResult(res.run);
       setUpdateStage("result");
-      // 멈춰서 실행하지 않은 항목은 이어서 할 수 있도록 선택해 둔다.
-      setSelectedUpdateIds(
+      setSelectedUpdateIds((prev) =>
         keepSelectable(
-          (res.run.not_run ?? []).map((n) => n.app_id),
+          selectionAfterRun(
+            prev,
+            confirmBaseIds,
+            (res.run.not_run ?? []).map((n) => n.app_id),
+          ),
           res.snapshot.apps,
         ),
       );
@@ -1441,13 +1480,20 @@ export function App() {
     qaState === "ratelimit"
       ? messageText({ code: "winget_header_missing" })
       : messageText(snapshot?.winget_error_i18n, snapshot?.winget_error);
+  const unreadManagers: string[] = [...(snapshot?.tool_scan_errors ?? []), ...(snapshot?.system_scan_errors ?? [])].map((e) => e.manager);
+  const isPreviousValue = (app: AppEntry) => unreadManagers.includes(app.management);
   const toolErrorText = [
     ...(snapshot?.tool_scan_errors ?? []).map(formatToolScanError),
     ...(snapshot?.system_scan_errors ?? []).map(formatSystemScanError),
-  ].join(" · ");
-  const oldIndex = snapshot?.warnings_i18n?.find((w) => w.code === "apt_index_old");
+    ...(apps.some(isPreviousValue) ? [t("banner.previous_values")] : []),
+  ].join(" ");
+  const oldIndex = snapshot?.warnings_i18n
+    ?.filter((w) => w.code === "apt_index_old")
+    .map((w) => ({ ...w, params: { ...w.params, date: formatDateShort(String(w.params?.date ?? "")) } }))[0];
   const missingIndex = apps.find((a) => a.status_reason_i18n?.code === "apt_index_missing")?.status_reason_i18n;
   const indexNotice = messageText(missingIndex ?? oldIndex);
+
+  const interruptedApp = apps.find((a) => a.id === interruption?.app_id);
 
   const lastCheckedText = formatTimeShort(snapshot?.checked_at ?? snapshot?.scanned_at);
   const outdatedCount = summary?.outdated ?? 0;
@@ -1499,8 +1545,8 @@ export function App() {
           )}
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="relative flex items-center">
+        <div className="ak-header-tools">
+          <div className="ak-search relative flex items-center">
             <label htmlFor="appkeep-search" className="visually-hidden">
               {t("header.search_label")}
             </label>
@@ -1522,7 +1568,8 @@ export function App() {
                 }
               }}
               placeholder={t("header.search_placeholder")}
-              className="ak-transition h-8 w-44 rounded-md pl-8 pr-2.5 outline-none sm:w-52"
+              disabled={loading}
+              className="ak-transition h-8 w-full rounded-md pl-8 pr-2.5 disabled:opacity-60"
               style={{
                 fontSize: 13,
                 backgroundColor: "var(--a-surface-subtle)",
@@ -1533,7 +1580,7 @@ export function App() {
           </div>
           <button
             type="button"
-            disabled={checking}
+            disabled={checking || loading}
             onClick={() => void handleRefresh()}
             className="ak-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-medium disabled:opacity-60"
             style={{
@@ -1552,6 +1599,7 @@ export function App() {
           </button>
           <button
             type="button"
+            disabled={loading}
             onClick={() => {
               setRegisterInitialPath("");
               setRegisterOpen(true);
@@ -1569,6 +1617,7 @@ export function App() {
           </button>
           <button
             type="button"
+            disabled={loading}
             onClick={() => {
               void refreshHistory();
               setHistoryOpen(true);
@@ -1586,6 +1635,7 @@ export function App() {
           </button>
           <button
             type="button"
+            disabled={loading}
             aria-label={t("header.settings")}
             data-testid="open-settings"
             onClick={() => setSettingsOpen(true)}
@@ -1642,7 +1692,7 @@ export function App() {
             <div
               role="status"
               data-testid="interrupted-banner"
-              className="flex items-start gap-2 px-4 py-2"
+              className="flex flex-wrap items-center gap-2 px-4 py-2"
               style={{
                 backgroundColor: "var(--a-banner-bg)",
                 borderBottom: "1px solid var(--a-banner-border)",
@@ -1650,20 +1700,26 @@ export function App() {
               }}
             >
               <AlertTriangle aria-hidden="true" size={14} className="mt-0.5 shrink-0" style={{ color: "var(--a-recent)" }} />
-              <span className="min-w-0 flex-1 break-words">
+              <span className="min-w-0 flex-1 basis-60 break-words">
                 {t("banner.interrupted", {
                   name: interruption.app_name,
                   message: messageText(interruption.message_i18n, interruption.message),
                 })}
               </span>
-              <button
-                type="button"
-                onClick={() => setInterruption(null)}
-                className="shrink-0 cursor-pointer border-0 bg-transparent p-0 underline"
-                style={{ fontSize: 13, color: "var(--a-ink)" }}
-              >
+              {interruptedApp && (
+                <ActionButton
+                  small
+                  onClick={() => {
+                    revealApp(interruptedApp);
+                    setMobileDetailOpen(true);
+                  }}
+                >
+                  {t("banner.show_app")}
+                </ActionButton>
+              )}
+              <ActionButton small onClick={() => setInterruption(null)}>
                 {t("common.close")}
-              </button>
+              </ActionButton>
             </div>
           )}
           {privilege && (
@@ -1694,7 +1750,7 @@ export function App() {
               }}
             >
               <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
-              <span>{toolErrorText}</span>
+              <span className="min-w-0 flex-1 break-words">{toolErrorText}</span>
             </div>
           )}
           {indexNotice && (
@@ -1709,7 +1765,7 @@ export function App() {
               }}
             >
               <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
-              <span className="min-w-0 break-words">{indexNotice}</span>
+              <span className="min-w-0 flex-1 basis-60 break-words">{indexNotice}</span>
               <button
                 type="button"
                 disabled={busy || checking}
@@ -2266,7 +2322,7 @@ export function App() {
               ) : (
                 <>
               {grouped.map((group) => {
-                const isOpen = expandedGroups[group.status];
+                const isOpen = isGroupOpen(group.status);
                 const isSelectableGroup =
                   group.status === "outdated" || group.status === "recent";
                 const selectAll =
@@ -2278,30 +2334,14 @@ export function App() {
                       style={{
                         backgroundColor: "var(--a-surface-subtle)",
                         borderBottom: "1px solid var(--a-border)",
-                        // 전체 체크 칸을 행의 체크 칸과 같은 열에 맞춘다.
-                        paddingLeft: selectAll?.ids.length ? 14 : undefined,
                         columnGap: 12,
                       }}
                     >
-                      {selectAll && selectAll.ids.length > 0 && (
-                        <SelectAllBox
-                          state={selectAllState(group.items, selectAll.ids, selectedUpdateIds)}
-                          count={selectAll.ids.length}
-                          onToggle={() =>
-                            setSelectedUpdateIds((prev) => toggleSelectAll(group.items, selectAll.ids, prev))
-                          }
-                        />
-                      )}
                       <button
                         type="button"
                         aria-expanded={isOpen}
-                        onClick={() =>
-                          setExpandedGroups((prev) => ({
-                            ...prev,
-                            [group.status]: !prev[group.status],
-                          }))
-                        }
-                        className="ak-transition flex flex-1 cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 bg-transparent p-0 text-left [&>svg]:shrink-0"
+                        onClick={() => toggleGroup(group.status)}
+                        className="ak-transition flex h-full flex-1 cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 bg-transparent p-0 text-left [&>svg]:shrink-0"
                         style={{
                           color:
                             group.status === "outdated" ? "var(--a-ink)" : "var(--a-ink-muted)",
@@ -2335,7 +2375,7 @@ export function App() {
                         <span
                           data-testid="removes-first-excluded-note"
                           title={t("group.removes_first_reason")}
-                          className="mr-2 min-w-0 truncate tabular-nums font-normal"
+                          className="min-w-0 truncate tabular-nums font-normal"
                           style={{ fontSize: 12, color: "var(--a-check)" }}
                         >
                           {t("group.removes_first_excluded", { count: selectAll.removesFirstExcluded })}
@@ -2356,6 +2396,15 @@ export function App() {
                           </span>
                         </span>
                       )}
+                      {selectAll && selectAll.ids.length > 0 && (
+                        <SelectAllBox
+                          state={selectAllState(group.items, selectAll.ids, selectedUpdateIds)}
+                          count={selectAll.ids.length}
+                          onToggle={() =>
+                            setSelectedUpdateIds((prev) => toggleSelectAll(group.items, selectAll.ids, prev))
+                          }
+                        />
+                      )}
                     </div>
 
                     {isOpen && (
@@ -2365,12 +2414,15 @@ export function App() {
                           const changeLabel = repoChangeLabel(item);
                           const isProtected = Boolean(item.protected);
                           const block = isSelectableGroup ? selectBlock(item) : null;
+                          const bundle = isRuntimeBundle(item);
+                          const previousFirst = isSelectableGroup && !block && item.winget?.available_version ? item.winget.upgrade_behavior : null;
                           const showRisk =
-                            activeImpacts.length > 0 ||
+                            !bundle &&
+                            (activeImpacts.length > 0 ||
                             item.status === "outdated" ||
                             item.status === "recent" ||
                             item.status === "needs_check" ||
-                            item.status === "up_to_date";
+                            item.status === "up_to_date");
                           const riskInfo = getAppRisk(item);
                           const riskColors = riskTierColors(riskInfo.tier);
                           return (
@@ -2380,14 +2432,15 @@ export function App() {
                               data-active={active ? "true" : "false"}
                               style={{ borderBottom: "1px solid var(--a-border)" }}
                             >
-                              {isSelectableGroup && (
-                                <div className="flex shrink-0 items-center pl-3.5 pr-1">
-                                  <SelectCell
-                                    app={item}
-                                    checked={selectedUpdateIds.includes(item.id)}
-                                    onToggle={() => toggleUpdateSelection(item.id)}
-                                  />
-                                </div>
+                              {isSelectableGroup ? (
+                                <SelectCell
+                                  app={item}
+                                  checked={selectedUpdateIds.includes(item.id)}
+                                  onToggle={() => toggleUpdateSelection(item.id)}
+                                />
+                              ) : (
+                                // 확인란이 없는 묶음도 아이콘과 이름의 세로줄을 맞춘다.
+                                <span aria-hidden="true" className="ak-row-check" />
                               )}
                               <button
                                 type="button"
@@ -2403,7 +2456,7 @@ export function App() {
                                   setContextMenu({ x: e.clientX, y: e.clientY, app: item });
                                 }}
                                 aria-current={active ? "true" : undefined}
-                                className={`ak-transition ak-row-btn relative min-h-11 min-w-0 flex-1 cursor-pointer py-1.5 pr-4 text-left ${isSelectableGroup ? "pl-1.5" : "pl-4"}`}
+                                className="ak-transition ak-row-btn relative min-h-11 min-w-0 flex-1 cursor-pointer py-1.5 pl-1.5 pr-4 text-left"
                                 style={{
                                   border: 0,
                                   color: "var(--a-ink)",
@@ -2460,16 +2513,13 @@ export function App() {
                                     </span>
                                   )}
                                   {block && block !== "protected" && (
-                                    <span
-                                      title={t(`row.block.${block}`)}
-                                      className="max-w-full rounded px-1.5 py-0.5"
-                                      style={{
-                                        fontSize: 11,
-                                        backgroundColor: "var(--a-surface-subtle)",
-                                        color: "var(--a-ink-muted)",
-                                      }}
-                                    >
-                                      {t(`row.badge.${block}`)}
+                                    <span data-testid="manual-badge" title={t(`row.block.${block}`)} className="ak-tag">
+                                      {t("row.badge.manual")}
+                                    </span>
+                                  )}
+                                  {removesPrevious(previousFirst) && (
+                                    <span data-testid="removes-first-badge" title={t("group.removes_first_reason")} className="ak-tag">
+                                      {t(previousFirst === "uninstall_previous" ? "row.badge.removes_first" : "row.badge.may_remove_first")}
                                     </span>
                                   )}
                                   {item.disambiguator && (
@@ -2515,7 +2565,11 @@ export function App() {
                                   {t(`management.${item.management}`)}
                                 </span>
                                 <span data-col="version" className="ak-col-ver">
+                                  {bundle ? (
+                                    <span style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{runtimeCount(item)}</span>
+                                  ) : (
                                   <VersionDiff
+                                    manual={block !== null && block !== "protected"}
                                     installedRaw={item.installed_version_raw}
                                     installedDisplay={item.installed_version_display}
                                     latestRaw={item.latest_version_raw}
@@ -2523,6 +2577,7 @@ export function App() {
                                     status={item.status}
                                     fileVersion={fileBasedVersion(item)}
                                   />
+                                  )}
                                 </span>
                                 <span
                                   data-col="age"
@@ -2546,8 +2601,8 @@ export function App() {
                 <div>
                   <button
                     type="button"
-                    aria-expanded={receivedExpanded}
-                    onClick={() => setReceivedExpanded((prev) => !prev)}
+                    aria-expanded={receivedOpen}
+                    onClick={() => toggleGroup("received")}
                     className="ak-transition sticky top-0 z-10 flex h-9 w-full cursor-pointer items-center justify-between px-4 text-left"
                     style={{
                       backgroundColor: "var(--a-surface-subtle)",
@@ -2561,7 +2616,7 @@ export function App() {
                     }}
                   >
                     <span className="inline-flex items-center gap-1.5">
-                      {receivedExpanded ? (
+                      {receivedOpen ? (
                         <ChevronDown aria-hidden="true" size={14} />
                       ) : (
                         <ChevronRight aria-hidden="true" size={14} />
@@ -2572,13 +2627,13 @@ export function App() {
                         {received.length}
                       </span>
                     </span>
-                    {!receivedExpanded && (
+                    {!receivedOpen && (
                       <span className="font-normal" style={{ color: "var(--a-ink-subtle)" }}>
                         {t("group.expand")}
                       </span>
                     )}
                   </button>
-                  {receivedExpanded && (
+                  {receivedOpen && (
                     <>
                       <p
                         className="m-0 px-4 py-2"
@@ -2609,7 +2664,7 @@ export function App() {
                                   setSelectedId(item.id);
                                   if (window.innerWidth < 840) setMobileDetailOpen(true);
                                 }}
-                                className="flex w-full min-w-0 cursor-pointer items-center gap-2.5 border-0 bg-transparent px-4 py-2 text-left"
+                                className="flex w-full min-w-0 cursor-pointer items-center gap-2.5 border-0 bg-transparent py-2 pl-10 pr-4 text-left"
                                 style={{ color: "var(--a-ink)", fontSize: 13 }}
                               >
                                 <AppIcon name={item.name} dataUri={icons[item.id]} size={22} />
@@ -2724,7 +2779,7 @@ export function App() {
                   </div>
                 )}
 
-              {grouped.length === 0 && (received.length === 0 || !receivedExpanded) && (
+              {grouped.length === 0 && (received.length === 0 || !receivedOpen) && (
                 <div
                   role="status"
                   className="flex h-48 flex-col items-center justify-center gap-2 p-4 text-center"
@@ -2773,50 +2828,48 @@ export function App() {
               )}
             </div>
 
-            {/* 선택한 항목이 있을 때만 표시되는 하단 실행 막대 */}
-            {selectedUpdateIds.length > 0 && (
-              <div
-                className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5"
-                style={{
-                  backgroundColor: "var(--a-row-active)",
-                  borderTop: "1px solid var(--a-accent)",
-                  fontSize: 13,
-                }}
-              >
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="tabular-nums font-semibold">
-                    {t("selection.count", { count: selectedUpdateIds.length })}
+            {/* 고른 것이 없어도 두어 업데이트를 시작하는 방법을 알린다. */}
+            <div
+              data-testid="run-bar"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+              style={{
+                backgroundColor: selectedUpdateIds.length > 0 ? "var(--a-row-active)" : "var(--a-surface)",
+                borderTop: `1px solid ${selectedUpdateIds.length > 0 ? "var(--a-accent)" : "var(--a-border)"}`,
+                fontSize: 13,
+              }}
+            >
+              <div id="run-bar-status" className="flex min-w-0 flex-1 basis-52 flex-wrap items-center gap-x-3 gap-y-1">
+                {selectedUpdateIds.length === 0 ? (
+                  <span className="min-w-0 break-words" style={{ color: "var(--a-ink-muted)" }}>
+                    {t(`selection.hint.${runBarHint(apps, visibleApps)}`)}
                   </span>
-                  {hiddenSelectedCount > 0 && (
-                    <span data-testid="hidden-selection" className="tabular-nums" style={{ color: "var(--a-recent)" }}>
-                      {t("selection.hidden", { count: hiddenSelectedCount })}
+                ) : (
+                  <>
+                    <span className="tabular-nums font-semibold">
+                      {t("selection.count", { count: selectedUpdateIds.length })}
                     </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedUpdateIds([])}
-                    className="cursor-pointer border-0 bg-transparent underline underline-offset-2"
-                    style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
-                  >
-                    {t("selection.clear")}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleOpenUpdateConfirm()}
-                  className="h-8 cursor-pointer rounded-md px-3.5 font-medium disabled:opacity-50"
-                  style={{
-                    fontSize: 13,
-                    backgroundColor: "var(--a-accent)",
-                    color: "var(--a-accent-text)",
-                    border: 0,
-                  }}
-                >
-                  {busy ? t("common.checking") : t("selection.review")}
-                </button>
+                    {hiddenSelectedCount > 0 && (
+                      <span data-testid="hidden-selection" className="tabular-nums" style={{ color: "var(--a-recent)" }}>
+                        {t("selection.hidden", { count: hiddenSelectedCount })}
+                      </span>
+                    )}
+                    <button type="button" onClick={() => setSelectedUpdateIds([])} className="ak-link" style={{ color: "var(--a-ink-muted)" }}>
+                      {t("selection.clear")}
+                    </button>
+                  </>
+                )}
               </div>
-            )}
+              <button
+                type="button"
+                disabled={busy || selectedUpdateIds.length === 0}
+                aria-describedby="run-bar-status"
+                onClick={() => void handleOpenUpdateConfirm()}
+                className="ak-run-btn h-8 cursor-pointer rounded-md px-3.5 font-medium"
+                style={{ fontSize: 13 }}
+              >
+                {busy ? t("common.checking") : t("selection.review")}
+              </button>
+            </div>
 
             <footer
               className="flex h-8 shrink-0 items-center justify-between gap-2 px-4"
@@ -2845,6 +2898,9 @@ export function App() {
               expandWeakCandidates={expandWeakParam}
               busy={busy}
               checking={checking}
+              previousValue={isPreviousValue(selected)}
+              onUpdate={canUpdate(selected) ? () => void handleOpenUpdateConfirm({}, [selected.id]) : null}
+              block={isUpdateRow(selected) ? selectBlock(selected) : null}
               suggestLoading={suggestLoading}
               hasBackup={(backupsByApp[selected.id]?.length ?? 0) > 0}
               focusNoteSignal={focusNoteSignal}
@@ -2938,7 +2994,7 @@ export function App() {
               {contextMenu.app.github ? t("action.change_repo") : t("action.link_repo")}
             </button>
           )}
-          {(contextMenu.app.latest_version_raw || contextMenu.app.skipped_version) && (
+          {canSkipVersion(contextMenu.app) && (
             <button
               type="button"
               role="menuitem"

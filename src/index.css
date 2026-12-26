@@ -28,6 +28,13 @@
   font-display: swap;
 }
 
+/* 일본어 글꼴은 경로의 \를 ¥ 모양으로 그린다. 그 글자만 다른 글꼴로 그린다. */
+@font-face {
+  font-family: "Backslash";
+  src: local("Segoe UI");
+  unicode-range: U+5C;
+}
+
 :root {
   color-scheme: light dark;
   font-family: "Pretendard", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
@@ -41,7 +48,7 @@
   --a-row-hover: light-dark(#f2f5fa, #1a1f27);
   --a-row-active: light-dark(#e9f1fc, #1a2434);
   --a-border: light-dark(#dfe4ec, #252b35);
-  --a-border-strong: light-dark(#c2cad6, #38404e);
+  --a-border-strong: light-dark(#c2cad6, #5c677a);
   --a-ink: light-dark(#14171c, #f1f3f6);
   --a-ink-muted: light-dark(#4b5360, #a7b0bd);
   --a-ink-subtle: light-dark(#5f6877, #858f9e);
@@ -113,7 +120,7 @@ body {
 
 /* Pretendard에는 일본어 한자가 없어 글자마다 글꼴이 섞인다. 일본어는 일본어 글꼴을 먼저 쓴다. */
 :root:lang(ja) {
-  font-family: "Yu Gothic UI", "Meiryo UI", "Meiryo", "Noto Sans JP", "Segoe UI", system-ui, sans-serif;
+  font-family: "Backslash", "Yu Gothic UI", "Meiryo UI", "Meiryo", "Noto Sans JP", "Segoe UI", system-ui, sans-serif;
 }
 
 :lang(ja) body {
@@ -147,8 +154,62 @@ body {
   container: list-pane / inline-size;
 }
 
-.ak-back-btn {
+.ak-btn.ak-back-btn {
   display: none;
+}
+
+.ak-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+/* 설명 옆에 자리가 없으면 버전을 아래로 내리고, 그때는 언제나 왼쪽에 맞춘다. */
+.ak-version-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-block: 14px;
+  border-block: 1px solid var(--a-border);
+}
+
+.ak-version-box > :first-child {
+  flex: 1 1 200px;
+}
+
+.ak-version-values {
+  max-inline-size: 100%;
+}
+
+/* 확인란이 있는 행과 없는 행의 아이콘을 같은 세로줄에 둔다. 누르는 자리는 24px보다 넓다. */
+.ak-row-check {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: stretch;
+  justify-content: center;
+  inline-size: 34px;
+  padding-inline-start: 10px;
+}
+
+.ak-header-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.ak-search {
+  inline-size: 208px;
+}
+
+@media (max-width: 640px) {
+  .ak-header-tools,
+  .ak-search {
+    inline-size: 100%;
+  }
 }
 
 /* 출처 탭과 영향 필터는 폭이 되면 한 줄에 두고, 모자랄 때만 필터를 아래로 내린다. */
@@ -224,30 +285,13 @@ body {
   white-space: nowrap;
 }
 
+/* 경과일도 함께 접는다. 폭에 따라 사라졌다 나타나지 않게 한다. */
 @container list-pane (inline-size <= 640px) {
-  .ak-col-source {
-    display: none;
-  }
-  .ak-row-btn {
-    --ak-col-risk: 108px;
-    --ak-col-ver: 162px;
-    --ak-col-age: 66px;
-    grid-template-columns:
-      22px
-      minmax(0, 1fr)
-      var(--ak-col-risk)
-      var(--ak-col-ver)
-      var(--ak-col-age);
-    column-gap: 8px;
-  }
-}
-
-@container list-pane (inline-size <= 520px) {
+  .ak-col-source,
   .ak-col-age {
     display: none;
   }
   .ak-row-btn {
-    --ak-col-risk: 108px;
     --ak-col-ver: 160px;
     grid-template-columns:
       22px
@@ -291,8 +335,25 @@ body {
   .ak-workspace[data-detail-open="false"] .ak-detail-pane {
     display: none;
   }
-  .ak-back-btn {
+  .ak-btn.ak-back-btn {
     display: inline-flex;
+  }
+  .ak-detail-icon {
+    display: none;
+  }
+  .ak-detail-head {
+    position: sticky;
+    /* 상세의 위쪽 여백만큼 올려야 여백 사이로 내용이 비치지 않는다. */
+    top: -20px;
+    z-index: 5;
+    margin: -20px -24px 0;
+    padding: 10px 24px;
+    border-bottom: 1px solid var(--a-border);
+    background-color: var(--a-bg);
+  }
+  /* 키보드로 옮긴 초점이 고정된 머리 아래에 숨지 않게 한다. */
+  .ak-detail-pane {
+    scroll-padding-top: 76px;
   }
 }
 

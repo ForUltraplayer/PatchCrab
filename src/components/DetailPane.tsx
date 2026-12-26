@@ -44,20 +44,25 @@ import {
   riskReasonText,
   riskTierColors,
   riskTierLabel,
+  runtimeCount,
   safeHttpsUrl,
 } from "../format.ts";
 import { currentLanguage, messageText, t } from "../i18n.ts";
-import { isSystemManager } from "../selection.ts";
+import { canSkipVersion, isRuntimeBundle, isSystemManager, type SelectBlock } from "../selection.ts";
 import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../types.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { PackageCommand } from "./PackageCommand.tsx";
 import { ReceivedFiles } from "./ReceivedFiles.tsx";
+import { CopyValue } from "./CopyCommand.tsx";
+import { ActionButton, PathText } from "./DialogParts.tsx";
 import { ReleaseNotesView } from "./ReleaseNotesView.tsx";
 import { SecurityNotice } from "./SecurityNotice.tsx";
 import { UninstallAction } from "./UninstallDialog.tsx";
 import { WingetLink, canLinkWinget } from "./WingetLink.tsx";
 
 const MAX_NOTE_LENGTH = 200;
+/** flatpak의 64자 커밋은 앞부분만 보여 준다. */
+const REVISION_LENGTH = 12;
 
 interface DetailPaneProps {
   app: AppEntry;
@@ -66,6 +71,12 @@ interface DetailPaneProps {
   expandWeakCandidates?: boolean;
   busy: boolean;
   checking: boolean;
+  /** 이번에 목록을 읽지 못해 이전 값을 보여 주는 항목 */
+  previousValue: boolean;
+  /** 이 프로그램만 담은 확인 창을 연다. 업데이트할 수 없으면 `null`이다. */
+  onUpdate: (() => void) | null;
+  /** 새 버전이 있지만 앱에서 업데이트할 수 없는 이유 */
+  block: SelectBlock | null;
   suggestLoading: boolean;
   hasBackup?: boolean;
   focusNoteSignal?: number;
@@ -208,6 +219,9 @@ export function DetailPane({
   expandWeakCandidates = false,
   busy,
   checking,
+  previousValue,
+  onUpdate,
+  block,
   suggestLoading,
   hasBackup = false,
   focusNoteSignal = 0,
@@ -292,9 +306,8 @@ export function DetailPane({
   const installedRawText = formatVersionForUi(app.installed_version_raw);
   const fileVersion = fileBasedVersion(app);
   const latestRawText = hasLatest ? formatVersionForUi(app.latest_version_raw) : t("version.latest_unknown");
-  const canSkip = Boolean(
-    app.latest_version_display || app.latest_version_raw || app.skipped_version,
-  );
+  const canSkip = canSkipVersion(app);
+  const bundle = isRuntimeBundle(app);
   const isWingetNoDate = Boolean(app.winget && !app.release?.published_at);
   const isUnmanaged = app.management === "unmanaged";
   const noteChars = [...noteDraft].length;
@@ -322,34 +335,20 @@ export function DetailPane({
       className="ak-detail-pane app-scroll min-h-0 overflow-y-auto px-6 py-5"
       style={{ backgroundColor: "var(--a-bg)" }}
     >
-      <button
-        type="button"
-        onClick={onBack}
-        className="ak-back-btn ak-transition mb-4 h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5"
-        style={{
-          fontSize: 13,
-          backgroundColor: "var(--a-surface)",
-          border: "1px solid var(--a-border)",
-          color: "var(--a-ink)",
-        }}
-      >
-        <ArrowLeft aria-hidden="true" size={14} />
-        <span>{t("detail.back")}</span>
-      </button>
-
-      <div className="flex items-start gap-3.5">
-        <AppIcon name={app.name} dataUri={iconUri} size={40} />
+      {/* 좁은 창에서는 위에 고정되어, 아래로 내려가도 어느 프로그램인지 알고 목록으로 돌아갈 수 있다. */}
+      <div data-testid="detail-head" className="ak-detail-head">
+        <ActionButton onClick={onBack} aria-label={t("detail.back")} className="ak-back-btn">
+          <ArrowLeft aria-hidden="true" size={14} />
+          <span>{t("detail.back_short")}</span>
+        </ActionButton>
+        <span className="ak-detail-icon">
+          <AppIcon name={app.name} dataUri={iconUri} size={40} />
+        </span>
         <div className="min-w-0 flex-1">
-          <h2
-            className="m-0 font-semibold leading-snug break-words"
-            style={{ fontSize: 16, letterSpacing: "-0.015em" }}
-          >
+          <h2 className="m-0 font-semibold leading-snug break-words" style={{ fontSize: 16, letterSpacing: "-0.015em" }}>
             {app.name}
           </h2>
-          <p
-            className="m-0 mt-0.5 break-words"
-            style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
-          >
+          <p className="m-0 mt-0.5 break-words" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
             {[
               app.publisher,
               messageText(app.disambiguator_i18n, app.disambiguator),
@@ -359,19 +358,25 @@ export function DetailPane({
               .join(" · ")}
           </p>
         </div>
+        {onUpdate && (
+          <button
+            type="button"
+            data-testid="update-this"
+            disabled={busy || checking}
+            onClick={onUpdate}
+            className="ak-run-btn min-h-8 shrink-0 cursor-pointer rounded-md px-3.5 font-medium"
+            style={{ fontSize: 13 }}
+          >
+            {t("detail.update_this")}
+          </button>
+        )}
       </div>
 
       {securityFirst && <SecurityNotice app={app} />}
 
       {/* 상태 및 원문 버전 비교 */}
-      <div
-        className="mt-5 flex flex-wrap items-center justify-between gap-3 py-3.5"
-        style={{
-          borderTop: "1px solid var(--a-border)",
-          borderBottom: "1px solid var(--a-border)",
-        }}
-      >
-        <div className="space-y-1">
+      <div className="ak-version-box mt-5">
+        <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-1.5" style={{ fontSize: 13, fontWeight: 600 }}>
             <StatusGlyph status={app.status} />
             <span>{t(`status.${app.status}`)}</span>
@@ -379,8 +384,20 @@ export function DetailPane({
           <p className="m-0" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
             {formatStatusReason(app)}
           </p>
+          {previousValue && (
+            <p data-testid="previous-value" className="m-0" style={{ fontSize: 13, color: "var(--a-recent)" }}>
+              {t("detail.previous_value", { manager: app.management })}
+            </p>
+          )}
         </div>
-        <div className="tabular-nums text-right">
+        <div data-testid="detail-version" className="ak-version-values tabular-nums">
+          {bundle ? (
+            <>
+              <div style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{t("detail.runtimes")}</div>
+              <div style={{ fontSize: 14, color: "var(--a-ink-muted)" }}>{runtimeCount(app)}</div>
+            </>
+          ) : (
+          <>
           <div style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{t("detail.raw_version")}</div>
           <div className="font-semibold break-all" style={{ fontSize: 14 }}>
             <span style={{ color: "var(--a-ink-muted)", fontWeight: 400 }}>{fileVersion ?? installedRawText}</span>
@@ -394,8 +411,9 @@ export function DetailPane({
                 <span style={{ color: "var(--a-ink-subtle)" }}> → </span>
                 <span
                   style={{
-                    color:
-                      app.status === "outdated"
+                    color: block !== null && block !== "protected"
+                      ? "var(--a-ink-muted)"
+                      : app.status === "outdated"
                         ? "var(--a-accent)"
                         : app.status === "recent"
                           ? "var(--a-recent)"
@@ -409,8 +427,24 @@ export function DetailPane({
               </>
             )}
           </div>
+          </>
+          )}
         </div>
       </div>
+
+      {block && (
+        <div
+          data-testid="detail-block"
+          className="mt-4 flex items-start gap-2.5 py-2.5 pl-3 pr-3"
+          style={{ borderLeft: "3px solid var(--a-recent)", backgroundColor: "var(--a-surface)", fontSize: 13 }}
+        >
+          <AlertTriangle aria-hidden="true" size={15} className="mt-0.5 shrink-0" style={{ color: "var(--a-recent)" }} />
+          <div className="min-w-0">
+            {block !== "protected" && <div className="font-semibold">{t("row.badge.manual")}</div>}
+            <div className="break-words">{t(`row.block.${block}`)}</div>
+          </div>
+        </div>
+      )}
 
       {app.version_evidence && (
         <p className="m-0 mt-2 break-words" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
@@ -450,13 +484,7 @@ export function DetailPane({
             disabled={busy}
             value={app.github.package ?? ""}
             onChange={(e) => onSetLinkPackage(e.target.value || null)}
-            className="mt-2 h-8 w-full rounded px-2 disabled:opacity-50"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-bg)",
-              border: "1px solid var(--a-border-strong)",
-              color: "var(--a-ink)",
-            }}
+            className="ak-select mt-2 w-full"
           >
             <option value="">{t("detail.tag_package_pick")}</option>
             {[...new Set([...(app.github.packages ?? []), ...(app.github.package ? [app.github.package] : [])])].map(
@@ -584,9 +612,9 @@ export function DetailPane({
             className="ak-transition inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-3 font-medium"
             style={{
               fontSize: 13,
-              backgroundColor: "var(--a-accent)",
-              color: "var(--a-accent-text)",
-              border: 0,
+              ...(onUpdate
+                ? { backgroundColor: "var(--a-surface)", color: "var(--a-ink)", border: "1px solid var(--a-border)" }
+                : { backgroundColor: "var(--a-accent)", color: "var(--a-accent-text)", border: 0 }),
             }}
           >
             <ExternalLink aria-hidden="true" size={14} />
@@ -742,8 +770,8 @@ export function DetailPane({
         )}
       </div>
 
-      {/* 업데이트 영향 및 직접 변경 */}
-      <div
+      {/* 업데이트 영향 및 직접 변경. 여러 런타임을 묶은 항목에는 하나의 영향을 말할 수 없다. */}
+      {!bundle && <div
         className="mt-4 flex flex-col gap-2.5 rounded-md px-3.5 py-3"
         style={{
           backgroundColor: "var(--a-surface)",
@@ -812,13 +840,7 @@ export function DetailPane({
               disabled={busy}
               value={riskInfo.tier}
               onChange={(e) => onSetRiskOverride(e.target.value as UpdateRiskTier)}
-              className="h-7 rounded px-2 disabled:opacity-50"
-              style={{
-                fontSize: 12,
-                backgroundColor: "var(--a-bg)",
-                border: "1px solid var(--a-border-strong)",
-                color: "var(--a-ink)",
-              }}
+              className="ak-select"
             >
               {(["easy", "one_by_one", "when_needed"] as const).map((tier) => (
                 <option key={tier} value={tier}>
@@ -828,7 +850,7 @@ export function DetailPane({
             </select>
           </div>
         )}
-      </div>
+      </div>}
 
       {!securityFirst && <SecurityNotice app={app} />}
 
@@ -838,7 +860,7 @@ export function DetailPane({
           {t("detail.source")}
         </h3>
         <dl
-          className="m-0 grid grid-cols-[108px_minmax(0,1fr)] gap-x-3 gap-y-2.5"
+          className="m-0 grid grid-cols-[124px_minmax(0,1fr)] gap-x-3 gap-y-2.5"
           style={{ fontSize: 13 }}
         >
           <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.source_evidence")}</dt>
@@ -934,7 +956,7 @@ export function DetailPane({
           <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
             {app.first_seen_at
               ? formatDateShort(app.first_seen_at)
-              : t("detail.first_seen_pending")}
+              : t("common.no_record")}
           </dd>
 
           {descriptions.length > 0 && (
@@ -1033,14 +1055,15 @@ export function DetailPane({
               <dd className="m-0 min-w-0 break-words" style={{ color: "var(--a-ink-muted)" }}>
                 {systemPackage.local ? t("detail.system_local") : systemPackage.origin ?? t("unknown")}
               </dd>
-              {systemPackage.revision && (
+              {systemPackage.revision && !bundle && (
                 <>
                   <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.revision")}</dt>
                   <dd className="m-0 break-all tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
-                    {/* 런타임을 묶은 항목은 모든 런타임의 이름과 커밋이 들어 있어 수백 글자가 된다. */}
-                    {systemPackage.manager === "flatpak" && systemPackage.name === "runtimes"
-                      ? t("detail.runtime_count", { count: systemPackage.revision.split(", ").length })
-                      : systemPackage.revision}
+                    {systemPackage.revision.length > REVISION_LENGTH ? (
+                      <CopyValue value={systemPackage.revision} shown={systemPackage.revision.slice(0, REVISION_LENGTH)} />
+                    ) : (
+                      systemPackage.revision
+                    )}
                   </dd>
                 </>
               )}
@@ -1057,7 +1080,7 @@ export function DetailPane({
                   <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.index_time")}</dt>
                   <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
                     <div className="tabular-nums">
-                      {systemPackage.index_time ? formatDateTime(systemPackage.index_time) : t("common.no_record")}
+                      {systemPackage.index_time ? formatDateShort(systemPackage.index_time) : t("common.no_record")}
                     </div>
                     <button
                       type="button"
@@ -1084,7 +1107,7 @@ export function DetailPane({
               <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.checked_at")}</dt>
               <dd className="m-0 tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
                 {formatDateTime(app.check_meta.checked_at)}
-                {app.check_meta.from_cache ? ` · ${t("detail.from_cache")}` : ""}
+                {app.check_meta.from_cache || previousValue ? ` · ${t("detail.from_cache")}` : ""}
               </dd>
             </>
           )}
@@ -1093,13 +1116,20 @@ export function DetailPane({
             <>
               <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.install_scope")}</dt>
               <dd data-testid="install-scope" className="m-0 break-words" style={{ color: "var(--a-ink-muted)" }}>
-                {app.install_scope.scope === "unknown" && app.install_scope.evidence?.length
-                  ? t("detail.scope_conflict", {
-                      evidence: app.install_scope.evidence
-                        .map((e) => `${t(`scope_source.${e.source}`)} ${t(`install_scope.${e.scope}`)}`)
-                        .join(", "),
-                    })
-                  : t(`install_scope.${app.install_scope.scope}`)}
+                {app.install_scope.scope === "unknown" && app.install_scope.evidence?.length ? (
+                  <details>
+                    <summary className="min-h-6 cursor-pointer">{t("detail.scope_conflict")}</summary>
+                    <ul className="m-0 list-disc pl-4" style={{ fontSize: 12 }}>
+                      {app.install_scope.evidence.map((e) => (
+                        <li key={e.source}>
+                          {t(`scope_source.${e.source}`)}: {t(`install_scope.${e.scope}`)}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : (
+                  t(`install_scope.${app.install_scope.scope}`)
+                )}
               </dd>
             </>
           )}
@@ -1107,16 +1137,16 @@ export function DetailPane({
           {app.install_location ? (
             <>
               <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.install_location")}</dt>
-              <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
-                {app.install_location}
+              <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                <PathText path={app.install_location} />
               </dd>
             </>
           ) : (
             app.executable_path && (
               <>
                 <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.executable")}</dt>
-                <dd className="m-0 break-all" style={{ color: "var(--a-ink-muted)" }}>
-                  {app.executable_path}
+                <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                  <PathText path={app.executable_path} />
                 </dd>
               </>
             )
@@ -1274,19 +1304,10 @@ export function DetailPane({
                   color: "var(--a-ink)",
                 }}
               />
-              <button
-                type="submit"
-                disabled={busy}
-                className="h-8 shrink-0 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
-                style={{
-                  fontSize: 13,
-                  backgroundColor: "var(--a-accent-soft)",
-                  border: 0,
-                  color: "var(--a-accent)",
-                }}
-              >
+              {/* 바꾼 것이 없으면 저장할 것도 없다. */}
+              <ActionButton type="submit" disabled={busy || noteDraft.trim() === (app.note ?? "")}>
                 {t("common.save")}
-              </button>
+              </ActionButton>
               {app.note && (
                 <button
                   type="button"

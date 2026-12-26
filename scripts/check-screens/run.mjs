@@ -19,6 +19,7 @@ const [outDir, langArg = "ko,en,ja", prefix = "screen"] = process.argv.slice(2);
 const DIST = path.resolve(process.env.SCREENS_DIST ?? path.join(import.meta.dirname, "../../dist"));
 const LAYOUT = fs.readFileSync(path.join(import.meta.dirname, "layout.js"), "utf8");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
+const TEXTS = Object.fromEntries(["ko", "en", "ja"].map((lang) => [lang, JSON.parse(fs.readFileSync(path.join(import.meta.dirname, `../../locales/${lang}/ui.json`), "utf8"))]));
 const SIZES = [
   [1280, 860],
   [900, 860],
@@ -230,8 +231,35 @@ async function checkConfirm(lang, theme, size) {
   await go("list");
   await capture(name("list"));
   expect(name("list"), (await text("[data-testid=removes-first-excluded-note]")).includes("1"), "먼저 지우는 업데이트 제외 안내 없음");
+  expect(name("list"), (await count("[data-testid=removes-first-badge]")) === 1 && (await count("[data-testid=manual-badge]")) === 2, "먼저 지우는 항목이나 직접 업데이트할 항목의 표시가 없음");
+  const small = await evaluate(`[...document.querySelectorAll("button, select, summary, input:not([type=checkbox]), label:has(input[type=checkbox])")].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.width < 24 || r.height < 24); }).map((e) => e.innerText || e.ariaLabel || e.className).join(" / ")`);
+  expect(name("list"), !small, `누르는 자리가 24px보다 작음: ${small}`);
+  expect(name("list"), await evaluate(seen("[data-testid=run-bar] .ak-run-btn")) && await evaluate("document.querySelector('[data-testid=run-bar] .ak-run-btn').disabled"), "고르기 전의 실행 막대가 없거나 누를 수 있음");
+  // 화살표로 옮기면 초점도 그 행으로 가고, 창이 열려 있으면 뒤의 목록은 움직이지 않는다.
+  await evaluate("document.querySelector('[data-app-id=notes]').focus()");
+  await press("ArrowDown");
+  expect(name("list"), await evaluate("document.activeElement.dataset.appId === 'snake3' && document.activeElement.dataset.active === 'true'"), "화살표로 옮긴 행에 초점이 없음");
+  if (size[0] === 1280) {
+    await click("[data-app-id=player]");
+    expect(name("list"), await evaluate(seen("[data-testid=update-this]")), "상세에 이 프로그램만 업데이트하는 단추가 없음");
+    await answer({ prepare_update_plan: { ...SAMPLES.fifty.qaPlan, items: SAMPLES.fifty.qaPlan.items.slice(0, 1) } });
+    await click(".ak-row-check input");
+    await click("[data-testid=update-this]");
+    expect(name("list"), JSON.stringify((await sent("prepare_update_plan"))[0]?.appIds) === '["player"]' && (await count("dialog[open] [data-testid=review-item]")) === 1, "상세의 단추가 이 프로그램 하나로 확인 창을 열지 않음");
+    expect(name("list"), (await count(".ak-row input:checked")) === 1, "상세의 단추가 왼쪽 선택을 바꿈");
+    await press("ArrowDown");
+    expect(name("list"), await evaluate("document.querySelector('.ak-row-btn[data-active=true]').dataset.appId === 'player'"), "창 뒤의 목록이 움직임");
+    await go("list");
+  }
   await click("[data-testid=select-all]");
   expect(name("list"), (await evaluate("document.querySelectorAll('.ak-row input:checked').length")) === 2, "모두 선택이 막힌 항목이나 먼저 지우는 업데이트를 고름");
+
+  await go("list", "&select=shell");
+  await capture(name("manual"));
+  expect(name("manual"), await evaluate(seen("[data-testid=detail-block]")) && (await count("[data-testid=update-this]")) === 0, "직접 업데이트할 항목에 이유가 없거나 업데이트 단추가 있음");
+  await go("list", "&query=sample%20game");
+  await capture(name("search"));
+  expect(name("search"), (await count("[data-app-id=game]")) === 1, "접힌 묶음에서 찾은 프로그램이 보이지 않음");
 
   await go("list", "&select=game");
   await evaluate("[...document.querySelectorAll('button[aria-expanded=false]')].at(-1)?.click()");
@@ -240,7 +268,14 @@ async function checkConfirm(lang, theme, size) {
   const row = await text('[data-app-id="game"] [data-col=version]');
   expect(name("exe-current"), row.includes("0.0.6.903") && !row.includes("0.0.6.212"), `최신인 항목이 업데이트처럼 표시됨: ${row}`);
 
+  expect(name("exe-current"), !(await evaluate(`[...document.querySelectorAll(".ak-detail-pane button")].some((b) => [${["ko", "en", "ja"].map((l) => JSON.stringify(TEXTS[l]["action.skip"])).join()}].includes(b.innerText))`)), "최신인데 버전 건너뛰기가 있음");
+
   await go("list", "&select=player");
+  if (size[0] === 560) {
+    await evaluate("document.querySelector('.ak-detail-pane').scrollTop = 9000");
+    expect(name("scope"), await evaluate(seen("[data-testid=detail-head] h2")) && await evaluate(seen(".ak-back-btn")), "아래로 내리면 프로그램 이름이나 목록 단추가 사라짐");
+  }
+  await click("[data-testid=install-scope] summary");
   await evaluate("document.querySelector('[data-testid=install-scope]').scrollIntoView({ block: 'center' })");
   await capture(name("scope"));
   expect(name("scope"), (await text("[data-testid=install-scope]")).includes("winget"), "설치 범위의 서로 다른 근거가 없음");
@@ -249,6 +284,7 @@ async function checkConfirm(lang, theme, size) {
   await go("list", "&qaState=loading");
   await capture(name("loading"));
   expect(name("loading"), await barMoves(), "불러오기 막대가 움직이지 않음");
+  expect(name("loading"), await evaluate("[...document.querySelectorAll('header button, header input')].every((e) => e.disabled)"), "불러오는 동안 쓸 수 없는 단추가 켜져 있음");
 
   await go("fifty", "&qaUpdate=confirm");
   await capture(name("confirm50"));
@@ -467,6 +503,8 @@ async function checkRest(lang, theme, size) {
   await go("interrupted", "");
   await capture(name("interrupted"));
   expect(name("interrupted"), await evaluate(seen("[data-testid=interrupted-banner] span")), "끝나지 않은 작업 안내가 보이지 않음");
+  await click("[data-testid=interrupted-banner] .ak-btn");
+  expect(name("interrupted"), await evaluate("document.querySelector('[data-app-id=player]').dataset.active === 'true'"), "끝나지 않은 프로그램으로 이동하지 않음");
   await click("button[data-testid=open-settings]");
   await click("dialog[open] [data-testid=open-diagnostics]");
   await capture(name("diagnostics"));
@@ -525,10 +563,12 @@ async function checkLinux(lang, size) {
   expect(name("list"), refresh === "refresh_package_index", `패키지 목록을 연속으로 누르면 여러 번 받음: ${refresh}`);
   await go("&select=sample-player");
   await shot("snap");
+  expect(name("snap"), await evaluate(seen("[data-testid=previous-value]")), "이전에 확인한 값이라는 안내가 없음");
   await go("&select=org.example.Viewer");
   await shot("flatpak");
   await go("&select=runtimes");
   await shot("runtimes");
+  expect(name("runtimes"), (await text("[data-testid=detail-version]")).includes("12") && !(await text("[data-testid=detail-version]")).includes("→") && (await count("#risk-tier-select")) === 0, "런타임 묶음에 버전 화살표나 영향이 나옴");
   expect(name("runtimes"), !(await evaluate("document.body.innerText.includes('org.example.Platform')")), "런타임의 커밋을 줄이지 않고 모두 보여 줌");
   await go("&tab=system");
   await shot("tab");

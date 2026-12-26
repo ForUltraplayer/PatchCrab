@@ -243,6 +243,11 @@ export function formatStatusReason(app: AppEntry): string {
   }
 }
 
+/** 런타임을 묶은 항목은 모든 런타임의 이름과 커밋이 쉼표로 이어져 있어 개수만 보여 준다. */
+export function runtimeCount(app: AppEntry): string {
+  return t("detail.runtime_count", { count: app.system_package?.revision?.split(", ").length ?? 0 });
+}
+
 export function formatToolScanError({ manager, code }: ToolScanError): string {
   return t("tool_scan_failed", { manager, reason: t(`tool_scan_error.${code}`) });
 }
