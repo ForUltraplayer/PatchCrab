@@ -5,7 +5,7 @@
 //! 만들기만 하고 어디에도 보내지 않는다.
 
 use super::log::log_files;
-use super::redact::{Redacted, Redactor};
+use super::redact::Redactor;
 use super::run::{PRIVATE, is_private_tool};
 use super::winget_log::excerpt_dir;
 use crate::detect::{tool_command, winget_manifest};
@@ -73,34 +73,18 @@ struct Builder {
 }
 
 impl Builder {
-    fn text(&mut self, name: &str, text: &str) {
+    fn push(&mut self, name: &str, text: String) {
         // 로그를 쓸 때 이미 가린 곳도 사용자에게는 가려진 곳이다.
-        let marks = |text: &str| {
-            ["<user>", "<computer>", "<domain>", "<redacted>", "<sid>", "<email>", "<repo>", "<internal>", "<server>", "<folder>", PRIVATE]
-                .iter()
-                .map(|mark| text.matches(mark).count())
-                .sum::<usize>()
-        };
-        let Redacted { text, .. } = self.redactor.apply(text);
-        self.redactions += marks(&text);
+        self.redactions += ["<user>", "<computer>", "<domain>", "<redacted>", "<sid>", "<email>", "<repo>", "<internal>", "<server>", "<folder>", PRIVATE]
+            .iter()
+            .map(|mark| text.matches(mark).count())
+            .sum::<usize>();
         self.files.push(BundleFile { name: name.to_string(), bytes: text.len(), text });
     }
 
-    /// JSON으로 바꾸기 전에 값마다 가려, `\\`처럼 바뀐 글자 때문에 놓치지 않게 한다. 바꾼 뒤에도 한 번 더 거친다.
     fn json(&mut self, name: &str, mut value: Value) {
-        fn walk(redactor: &Redactor, value: &mut Value) {
-            match value {
-                Value::String(text) => *text = redactor.apply(text).text,
-                Value::Array(items) => items.iter_mut().for_each(|v| walk(redactor, v)),
-                Value::Object(fields) => fields.iter_mut().for_each(|(name, v)| match v {
-                    Value::String(path) if name == "install_location" => *path = redactor.apply_folder(path).text,
-                    v => walk(redactor, v),
-                }),
-                _ => {}
-            }
-        }
-        walk(&self.redactor, &mut value);
-        self.text(name, &serde_json::to_string_pretty(&value).unwrap_or_default());
+        self.redactor.apply_json(&mut value);
+        self.push(name, serde_json::to_string_pretty(&value).unwrap_or_default());
     }
 }
 
@@ -140,9 +124,15 @@ pub async fn build(paths: &AppPaths, options: &Options<'_>) -> Result<Bundle> {
         out.json("history.json", records.iter().map(|r| record_value(r, is_private_record(r, apps))).collect());
     }
     let run_ids: HashSet<&str> = records.iter().filter_map(|r| r.run_id.as_deref()).collect();
-    let lines = log_lines(paths, &targets, &run_ids);
+    let lines: Vec<String> = log_lines(paths, &targets, &run_ids)
+        .into_iter()
+        .map(|mut event| {
+            out.redactor.apply_json(&mut event);
+            event.to_string()
+        })
+        .collect();
     if !lines.is_empty() {
-        out.text("log.jsonl", &lines.join("\n"));
+        out.push("log.jsonl", lines.join("\n"));
     }
     records
         .iter()
@@ -150,7 +140,10 @@ pub async fn build(paths: &AppPaths, options: &Options<'_>) -> Result<Bundle> {
         // 기록 파일이 고쳐졌어도 이 폴더 밖의 파일은 읽지 않는다.
         .filter(|name| Path::new(name).components().count() == 1)
         .filter_map(|name| Some((name, fs::read_to_string(excerpt_dir(paths).join(name)).ok()?)))
-        .for_each(|(name, text)| out.text(&format!("winget/{name}"), &text));
+        .for_each(|(name, text)| {
+            let text = out.redactor.apply(&text).text;
+            out.push(&format!("winget/{name}"), text);
+        });
     if options.all_apps {
         let public = |full: &str| cache_is_public(&cache, full, has_token);
         out.json("all-apps.json", apps.iter().map(|a| summary(a, &public)).collect());
@@ -210,20 +203,15 @@ fn targets<'a>(app_id: Option<&'a str>, history: &'a [HistoryRecord]) -> HashSet
 }
 
 /// 대상 프로그램과 그 실행의 줄, 그리고 특정 프로그램의 것이 아닌 줄(시작, 확인, 오류)만 남긴다.
-fn log_lines(paths: &AppPaths, targets: &HashSet<&str>, run_ids: &HashSet<&str>) -> Vec<String> {
-    let mut lines: Vec<String> = log_files(paths)
+fn log_lines(paths: &AppPaths, targets: &HashSet<&str>, run_ids: &HashSet<&str>) -> Vec<Value> {
+    let mut lines: Vec<Value> = log_files(paths)
         .iter()
         .rev()
         .filter_map(|path| fs::read_to_string(path).ok())
-        .flat_map(|text| text.lines().map(str::to_string).collect::<Vec<_>>())
-        .filter(|line| {
-            let Ok(event) = serde_json::from_str::<Value>(line) else {
-                return false;
-            };
-            match event["app_id"].as_str() {
-                Some(id) => targets.contains(id),
-                None => event["run_id"].as_str().is_none_or(|id| run_ids.contains(id)),
-            }
+        .flat_map(|text| text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).collect::<Vec<_>>())
+        .filter(|event| match event["app_id"].as_str() {
+            Some(id) => targets.contains(id),
+            None => event["run_id"].as_str().is_none_or(|id| run_ids.contains(id)),
         })
         .collect();
     lines.drain(..lines.len().saturating_sub(MAX_LOG_LINES));
@@ -483,7 +471,7 @@ pub fn problem_text(paths: &AppPaths, app_id: &str) -> Result<String> {
         ("Run ID", record.run_id.clone()),
     ];
     let text: Vec<String> = rows.into_iter().filter_map(|(name, value)| Some(format!("{name}: {}", value?))).collect();
-    Ok(Redactor::system().apply(&text.join("\n")).text)
+    Ok(Redactor::system().apply_coded(&text.join("\n")).text)
 }
 
 fn code<T: Serialize>(value: &T) -> String {

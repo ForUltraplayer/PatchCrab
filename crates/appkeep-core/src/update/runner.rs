@@ -775,9 +775,13 @@ pub async fn prepare_update_plan_with_client(
         let install_scope = scope::judge(app, KnownFolders::system()).scope;
         let facts = winget_check.installer.filter(|_| method == UpdateMethod::Winget);
         let both_scopes = method == UpdateMethod::Winget && has_other_scope(app, &snapshot.apps);
-        let scope_argument =
-            if both_scopes || must_name_scope(app, method) { winget_scope_argument(install_scope, facts) } else { None };
-        let mut scope_warning = None;
+        let must_name = must_name_scope(app, method);
+        let scope_argument = if both_scopes || must_name { winget_scope_argument(install_scope, facts) } else { None };
+        // winget이 범위를 모르는데 넘길 수도 없으면 다른 범위의 설치 파일을 고를 수 있다.
+        let mut scope_warning = install_scope
+            .name()
+            .filter(|_| must_name && facts.is_some_and(|f| f.scope_support == ScopeSupport::OtherPossible))
+            .map(|scope| msg!(WingetScopeUncertain, scope = scope));
 
         let (selected_asset, asset_candidates, needs_asset_selection, verification) = match method {
             UpdateMethod::Winget => {

@@ -312,6 +312,41 @@ async fn uses_the_registered_scope_when_winget_does_not_know_it() {
     }
 }
 
+/// `--scope`를 넘기면 winget은 범위가 적히지 않은 설치 파일을 뺀다. 이 설치본에 맞는 파일에 범위가 없으면 넘기지 않는다.
+#[tokio::test]
+async fn names_the_scope_only_for_an_installer_that_fits_this_app() {
+    let pc = Pc::new();
+    let ran = pc.path("ran.txt");
+    let runtime = pc.runtime(&format!("echo %*>>\"{}\"\r\nexit /b {FAILED}", ran.display()));
+    let allow = UpdateExecuteOptions { allow_scope_change: true, ..Default::default() };
+    let cases = [
+        ("OtherArch", "exe", "InstallerType: nullsoft", "- Architecture: x64\n- Architecture: x86\n  Scope: machine\n", false),
+        ("OtherKind", "exe", "InstallerType: nullsoft", "- Architecture: x64\n- Architecture: x64\n  InstallerType: wix\n  Scope: machine\n", false),
+        ("Portable", "", "InstallerType: portable", "- Architecture: x64\n", false),
+        ("Store", "", "InstallerType: msix", "- Architecture: x64\n", false),
+        // winget이 범위를 모르면 현재 사용자용을 먼저 고르므로 확인을 거친다.
+        ("UserFirst", "exe", "InstallerType: nullsoft", "- Architecture: x64\n- Architecture: x64\n  Scope: user\n", true),
+    ];
+    for (name, category, root, installers, asks) in cases {
+        let folder = pc.path(&format!("manifests-cache/manifests/a/Acme/{name}/2.0.0"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("1"), format!("{root}\nInstallers:\n{installers}")).unwrap();
+        let mut app = pc.install_in("Machine", name, None);
+        let winget = app.winget.as_mut().unwrap();
+        (winget.installed_scope, winget.installed_architecture) = (None, Some("X64".into()));
+        winget.installer_category = Some(category.to_string()).filter(|c| !c.is_empty());
+        let plan = pc.plan(vec![app], &runtime).await;
+        assert_eq!((plan.items[0].block_code, plan.items[0].scope_warning.is_some()), (None, asks), "{name}");
+        for (options, runs) in [(UpdateExecuteOptions::default(), !asks), (allow.clone(), true)] {
+            let _ = fs::remove_file(&ran);
+            pc.run(&plan, &options, &runtime).await;
+            let command = fs::read_to_string(&ran).unwrap_or_default();
+            assert_eq!(!command.is_empty(), runs, "{name}");
+            assert!(!command.contains("--scope"), "{name}: {command}");
+        }
+    }
+}
+
 /// 설치 프로그램은 AppKeep의 관리자 권한을 물려받아 모든 사용자용으로 하나 더 설치할 수 있다.
 #[tokio::test]
 async fn asks_before_an_admin_window_updates_an_app_of_the_current_user() {

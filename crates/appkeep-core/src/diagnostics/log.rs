@@ -170,7 +170,8 @@ impl Log {
         if let (Value::Object(line), Value::Object(fields)) = (&mut line, serde_json::to_value(event)?) {
             line.extend(fields.into_iter().filter(|(_, value)| !value.is_null()));
         }
-        self.redact(&mut line);
+        shorten(&mut line);
+        self.redactor.apply_json(&mut line);
         fs::create_dir_all(&self.dir)?;
         let path = numbered(&self.dir, 0);
         if fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_FILE_BYTES) {
@@ -178,19 +179,6 @@ impl Log {
         }
         // 앱과 CLI가 함께 쓸 수 있어 한 줄을 한 번에 덧붙인다.
         File::options().create(true).append(true).open(path)?.write_all(format!("{line}\n").as_bytes())
-    }
-
-    /// JSON으로 바꾸기 전의 값을 가려, 바꾸면서 생기는 `\\`나 `\"`에 규칙이 어긋나지 않게 한다.
-    fn redact(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => {
-                let short: String = text.chars().take(MAX_TEXT_CHARS).collect();
-                *text = self.redactor.apply(&short).text;
-            }
-            Value::Array(items) => items.iter_mut().for_each(|v| self.redact(v)),
-            Value::Object(fields) => fields.values_mut().for_each(|v| self.redact(v)),
-            _ => {}
-        }
     }
 
     /// 다른 프로세스가 넘기는 중이면 그대로 두고 지금 파일에 이어 쓴다.
@@ -205,6 +193,15 @@ impl Log {
                 let _ = fs::rename(numbered(&self.dir, n), numbered(&self.dir, n + 1));
             }
         }
+    }
+}
+
+fn shorten(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = text.chars().take(MAX_TEXT_CHARS).collect(),
+        Value::Array(items) => items.iter_mut().for_each(shorten),
+        Value::Object(fields) => fields.values_mut().for_each(shorten),
+        _ => {}
     }
 }
 

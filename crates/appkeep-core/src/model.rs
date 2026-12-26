@@ -911,6 +911,8 @@ pub enum ScopeSupport {
     Listed,
     /// 패키지 정보에 범위가 적혀 있지 않거나 지금 범위를 모름
     Unlisted,
+    /// 지금 범위라고 적힌 설치 파일은 없고, 범위가 적히지 않은 것과 다른 범위의 것이 함께 있음
+    OtherPossible,
     /// 다른 범위의 설치 파일만 있음
     OtherOnly,
 }

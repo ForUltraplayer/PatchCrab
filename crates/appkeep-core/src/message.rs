@@ -290,6 +290,7 @@ message_codes! {
     InstallerMsiOverExe => "지금은 EXE 설치 파일로 설치되어 있는데 MSI 파일이 선택되었습니다. 설치 형식이 달라 프로그램이 두 개로 중복 설치될 수 있습니다.",
     AssetScopeDiffers => "선택한 파일은 {file_scope}이고 지금 프로그램은 {scope}입니다. 실행하면 기존 프로그램은 그대로 두고 하나 더 설치할 수 있습니다.",
     AdminScopeUncertain => "관리자 권한으로 실행 중이라, 현재 사용자용인 이 프로그램이 모든 사용자용으로 하나 더 설치될 수 있습니다. 앱을 닫고 일반 권한으로 다시 연 뒤 업데이트하세요.",
+    WingetScopeUncertain => "새 버전에는 {scope}으로 정해진 설치 파일이 없고 다른 범위의 설치 파일이 있어, 설치 범위가 바뀌거나 하나 더 설치될 수 있습니다.",
     InstallerExeOverMsi => "지금은 MSI로 설치되어 있는데 EXE 파일이 선택되었습니다. 설치 형식이 달라 프로그램이 두 개로 중복 설치될 수 있습니다.",
     AssetVersionMismatch => "배포 파일 버전({asset_version})이 릴리스 버전({release_version})과 다릅니다. 파일 내용을 확인한 뒤 진행하세요.",
     AssetNotNewer => "배포 파일 버전({asset_version})이 설치된 버전({installed_version}) 이하입니다. 새 버전 파일이 올라오지 않았으므로 실행을 차단했습니다.",

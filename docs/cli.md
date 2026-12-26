@@ -224,6 +224,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 - `scope_warning`이 있으면 그대로 실행했을 때 범위가 바뀌거나 하나 더 설치될 수 있음. 원인은 `scope_warning_i18n.code`로 구분함
   - `asset_scope_differs`: 선택한 파일의 범위가 지금 프로그램과 다름. `--asset`으로 같은 범위의 파일을 고름
   - `admin_scope_uncertain`: 관리자 권한으로 실행 중이고, 현재 사용자용 프로그램의 새 설치 파일이 현재 사용자용으로 정해져 있지 않음. 일반 권한 터미널에서 다시 실행함
+  - `winget_scope_uncertain`: 새 버전에 지금 범위로 정해진 설치 파일이 없고 다른 범위의 설치 파일이 있음. 설치 범위가 바뀌어도 될 때만 실행함
 - 그래도 실행하려면 `--allow-scope-change`를 더함. 일반 권한으로 만든 계획을 관리자 권한 터미널에서 실행하면 계획에 `scope_warning`이 없어도 같은 확인을 거침
 - `scope_argument`가 있으면 winget에 그 값을 `--scope`로 넘김
 - 결과의 `scope_change`가 있으면 범위가 바뀌었거나(`moved`) 하나 더 설치된 것임(`added`). `added`이면 쓰지 않는 쪽을 `uninstall`로 삭제함

@@ -372,6 +372,7 @@
   "core.installer_msi_over_exe": "This app was installed with an EXE installer, but an MSI file is selected. Mixing installer types can leave you with two copies of the app.",
   "core.asset_scope_differs": "The selected file installs for {file_scope}, but this app is installed for {scope}. Running it may leave the existing app in place and install a second one.",
   "core.admin_scope_uncertain": "{app} is running as administrator, so this app, which is installed only for you, may be installed again for all users. Close {app}, reopen it without administrator rights, and then update.",
+  "core.winget_scope_uncertain": "The new version has no installer marked for the current scope ({scope}) but has one for the other scope, so the install scope may change or a second copy may be installed.",
   "core.installer_exe_over_msi": "This app was installed with MSI, but an EXE file is selected. Mixing installer types can leave you with two copies of the app.",
   "core.asset_version_mismatch": "The file version ({asset_version}) differs from the release version ({release_version}). Check the file before you continue.",
   "core.asset_not_newer": "The file version ({asset_version}) isn't newer than the installed version ({installed_version}). The new version hasn't been uploaded, so the update was blocked.",

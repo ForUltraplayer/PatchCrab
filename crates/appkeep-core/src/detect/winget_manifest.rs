@@ -202,23 +202,32 @@ fn judge(manifest: &str, info: &WingetInfo, os_arch: &str) -> (UpgradeBehavior, 
     let elevation = installers.first().and_then(|first| first.elevation);
     let facts = (!candidates.is_empty()).then(|| InstallerFacts {
         elevation: elevation.filter(|e| installers.iter().all(|i| i.elevation == Some(*e))),
-        scope_support: scope_support(&candidates, info),
+        scope_support: scope_support(&candidates, &installers, info),
         packaged_service: installers.iter().any(|i| i.packaged_service),
     });
     (behavior, facts)
 }
 
 /// winget은 설치된 범위를 알면 다른 범위가 적힌 설치 파일을 스스로 뺀다(winget-cli v1.30 `InstalledScopeFilter`).
-fn scope_support(candidates: &[Installer], info: &WingetInfo) -> ScopeSupport {
+/// `--scope`를 넘기면 범위가 적히지 않은 설치 파일도 빠지므로, 지금 범위가 있는지는 이 설치본에 맞는 파일(`fitting`)로만 정한다.
+fn scope_support(candidates: &[Installer], fitting: &[&Installer], info: &WingetInfo) -> ScopeSupport {
     let Some(installed) = lower(info.installed_scope.as_deref()) else {
         return ScopeSupport::Unlisted;
     };
-    if candidates.iter().any(|i| i.fits_any_scope() || i.scope.as_ref() == Some(&installed)) {
-        ScopeSupport::Listed
-    } else if candidates.iter().any(|i| i.scope.is_none()) {
-        ScopeSupport::Unlisted
-    } else {
+    let category = lower(info.installer_category.as_deref());
+    let own = |i: &Installer| i.scope.as_ref() == Some(&installed);
+    // 설치된 것도 무설치나 MSIX이면 winget이 `--scope`를 그대로 따른다. 종류를 모르면 그런지 알 수 없다.
+    if fitting.iter().any(|i| if i.fits_any_scope() { category.is_some() } else { own(i) }) {
+        return ScopeSupport::Listed;
+    }
+    let same_kind = |i: &Installer| category.as_deref().is_none_or(|known| i.category.is_none_or(|c| c == known));
+    let other = |i: &Installer| !i.fits_any_scope() && i.scope.is_some() && !own(i);
+    if candidates.iter().all(other) {
         ScopeSupport::OtherOnly
+    } else if candidates.iter().any(|i| other(i) && same_kind(i)) {
+        ScopeSupport::OtherPossible
+    } else {
+        ScopeSupport::Unlisted
     }
 }
 
@@ -403,10 +412,26 @@ Installers:
         let plain = "InstallerType: nullsoft\nInstallers:\n- Architecture: x64\n";
         assert_eq!(facts(plain, Some("User"), "exe").scope_support, ScopeSupport::Unlisted);
 
+        // 이 설치본에 쓸 수 없는 구조나 종류에만 범위가 적혀 있으면 근거가 되지 않는다.
+        let elsewhere = "InstallerType: nullsoft\nInstallers:\n- Architecture: x64\n- Architecture: x86\n  Scope: machine\n- Architecture: x64\n  InstallerType: wix\n  Scope: machine\n";
+        let narrowed = judge(elsewhere, &installed(Some("Machine"), "exe", Some("X64")), "x86_64").1.unwrap();
+        assert_eq!(narrowed.scope_support, ScopeSupport::Unlisted);
+        assert_eq!(facts(machine_only, Some("Machine"), "exe").scope_support, ScopeSupport::Unlisted);
         let service = "InstallerType: msix\nScope: machine\nInstallers:\n- Architecture: x64\n  RestrictedCapabilities:\n  - runFullTrust\n  - packagedServices\n";
         let msix = facts(service, Some("User"), "msix");
         assert_eq!((msix.scope_support, msix.packaged_service), (ScopeSupport::Listed, true));
         assert!(!facts(&service.replace("packagedServices", "allowElevation"), Some("User"), "msix").packaged_service);
         assert_eq!(judge("a: [", &installed(None, "exe", None), "x86_64").1, None);
+    }
+
+    /// winget은 무설치와 MSIX에 적힌 범위를 쓰지 않으므로, 설치된 종류를 모르면 `--scope`를 넘길 근거로 세지 않는다.
+    #[test]
+    fn a_portable_or_msix_installer_supports_the_scope_only_when_the_installed_kind_matches() {
+        let support = |yaml: &str, category| judge(yaml, &installed(Some("Machine"), category, None), "x86_64").1.unwrap().scope_support;
+        for kind in ["portable", "msix"] {
+            let any = format!("InstallerType: {kind}\nInstallers:\n- Architecture: x64\n");
+            assert_eq!(support(&any, ""), ScopeSupport::Unlisted, "{kind}");
+            assert_eq!(support(&any, kind), ScopeSupport::Listed, "{kind}");
+        }
     }
 }

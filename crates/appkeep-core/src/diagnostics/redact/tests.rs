@@ -95,6 +95,11 @@ fn hides_folder_names_outside_the_standard_places() {
         (r"C:\Users\kim\OneDrive - 회사명\문서\a.txt", r"C:\Users\<user>\OneDrive - <folder>\문서\a.txt"),
         ("d:/work/회사/a.log and E:/x/b.log", "d:/<folder>/<folder>/a.log and E:/<folder>/b.log"),
         (r"\\files\team\김철수\setup.exe", r"\\<server>\<share>\<folder>\setup.exe"),
+        // 구분자가 섞여 있어도 끝까지 가리고, 빈칸 뒤의 `/`는 옵션으로 본다.
+        (r"D:\김철수/회사/app.exe", r"D:\<folder>/<folder>/app.exe"),
+        (r"D:/김철수\회사\app.exe /quiet", r"D:/<folder>\<folder>\app.exe /quiet"),
+        (r#"{"p":"D:\\김철수/회사\\app.exe"}"#, r#"{"p":"D:\\<folder>/<folder>\\app.exe"}"#),
+        (r"D:\회사 /quiet", r"D:\<folder> /quiet"),
         ("file:///D:/회사/a.txt", "file:///D:/<folder>/a.txt"),
         // 경로만 든 값은 마지막 폴더까지 가린다.
         (r"D:\김철수_개인\Tools", r"D:\<folder>\<folder>"),
@@ -157,4 +162,36 @@ fn trims_addresses_and_hides_unconfirmed_repositories() {
         (r"\\files\team\setup.exe", r"\\<server>\<share>\setup.exe"),
         (r#"{"p":"\\\\files\\team\\setup.exe"}"#, r#"{"p":"\\\\<server>\\<share>\\setup.exe"}"#),
     ]);
+}
+
+/// 이름이 흔한 낱말이어도 필드 이름과 코드, ID는 남기고, 경로와 문장에서는 가린다.
+#[test]
+fn hides_values_but_keeps_field_names_and_codes() {
+    let redactor = Redactor::with_names([("admin", "<user>"), ("MSI", "<computer>"), ("app", "<user>"), ("winget", "<user>")]);
+    let before = serde_json::json!({
+        "running_as_admin": true, "app_id": "msi-app-1a2b", "installer_kind": "msi", "method": "winget", "version_after": "1.0-app",
+        "name": "MSI Center", "winget": { "package_id": "MSI.Center", "source": "winget" }, "arp_id": r"ARP\Machine\X64\MSI",
+        "reason": { "code": "app_failed", "params": { "name": "MSI Center", "detail": r"admin@MSI: D:\admin\x.msi", "path": r"C:\Tools\admin\setup.msi" } },
+        "args": ["--id", "MSI.Center", "--app", "--scope", "machine", r"C:\Program Files\admin\a.exe", "admin"],
+        "install_location": r"D:\회사\MSI", "client_secret": "s3cr3t", "url": "https://example.com/a?token=x",
+    });
+    let mut value = before.clone();
+    redactor.apply_json(&mut value);
+    let mut expected = before;
+    expected["reason"]["params"]["detail"] = r"<user>@<computer>: D:\<user>\x.msi".into();
+    expected["reason"]["params"]["path"] = r"C:\<folder>\<user>\setup.msi".into();
+    expected["args"][5] = r"C:\Program Files\<user>\a.exe".into();
+    expected["args"][6] = "<user>".into();
+    expected["install_location"] = r"D:\<folder>\<computer>".into();
+    expected["client_secret"] = "<redacted>".into();
+    expected["url"] = "https://example.com/a".into();
+    assert_eq!(value, expected);
+    // 로그를 쓸 때와 진단 파일을 만들 때 두 번 거친다.
+    redactor.apply_json(&mut value);
+    assert_eq!(value, expected);
+
+    let line = "'--id' 'MSI.Center' by admin; App id: MSI.Center App name: MSI Center";
+    let hidden = "'--id' 'MSI.Center' by <user>; App id: MSI.Center App name: MSI Center";
+    assert_eq!(redactor.apply(line).text, hidden);
+    assert_eq!(redactor.apply(hidden).text, hidden);
 }

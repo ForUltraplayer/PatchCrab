@@ -4,7 +4,9 @@
 //! 로그를 쓸 때와 진단 파일을 만들 때 모두 이 파일만 거친다. 가린 자리에는 `<user>`처럼 무엇을 가렸는지 남긴다.
 
 use regex::{Captures, Regex};
+use serde_json::Value;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +69,22 @@ static FILE_NAME: LazyLock<Regex> = LazyLock::new(|| {
         r"txt|md|html?|csv|db|dat|bin|tmp|part|bak|old)(?:[^A-Za-z0-9]|$)"
     ))
 });
+/// 자유 문장에 적힌 winget 패키지 ID와 프로그램 이름. `admin`이나 `MSI`가 사용자나 PC의 이름이어도 원인을 찾는 데 필요하다.
+static KNOWN_ID: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r#"(?i)--id['"]?[\s=,]+['"]?([a-z0-9][a-z0-9+_\-]*(?:\.[a-z0-9+_\-]+)+)"#,
+        r"|App id: (\S+) App name: [^\r\n]+|Manifest fields: Name \[[^\]\r\n]+\]"
+    ))
+});
+/// 값이 정해진 코드, ID, 등록 이름, 프로그램 이름, 버전인 필드. 이름과 같은 낱말이 있어도 사람이나 PC를 가리키지 않는다.
+const CODED_FIELDS: &[&str] = &[
+    "arch", "app_name", "asset_version_detected", "close_block", "code", "command", "confirmed_match", "display", "edition", "elevation",
+    "event", "file_scope", "id", "install_scope", "install_state", "installed_architecture", "installed_scope", "installer_category",
+    "installer_kind", "kind", "local_identifier", "management", "manager", "method", "name", "npm", "origin", "outcome", "package",
+    "process", "processes", "reinstall_command", "release_tag", "remaining", "running_processes", "scope", "scope_argument",
+    "scope_support", "source", "sources", "stage", "state_basis", "status", "tier", "auto_tier", "upgrade_behavior", "uv", "version",
+    "version_after", "webview2", "winget", "winget_log", "winget_source",
+];
 /// 회사 계정의 OneDrive 폴더는 사용자 폴더 안에 있어도 회사 이름이 붙는다.
 static ONEDRIVE: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?i)(OneDrive - )([^\\/:*?"<>|\r\n]+)"#));
 static USER_DIR: LazyLock<Regex> = LazyLock::new(|| {
@@ -124,6 +142,41 @@ impl Redactor {
     }
 
     pub fn apply(&self, text: &str) -> Redacted {
+        self.mask(text, &self.names)
+    }
+
+    /// 정해진 코드, ID, 프로그램 이름, 버전만 든 값. 이름은 가리지 않고 경로, 비밀 값, 주소만 가린다.
+    pub fn apply_coded(&self, text: &str) -> Redacted {
+        self.mask(text, &[])
+    }
+
+    /// JSON의 값만 가리고 필드 이름은 바꾸지 않는다. 글로 바꾸면 `\\`나 `\"`에 규칙이 어긋나므로 바꾸기 전에 거친다.
+    pub fn apply_json(&self, value: &mut Value) {
+        self.field("", value);
+    }
+
+    fn field(&self, name: &str, value: &mut Value) {
+        match value {
+            Value::String(text) if is_secret_field(name) && !text.is_empty() => *text = "<redacted>".into(),
+            Value::String(text) if name == "install_location" => *text = self.apply_folder(text).text,
+            Value::String(text) if is_coded_field(name) => *text = self.apply_coded(text).text,
+            Value::String(text) => *text = self.apply(text).text,
+            Value::Array(items) => {
+                // 명령의 인자 가운데 옵션 이름과 winget에 넘기는 정해진 값
+                let mut coded = false;
+                for item in items {
+                    let option = item.as_str().is_some_and(|t| t.starts_with('-') && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+                    let known = item.as_str().is_some_and(|t| ["--id", "--source", "--scope", "--version"].contains(&t));
+                    self.field(if name == "args" && (option || coded) { "code" } else { name }, item);
+                    coded = known;
+                }
+            }
+            Value::Object(fields) => fields.iter_mut().for_each(|(name, value)| self.field(name, value)),
+            _ => {}
+        }
+    }
+
+    fn mask(&self, text: &str, names: &[Name]) -> Redacted {
         let mut count = 0;
         let mut replace = |text: String, regex: &Regex, with: &dyn Fn(&Captures) -> Option<String>| {
             regex
@@ -153,14 +206,16 @@ impl Redactor {
         text = replace(text, &SID, &|_| Some("<sid>".into()));
         text = replace(text, &EMAIL, &|_| Some("<email>".into()));
         text = replace(text, &ONEDRIVE, &|c| Some(format!("{}<folder>", &c[1])));
-        for name in &self.names {
+        for name in names {
             // 앞뒤 글자를 함께 찾으면 `john\john`의 두 번째 이름을 놓치므로, 이름만 찾고 앞뒤는 따로 본다.
             let source = std::mem::take(&mut text);
+            let known = known_ids(&source);
             text = name
                 .pattern
                 .replace_all(&source, |c: &Captures| {
                     let at = c.get(0).map_or(0..0, |m| m.range());
-                    if name.stands_alone(&source[..at.start], &c[0], &source[at.end..]) {
+                    let within = known.iter().any(|k| k.start <= at.start && at.end <= k.end);
+                    if !within && name.stands_alone(&source[..at.start], &c[0], &source[at.end..]) {
                         count += 1;
                         name.label.to_string()
                     } else {
@@ -224,6 +279,29 @@ fn secret_pair(name: &str, separator: &str, value: &str) -> Option<String> {
     (hidden && !value.starts_with("//")).then(|| format!("{name}{separator}<redacted>"))
 }
 
+/// `"client_secret": "값"`처럼 필드 이름이 비밀 값임을 알려 주는 경우
+fn is_secret_field(name: &str) -> bool {
+    let line = format!("{name}: x");
+    HEADER.is_match(&line) || PAIR.captures(&line).is_some_and(|c| secret_pair(&c[1], &c[2], &c[3]).is_some())
+}
+
+fn is_coded_field(name: &str) -> bool {
+    CODED_FIELDS.contains(&name) || ["_id", "_version", "_code"].iter().any(|end| name.ends_with(end))
+}
+
+/// 앞의 `App name:` 같은 표시도 함께 남긴다. 표시가 사라지면 두 번째로 가릴 때 찾지 못한다.
+/// 패키지 ID는 같은 글의 다른 자리에 나온 것도 찾는다.
+fn known_ids(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    for c in KNOWN_ID.captures_iter(text) {
+        found.extend(c.get(0).map(|m| m.range()));
+        if let Some(id) = c.get(1).or(c.get(2)).map(|m| m.as_str()) {
+            found.extend(text.match_indices(id).map(|(at, _)| at..at + id.len()));
+        }
+    }
+    found
+}
+
 fn user_dir(prefix: &str, name: &str) -> Option<String> {
     // 주소로 바뀐 경로에서는 구분자도 `%5C`이므로 이름만 떼어 낸다.
     let end = SEPARATOR.find(name).map_or(name.len(), |m| m.start());
@@ -265,8 +343,11 @@ fn name_pattern(name: &str) -> Regex {
 impl Name {
     /// 찾은 자리가 다른 낱말의 일부가 아니라 이름인지 앞뒤 글자로 정한다.
     fn stands_alone(&self, before: &str, found: &str, after: &str) -> bool {
-        // 이미 가린 자리
-        if before.ends_with('<') && after.starts_with('>') {
+        // 이미 가린 자리와, `setup.msi`처럼 이름과 같은 확장자
+        let extension = before.ends_with('.')
+            && after.chars().next().is_none_or(|c| !c.is_alphanumeric())
+            && FILE_NAME.is_match(&format!("a.{found}"));
+        if extension || (before.ends_with('<') && after.starts_with('>')) {
             return false;
         }
         // 주소의 `%5C` · `%20`은 글자가 아니라 구분자이다.
@@ -303,7 +384,6 @@ fn hide_folders(text: &str) -> (String, usize) {
     let (mut out, mut at, mut count) = (String::with_capacity(text.len()), 0, 0);
     while let Some(start) = PATH_START.captures_at(text, at) {
         let first = start.get(1).map_or(0..0, |m| m.range());
-        let slash = text[first.clone()].starts_with('/');
         // JSON으로 바뀐 글에서는 구분자가 `\\`이고, 하나뿐인 `\`는 `\n`이나 `\"`이다.
         let least = if first.len() == 1 { 1 } else { 2 };
         // `D:`나 `\\?\D:`로 시작하는 값
@@ -315,10 +395,13 @@ fn hide_folders(text: &str) -> (String, usize) {
             let rest = &text[at..];
             let end = rest.find(['\\', '/', ':', '*', '?', '"', '|', '\r', '\n']).unwrap_or(rest.len());
             let (name, after) = rest.split_at(end);
-            let separator = after.len() - after.trim_start_matches(if slash { ['\\', '/'] } else { ['\\'; 2] }).len();
+            // 경로에 두 구분자가 섞일 수 있다. 폴더 이름은 빈칸으로 끝나지 않으므로 빈칸 뒤의 `/`는 `/quiet` 같은 옵션이다.
+            let option = after.starts_with('/') && name.ends_with(char::is_whitespace);
+            let separator = if option { 0 } else { after.len() - after.trim_start_matches(['\\', '/']).len() };
+            let least = if after.starts_with('/') { 1 } else { least };
             let file = FILE_NAME.find(name).map(|m| name[..m.end()].trim_end_matches(|c: char| !c.is_ascii_alphanumeric()).len());
             let hidden = name.is_empty() || (name.starts_with('<') && name.ends_with('>'));
-            // `setup.exe /quiet`의 `/`는 구분자가 아니다.
+            // 파일 이름 뒤에 빈칸이 이어지면 다음 인자이다.
             let ends = separator < least || file.is_some_and(|len| name[len..].starts_with(char::is_whitespace));
             if !ends {
                 standard |= depth == 0 && STANDARD_FOLDER.is_match(name);

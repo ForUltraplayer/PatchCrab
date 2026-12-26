@@ -115,6 +115,77 @@ async fn a_bundle_alone_shows_what_failed_and_hides_the_rest() {
     }
 }
 
+/// 계정이 `admin`이고 PC가 `MSI`이면 필드 이름, 코드, 패키지 ID에도 같은 낱말이 들어 있다. 가려도 원인을 읽을 수 있어야 한다.
+/// 이름은 환경 변수에서 읽으므로 이 시험만 다른 프로세스로 다시 실행한다.
+#[tokio::test]
+async fn common_words_as_names_do_not_break_the_bundle() {
+    const CHILD: &str = "APPKEEP_TEST_COMMON_NAMES";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "common_words_as_names_do_not_break_the_bundle", "--nocapture"])
+            .envs([(CHILD, "1"), ("USERNAME", "admin"), ("COMPUTERNAME", "MSI"), ("USERDOMAIN", "MSI"), ("USERPROFILE", r"C:\Users\admin")])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let pc = Pc::new();
+    let logs = pc.path("diag");
+    fs::create_dir_all(&logs).unwrap();
+    let source = pc.path("winget-source.log");
+    fs::write(
+        &source,
+        "1 <I> [CLI ] WinGet invoked with arguments: 'upgrade' '--id' 'MSI.Afterburner' '--exact'\n\
+         2 <I> [CLI ] Found one app. App id: MSI.Afterburner App name: MSI Afterburner\n\
+         3 <I> [CLI ] Manifest fields: Name [MSI Afterburner], Version [2.0.0]\n\
+         4 <I> [CLI ] Path: C:\\Users\\admin\\Temp\\MSI.Afterburner.2.0.0\\setup.msi\n\
+         5 <E> [CLI ] Installer for MSI.Afterburner started by admin on MSI failed\n",
+    )
+    .unwrap();
+    let mut app = pc.install("Afterburner");
+    app.name = "MSI Afterburner".into();
+    app.winget.as_mut().unwrap().package_id = "MSI.Afterburner".into();
+    app.executable_path = Some(r"C:\Program Files\admin\Afterburner.exe".into());
+    let runtime = UpdateRuntime {
+        winget_log_dir: Some(logs.clone()),
+        ..pc.runtime(&format!("copy /y \"{}\" \"{}\" >nul\r\nexit /b {FAILED}", source.display(), logs.join("WinGet-new.log").display()))
+    };
+    let id = app.id.clone();
+    pc.run_one(app, &runtime).await;
+    let made = bundle::build(&pc.paths, &Options { language: "ko", ..Default::default() }).await.unwrap();
+    let target = pc.path("a.zip");
+    made.write(&target).unwrap();
+    let files = unzip(&target);
+    let file = |name: &str| files.iter().find(|(n, _)| n.starts_with(name)).unwrap_or_else(|| panic!("{name}")).1.as_str();
+    let json = |name: &str| serde_json::from_str::<Value>(file(name)).unwrap();
+
+    assert!(json("system.json")["privileges"]["running_as_admin"].is_boolean(), "{}", file("system.json"));
+    let app = &json("apps.json")[0];
+    assert_eq!((&app["name"], &app["winget"]["package_id"]), (&"MSI Afterburner".into(), &"MSI.Afterburner".into()));
+    assert_eq!(app["executable_path"], r"C:\Program Files\<user>\Afterburner.exe");
+    let item = &json("plan.json")[0]["item"];
+    assert!(item["requires_admin"].is_boolean() && item["winget_id"] == "MSI.Afterburner", "{item}");
+    let record = &json("history.json")[0];
+    assert_eq!((&record["app_id"], &record["app_name"]), (&id.as_str().into(), &"MSI Afterburner".into()));
+    let events: Vec<Value> = file("log.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let event = |name: &str| events.iter().find(|e| e["event"] == name).unwrap_or_else(|| panic!("{name}"));
+    assert!(event("run_started")["running_as_admin"].is_boolean());
+    assert_eq!(event("item_started")["app_name"], "MSI Afterburner");
+    assert!(event("command")["args"].as_array().unwrap().iter().any(|a| a == "MSI.Afterburner"));
+    let excerpt = file("winget/");
+    for kept in [
+        "'--id' 'MSI.Afterburner'",
+        "App id: MSI.Afterburner App name: MSI Afterburner",
+        "Name [MSI Afterburner]",
+        r"C:\Users\<user>\Temp\MSI.Afterburner.2.0.0\setup.msi",
+        "Installer for MSI.Afterburner started by <user> on <computer> failed",
+    ] {
+        assert!(excerpt.contains(kept), "{kept}\n{excerpt}");
+    }
+    let text = bundle::problem_text(&pc.paths, &id).unwrap();
+    assert!(text.contains("App: MSI Afterburner") && text.contains("winget ID: MSI.Afterburner"), "{text}");
+}
+
 #[tokio::test]
 async fn an_update_works_even_when_nothing_can_be_logged() {
     let pc = Pc::new();
