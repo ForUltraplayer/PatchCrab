@@ -5,7 +5,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { UpdatePlanItem, UpdateRunSummary } from "./types.ts";
-import { adminContinuable, changesOthers, countAdmin, countAttention, finishedCounts, finishedTotal, requiredChecks, retryable, startBlock } from "./updateRun.ts";
+import {
+  adminContinuable,
+  blockGroups,
+  changesOthers,
+  countAdmin,
+  countAttention,
+  finishedCounts,
+  finishedTotal,
+  leftoverFolder,
+  needsReview,
+  notStartedForAdmin,
+  recordNotStartedForAdmin,
+  requiredChecks,
+  resultCounts,
+  retryable,
+  splitForReview,
+  startBlock,
+  stoppedServices,
+} from "./updateRun.ts";
 
 function item(id: string, extra: Partial<UpdatePlanItem> = {}): UpdatePlanItem {
   return {
@@ -130,4 +148,126 @@ test("only items stopped for administrator rights continue as administrator", ()
 test("a driver update needs its own check", () => {
   const items = [item("a", { driver: true }), item("b", { driver: true, blocked_reason: "x" })];
   assert.deepEqual(requiredChecks(items).map((c) => [c.check, c.items.length]), [["allow_driver_update", 1]]);
+});
+
+/** 확인할 것이 없는 항목. 여기에 하나씩 더해 접히지 않는지 본다. */
+const calm = (id: string, extra: Partial<UpdatePlanItem> = {}) =>
+  item(id, { method: "winget", upgrade_behavior: "install", update_risk: { tier: "easy", reason: "", source: "auto" }, ...extra } as Partial<UpdatePlanItem>);
+
+test("every warning a card can show keeps the card out of the folded list", () => {
+  assert.equal(needsReview(calm("calm"), [], []), false);
+  const warnings: Record<string, Partial<UpdatePlanItem>> = {
+    blocked: { blocked_reason: "x" },
+    pick: { needs_asset_selection: true },
+    running: { running_processes: ["demo.exe"] },
+    running_unknown: { running_unknown: true },
+    unverified: { verification: { kind: "none" } } as Partial<UpdatePlanItem>,
+    removes_first: { upgrade_behavior: "uninstall_previous" } as Partial<UpdatePlanItem>,
+    behavior_unknown: { upgrade_behavior: "unknown" } as Partial<UpdatePlanItem>,
+    both_scopes: { both_scopes: { machine: "1", user: "1" } } as unknown as Partial<UpdatePlanItem>,
+    services: { services: [{ name: "demo" }] } as unknown as Partial<UpdatePlanItem>,
+    driver: { driver: { name: "demo" } } as unknown as Partial<UpdatePlanItem>,
+    modified_portable: { modified_portable: { path: "demo" } } as unknown as Partial<UpdatePlanItem>,
+    locale: { locale_change: { from: "ko-KR", to: "en-US" } } as unknown as Partial<UpdatePlanItem>,
+    asset_version: { asset_version_warning: "x" },
+    installer_format: { installer_format_warning: "x" } as Partial<UpdatePlanItem>,
+    scope: { scope_warning: "x" } as Partial<UpdatePlanItem>,
+    owner: { owner_changed: true },
+    recent: { is_recent: true },
+    protected: { protected: true },
+    modified: { modified_warning: "x" } as Partial<UpdatePlanItem>,
+    npm_scripts: { method: "npm" },
+    high: { update_risk: { tier: "when_needed", reason: "", source: "auto" } },
+  };
+  Object.entries(warnings).forEach(([name, extra]) => assert.equal(needsReview(calm(name, extra), [], []), true, name));
+  assert.equal(needsReview(calm("short"), ["short"], []), true);
+  assert.equal(needsReview(calm("apt"), [], ["apt"]), true);
+  // 추가 확인란이 걸린 항목은 모두 위 묶음에 있다.
+  Object.entries(warnings).forEach(([name, extra]) =>
+    requiredChecks([calm(name, extra)], ["apt"]).forEach((c) => assert.ok(c.items.every((i) => needsReview(i, [], ["apt"])), c.check)));
+});
+
+test("one or two apps stay open, three or more fold what needs no review", () => {
+  const two = [calm("a"), calm("b", { is_recent: true })];
+  assert.equal(splitForReview(two, [], []).folds, false);
+  const three = splitForReview([...two, calm("c")], [], []);
+  assert.deepEqual([three.folds, three.review.map((i) => i.app_id), three.rest.map((i) => i.app_id)], [true, ["b"], ["a", "c"]]);
+});
+
+test("a blocked item belongs to exactly one group", () => {
+  const items = [
+    calm("admin", { blocked_reason: "x", block_code: "admin_required" }),
+    calm("admin-and-open", { blocked_reason: "x", block_code: "admin_required", running_processes: ["demo.exe"] }),
+    calm("pick", { needs_asset_selection: true, running_processes: ["demo.exe"] }),
+    calm("close", { running_processes: ["demo.exe"] }),
+    calm("cannot-close", { running_processes: ["demo.exe"], close_block: { kind: "system" } } as unknown as Partial<UpdatePlanItem>),
+    calm("denied", { blocked_reason: "x" }),
+    calm("fine"),
+  ];
+  const groups = blockGroups(items, ["admin", "admin-and-open"]);
+  assert.deepEqual(
+    Object.values(groups).map((g) => g.map((i) => i.app_id)),
+    [["admin", "admin-and-open"], ["pick"], ["close"], ["cannot-close", "denied"]],
+  );
+});
+
+test("items that never started for lack of administrator rights are not failures", () => {
+  const result = (app_id: string, extra: object) => ({ app_id, outcome: "failed", ...extra });
+  const run = {
+    results: [
+      result("admin", { block_code: "admin_required" }),
+      // 설치 상태가 있으면 시작한 뒤에 실패했다는 뜻이다.
+      result("ran", { block_code: "admin_required", install_state: "unchanged" }),
+      result("removed", { install_state: "removed" }),
+      result("failed", {}),
+    ],
+  } as unknown as UpdateRunSummary;
+  assert.deepEqual(run.results.filter(notStartedForAdmin).map((r) => r.app_id), ["admin"]);
+  assert.deepEqual(retryable(run), ["ran", "failed"]);
+  const record = (extra: object) => ({ outcome: "failed", install_state: null, message_i18n: { code: "admin_undeclared" }, ...extra }) as unknown as Parameters<typeof recordNotStartedForAdmin>[0];
+  assert.equal(recordNotStartedForAdmin(record({})), true);
+  assert.equal(recordNotStartedForAdmin(record({ install_state: "unchanged" })), false);
+  assert.equal(recordNotStartedForAdmin(record({ message_i18n: { code: "hash_mismatch" } })), false);
+});
+
+test("the result summary splits what is not a plain success or failure", () => {
+  const result = (outcome: string, extra: object = {}) => ({ outcome, ...extra });
+  const run = {
+    results: [
+      result("succeeded"),
+      result("succeeded", { services: [{ name: "off", restore: "not_started" }] }),
+      result("failed", { block_code: "admin_required" }),
+      result("failed"),
+      result("reboot_required"),
+    ],
+    not_run: [{ app_id: "a", app_name: "a", reason: "stopped" }],
+  } as unknown as UpdateRunSummary;
+  assert.deepEqual(resultCounts(run), [
+    ["succeeded", 2],
+    ["failed", 1],
+    ["reboot_required", 1],
+    ["service_check", 1],
+    ["admin_required", 1],
+    ["not_run", 1],
+  ]);
+  assert.deepEqual(resultCounts({ results: [] }), [["succeeded", 0], ["failed", 0]]);
+});
+
+test("a service that is off or missing asks for a check", () => {
+  const services = [
+    { name: "on", display_name: "on", restore: "running" },
+    { name: "off", display_name: "off", restore: "not_started" },
+    { name: "renamed", display_name: "renamed", restore: "gone", renamed_to: "new" },
+    { name: "missing", display_name: "missing", restore: "gone", warning_i18n: { code: "service_missing" } },
+  ] as Parameters<typeof stoppedServices>[0]["services"];
+  assert.deepEqual(stoppedServices({ services }).map((s) => s.name), ["off", "missing"]);
+  assert.deepEqual(stoppedServices({}), []);
+});
+
+test("the leftover folder is found even inside another sentence", () => {
+  const inner = { code: "next_reinstall_command_leftover", params: { path: "C:\\Demo", command: "winget install Demo" } };
+  assert.equal(leftoverFolder(inner), "C:\\Demo");
+  assert.equal(leftoverFolder({ code: "next_with_warning", params: { next: inner, count: 1 } }), "C:\\Demo");
+  assert.equal(leftoverFolder({ code: "next_reinstall" }), null);
+  assert.equal(leftoverFolder(null), null);
 });

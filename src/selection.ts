@@ -59,6 +59,35 @@ export function isUpdateRow(app: AppEntry): boolean {
   return app.status === "outdated" || app.status === "recent";
 }
 
+/** 여기서 바로 업데이트할 수 있는 항목. 목록의 확인란과 상세의 단추가 같은 조건을 쓴다. */
+export function canUpdate(app: AppEntry): boolean {
+  return isUpdateRow(app) && selectBlock(app) === null;
+}
+
+/** 최신이면 건너뛸 새 버전이 없다. 이미 건너뛰고 있으면 해제할 수 있어야 한다. */
+export function canSkipVersion(app: AppEntry): boolean {
+  return Boolean(app.skipped_version) || (Boolean(app.latest_version_display || app.latest_version_raw) && app.status !== "up_to_date");
+}
+
+/** 모든 flatpak 런타임을 묶은 항목. 버전 하나나 영향으로 나타낼 수 없다. */
+export function isRuntimeBundle(app: AppEntry): boolean {
+  return app.system_package?.manager === "flatpak" && app.system_package.name === "runtimes";
+}
+
+/** 고른 것이 없을 때 실행 막대에 적을 안내. `nothing`은 업데이트할 것이 하나도 없다는 뜻이다. */
+export type RunBarHint = "pick" | "hidden" | "blocked" | "nothing";
+
+export function runBarHint(apps: readonly AppEntry[], visible: readonly AppEntry[]): RunBarHint {
+  if (visible.some(canUpdate)) return "pick";
+  if (apps.some(canUpdate)) return "hidden";
+  return apps.some(isUpdateRow) ? "blocked" : "nothing";
+}
+
+/** 실행한 뒤의 선택. 이번 계획에 넣지 않은 선택은 그대로 두고, 멈춰서 남은 항목은 이어서 할 수 있게 고른다. */
+export function selectionAfterRun(selected: readonly string[], planned: readonly string[], notRun: readonly string[]): string[] {
+  return [...new Set([...selected.filter((id) => !planned.includes(id)), ...notRun])];
+}
+
 export interface SelectAll {
   /** "모두 선택"이 고르는 항목 */
   ids: string[];

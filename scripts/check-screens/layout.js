@@ -38,7 +38,9 @@
         }
         box = box.parentElement;
       }
-      if (right > innerWidth + 1) found.spill.push(label);
+      // 옆으로 밀어 볼 수 있고 키보드로도 초점을 둘 수 있는 명령은 창보다 길어도 된다.
+      const scrolls = el.tabIndex === 0 && ["auto", "scroll"].includes(style.overflowX);
+      if (right > innerWidth + 1 && !scrolls) found.spill.push(label);
     });
     if (/\{\w+\}/.test(text)) found.placeholder.push(label);
     if (document.documentElement.lang !== "ko" && /[가-힣]/.test(text) && !el.closest("[lang=ko]:not(html)")) {

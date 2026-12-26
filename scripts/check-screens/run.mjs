@@ -3,10 +3,10 @@
  * @brief 빌드한 화면을 창 없는 브라우저로 열어 배치와 업데이트 창의 동작을 점검하고 캡처를 저장
  *
  * 외부 패키지와 인터넷을 쓰지 않는다. 먼저 `npm run build`를 실행한다.
- * 언어, 테마, 폭마다 브라우저를 따로 띄워 여섯 개씩 동시에 점검한다.
+ * 언어, 테마, 폭, 화면 묶음마다 브라우저를 따로 띄워 여섯 개씩 동시에 점검한다.
  * 사용: node scripts/check-screens/run.mjs [캡처 폴더] [언어,...] [파일 이름 앞부분]
  * Edge가 기본 위치에 없으면 환경 변수 `BROWSER_PATH`에 Chromium 계열 브라우저의 경로를 넣는다.
- * 다른 빌드를 점검하려면 `SCREENS_DIST`에 그 폴더를, 일부만 점검하려면 `SCREENS_JOB`에 `en-dark-1280`처럼 넣는다.
+ * 다른 빌드를 점검하려면 `SCREENS_DIST`에 그 폴더를, 일부만 점검하려면 `SCREENS_JOB`에 `en-dark-1280-confirm`처럼 넣는다.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -34,24 +34,28 @@ if (outDir) fs.mkdirSync(outDir, { recursive: true });
 
 if (!process.env.SCREENS_JOB) {
   const jobs = langArg.split(",").flatMap((lang) => [
-    ...SIZES.map(([width]) => `${lang}-light-${width}`),
-    `${lang}-dark-1280`,
+    ...["light-1280", "light-900", "light-560", "dark-1280"].flatMap((screen) => [`${lang}-${screen}-confirm`, `${lang}-${screen}-rest`]),
     ...SIZES.map(([width]) => `${lang}-linux-${width}`),
   ]);
   const outputs = [];
+  const runJob = async (job) => {
+    const child = spawn(process.execPath, [import.meta.filename, ...process.argv.slice(2)], {
+      env: { ...process.env, SCREENS_JOB: job },
+      windowsHide: true,
+    });
+    let output = "";
+    child.stdout.on("data", (data) => (output += data));
+    child.stderr.on("data", (data) => (output += data));
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    return /^통과 /m.test(output) ? { output } : { stopped: `${job} 점검을 마치지 못함(종료 코드 ${code}): ${output.trim()}` };
+  };
   const work = async () => {
     for (let job = jobs.shift(); job; job = jobs.shift()) {
-      const child = spawn(process.execPath, [import.meta.filename, ...process.argv.slice(2)], {
-        env: { ...process.env, SCREENS_JOB: job },
-        windowsHide: true,
-      });
-      let output = "";
-      child.stdout.on("data", (data) => (output += data));
-      child.stderr.on("data", (data) => (output += data));
-      const code = await new Promise((resolve) => child.on("close", resolve));
-      // 브라우저가 죽어 점검을 마치지 못한 것도 문제로 센다.
-      if (!/^통과 /m.test(output)) output = `실패 ${job} 점검을 마치지 못함(종료 코드 ${code}): ${output.trim()}\n`;
-      outputs.push(output);
+      const first = await runJob(job);
+      // 브라우저가 답하지 않아 끝까지 못 갔을 때만 한 번 더 한다. 점검에서 찾은 문제는 다시 하지 않는다.
+      if (first.stopped) console.log(`다시 실행: ${first.stopped}`);
+      const last = first.stopped ? await runJob(job) : first;
+      outputs.push(last.output ?? `실패 ${last.stopped}\n`);
     }
   };
   await Promise.all(Array.from({ length: 6 }, work));
@@ -86,7 +90,8 @@ const browserPath =
   path.join(process.env["ProgramFiles(x86)"] ?? "", "Microsoft/Edge/Application/msedge.exe");
 const browser = spawn(
   browserPath,
-  ["--headless=new", "--disable-gpu", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
+  // 가려진 창으로 보고 그리기를 멈추면 캡처가 끝나지 않는다.
+  ["--headless=new", "--disable-gpu", "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
   { stdio: "ignore", windowsHide: true },
 );
 
@@ -145,7 +150,12 @@ const click = async (selector) => {
   await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   await sleep(120);
 };
-const RUN = ".ak-run-btn";
+const RUN = "dialog[open] .ak-run-btn";
+const press = async (key) => {
+  const extra = key === "Enter" ? { text: "\r", windowsVirtualKeyCode: 13 } : {};
+  for (const type of ["keyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key, code: key, ...extra });
+  await sleep(80);
+};
 /** 화면이 다시 그려지기 전에 두 번 누르고, 앱에 보낸 명령을 돌려준다. 명령은 끝나지 않은 채로 둔다. */
 const doubleClick = (button) =>
   evaluate(`(async () => {
@@ -159,6 +169,28 @@ const doubleClick = (button) =>
     // 상세를 열 때 저절로 보내는 조회는 누른 결과가 아니다.
     return sent.filter((command) => !["preview_uninstall", "get_app_icons", "fetch_winget_description"].includes(command)).join();
   })()`);
+/** 앱이 답하는 것처럼 명령마다 정해 둔 값을 돌려준다. `{ error }`는 실패로 돌려준다. 다음 화면을 열 때까지 이어진다. */
+const answer = (answers) =>
+  evaluate(`(() => {
+    window.sentCommands = [];
+    const answers = ${JSON.stringify(answers)};
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (command, args) => {
+        window.sentCommands.push([command, args]);
+        if (answers[command]?.error) throw answers[command].error;
+        return answers[command];
+      },
+    };
+  })()`);
+const sent = (command) => evaluate(`window.sentCommands.filter(([name]) => name === ${JSON.stringify(command)}).map(([, args]) => args)`);
+const count = (selector) => evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
+const BODY = "[data-testid=update-body]";
+/** 창 안에서 따로 스크롤되는 영역의 수. 본문 하나만 있어야 한다. */
+const scrollers = () =>
+  evaluate(
+    "[...document.querySelectorAll('dialog[open] *')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1).length",
+  );
+
 /** 브라우저가 그리는 막대의 움직임은 스크립트로 읽을 수 없어, 그 자리의 그림이 달라지는지 본다. */
 const barMoves = async () => {
   const { x, y, width, height } = await evaluate(
@@ -190,7 +222,8 @@ async function capture(name) {
   fs.writeFileSync(path.join(outDir, `${name}.png`), Buffer.from(data, "base64"));
 }
 
-async function checkSize(lang, theme, size) {
+/** 목록과 업데이트 확인 창 */
+async function checkConfirm(lang, theme, size) {
   const name = (scene) => `${prefix}-${lang}-${scene}-${size[0]}${theme === "dark" ? "-dark" : ""}`;
   const go = (sample, query) => open(sample, lang, theme, size, query);
 
@@ -221,6 +254,17 @@ async function checkSize(lang, theme, size) {
   await capture(name("confirm50"));
   expect(name("confirm50"), await evaluate(seen("#update-start-reason button")), "실행할 수 없는 이유가 보이지 않음");
   expect(name("confirm50"), await evaluate(seen("[data-testid=start-checks] input")), "확인란이 보이지 않음");
+  expect(name("confirm50"), (await count("[data-testid=review-item]")) === 3 && (await count("[data-testid=ready-item]")) === 47, "확인할 것이 있는 프로그램만 펼치지 않음");
+  expect(name("confirm50"), (await count("[data-testid=ready-item] dl")) === 0, "나머지 프로그램이 접혀 있지 않음");
+  const fold = "[data-testid=ready-item] button[aria-expanded]";
+  await evaluate(`document.querySelector("${fold}").focus()`);
+  await press("Enter");
+  expect(name("confirm50"), await evaluate(`(() => { const b = document.querySelector("${fold}"); return b === document.activeElement && b.ariaExpanded === "true" && document.getElementById(b.getAttribute("aria-controls"))?.querySelector("dl") !== null; })()`), "접힌 줄을 키보드로 펼칠 수 없음");
+  await press("Enter");
+  await evaluate(`document.querySelector("${fold}").scrollIntoView()`);
+  await capture(name("confirm50-folded"));
+  await click("[data-testid=start-checks] .ak-link");
+  expect(name("confirm50"), await evaluate(`document.activeElement.id === "update-item-app-13" && ${seen("#update-item-app-13 h3")}`), "확인란의 이름을 눌러도 그 카드로 이동하지 않음");
   expect(name("confirm50"), /(?=.*31)(?=.*50)/.test(await text("[data-testid=admin-count]")), "먼저 실행할 항목 수가 없음");
   await click(RUN);
   expect(name("confirm50"), await evaluate("document.activeElement?.type === 'checkbox'"), "꺼진 단추를 눌러도 확인란으로 이동하지 않음");
@@ -237,30 +281,90 @@ async function checkSize(lang, theme, size) {
   await go("checks", "&qaUpdate=confirm");
   await capture(name("checks6"));
   expect(name("checks6"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 7, "확인란이 7개가 아님");
-  expect(name("checks6"), (await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.clientHeight")) >= 90, "목록이 가려짐");
+  expect(name("checks6"), (await scrollers()) === 1, "창 안에 스크롤되는 영역이 하나가 아님");
+  expect(name("checks6"), await evaluate("document.querySelector('[data-testid=start-checks]').compareDocumentPosition(document.querySelector('[data-testid=review-item]')) === 4"), "확인란이 카드보다 위에 있지 않음");
+  expect(name("checks6"), await evaluate("document.querySelector('[data-testid=start-checks] .ak-check').dataset.severe !== undefined"), "되돌리기 어려운 확인이 맨 앞에 구분되어 있지 않음");
   expect(name("checks6"), /(?=[^]*43\.0 MB)(?=[^]*49)/.test(await text("[data-testid=download-estimate]")), "받을 크기와 알 수 없는 항목 수가 없음");
   expect(name("checks6"), /(?=[^]*D:)(?=[^]*Sample App 06)/.test(await text("[data-testid=disk-short]")), "여유 공간이 부족한 항목이 없음");
   expect(name("checks6"), await evaluate("document.querySelectorAll('[data-testid=scope-warning]').length === 1"), "설치 범위가 다른 파일의 경고 없음");
-  expect(name("checks6"), (await evaluate("document.querySelector('[data-testid=item-scope]').children.length")) === 1, "두 범위에 설치된 항목의 안내 없음");
+  expect(name("checks6"), (await count("[data-testid=item-scope] [data-warning]")) === 1, "두 범위에 설치된 항목의 안내 없음");
 
   await go("risky", "&qaUpdate=confirm");
   await capture(name("risky"));
   expect(name("risky"), await evaluate("document.querySelectorAll('[data-testid=removes-previous]').length === 1"), "먼저 지우는 업데이트 경고 없음");
-  expect(name("risky"), (await text("dialog[open] li")).includes("sample-agent.exe"), "실행 환경을 쓰는 프로그램의 이름 없음");
+  expect(name("risky"), (await text("[data-testid=review-item]")).includes("sample-agent.exe"), "실행 환경을 쓰는 프로그램의 이름 없음");
   expect(name("risky"), await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length === 1"), "먼저 지우는 업데이트의 확인란 없음");
   expect(name("risky"), await evaluate("document.querySelector('[data-testid=close-all]') === null"), "닫지 않는 프로그램에 닫기 안내가 있음");
-  await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.scrollTop = 9000");
+  expect(name("risky"), (await count("[data-testid=item-blocked-badge]")) === 2, "업데이트할 수 없는 항목의 표시가 없음");
+  expect(name("risky"), /(?=[^]*Sample Studio)(?=[^]*Sample Shell)/.test(await text("[data-testid=blocked-banner]")), "제외할 항목의 이름이 없음");
+  await click(RUN);
+  expect(name("risky"), await evaluate("document.activeElement.dataset.testid === 'blocked-banner'"), "꺼진 단추를 눌러도 막힌 이유로 이동하지 않음");
+  await evaluate(`document.querySelector("${BODY}").scrollTop = 9000`);
   await capture(name("risky-end"));
+
+  await go("warnings", "&qaUpdate=confirm");
+  await capture(name("warnings"));
+  expect(name("warnings"), (await count("[data-testid=ready-item]")) === 3, "경고가 없는 항목만 접지 않음");
+  await evaluate("document.querySelectorAll('[data-testid=ready-item] button[aria-expanded]').forEach((b) => b.click())");
+  await sleep(150);
+  // 카드에 새 경고를 더하고 판정에 빠뜨려도 잡도록, 표시뿐 아니라 경고에 쓰는 색도 본다.
+  const hidden = await evaluate(`(() => {
+    const probe = document.body.appendChild(document.createElement("i"));
+    const colors = ["--a-check", "--a-recent"].map((name) => ((probe.style.color = "var(" + name + ")"), getComputedStyle(probe).color));
+    probe.remove();
+    return [...document.querySelectorAll("[data-testid=ready-item] *")].filter((e) => e.matches("[data-warning]") || colors.includes(getComputedStyle(e).color)).map((e) => e.textContent);
+  })()`);
+  expect(name("warnings"), hidden.length === 0, `접힌 줄에 경고가 숨어 있음: ${hidden.join(" / ")}`);
+  const silent = await evaluate("[...document.querySelectorAll('[data-testid=review-item]')].filter((e) => !e.querySelector('[data-warning]')).map((e) => e.id).join()");
+  expect(name("warnings"), silent === "update-item-high,update-item-disk", `펼친 카드에 경고가 없음: ${silent}`);
+
+  await go("mixed", "&qaUpdate=confirm");
+  await capture(name("mixed"));
+  const banners = await evaluate("['continue-as-admin', 'blocked-banner', 'close-all'].map((id) => [...document.querySelectorAll(`[data-testid=${id}] .ak-link`)].map((e) => e.innerText).join()).join(' | ')");
+  expect(name("mixed"), banners === "Sample Virtual Display Driver,Sample Subsystem | Sample Shell 7-x64,Sample Studio | ", `막힌 이유마다 이름을 한 번씩 적지 않음: ${banners}`);
+
+  await go("asset", "&qaUpdate=confirm");
+  await capture(name("asset"));
+  const [first, second] = SAMPLES.asset.qaPlan.items[0].asset_candidates.map((c) => c.name);
+  const picked = { ...SAMPLES.asset.qaPlan, plan_id: "picked", items: SAMPLES.asset.qaPlan.items.map((i) => ({ ...i, needs_asset_selection: false })) };
+  expect(name("asset"), (await evaluate("document.querySelector('dialog[open] select').value")) === "" && (await text("dialog[open]")).includes(second), "정해지지 않은 파일이 골라진 것처럼 보임");
+  await click("#update-start-reason button");
+  expect(name("asset"), await evaluate("document.activeElement.tagName === 'SELECT'"), "아래 안내를 눌러도 파일 고르는 칸으로 이동하지 않음");
+  await answer({ prepare_update_plan: picked });
+  await evaluate(`(() => { const s = document.querySelector("dialog[open] select"); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, ${JSON.stringify(first)}); s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  await sleep(150);
+  expect(name("asset"), (await sent("prepare_update_plan"))[0]?.assetOverrides.tool === first, "첫 번째 파일을 골라도 앱에 알리지 않음");
+  expect(name("asset"), await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "false" && document.querySelector("dialog[open] select").value === ${JSON.stringify(first)}`), "첫 번째 파일을 골라도 실행할 수 없음");
+  await capture(name("asset-picked"));
+
+  // 일반 닫기 한 번, 모두 닫기 한 번을 거쳐 실행하고, 닫은 프로그램을 결과에서 다시 연다.
+  const ready = (ids) => ({ ...SAMPLES.closable.qaPlan, plan_id: `closed-${ids.length}`, items: SAMPLES.closable.qaPlan.items.map((i) => ({ ...i, running_processes: ids.includes(i.app_id) ? [] : i.running_processes })) });
+  const closed = { app_id: "editor", closed: true, reopen: true, phase: "waiting", remaining: [], close_block: null };
+  await go("closable", "&qaUpdate=confirm");
+  await capture(name("closable"));
+  await answer({ close_running_app: closed, prepare_update_plan: ready(["editor"]) });
+  await click("#update-item-editor dd button");
+  await sleep(150);
+  expect(name("closable"), (await sent("close_running_app")).length === 1 && !(await text("[data-testid=close-all]")).includes("Sample Editor"), "하나만 닫을 수 없음");
+  await go("closable", "&qaUpdate=confirm");
+  await answer({
+    close_running_app: closed,
+    prepare_update_plan: ready(["editor", "paint"]),
+    execute_update_plan: { snapshot: SAMPLES.closable.snapshot, summary: SAMPLES.closable.summary, run: SAMPLES.closable.qaRun },
+  });
+  await click("[data-testid=close-all] .ak-btn");
+  await sleep(150);
+  expect(name("closable"), (await sent("close_running_app")).map((a) => a.appId).join() === "editor,paint", "모두 닫기가 두 프로그램에 닫기를 요청하지 않음");
+  await click(RUN);
+  await sleep(200);
+  await capture(name("closable-result"));
+  expect(name("closable-result"), (await text("[data-testid=closed-apps]")).includes("Sample Editor"), "닫은 프로그램을 모아 알리지 않음");
 
   await go("admin", "&qaUpdate=confirm");
   await capture(name("needs-admin"));
-  expect(name("needs-admin"), await evaluate(seen("[data-testid=continue-as-admin] button")), "관리자 권한으로 이어서 하는 단추가 보이지 않음");
-  const continued = await doubleClick("document.querySelector('[data-testid=continue-as-admin] button')");
+  expect(name("needs-admin"), await evaluate(seen("[data-testid=continue-as-admin] .ak-btn")), "관리자 권한으로 이어서 하는 단추가 보이지 않음");
+  const continued = await doubleClick("document.querySelector('[data-testid=continue-as-admin] .ak-btn')");
   expect(name("needs-admin"), continued.startsWith("prepare_admin_plan"), `관리자 권한 계획을 만들지 않음: ${continued}`);
-  await go("admin", "&qaUpdate=result");
-  await capture(name("result-admin"));
-  expect(name("result-admin"), await evaluate(seen("[data-testid=continue-as-admin] button")), "결과에 관리자 권한으로 이어서 하는 단추가 없음");
-  expect(name("result-admin"), !(await text("[data-testid=retry-failed]")), "관리자 권한이 필요한 항목을 그대로 다시 하게 함");
   await go("elevated", "&qaUpdate=confirm");
   await capture(name("elevated"));
   expect(name("elevated"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 4, "드라이버, 서비스, 바뀐 파일, 언어 확인란이 없음");
@@ -271,12 +375,6 @@ async function checkSize(lang, theme, size) {
   const elevated = await doubleClick(`document.querySelector("${RUN}")`);
   expect(name("elevated"), elevated === "execute_admin_plan", `관리자 권한 계획을 다른 명령으로 실행함: ${elevated}`);
 
-  await go("elevated", "&qaUpdate=result");
-  await capture(name("result-service"));
-  expect(name("result-service"), (await text("[data-testid=service-warning]")).includes("SampleVMService"), "다시 켜지 못한 서비스 안내 없음");
-  const leftover = await text("[data-testid=leftover-files]");
-  expect(name("result-service"), leftover.includes("12") && leftover.includes("plugins/old-codec-1.dll"), "새 버전에서 없어진 파일의 개수나 이름이 없음");
-
   await go("closing", "&qaUpdate=confirm");
   await capture(name("closing"));
   const all = await text("[data-testid=close-all]");
@@ -284,12 +382,36 @@ async function checkSize(lang, theme, size) {
   expect(name("closing"), await evaluate("document.activeElement?.closest('li')?.innerText.includes('Sample Reader') && document.activeElement.previousElementSibling !== null"), "강제 종료 확인에서 취소에 초점이 없음");
   await evaluate("document.activeElement.scrollIntoView({ block: 'center' })");
   await capture(name("closing-force"));
+}
+
+/** 진행 · 결과와 나머지 창 */
+async function checkRest(lang, theme, size) {
+  const name = (scene) => `${prefix}-${lang}-${scene}-${size[0]}${theme === "dark" ? "-dark" : ""}`;
+  const go = (sample, query) => open(sample, lang, theme, size, query);
+
+  await go("admin", "&qaUpdate=result");
+  await capture(name("result-admin"));
+  expect(name("result-admin"), await evaluate(seen("[data-testid=continue-as-admin] .ak-btn")), "결과에 관리자 권한으로 이어서 하는 단추가 없음");
+  expect(name("result-admin"), !(await text("[data-testid=retry-failed]")), "관리자 권한이 필요한 항목을 그대로 다시 하게 함");
+  expect(name("result-admin"), (await evaluate("['failed', 'admin_required'].map((kind) => document.querySelector(`[data-kind=${kind}]`).innerText.match(/\\d+/)[0]).join()")) === "0,1", "시작하지 않은 항목을 실패로 셈");
+  expect(name("result-admin"), (await count("[data-testid=problem-actions]")) === 0, "시작하지 않은 항목에 문제 정보 단추가 있음");
+  await go("elevated", "&qaUpdate=result");
+  await capture(name("result-service"));
+  expect(name("result-service"), (await text("[data-testid=service-warning]")).includes("SampleVMService"), "다시 켜지 못한 서비스 안내 없음");
+  expect(name("result-service"), (await text("[data-testid=service-warning] code")) === "sc start SampleVMService" && (await count("[data-kind=service_check]")) === 1 && (await count("[data-testid=service-label]")) === 1, "서비스를 켜는 명령이나 확인 필요 표시가 없음");
+  expect(name("result-service"), (await count("[data-testid=problem-actions]")) === 1, "서비스를 켜지 못했는데 문제 정보 단추가 없음");
+  expect(name("result-service"), (await scrollers()) <= 1, "창 안에 스크롤되는 영역이 둘 이상임");
+  await click("[data-testid=leftover-files] .ak-link");
+  expect(name("result-service"), (await count("[data-testid=leftover-files] li")) === 12, "남은 파일을 모두 볼 수 없음");
+  const leftover = await text("[data-testid=leftover-files]");
+  expect(name("result-service"), leftover.includes("12") && leftover.includes("plugins/old-codec-1.dll"), "새 버전에서 없어진 파일의 개수나 이름이 없음");
 
   await go("checks", "&qaUpdate=running");
   await capture(name("running-download"));
   expect(name("running-download"), /(?=[^]*59\.1 MB)(?=[^]*329\.1 MB)(?=[^]*270\.0 MB)/.test(await text("[data-testid=run-bytes]")), "전체에서 받은 크기와 남은 크기가 없음");
-  const stop = "dialog[open] .ak-cancel-btn:last-of-type";
-  expect(name("running"), (await evaluate("document.querySelectorAll('dialog[open] .ak-cancel-btn').length")) === 2, "내려받는 중에 멈추는 방법 두 가지가 없음");
+  const stop = "[data-testid=stop-after]";
+  const FOOT = "dialog[open] .ak-foot-actions button";
+  expect(name("running"), (await count(FOOT)) === 2, "내려받는 중에 멈추는 방법 두 가지가 없음");
   const before = await text(stop);
   await click(stop);
   await capture(name("running-stopping"));
@@ -298,32 +420,42 @@ async function checkSize(lang, theme, size) {
   expect(name("running"), (await text(stop)) === before && !(await text("[data-testid=update-stopping]")), "멈추기를 되돌릴 수 없음");
   // 취소를 누른 뒤에는 멈추기와 계속 진행을 고를 수 없다.
   await click(stop);
-  await click("dialog[open] .ak-cancel-btn");
+  await click(FOOT);
   await capture(name("running-cancelling"));
-  expect(name("running-cancelling"), await evaluate("[...document.querySelectorAll('dialog[open] .ak-cancel-btn')].every((b) => b.disabled)"), "취소하는 중에 다른 단추를 누를 수 있음");
+  expect(name("running-cancelling"), (await count(FOOT)) === 1 && await evaluate(`document.querySelector("${FOOT}").disabled`), "취소하는 중에 다른 단추를 누를 수 있음");
   expect(name("running-cancelling"), await evaluate(seen("[data-testid=update-cancelling]")), "취소하는 중이라는 표시가 없음");
   expect(name("running-cancelling"), !(await text("[data-testid=update-stopping]")), "취소와 멈추기 표시가 함께 보임");
   await go("refreshing", "&qaUpdate=running");
   await capture(name("running-refresh"));
-  expect(name("running-refresh"), await evaluate(`document.querySelector("${stop}").disabled`), "목록을 갱신하는 중에 멈추기를 누를 수 있음");
+  expect(name("running-refresh"), (await count(FOOT)) === 0 && Boolean(await text("[data-testid=stop-hint]")), "목록을 갱신하는 중에 멈추기를 누를 수 있음");
+  expect(name("running-refresh"), !(await text("[data-testid=current-item]")).includes("Sample App"), "목록을 갱신하는 중에 끝난 프로그램의 이름이 남음");
   await go("fifty", "&qaUpdate=running");
   await capture(name("running-admin"));
   expect(name("running-admin"), await barMoves(), "대기 막대가 움직이지 않음");
-  expect(name("running-admin"), (await evaluate("document.querySelectorAll('dialog[open] .ak-cancel-btn').length")) === 1, "취소할 수 없는 단계에 다운로드 취소가 있음");
+  expect(name("running-admin"), (await count(FOOT)) === 1, "취소할 수 없는 단계에 다운로드 취소가 있음");
   await go("risky", "&qaUpdate=running");
   await capture(name("running-leftover"));
-  expect(name("running-leftover"), await evaluate(`document.querySelector("${stop}").disabled`), "마지막 항목인데 멈추기를 누를 수 있음");
+  expect(name("running-leftover"), (await count(stop)) === 0 && Boolean(await text("[data-testid=stop-hint]")), "마지막 항목인데 멈추기를 누를 수 있거나 이유가 없음");
 
   await go("risky", "&qaUpdate=result");
   await capture(name("result-removed"));
   expect(name("result-removed"), await evaluate(seen("[data-testid=removed-banner] strong")), "삭제된 프로그램 안내가 보이지 않음");
   expect(name("result-removed"), (await text("dialog[open]")).includes("winget install --id Example.Snake3"), "다시 설치하는 명령 없음");
-  await evaluate("document.querySelector('dialog[open] ul').parentElement.parentElement.scrollTop = 9000");
+  expect(name("result-removed"), (await evaluate(`document.querySelector("dialog[open] code").scrollHeight`)) < 40, "명령이 여러 줄로 끊김");
+  expect(name("result-removed"), /(?=.*3)(?=.*1)(?=.*2)/.test(await text("[data-testid=retry-failed] .ak-banner-text")), "다시 할 수 없는 삭제된 항목의 수가 없음");
+  await answer({ open_app_folder: null });
+  await click("#update-result-snake3 .ak-btn");
+  expect(name("result-removed"), JSON.stringify(await sent("open_app_folder")) === '[{"appId":"snake3","leftover":true}]', "남은 폴더를 열 수 없음");
+  await evaluate(`document.querySelector("${BODY}").scrollTop = 9000`);
   await capture(name("result-end"));
   expect(name("result-end"), await evaluate("document.querySelector('[data-testid=retry-failed] button') !== null"), "실패한 항목만 다시 하는 단추가 없음");
   await go("checks", "&qaUpdate=result");
   await capture(name("result-stopped"));
   expect(name("result-stopped"), /(?=[^]*3)(?=[^]*Sample Music)/.test(await text("[data-testid=not-run]")), "실행하지 않은 항목이 없음");
+
+  await go("reboot", "&qaUpdate=result");
+  await capture(name("result-reboot"));
+  expect(name("result-reboot"), (await text("[data-testid=reboot-banner]")).includes("Sample Notes"), "다시 시작해야 한다는 안내가 없음");
 
   // 저장소를 공개하기 전에는 제보하기 단추가 없어야 한다.
   const problemButtons = "document.querySelector('[data-testid=problem-actions]')?.querySelectorAll('button').length";
@@ -424,15 +556,16 @@ async function checkLinux(lang, size) {
 }
 
 try {
-  const [lang, kind, width] = process.env.SCREENS_JOB.split("-");
+  const [lang, kind, width, part] = process.env.SCREENS_JOB.split("-");
   const size = SIZES.find(([w]) => w === Number(width));
-  await (kind === "linux" ? checkLinux(lang, size) : checkSize(lang, kind, size));
+  await (kind === "linux" ? checkLinux(lang, size) : (part === "confirm" ? checkConfirm : checkRest)(lang, kind, size));
 } finally {
   socket.close();
   browser.kill();
   server.close();
-  await sleep(400);
-  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  // 브라우저의 하위 프로세스가 끝나기 전에는 지울 수 없다.
+  await new Promise((resolve) => (browser.exitCode === null && browser.signalCode === null ? browser.once("exit", resolve) : resolve()));
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 });
 }
 failures.forEach((failure) => console.log("실패", failure));
 console.log(`통과 ${passed}건, 문제 ${failures.length}건`);

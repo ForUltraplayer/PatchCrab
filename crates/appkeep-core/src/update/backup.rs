@@ -1,7 +1,7 @@
 //! @file backup.rs
 //! @brief 무설치 프로그램 백업 · 사용자 데이터/설정 보존 교체 · 자동 복원 · 되돌리기 · 이력 저장소
 
-use crate::message::Message;
+use crate::message::{Message, MessageCode};
 use crate::model::SCHEMA_VERSION;
 use crate::state::write_json_atomic;
 use crate::update::host;
@@ -176,6 +176,16 @@ pub struct HistoryStore(PathBuf);
 impl HistoryStore {
     pub fn new(path: PathBuf) -> Self {
         Self(path)
+    }
+
+    /// 이 프로그램의 가장 최근 기록이 알려 준, 삭제된 뒤에도 남은 폴더
+    pub fn leftover_folder(&self, app_id: &str) -> Result<Option<PathBuf>> {
+        Ok(self
+            .load()?
+            .into_iter()
+            .find(|r| r.app_id == app_id)
+            .and_then(|r| r.next_action_i18n)
+            .and_then(|next| next.find(MessageCode::NextReinstallCommandLeftover)?.text("path").map(PathBuf::from)))
     }
 
     pub fn load(&self) -> Result<Vec<HistoryRecord>> {
@@ -1463,6 +1473,29 @@ mod tests {
         assert!(innocent_outside.join("important.txt").exists());
         assert!(Path::new(&bk2.backup_dir).exists());
         assert!(!Path::new(&bk1.backup_dir).exists());
+    }
+
+    #[test]
+    fn leftover_folder_comes_from_the_latest_record_of_the_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = HistoryStore::new(tmp.path().join("history.json"));
+        let leftover = |path: &str| msg!(NextReinstallCommandLeftover, path = path);
+        let save = |app_id: &str, next: Option<Message>| {
+            let record = serde_json::json!({
+                "history_id": "h", "app_id": app_id, "app_name": "Sample", "timestamp": "2026-01-01T00:00:00Z", "method": "winget",
+                "from_version": null, "to_version": null, "artifact_name": null, "sha256": null, "outcome": "failed", "message": "",
+                "next_action": null, "next_action_i18n": next, "backup_id": null, "can_rollback": false,
+            });
+            store.append(serde_json::from_value(record).unwrap()).unwrap();
+        };
+        assert_eq!(store.leftover_folder("a").unwrap(), None);
+        save("a", Some(msg!(NextWithWarning, action = leftover("old"), warning = msg!(NextRestartAdvised))));
+        assert_eq!(store.leftover_folder("a").unwrap(), Some(PathBuf::from("old")));
+        save("b", Some(leftover("other")));
+        assert_eq!(store.leftover_folder("a").unwrap(), Some(PathBuf::from("old")));
+        // 다시 설치한 뒤에는 이전 기록의 폴더를 열지 않는다.
+        save("a", None);
+        assert_eq!(store.leftover_folder("a").unwrap(), None);
     }
 
     #[test]

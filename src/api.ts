@@ -169,6 +169,12 @@ export async function openDiagnosticsFolder(): Promise<void> {
   await invoke("open_diagnostics_folder");
 }
 
+/** 열 폴더의 경로는 화면이 넘기지 않고 앱이 기록과 목록에서 찾는다. */
+export async function openAppFolder(appId: string, leftover: boolean): Promise<void> {
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.folder"));
+  await invoke("open_app_folder", { appId, leftover });
+}
+
 export async function openReportPage(code?: string): Promise<void> {
   if (!isTauriRuntime()) throw new Error(t("desktop_only.diagnostics"));
   await invoke("open_report_page", { code: code ?? null });

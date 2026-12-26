@@ -190,6 +190,35 @@ const pickFile = item("tool", "Sample Tool", {
   can_rollback: true,
 });
 
+/** 카드에 나오는 경고를 하나씩 담은 항목과 경고가 없는 항목. 접힌 줄에 경고가 숨지 않는지 본다. */
+const plain = (id, extra = {}) => item(id, `Sample ${id}`, extra);
+const mixedWarnings = [
+  plain("calm-1", { requires_admin: true, needs_attention: true, install_scope: "machine" }),
+  plain("running", { running_processes: ["sample.exe"] }),
+  plain("running-unknown", { running_unknown: true }),
+  plain("calm-2"),
+  plain("unverified", { method: "github_portable", selected_asset: asset("sample.zip", 1000000, "asset_portable_archive"), verification: { kind: "none" } }),
+  plain("uninstall-first", { upgrade_behavior: "uninstall_previous" }),
+  plain("behavior-unknown", { upgrade_behavior: "unknown" }),
+  plain("both-scopes", { install_scope: "user", both_scopes: true }),
+  plain("services", { services: [{ name: "SampleService", display_name: "Sample Service", process: "sample-svc.exe" }] }),
+  plain("driver", { driver: true }),
+  plain("modified-portable", { modified_portable: { file: "sample.exe" } }),
+  plain("locale", { locale_change: { installed: "ko-KR", new: "en-US" } }),
+  plain("asset-version", { asset_version_warning: "x" }),
+  plain("installer-format", { installer_format_warning: "x" }),
+  plain("scope", { scope_warning: "x" }),
+  plain("owner", { owner_changed: true, owner_change_detail: "old-org → new-org" }),
+  plain("recent", { is_recent: true, release_age_days: 1 }),
+  plain("protected", { protected: true }),
+  plain("modified", { modified_warning: "x" }),
+  plain("scripts", { method: "npm", command: "npm install -g sample@1.5.0" }),
+  plain("high", { update_risk: risk("when_needed", "risk_device_driver") }),
+  plain("blocked", { blocked_reason: "x", block_code: "winget_upgrade_denied" }),
+  plain("disk"),
+  plain("calm-3", { update_risk: risk("one_by_one", "risk_language_runtime") }),
+];
+
 const closing = ["Editor", "Paint", "Music", "Chat", "Reader", "Board"].map((name) =>
   item(name.toLowerCase(), `Sample ${name}`, { running_processes: [`sample-${name.toLowerCase()}.exe`] }),
 );
@@ -520,6 +549,14 @@ export const SAMPLES = {
   },
   mixed: { ...base, qaPlan: plan(mixedBlocks) },
   asset: { ...base, qaPlan: plan([pickFile, item("notes", "Sample Notes")]) },
+  warnings: {
+    ...base,
+    qaPlan: { ...plan(mixedWarnings), download: { known_bytes: 1000000, unknown_items: 23, shortages: [{ app_id: "disk", app_name: "Sample disk", drive: "D:", needed_bytes: 90240000, free_bytes: 20000000 }] } },
+  },
+  reboot: {
+    ...base,
+    qaRun: { ...run([result("notes", "Sample Notes", "reboot_required", message("result_version_confirmed"), { verified_version: "1.5.0" }), result("player", "Sample Player", "succeeded", message("result_version_confirmed"), { verified_version: "1.5.0" })]), reboot_required: 1 },
+  },
   closable: { ...base, qaPlan: plan(closing.slice(0, 2)), qaRun: run(["editor", "paint"].map((id) => result(id, `Sample ${id === "editor" ? "Editor" : "Paint"}`, "succeeded", message("result_version_confirmed"), { verified_version: "1.5.0" }))) },
   elevated: {
     ...base,

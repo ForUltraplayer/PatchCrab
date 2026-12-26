@@ -1389,7 +1389,7 @@ export function App() {
     }
   };
 
-  const handleToggleProtect = async (app: AppEntry) => {
+  const handleToggleProtect = async (app: AppEntry, assetOverrides: Record<string, string> = {}) => {
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -1404,7 +1404,7 @@ export function App() {
           : t("flash.protected"),
       );
       if (updateModalOpen && updateStage === "confirm") {
-        await handleRefreshUpdatePlan();
+        await handleRefreshUpdatePlan(assetOverrides);
       }
     } catch (err) {
       setErrorMsg(errorText(err));
@@ -2991,9 +2991,9 @@ export function App() {
         onRefreshPlan={handleRefreshUpdatePlan}
         onExcludeItems={handleExcludeConfirmItems}
         onIncludeItem={handleIncludeConfirmItem}
-        onProtectApp={async (appId) => {
+        onProtectApp={async (appId, assetOverrides) => {
           const target = apps.find((a) => a.id === appId);
-          if (target) await handleToggleProtect(target);
+          if (target) await handleToggleProtect(target, assetOverrides);
         }}
         onExecute={handleExecuteUpdate}
         onCancelRun={async () => {

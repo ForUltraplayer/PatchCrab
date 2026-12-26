@@ -8,6 +8,15 @@ import { t } from "../i18n.ts";
 
 type CopyState = "idle" | "copied" | "failed";
 
+/** 명령을 단어 중간에서 끊으면 옵션을 잘못 읽게 되므로, 줄을 바꾸지 않고 옆으로 밀어 본다. */
+export function CommandText({ command }: { command: string }) {
+  return (
+    <code tabIndex={0} className="ak-command">
+      {command}
+    </code>
+  );
+}
+
 export function CopyCommand({ command }: { command: string }) {
   const [copyState, setCopyState] = useState<CopyState>("idle");
   const timerRef = useRef<number | undefined>(undefined);
@@ -29,16 +38,7 @@ export function CopyCommand({ command }: { command: string }) {
   return (
     <>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <code
-          className="min-w-0 flex-1 rounded px-2.5 py-1.5 break-all select-all"
-          style={{
-            fontFamily: "Consolas, monospace",
-            backgroundColor: "var(--a-surface-subtle)",
-            border: "1px solid var(--a-border)",
-          }}
-        >
-          {command}
-        </code>
+        <CommandText command={command} />
         <button
           type="button"
           onClick={() => void handleCopy()}

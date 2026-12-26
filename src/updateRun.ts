@@ -2,8 +2,17 @@
  * @file updateRun.ts
  * @brief 업데이트 실행 조건과 진행 집계 규칙(화면과 시험이 함께 쓰는 순수 함수)
  */
-import { removesPrevious } from "./selection.ts";
-import type { OutcomeCounts, UpdateExecuteOptions, UpdatePlan, UpdatePlanItem, UpdateRunSummary } from "./types.ts";
+import { impactOf, isSystemManager, removesPrevious } from "./selection.ts";
+import type {
+  HistoryRecord,
+  Message,
+  OutcomeCounts,
+  UpdateExecuteOptions,
+  UpdateItemResult,
+  UpdatePlan,
+  UpdatePlanItem,
+  UpdateRunSummary,
+} from "./types.ts";
 
 /** 실행 옵션 이름이 곧 확인란의 이름이다. */
 export type StartCheck = keyof UpdateExecuteOptions;
@@ -53,6 +62,84 @@ export function requiredChecks(
   return [...NEEDS_CHECK.map(([check, applies]) => ({ check, items: items.filter(applies) })), systemChanges].filter(
     (c) => c.items.length > 0,
   );
+}
+
+/** 되돌릴 수 없는 손실로 이어질 수 있어 눈에 띄게 표시하는 확인란 */
+export const SEVERE_CHECKS: readonly StartCheck[] = [
+  "allow_uninstall_previous",
+  "allow_driver_update",
+  "allow_overwrite_modified",
+  "allow_system_changes",
+];
+
+/** 막힌 항목을 해결하는 방법으로 나눈다. 한 항목은 한 묶음에만 들어간다. */
+export interface BlockGroups {
+  /** 관리자 권한으로 이어서 할 수 있음 */
+  admin: UpdatePlanItem[];
+  /** 받을 파일을 골라야 함 */
+  pick: UpdatePlanItem[];
+  /** 앱에서 닫을 수 있음 */
+  close: UpdatePlanItem[];
+  /** 이번에는 제외해야 함 */
+  other: UpdatePlanItem[];
+}
+
+export function blockGroups(items: readonly UpdatePlanItem[], adminIds: readonly string[]): BlockGroups {
+  const groups: BlockGroups = { admin: [], pick: [], close: [], other: [] };
+  items.filter(isItemBlocked).forEach((item) => {
+    const kind = adminIds.includes(item.app_id)
+      ? "admin"
+      : item.blocked_reason
+        ? "other"
+        : item.needs_asset_selection
+          ? "pick"
+          : item.close_block
+            ? "other"
+            : "close";
+    groups[kind].push(item);
+  });
+  return groups;
+}
+
+/** npm · uv 도구는 파일이 아니라 설치 명령을 실행한다. */
+export function isToolItem(item: Pick<UpdatePlanItem, "method">): boolean {
+  return item.method === "npm" || item.method === "uv";
+}
+
+/** 카드에 경고로 표시하는 내용이 하나라도 있는지. 접힌 줄에 경고가 숨지 않게 하는 기준이다. */
+const CARD_WARNINGS: ((item: UpdatePlanItem) => boolean)[] = [
+  (i) => i.running_unknown === true,
+  (i) => i.verification.kind === "none" && !isToolItem(i) && !isSystemManager(i.method),
+  (i) => Boolean(i.upgrade_behavior) && i.upgrade_behavior !== "install",
+  (i) => Boolean(i.both_scopes),
+  (i) => (i.services?.length ?? 0) > 0,
+  (i) => Boolean(i.driver) || Boolean(i.modified_portable) || Boolean(i.locale_change),
+  (i) => Boolean(i.asset_version_warning) || Boolean(i.installer_format_warning) || Boolean(i.scope_warning),
+  (i) => i.owner_changed || i.is_recent || i.protected || Boolean(i.modified_warning),
+  isToolItem,
+];
+
+/** 실행하기 전에 사용자가 봐야 할 것이 있는 항목. 위에 모아 펼친다. */
+export function needsReview(item: UpdatePlanItem, shortIds: readonly string[], changingOthers: readonly string[]): boolean {
+  return (
+    isItemBlocked(item) ||
+    impactOf(item) === "high" ||
+    shortIds.includes(item.app_id) ||
+    changingOthers.includes(item.app_id) ||
+    CARD_WARNINGS.some((applies) => applies(item))
+  );
+}
+
+/** 이보다 적으면 나누거나 접지 않는다. */
+const FOLD_FROM = 3;
+
+export function splitForReview(
+  items: readonly UpdatePlanItem[],
+  shortIds: readonly string[],
+  changingOthers: readonly string[],
+): { review: UpdatePlanItem[]; rest: UpdatePlanItem[]; folds: boolean } {
+  const review = items.filter((i) => needsReview(i, shortIds, changingOthers));
+  return { review, rest: items.filter((i) => !review.includes(i)), folds: items.length >= FOLD_FROM };
 }
 
 /** 실행 단추를 누를 수 없는 이유. 먼저 해결해야 하는 것부터 하나만 돌려준다. */
@@ -107,9 +194,66 @@ export function adminContinuable(linux: boolean, plan: Pick<UpdatePlan, "for_adm
   return [...new Set(items.filter((i) => i.block_code === "admin_required").map((i) => i.app_id))];
 }
 
+/** 관리자 권한이 없어 시작하지 않은 항목. 바뀐 것이 없으므로 실패와 나누어 표시한다. 시작한 항목에는 설치 상태가 있다. */
+export function notStartedForAdmin(r: Pick<UpdateItemResult, "block_code" | "install_state">): boolean {
+  return r.block_code === "admin_required" && !r.install_state;
+}
+
+/** 기록에는 막힌 이유의 코드가 없어 문장의 코드로 구분한다. */
+const ADMIN_REASONS = [
+  "admin_required_by_package",
+  "admin_undeclared",
+  "admin_unread_driver",
+  "service_needs_admin",
+  "tool_admin_required",
+  "portable_admin_required",
+  "winget_admin_required",
+];
+
+export function recordNotStartedForAdmin(r: Pick<HistoryRecord, "outcome" | "install_state" | "message_i18n">): boolean {
+  return r.outcome === "failed" && !r.install_state && ADMIN_REASONS.includes(r.message_i18n?.code ?? "");
+}
+
+/** 멈춘 뒤 켜져 있지 않은 서비스. 새 버전에서 없어진 서비스는 켤 것이 없으므로 뺀다. */
+export function stoppedServices(r: Pick<UpdateItemResult, "services">): NonNullable<UpdateItemResult["services"]> {
+  return (r.services ?? []).filter((s) => s.restore === "not_started" || s.warning_i18n?.code === "service_missing");
+}
+
+/** 결과 창의 요약에 적는 개수. 완료와 실패는 0이어도 보여 주고 나머지는 있을 때만 보여 준다. */
+export function resultCounts(run: Pick<UpdateRunSummary, "results" | "not_run">): [ResultKind, number][] {
+  const count = (matches: (r: UpdateItemResult) => boolean) => run.results.filter(matches).length;
+  const all: [ResultKind, number][] = [
+    ["succeeded", count((r) => r.outcome === "succeeded")],
+    ["failed", count((r) => r.outcome === "failed" && !notStartedForAdmin(r))],
+    ["reboot_required", count((r) => r.outcome === "reboot_required")],
+    ["service_check", count((r) => stoppedServices(r).length > 0)],
+    ["admin_required", count(notStartedForAdmin)],
+    ["needs_verification", count((r) => r.outcome === "needs_verification")],
+    ["user_cancelled", count((r) => r.outcome === "user_cancelled")],
+    ["not_run", run.not_run?.length ?? 0],
+  ];
+  return all.filter(([kind, n]) => kind === "succeeded" || kind === "failed" || n > 0);
+}
+
+export type ResultKind =
+  | keyof Omit<OutcomeCounts, "removed">
+  | "service_check"
+  | "admin_required"
+  | "not_run";
+
 /** 다시 할 수 있는 실패 항목. 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하므로 뺀다. */
 export function retryable(run: Pick<UpdateRunSummary, "results">): string[] {
   return run.results
-    .filter((r) => r.outcome === "failed" && r.install_state !== "removed")
+    .filter((r) => r.outcome === "failed" && r.install_state !== "removed" && !notStartedForAdmin(r))
     .map((r) => r.app_id);
+}
+
+/** 삭제된 프로그램이 남긴 폴더. 다른 문장 안에 들어 있을 수 있다. */
+export function leftoverFolder(next: Message | null | undefined): string | null {
+  if (!next) return null;
+  if (next.code === "next_reinstall_command_leftover") return String(next.params?.path ?? "") || null;
+  return Object.values(next.params ?? {}).reduce<string | null>(
+    (found, value) => found ?? (typeof value === "object" ? leftoverFolder(value) : null),
+    null,
+  );
 }

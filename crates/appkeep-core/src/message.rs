@@ -737,6 +737,24 @@ impl Message {
     pub fn external(text: impl fmt::Display) -> Self {
         Self::new(MessageCode::External).with("detail", text.to_string())
     }
+
+    /// 자신이나 값으로 들어 있는 문장 가운데 이 코드를 찾는다.
+    pub fn find(&self, code: MessageCode) -> Option<&Message> {
+        if self.code == code {
+            return Some(self);
+        }
+        self.params.values().find_map(|p| match p {
+            Param::Message(inner) => inner.find(code),
+            _ => None,
+        })
+    }
+
+    pub fn text(&self, name: &str) -> Option<&str> {
+        match self.params.get(name)? {
+            Param::Text(text) => Some(text),
+            _ => None,
+        }
+    }
 }
 
 /// 기존 JSON 문장 필드에 넣는 한국어 문장.

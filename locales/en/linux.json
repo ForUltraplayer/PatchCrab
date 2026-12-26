@@ -47,7 +47,14 @@
   "help.rollback": "Restore portable apps from a backup, return flatpak and snap apps to the previous version, or reinstall the previous version of npm and uv tools",
   "core.result_elevation_declined": "Nothing was run because administrator permission was declined or the password was wrong.",
   "core.next_approve_admin": "Run it again and enter your password to allow it.",
-  "update.attention_first": "The first {count} may need administrator approval. The rest run after them without asking.",
+  "update.attention_first": {
+    "one": "{count} app may ask for your password, so it runs first. The rest run after it without asking.",
+    "other": "{count} apps may ask for your password, so they run first. The rest run after them without asking."
+  },
+  "update.attention_all": {
+    "one": "This app may ask for your password ({count} app).",
+    "other": "All {count} apps may ask for your password."
+  },
   "verification.checksum_file": "SHA-256 checksum",
   "update.admin_maybe": "Needed (asks for your password)",
   "uninstall.admin": "You may be asked for your password.",

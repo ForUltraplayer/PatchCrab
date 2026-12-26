@@ -5,16 +5,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  canSkipVersion,
+  canUpdate,
   countHidden,
   countImpacts,
   impactOf,
+  isRuntimeBundle,
   isSystemManager,
   keepSelectable,
   matchesImpact,
   pickDetail,
+  runBarHint,
   selectAllState,
   selectAllTargets,
   selectBlock,
+  selectionAfterRun,
   toggleSelectAll,
 } from "./selection.ts";
 import type { AppEntry, UpdateRiskInfo } from "./types.ts";
@@ -156,4 +161,39 @@ test("detail follows the list when the selected row disappears", () => {
 
 test("only apt, flatpak and snap are system package managers", () => {
   assert.deepEqual(["apt", "flatpak", "snap", "npm", "github_deb", null].map(isSystemManager), [true, true, true, false, false, false]);
+});
+
+test("the detail button and the list checkbox follow the same rule", () => {
+  APPS.concat([app("current", "low", { status: "up_to_date" }), app("skipped", "low", { skipped_version: "2.0" })]).forEach((a) =>
+    assert.equal(canUpdate(a), keepSelectable([a.id], [a]).length === 1, a.id));
+});
+
+test("an up-to-date app has no version to skip, but a skip can still be undone", () => {
+  assert.equal(canSkipVersion(app("new", "low", { latest_version_display: "2.0" })), true);
+  assert.equal(canSkipVersion(app("same", "low", { status: "up_to_date", latest_version_display: "2.0" })), false);
+  assert.equal(canSkipVersion(app("none", "low")), false);
+  assert.equal(canSkipVersion(app("undo", "low", { status: "up_to_date", skipped_version: "2.0" })), true);
+});
+
+test("the run bar explains why nothing is selected", () => {
+  const ready = app("ready", "low");
+  const pinned = tool("pinned", null);
+  const current = app("current", "low", { status: "up_to_date" });
+  assert.equal(runBarHint([ready, current], [ready]), "pick");
+  assert.equal(runBarHint([ready, current], [current]), "hidden");
+  assert.equal(runBarHint([pinned, current], [pinned]), "blocked");
+  assert.equal(runBarHint([current], [current]), "nothing");
+});
+
+test("updating one app from its detail keeps the selection in the list", () => {
+  assert.deepEqual(selectionAfterRun(["a", "b"], ["c"], []), ["a", "b"]);
+  assert.deepEqual(selectionAfterRun(["a", "b", "c"], ["a", "b"], ["b"]), ["c", "b"]);
+});
+
+test("only the flatpak runtime entry is a bundle", () => {
+  const system = (manager: string, name: string) =>
+    app(name, "low", { system_package: { manager, name } as AppEntry["system_package"] });
+  assert.equal(isRuntimeBundle(system("flatpak", "runtimes")), true);
+  assert.equal(isRuntimeBundle(system("flatpak", "org.demo.App")), false);
+  assert.equal(isRuntimeBundle(system("apt", "runtimes")), false);
 });

@@ -312,24 +312,331 @@ dialog::backdrop {
   background: rgb(0 0 0 / 0.44);
 }
 
+/* 창과 상세가 함께 쓰는 단추. 창을 닫는 단추도 이 모양이다. */
+.ak-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--a-border-strong);
+  border-radius: 6px;
+  background-color: var(--a-surface);
+  color: var(--a-ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ak-btn-sm {
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+
+/* 이름을 누르면 그 항목으로 이동한다. 글 안에 있어도 누르는 높이는 24px을 넘긴다. */
+.ak-link {
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--a-accent);
+  font-size: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.ak-names {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+}
+
+.ak-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.ak-banner-text {
+  flex: 1 1 240px;
+  min-inline-size: 0;
+}
+
+.ak-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+/* 좁은 창에서는 안내 띠의 단추를 모두 글 아래 왼쪽에 둔다. */
+@media (max-width: 640px) {
+  .ak-banner-actions {
+    flex-basis: 100%;
+    margin-inline-start: 0;
+  }
+}
+
+.ak-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  padding: 0 14px;
+  font-size: 13px;
+  color: var(--a-ink-muted);
+}
+
+.ak-path {
+  overflow-wrap: anywhere;
+}
+
+.ak-command {
+  display: block;
+  flex: 1 1 320px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  padding: 6px 10px;
+  border: 1px solid var(--a-border);
+  border-radius: 4px;
+  background-color: var(--a-surface-subtle);
+  font-family: Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 12px;
+  white-space: pre;
+  user-select: all;
+}
+
+.ak-tag {
+  padding: 1px 6px;
+  border: 1px solid var(--a-border);
+  border-radius: 4px;
+  background-color: var(--a-surface-subtle);
+  color: var(--a-ink-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ak-blocked-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--a-error-border);
+  border-radius: 4px;
+  background-color: var(--a-error-bg);
+  color: var(--a-check);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ak-select {
+  min-height: 32px;
+  padding: 2px 10px;
+  border: 1px solid var(--a-border-strong);
+  border-radius: 6px;
+  background-color: var(--a-surface);
+  color: var(--a-ink);
+  font-size: 13px;
+}
+
+/* 확인 창: 확인할 것이 있는 항목은 카드로, 나머지는 한 줄로 */
+.ak-group-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ak-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--a-border);
+  border-radius: 6px;
+  background-color: var(--a-bg);
+  scroll-margin-block: 12px;
+}
+
+.ak-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.ak-item-side {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 10px;
+  margin-inline-start: auto;
+}
+
+.ak-ready-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--a-border);
+  border-radius: 6px;
+}
+
+.ak-item-row {
+  padding: 5px 10px 5px 6px;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+.ak-item-row + .ak-item-row {
+  border-top: 1px solid var(--a-border);
+}
+
+.ak-item-row > .ak-item-head + div {
+  padding: 0 4px 8px 24px;
+}
+
+.ak-item-toggle {
+  display: inline-flex;
+  flex: 1 1 160px;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  min-height: 30px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--a-ink);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ak-item-toggle > svg {
+  flex-shrink: 0;
+  color: var(--a-ink-subtle);
+}
+
+.ak-facts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.ak-facts > div {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  column-gap: 12px;
+}
+
+.ak-facts dt {
+  color: var(--a-ink-subtle);
+}
+
+.ak-facts dd {
+  min-inline-size: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ak-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--a-border-strong);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.ak-check > .ak-names {
+  padding-inline-start: 21px;
+  font-size: 12px;
+}
+
+/* 되돌리기 어려운 확인은 색 띠로 구분한다. */
+.ak-check[data-severe] {
+  margin-inline: -9px;
+  padding: 2px 9px 2px 6px;
+  border-radius: 4px;
+  border-inline-start: 3px solid var(--a-check);
+  background-color: var(--a-error-bg);
+}
+
+.ak-dialog-foot {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--a-border);
+  background-color: var(--a-surface-subtle);
+}
+
+.ak-foot-status {
+  flex: 1 1 200px;
+  min-inline-size: 0;
+  font-size: 13px;
+  text-align: right;
+}
+
+.ak-foot-reason {
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--a-check);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.ak-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+@media (max-width: 640px) {
+  .ak-foot-status {
+    order: -1;
+    flex-basis: 100%;
+    text-align: left;
+  }
+  .ak-foot-status:empty {
+    display: none;
+  }
+}
+
 .ak-run-btn {
   background-color: var(--a-accent);
   border: 1px solid var(--a-accent);
   color: var(--a-accent-text);
 }
 
-.ak-cancel-btn {
-  background-color: var(--a-surface);
-  border: 1px solid var(--a-border-strong);
-  color: var(--a-ink);
-}
-
-/* 흐리게만 하면 어두운 테마에서 켜진 단추처럼 보여 채움과 테두리를 함께 바꾼다. */
-:is(.ak-run-btn, .ak-cancel-btn):is(:disabled, [aria-disabled="true"]) {
-  background-color: transparent;
-  border: 1px dashed var(--a-border-strong);
-  color: var(--a-ink-subtle);
-  cursor: not-allowed;
+/* 쓸 수 없는 단추는 모두 채움을 없애고 테두리와 글자를 흐리게 한다. 단추마다 직접 적은 색보다 우선한다. */
+:is(button, select):is(:disabled, [aria-disabled="true"]) {
+  background-color: transparent !important;
+  border-color: var(--a-border) !important;
+  color: var(--a-ink-subtle) !important;
+  opacity: 1 !important;
+  cursor: not-allowed !important;
 }
 
 /* 초기화 스타일의 테두리 값 때문에 기본 막대 모양과 움직임이 꺼지므로 직접 그린다. */
@@ -441,9 +748,9 @@ dialog::backdrop {
   :where(button, a, input, select, summary, [tabindex]):focus-visible {
     outline: 2px solid Highlight;
   }
-  :is(.ak-run-btn, .ak-cancel-btn):is(:disabled, [aria-disabled="true"]) {
-    border-color: GrayText;
-    color: GrayText;
+  :is(button, select):is(:disabled, [aria-disabled="true"]) {
+    border-color: GrayText !important;
+    color: GrayText !important;
   }
 }
 

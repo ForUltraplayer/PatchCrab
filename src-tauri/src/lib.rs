@@ -309,6 +309,24 @@ fn open_diagnostics_folder(state: tauri::State<'_, DiagnosticsState>) -> Result<
     }
 }
 
+/// 열 폴더는 화면이 넘기지 않고 저장된 기록과 프로그램 목록에서 정한다. `leftover`는 삭제된 프로그램이 남긴 폴더이다.
+#[tauri::command]
+fn open_app_folder(app_id: String, leftover: bool) -> Result<(), Message> {
+    let paths = AppPaths::resolve();
+    let folder = if leftover {
+        HistoryStore::new(paths.history_path()).leftover_folder(&app_id)?
+    } else {
+        InventoryStore::new(paths.inventory_path())
+            .load()?
+            .and_then(|s| s.apps.into_iter().find(|a| a.id == app_id))
+            .and_then(|a| a.install_location.map(PathBuf::from).or_else(|| Path::new(&a.executable_path?).parent().map(Path::to_path_buf)))
+    };
+    match folder {
+        Some(folder) if folder.is_dir() => shell_open(folder.as_os_str(), msg!(DesktopFolderFailed)),
+        _ => Err(msg!(DesktopFolderFailed)),
+    }
+}
+
 /// 새 이슈 화면만 연다. 주소에는 버전과 오류 코드만 넣는다.
 #[tauri::command]
 fn open_report_page(code: Option<String>) -> Result<(), Message> {
@@ -1162,6 +1180,7 @@ pub fn run() {
             preview_diagnostics,
             save_diagnostics,
             open_diagnostics_folder,
+            open_app_folder,
             open_report_page,
             run_check,
             refresh_package_index,
