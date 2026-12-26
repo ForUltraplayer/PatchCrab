@@ -1,0 +1,2 @@
+# Linux에서 실행하는 파일은 Windows에서 받아도 LF로 둔다.
+*.sh text eol=lf

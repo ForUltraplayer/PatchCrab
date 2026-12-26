@@ -50,10 +50,10 @@ pub fn outside_app_image(command: &mut std::process::Command) {
 }
 
 /// 앱 안을 가리키는 경로를 뺀 값. 남는 것이 없으면 그 변수를 없앤다.
-/// 경로가 아니어도 AppImage의 시작 스크립트가 앱의 화면에만 맞게 정한 값은 함께 없앤다. 그 전의 값은 알 수 없다.
+/// 경로가 아니어도 AppImage의 시작 스크립트가 앱의 화면에만 맞게 정한 `GTK_THEME`은 함께 없앤다. 그 전의 값은 알 수 없다.
 fn without_app_image(dir: &str, vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Option<String>)> {
     vars.filter_map(|(name, value)| {
-        if ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GDK_BACKEND", "GTK_THEME"].contains(&name.as_str()) {
+        if ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_THEME"].contains(&name.as_str()) {
             return Some((name, None));
         }
         let kept: Vec<&str> = value.split(':').filter(|part| !Path::new(part).starts_with(dir)).collect();
@@ -257,10 +257,10 @@ mod tests {
     fn commands_do_not_inherit_paths_inside_the_app_image() {
         let vars = [
             ("APPDIR", "/tmp/.mount_AppKeeX"), ("LD_LIBRARY_PATH", "/tmp/.mount_AppKeeX/usr/lib:"), ("GTK_PATH", "/tmp/.mount_AppKeeX/usr/lib/gtk-3.0"),
-            ("XDG_DATA_DIRS", "/tmp/.mount_AppKeeX/usr/share:/usr/share"), ("PATH", "/usr/bin:/bin"), ("LANG", "ko_KR.UTF-8"), ("GDK_BACKEND", "x11"),
+            ("XDG_DATA_DIRS", "/tmp/.mount_AppKeeX/usr/share:/usr/share"), ("PATH", "/usr/bin:/bin"), ("LANG", "ko_KR.UTF-8"), ("GTK_THEME", "Adwaita:light"),
         ];
         let changed = without_app_image("/tmp/.mount_AppKeeX", vars.map(|(n, v)| (n.to_string(), v.to_string())).into_iter());
-        let expected = [("APPDIR", None), ("LD_LIBRARY_PATH", None), ("GTK_PATH", None), ("XDG_DATA_DIRS", Some("/usr/share")), ("GDK_BACKEND", None)];
+        let expected = [("APPDIR", None), ("LD_LIBRARY_PATH", None), ("GTK_PATH", None), ("XDG_DATA_DIRS", Some("/usr/share")), ("GTK_THEME", None)];
         assert_eq!(changed, expected.map(|(n, v)| (n.to_string(), v.map(str::to_string))));
     }
 

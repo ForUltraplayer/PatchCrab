@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.png"
+    ],
+    "category": "Utility",
+    "shortDescription": "Check and update installed apps from apt, flatpak, snap, GitHub, npm and uv",
+    "linux": {
+      "deb": {
+        "depends": ["libc6 (>= 2.39)", "xdg-utils"],
+        "recommends": ["pkexec"],
+        "section": "utils"
+      }
+    }
+  }
+}
