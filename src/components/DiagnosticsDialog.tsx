@@ -99,16 +99,10 @@ export function DiagnosticsDialog({ target, onClose }: DiagnosticsDialogProps) {
                 : t("diagnostics.no_apps")}
             </div>
             <table data-testid="diagnostics-files" className="w-full border-collapse">
-              <caption className="pb-1 text-left font-medium">{t("diagnostics.files")}</caption>
               <tbody>
                 {preview.files.map((file) => (
                   <tr key={file.name} style={{ borderTop: "1px solid var(--a-border)" }}>
-                    <td className="py-1">
-                      <div>{describeFile(file.name)}</div>
-                      <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-                        <PathText path={file.name} />
-                      </div>
-                    </td>
+                    <td className="py-1">{describeFile(file.name)}</td>
                     <td className="py-1 pl-3 text-right align-top whitespace-nowrap tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
                       {(file.bytes / 1024).toFixed(1)} KB
                     </td>
@@ -119,7 +113,6 @@ export function DiagnosticsDialog({ target, onClose }: DiagnosticsDialogProps) {
             <div data-testid="diagnostics-redacted" className="tabular-nums">
               {t("diagnostics.redacted", { count: preview.redactions })}
             </div>
-            <div style={{ color: "var(--a-ink-muted)" }}>{t("diagnostics.excluded")}</div>
           </>
         )}
         <div role="status">

@@ -27,9 +27,6 @@ export function PackageCommand({ pkg }: { pkg: PackageInfo }) {
       <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>
         {t("command.title")}
       </h3>
-      <p className="m-0 mt-1" style={{ color: "var(--a-ink-muted)" }}>
-        {t("command.hint")}
-      </p>
       <CopyCommand command={pkg.update_command} />
     </section>
   );

@@ -82,7 +82,6 @@
   "update.plan_rollback_no": "Rollback: not guaranteed",
   "update.blocked": "Blocked: {reason}",
   "update.tool_command": "Command to run: {command}",
-  "update.tool_scripts": "Note: the package's install scripts may run during installation.",
   "update.version_warning": "Version warning: {warning}",
   "update.format_warning": "Installer type warning: {warning}",
   "update.behavior": "Current version: {behavior}",
@@ -151,7 +150,6 @@
   },
   "uninstall.can_restore_cli": "Undo: can be restored from the Recycle Bin",
   "uninstall.cannot_restore": "Undo: not possible. You'd have to install it again",
-  "uninstall.leftovers": "Settings and saved files may remain.",
   "uninstall.autostart": {
     "one": "{count} startup entry for this app:",
     "other": "{count} startup entries for this app:"

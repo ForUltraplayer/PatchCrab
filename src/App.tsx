@@ -131,7 +131,7 @@ import {
   type CheckState,
   type Impact,
 } from "./selection.ts";
-import type { Rollbacks, RollbackState } from "./updateRun.ts";
+import { adminOnly, type Rollbacks, type RollbackState } from "./updateRun.ts";
 import type {
   AppConfig,
   AppEntry,
@@ -348,6 +348,8 @@ export function App() {
   /** 관리자 권한 항목을 먼저 실행하느라 남겨 둔 항목 */
   const [updateRestIds, setUpdateRestIds] = useState<string[]>([]);
   const qaPlanRevRef = useRef(1);
+  /** 확인 창이 `관리자 권한으로 계속`에서 열렸는지 */
+  const explicitAdminRef = useRef(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateRunResult, setUpdateRunResult] = useState<UpdateRunSummary | null>(null);
   const [historyOpen, setHistoryOpen] = useState(qaHistoryParam);
@@ -1155,7 +1157,7 @@ export function App() {
   ) => {
     if (!isTauriRuntime()) {
       setRegisterOpen(false);
-      flash(t("flash.register_desktop"));
+      flash(t("desktop_only.check"));
       return;
     }
     setBusy(true);
@@ -1182,7 +1184,7 @@ export function App() {
   const handleUnregisterManual = async (app: AppEntry) => {
     setErrorMsg(null);
     if (!isTauriRuntime()) {
-      flash(t("flash.unregister_desktop"));
+      flash(t("desktop_only.check"));
       return;
     }
     setBusy(true);
@@ -1331,6 +1333,12 @@ export function App() {
     }
   };
 
+  /** 모두 관리자 권한을 기다리면 같은 목록을 두 번 확인받지 않고 관리자 권한 계획을 바로 보여 준다. */
+  const prepareConfirmPlan = async (appIds: string[], assetOverrides: Record<string, string>) => {
+    const plan = await prepareUpdatePlan(appIds, assetOverrides);
+    return adminOnly(linux, plan) ? prepareAdminPlan(appIds, assetOverrides) : plan;
+  };
+
   const handleOpenUpdateConfirm = async (
     assetOverrides: Record<string, string> = {},
     appIds: string[] = selectedUpdateIds,
@@ -1340,7 +1348,8 @@ export function App() {
     setBusy(true);
     setErrorMsg(null);
     try {
-      const plan = await (forAdmin ? prepareAdminPlan : prepareUpdatePlan)(appIds, assetOverrides);
+      explicitAdminRef.current = forAdmin;
+      const plan = await (forAdmin ? prepareAdminPlan : prepareConfirmPlan)(appIds, assetOverrides);
       setUpdateRestIds(restIds);
       setUpdatePlan(plan);
       setConfirmBaseIds(plan.items.map((i) => i.app_id));
@@ -1377,7 +1386,8 @@ export function App() {
     setErrorMsg(null);
     try {
       if (isTauriRuntime()) {
-        const plan = await (updatePlan?.for_admin ? prepareAdminPlan : prepareUpdatePlan)(activeIds, assetOverrides);
+        // 바로 만든 관리자 권한 계획은 다시 판정한다. 제외했던 일반 권한 항목을 되돌려도 관리자 권한으로 실행하지 않는다.
+        const plan = await (explicitAdminRef.current ? prepareAdminPlan : prepareConfirmPlan)(activeIds, assetOverrides);
         setUpdatePlan(plan);
         setConfirmItemCache((prev) => {
           const next = { ...prev };
@@ -2054,9 +2064,7 @@ export function App() {
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold tabular-nums">
-                        {suggestDoneCount > 0
-                          ? t("suggest.pending_more", { count: suggestPendingCount })
-                          : t("suggest.pending", { count: suggestPendingCount })}
+                        {t("suggest.pending", { count: suggestPendingCount })}
                       </div>
                       <p
                         className="m-0 mt-0.5 break-words"
@@ -2111,12 +2119,6 @@ export function App() {
                       <div className="font-semibold tabular-nums">
                         {t("suggest.review_ready", { count: strongReviewApps.length })}
                       </div>
-                      <p
-                        className="m-0 mt-0.5"
-                        style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
-                      >
-                        {t("suggest.pick")}
-                      </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button

@@ -281,7 +281,7 @@ pcrab backups remove bk-20260101120000-123 --yes --json
 2. 항목마다 `block_code`, `upgrade_behavior`, `install_scope`, `scope_warning`, `running`, `running_unknown`을 확인하고, 계획의 `download`에서 받을 크기와 모자란 공간을 확인함
 3. `block_code`가 `own_app`이면 PatchCrab 자신임. 옵션으로도 실행하지 않으며, [릴리스 페이지](https://github.com/ForUltraplayer/PatchCrab/releases/latest)에서 새 버전을 받아 앱과 `pcrab` 명령을 모두 끝낸 뒤 설치함. `winget_upgrade_denied`나 `winget_package_not_found`이면 winget으로 업데이트할 수 없음. 프로그램 안의 업데이트 기능이나 공식 설치 파일을 사용함
 4. `upgrade_behavior`가 `uninstall_previous`나 `may_uninstall_previous`이면 새 설치가 실패했을 때 프로그램이 없어질 수 있음. 따로 만든 환경과 설정을 먼저 백업하고, 5번 명령에 `--allow-uninstall-previous`를 더함
-5. `pcrab update <id>... --plan <plan_id> --yes --json`을 실행함. 1번과 같은 ID와 `--asset`을 넣음. `driver`, `services`, `modified_portable`, `locale_change`가 있는 항목은 아래 `추가 확인이 필요한 업데이트`의 옵션을 더함
+5. `pcrab update <id>... --plan <plan_id> --yes --json`을 실행함. 1번과 같은 ID와 `--asset`을 넣음. `driver`, `services`, `modified_portable`, `locale_change`가 있는 항목은 아래 `업데이트 전 확인이 필요한 항목`의 옵션을 더함
 6. 결과의 `removed`가 `0`이 아니면 없어진 프로그램이 있음. 해당 항목의 `next_action`과 `reinstall_command`에 따라 다시 설치함
 7. `needs_verification` 항목은 설치 창을 마친 뒤 `check`를 실행해 설치된 버전을 확인함
 
@@ -293,7 +293,7 @@ pcrab backups remove bk-20260101120000-123 --yes --json
 | `deny` | 패키지 정보에 winget으로 업데이트하지 않도록 지정됨 | 실행할 수 없음 |
 | `unknown` | 확인하지 못함. 먼저 지우는 방식일 수도 있음 | 없음. 필요한 파일을 먼저 백업함 |
 
-### 추가 확인이 필요한 업데이트
+### 업데이트 전 확인이 필요한 항목
 
 - 아래 값이 계획에 있으면 해당 옵션을 더해야 실행함. 옵션이 없으면 그 항목은 아무것도 바꾸지 않고 `block_code`와 종료 코드 `11`로 끝남
 

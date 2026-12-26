@@ -7,7 +7,7 @@ import { AlertTriangle, ChevronDown, ChevronRight, ExternalLink, Shield, ShieldA
 import { openExternalUrl } from "../api.ts";
 import { formatDisplayVersionForUi, getAppRisk, riskReasonText, riskTierColors, riskTierLabel, safeHttpsUrl } from "../format.ts";
 import { messageText, t } from "../i18n.ts";
-import { isSystemManager, removesPrevious } from "../selection.ts";
+import { isSystemManager } from "../selection.ts";
 import type { UpdatePlanItem } from "../types.ts";
 import { isToolItem } from "../updateRun.ts";
 import { CloseControl, type Closer } from "./CloseRunning.tsx";
@@ -297,8 +297,6 @@ function ItemWarnings({
   const selectId = `asset-select-${item.app_id}`;
   return (
     <>
-      {isToolItem(item) && <Warning>{t("update.tool_scripts")}</Warning>}
-
       {item.asset_candidates.length > 1 && (
         <div
           data-warning={item.needs_asset_selection ? "" : undefined}
@@ -353,18 +351,6 @@ function ItemWarnings({
         </Warning>
       )}
 
-      {open && removesPrevious(item.upgrade_behavior) && (
-        <Warning severe testId="removes-previous">
-          {item.upgrade_behavior === "uninstall_previous" ? t("update.removes_previous") : t("update.may_remove_previous")}
-        </Warning>
-      )}
-
-      {open && item.driver && (
-        <Warning severe testId="driver-warning">
-          {t("update.driver_warning")}
-        </Warning>
-      )}
-
       {open && item.modified_portable && (
         <Warning severe testId="modified-portable">
           {[
@@ -399,8 +385,6 @@ function ItemWarnings({
       )}
 
       {item.is_recent && <Warning>{t("update.recent", { count: item.release_age_days ?? 0 })}</Warning>}
-
-      {item.protected && <Warning>{t("update.protected")}</Warning>}
 
       {item.modified_warning && (
         <Warning

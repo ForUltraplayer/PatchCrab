@@ -492,7 +492,7 @@ async fn link_repo(app_id: String, repo: String) -> Result<CheckPayload, Message
     let inv_store = InventoryStore::new(paths.inventory_path());
     let snap = inv_store
         .load()?
-        .ok_or_else(|| msg!(DesktopCheckRequired))?;
+        .ok_or_else(|| msg!(ScanRequired))?;
     let app = snap
         .apps
         .iter()
@@ -515,7 +515,7 @@ fn unlink_repo(app_id: String) -> Result<CheckPayload, Message> {
     let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
-        .ok_or_else(|| msg!(DesktopCheckRequired))?;
+        .ok_or_else(|| msg!(ScanRequired))?;
     let app = snap
         .apps
         .iter()
@@ -616,7 +616,7 @@ fn set_ignored(app_id: String, ignored: bool) -> Result<CheckPayload, Message> {
     let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
-        .ok_or_else(|| msg!(DesktopCheckRequired))?;
+        .ok_or_else(|| msg!(ScanRequired))?;
     let app = snap
         .apps
         .iter()
@@ -640,7 +640,7 @@ fn set_skipped_version(app_id: String, skip_version: Option<String>) -> Result<C
     let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
-        .ok_or_else(|| msg!(DesktopCheckRequired))?;
+        .ok_or_else(|| msg!(ScanRequired))?;
     let app = snap
         .apps
         .iter()
@@ -906,7 +906,7 @@ fn set_protected(app_id: String, protected: bool) -> Result<CheckPayload, Messag
     let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
-        .ok_or_else(|| msg!(DesktopCheckRequired))?;
+        .ok_or_else(|| msg!(ScanRequired))?;
     let app = snap
         .apps
         .iter()
@@ -929,7 +929,7 @@ fn set_risk_override(app_id: String, tier: Option<UpdateRiskTier>) -> Result<Che
     let mut config = load_config(&paths)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
-        .ok_or_else(|| msg!(DesktopCheckRequired))?;
+        .ok_or_else(|| msg!(ScanRequired))?;
     let app = snap
         .apps
         .iter()

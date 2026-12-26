@@ -14,6 +14,7 @@ import {
   changesOthers,
   countAdmin,
   countAttention,
+  executeOptions,
   finishedCounts,
   finishedTotal,
   isItemBlocked,
@@ -371,11 +372,7 @@ export function UpdateModal({
           <NameLinks
             id={`check-apps-${check}`}
             onShow={showItem}
-            apps={affected.map((i) => ({
-              app_id: i.app_id,
-              app_name: i.app_name,
-              detail: check === "allow_locale_change" && i.locale_change ? `${i.locale_change.installed} → ${i.locale_change.new}` : undefined,
-            }))}
+            apps={affected}
           />
         </div>
       ))}
@@ -412,11 +409,6 @@ export function UpdateModal({
         <h1 ref={titleRef} id="update-modal-title" tabIndex={-1} className="m-0 font-semibold" style={{ fontSize: 16, outline: "none" }}>
           {titleText}
         </h1>
-        {stage === "confirm" && plan && (
-          <p className="m-0 mt-1" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-            {t("update.confirm_hint")}
-          </p>
-        )}
       </div>
 
       <DialogError error={error} onDismiss={onDismissError} testId="update-error" />
@@ -425,12 +417,12 @@ export function UpdateModal({
       <div ref={bodyRef} data-testid="update-body" className="app-scroll min-h-0 flex-auto overflow-y-auto px-5 py-4">
         {stage === "confirm" && plan && (
           <div className="flex flex-col gap-4">
-            {highImpactCount > 0 && (
+            {items.length > 1 && highImpactCount > 0 && (
               <Banner role="status" data-testid="high-impact-count" className="font-medium">
                 {t("update.high_impact", { count: highImpactCount })}
               </Banner>
             )}
-            {(attentionCount > 0 || adminCount > 0) && (
+            {items.length > 1 && (attentionCount > 0 || adminCount > 0) && (
               <p data-testid="admin-count" className="ak-note">
                 <Shield aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
                 <span>
@@ -446,12 +438,12 @@ export function UpdateModal({
               <p data-testid="download-estimate" className="ak-note">
                 <Download aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
                 <span>
-                  {[
-                    plan.download.known_bytes > 0 && t("update.download_known", { size: formatBytes(plan.download.known_bytes) }),
-                    plan.download.unknown_items > 0 && t("update.download_unknown", { count: plan.download.unknown_items }),
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
+                  {plan.download.known_bytes > 0 && (
+                    <span className="block">{t("update.download_known", { size: formatBytes(plan.download.known_bytes) })}</span>
+                  )}
+                  {plan.download.unknown_items > 0 && (
+                    <span className="block">{t("update.download_unknown", { count: plan.download.unknown_items })}</span>
+                  )}
                 </span>
               </p>
             )}
@@ -508,8 +500,6 @@ export function UpdateModal({
             {groups.other.length > 0 && (
               <Banner tone="error" role="status" data-testid="blocked-banner" data-block-banner tabIndex={-1} actions={excludeButton(groups.other)}>
                 {t("update.blocked_banner", { count: groups.other.length })}{" "}
-                {items.length === groups.other.length && `${t("update.exclude_none_left")} `}
-                {blockedKinds.length === 1 && startable > 0 && `${t("update.exclude_rest", { count: startable })} `}
                 <NameLinks apps={groups.other} onShow={showItem} />
               </Banner>
             )}
@@ -683,16 +673,12 @@ export function UpdateModal({
                         : `${stageLabel(progress.stage)} · ${messageText(progress.message_i18n, progress.message)}`}
                   </div>
                 </div>
-                {!cancelling && !refreshing && (
+                {!cancelling && !refreshing && !progress?.cancellable && (
                   <span
                     className="shrink-0 rounded-md px-2.5 py-1 font-medium"
-                    style={{
-                      fontSize: 12,
-                      backgroundColor: progress?.cancellable ? "var(--a-accent-soft)" : "var(--a-surface-subtle)",
-                      color: progress?.cancellable ? "var(--a-accent)" : "var(--a-ink-muted)",
-                    }}
+                    style={{ fontSize: 12, backgroundColor: "var(--a-surface-subtle)", color: "var(--a-ink-muted)" }}
                   >
-                    {progress?.cancellable ? t("update.cancellable") : t("update.not_cancellable")}
+                    {t("update.not_cancellable")}
                   </span>
                 )}
               </div>
@@ -789,20 +775,7 @@ export function UpdateModal({
                     showBlock();
                     return;
                   }
-                  void onExecute({
-                    allow_unverified: checked.includes("allow_unverified"),
-                    allow_owner_change: checked.includes("allow_owner_change"),
-                    allow_protected: checked.includes("allow_protected"),
-                    allow_recent: checked.includes("allow_recent"),
-                    allow_version_mismatch: checked.includes("allow_version_mismatch"),
-                    allow_scope_change: checked.includes("allow_scope_change"),
-                    allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
-                    allow_stop_services: checked.includes("allow_stop_services"),
-                    allow_driver_update: checked.includes("allow_driver_update"),
-                    allow_overwrite_modified: checked.includes("allow_overwrite_modified"),
-                    allow_locale_change: checked.includes("allow_locale_change"),
-                    allow_system_changes: checked.includes("allow_system_changes"),
-                  });
+                  void onExecute(executeOptions(items, checked));
                 }}
                 className="ak-run-btn min-h-8 cursor-pointer rounded-md px-3.5 font-medium"
                 style={{ fontSize: 13 }}
@@ -816,10 +789,6 @@ export function UpdateModal({
         )}
         {stage === "running" && (
           <>
-            <div role="status" data-testid="stop-hint" className="ak-foot-status" style={{ color: "var(--a-ink-muted)" }}>
-              {/* 마지막 항목이나 목록 갱신 단계에서는 멈출 것이 없다. */}
-              {refreshing ? t("update.finishing_hint") : isLastItem && !cancelling && t("update.last_item")}
-            </div>
             <div className="ak-foot-actions">
               {(progress?.cancellable || cancelling) && !refreshing && (
                 <ActionButton
@@ -832,7 +801,7 @@ export function UpdateModal({
                   {cancelling ? t("update.cancelling") : t("update.cancel_download")}
                 </ActionButton>
               )}
-              {/* 취소는 되돌릴 수 없으므로 취소한 뒤에는 멈추기를 고를 수 없다. */}
+              {/* 마지막 항목이나 목록 갱신 단계에서는 멈출 것이 없고, 취소는 되돌릴 수 없어 취소한 뒤에도 고를 수 없다. */}
               {progress && !isLastItem && !refreshing && !cancelling && (
                 <ActionButton data-testid="stop-after" onClick={() => void changeStop(!stopping)}>
                   {stopping ? t("update.stop_undo") : t("update.stop_after")}

@@ -29,7 +29,6 @@
   "register.path_placeholder": "例: /home/user/Applications/SampleTool.AppImage",
   "register.path_required": "実行ファイルまたはフォルダーのパスを選択するか入力してください。",
   "update.rollback_no": "未対応",
-  "history.hint": "ポータブルアプリはバックアップから、npm · uv ツールは以前のバージョンの再インストールで元に戻せます。flatpak と snap は直前のバージョンが残っている場合に戻せます。apt は元に戻せません。",
   "update.admin_banner": "{app} は管理者権限で実行中です。通常の権限で開き直してください。必要なコマンドにだけ求めます。",
   "update.waiting.admin_approval": "インストールを待っています... パスワード確認が出たら応答してください。",
   "update.waiting.installer_window": "インストールが終わるのを待っています...",

@@ -119,12 +119,9 @@ export function RegisterAppDialog({
     >
       <DialogError error={submitError} onDismiss={onDismissError} testId="register-error" />
       <div className="app-scroll min-h-0 flex-auto overflow-y-auto p-5">
-      <h1 id="register-app-title" className="m-0 font-semibold" style={{ fontSize: 16 }}>
+      <h1 id="register-app-title" className="m-0 mb-4 font-semibold" style={{ fontSize: 16 }}>
         {t("register.title")}
       </h1>
-      <p className="m-0 mt-1.5 mb-4" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-        {t("register.hint")}
-      </p>
 
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5" style={{ fontSize: 13 }}>
         <div className="flex flex-wrap gap-2">
@@ -174,7 +171,7 @@ export function RegisterAppDialog({
             spellCheck={false}
             value={pathValue}
             aria-invalid={pathError ? "true" : undefined}
-            aria-describedby={pathError ? "register-path-error" : "register-path-hint"}
+            aria-describedby={pathError ? "register-path-error" : undefined}
             onChange={(e) => {
               setPathValue(e.target.value);
               if (pathError) setPathError(null);
@@ -193,9 +190,6 @@ export function RegisterAppDialog({
               color: "var(--a-ink)",
             }}
           />
-          <p id="register-path-hint" className="m-0" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-            {t("register.path_hint")}
-          </p>
           {pathError && (
             <p id="register-path-error" role="alert" className="m-0" style={{ fontSize: 12, color: "var(--a-check)" }}>
               {pathError}
@@ -242,7 +236,7 @@ export function RegisterAppDialog({
             spellCheck={false}
             value={repoValue}
             aria-invalid={repoError ? "true" : undefined}
-            aria-describedby={repoError ? "register-repo-error" : "register-repo-hint"}
+            aria-describedby={repoError ? "register-repo-error" : undefined}
             onChange={(e) => {
               setRepoValue(e.target.value);
               if (repoError) setRepoError(null);
@@ -261,9 +255,6 @@ export function RegisterAppDialog({
               color: "var(--a-ink)",
             }}
           />
-          <p id="register-repo-hint" className="m-0" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-            {t("register.repo_hint")}
-          </p>
           {repoError && (
             <p id="register-repo-error" role="alert" className="m-0" style={{ fontSize: 12, color: "var(--a-check)" }}>
               {repoError}

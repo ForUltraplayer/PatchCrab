@@ -15,8 +15,18 @@ import type {
   UpdateRunSummary,
 } from "./types.ts";
 
+/**
+ * 카드에 이미 적혀 있어 확인란을 두지 않는 확인. 실행하면 해당 항목이 있을 때 동의한 것으로 보낸다.
+ * 핵심과 CLI는 그대로 각 옵션을 요구한다.
+ */
+const STATED_ON_CARD = {
+  allow_recent: (i: UpdatePlanItem) => i.is_recent,
+  allow_stop_services: (i: UpdatePlanItem) => !i.blocked_reason && (i.services?.length ?? 0) > 0,
+  allow_locale_change: (i: UpdatePlanItem) => !i.blocked_reason && Boolean(i.locale_change),
+};
+
 /** 실행 옵션 이름이 곧 확인란의 이름이다. */
-export type StartCheck = keyof UpdateExecuteOptions;
+export type StartCheck = Exclude<keyof UpdateExecuteOptions, keyof typeof STATED_ON_CARD>;
 
 export function isItemBlocked(item: UpdatePlanItem): boolean {
   return (
@@ -27,7 +37,6 @@ export function isItemBlocked(item: UpdatePlanItem): boolean {
 }
 
 const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
-  ["allow_recent", (i) => i.is_recent],
   ["allow_owner_change", (i) => i.owner_changed],
   ["allow_version_mismatch", (i) => !i.blocked_reason && Boolean(i.asset_version_mismatch)],
   ["allow_scope_change", (i) => !i.blocked_reason && Boolean(i.scope_warning)],
@@ -37,10 +46,8 @@ const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
   ],
   ["allow_protected", (i) => i.protected],
   ["allow_uninstall_previous", (i) => !i.blocked_reason && removesPrevious(i.upgrade_behavior)],
-  ["allow_stop_services", (i) => !i.blocked_reason && (i.services?.length ?? 0) > 0],
   ["allow_driver_update", (i) => !i.blocked_reason && Boolean(i.driver)],
   ["allow_overwrite_modified", (i) => !i.blocked_reason && Boolean(i.modified_portable)],
-  ["allow_locale_change", (i) => !i.blocked_reason && Boolean(i.locale_change)],
 ];
 
 /**
@@ -63,6 +70,23 @@ export function requiredChecks(
   return [...NEEDS_CHECK.map(([check, applies]) => ({ check, items: items.filter(applies) })), systemChanges].filter(
     (c) => c.items.length > 0,
   );
+}
+
+export function executeOptions(items: readonly UpdatePlanItem[], checked: readonly StartCheck[]): UpdateExecuteOptions {
+  return {
+    allow_unverified: checked.includes("allow_unverified"),
+    allow_owner_change: checked.includes("allow_owner_change"),
+    allow_protected: checked.includes("allow_protected"),
+    allow_recent: items.some(STATED_ON_CARD.allow_recent),
+    allow_version_mismatch: checked.includes("allow_version_mismatch"),
+    allow_scope_change: checked.includes("allow_scope_change"),
+    allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
+    allow_stop_services: items.some(STATED_ON_CARD.allow_stop_services),
+    allow_driver_update: checked.includes("allow_driver_update"),
+    allow_overwrite_modified: checked.includes("allow_overwrite_modified"),
+    allow_locale_change: items.some(STATED_ON_CARD.allow_locale_change),
+    allow_system_changes: checked.includes("allow_system_changes"),
+  };
 }
 
 /** 되돌릴 수 없는 손실로 이어질 수 있어 눈에 띄게 표시하는 확인란 */
@@ -102,7 +126,6 @@ export function blockGroups(items: readonly UpdatePlanItem[], adminIds: readonly
   return groups;
 }
 
-/** npm · uv 도구는 파일이 아니라 설치 명령을 실행한다. */
 /** 이 백업들을 지우면 더는 되돌릴 수 없는 프로그램의 이름 */
 export function lastBackups(backups: readonly StoredBackup[], ids: readonly string[]): string[] {
   const usable = backups.filter((b) => b.restorable && b.app_id);
@@ -110,6 +133,7 @@ export function lastBackups(backups: readonly StoredBackup[], ids: readonly stri
   return [...new Map(usable.filter((b) => !kept.has(b.app_id)).map((b) => [b.app_id, b.app_name])).values()];
 }
 
+/** npm · uv 도구는 파일이 아니라 설치 명령을 실행한다. */
 export function isToolItem(item: Pick<UpdatePlanItem, "method">): boolean {
   return item.method === "npm" || item.method === "uv";
 }
@@ -124,7 +148,6 @@ const CARD_WARNINGS: ((item: UpdatePlanItem) => boolean)[] = [
   (i) => Boolean(i.driver) || Boolean(i.modified_portable) || Boolean(i.locale_change),
   (i) => Boolean(i.asset_version_warning) || Boolean(i.installer_format_warning) || Boolean(i.scope_warning),
   (i) => i.owner_changed || i.is_recent || i.protected || Boolean(i.modified_warning),
-  isToolItem,
 ];
 
 /** 실행하기 전에 사용자가 봐야 할 것이 있는 항목. 위에 모아 펼친다. */
@@ -277,4 +300,9 @@ export function leftoverFolder(next: Message | null | undefined): string | null 
     (found, value) => found ?? (typeof value === "object" ? leftoverFolder(value) : null),
     null,
   );
+}
+
+/** 모든 항목이 관리자 권한을 기다리면 일반 권한 계획에서 실행할 것이 없으므로 관리자 권한 계획을 바로 확인받는다. */
+export function adminOnly(linux: boolean, plan: Pick<UpdatePlan, "for_admin" | "running_as_admin" | "items">): boolean {
+  return plan.items.length > 0 && adminContinuable(linux, plan, plan.items).length === plan.items.length;
 }

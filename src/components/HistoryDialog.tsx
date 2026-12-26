@@ -82,9 +82,6 @@ export function HistoryDialog({
         >
           {t("history.title")}
         </h1>
-        <p className="m-0 mt-1" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-          {t("history.hint")}
-        </p>
       </div>
 
       <DialogError error={error} onDismiss={onDismissError} testId="history-error" />

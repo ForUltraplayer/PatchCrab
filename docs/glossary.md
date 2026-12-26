@@ -183,10 +183,10 @@
 | 강제 종료 | Force close | 強制終了 |
 | 다시 열기 | Reopen | 開き直す |
 | 관리자 권한으로 이어서 하기 | Continue as administrator | 管理者権限で続ける |
-| 이것만 끝내고 멈추기 | Stop after this one | これだけ終えて停止 |
+| 이 항목까지만 | Stop after this one | このアプリで停止 |
 | 다운로드 취소하고 멈추기 | Cancel download and stop | ダウンロードをキャンセルして停止 |
 | 남은 n개 이어서 하기 | Continue with the remaining n | 残り n 件を続ける |
-| 진단 파일 만들기 | Create diagnostics file | 診断ファイルの作成 |
+| 진단 파일 저장 | Save diagnostics | 診断ファイルを保存 |
 | 문제 정보 복사 | Copy problem details | 問題の情報をコピー |
 | GitHub에 제보하기 | Report on GitHub | GitHub で報告 |
 

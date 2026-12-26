@@ -951,9 +951,6 @@ export function DetailPane({
                     </span>
                   )}
                 </div>
-                <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-                  {t("signature.explanation")}
-                </div>
               </dd>
             </>
           )}
@@ -1296,7 +1293,7 @@ export function DetailPane({
                 maxLength={MAX_NOTE_LENGTH}
                 value={noteDraft}
                 aria-invalid={noteError ? "true" : undefined}
-                aria-describedby={noteError ? "detail-note-error" : "detail-note-hint"}
+                aria-describedby={noteError ? "detail-note-error" : undefined}
                 onChange={(e) => {
                   setNoteDraft(e.target.value);
                   if (noteError) setNoteError(null);
@@ -1336,9 +1333,6 @@ export function DetailPane({
                 </button>
               )}
             </div>
-            <p id="detail-note-hint" className="m-0" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-              {t("detail.note_hint")}
-            </p>
             {noteError && (
               <p id="detail-note-error" role="alert" className="m-0" style={{ fontSize: 12, color: "var(--a-check)" }}>
                 {noteError}
@@ -1371,11 +1365,7 @@ export function DetailPane({
               <span>{suggestLoading ? t("detail.searching") : t("detail.find_candidates")}</span>
             </button>
           </div>
-          {app.candidates.length === 0 ? (
-            <p className="m-0" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-              {t("detail.find_hint")}
-            </p>
-          ) : (
+          {app.candidates.length > 0 && (
             <div className="flex flex-col gap-3">
               {strongCandidates.length > 0 && (
                 <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
@@ -1405,13 +1395,7 @@ export function DetailPane({
                   >
                     {t("detail.weak_candidates", { count: weakCandidates.length })}
                   </summary>
-                  <p
-                    className="m-0 mt-1 mb-2.5"
-                    style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
-                  >
-                    {t("detail.weak_hint")}
-                  </p>
-                  <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
+                  <ul className="m-0 mt-1 flex list-none flex-col gap-2.5 p-0">
                     {weakCandidates.map((cand) => (
                       <CandidateRow
                         key={cand.full_name}
@@ -1432,12 +1416,9 @@ export function DetailPane({
       {/* 제작자 릴리스 노트 원문 */}
       {app.release && (
         <div className="mt-5 pt-4" style={{ borderTop: "1px solid var(--a-border)" }}>
-          <div className="mb-2 flex items-baseline justify-between gap-2">
-            <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>
-              {t("detail.release_notes")}
-            </h3>
-            <span style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{t("detail.release_notes_origin")}</span>
-          </div>
+          <h3 className="m-0 mb-2 font-semibold" style={{ fontSize: 13 }}>
+            {t("detail.release_notes")}
+          </h3>
           <ReleaseNotesView text={app.release.release_notes?.content} />
         </div>
       )}
