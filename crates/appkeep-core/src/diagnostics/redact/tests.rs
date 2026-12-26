@@ -208,6 +208,14 @@ fn hides_people_and_disks_in_linux_paths() {
         ("file:///home/kim/a.txt", "file:///home/<user>/a.txt"),
         ("%2Fhome%2Fkim%2Fa.txt", "%2Fhome%2F<user>%2Fa.txt"),
         ("/run/user/1000/bus", "/run/user/<uid>/bus"),
+        ("file:///run/user/1000/doc/a.txt", "file:///run/user/<uid>/doc/a.txt"),
+        ("%2Frun%2Fuser%2F1000%2Fbus", "%2Frun%2Fuser%2F<uid>%2Fbus"),
+        // 홈 폴더 아래의 폴더 이름에는 회사나 작업의 이름이 들어 있을 수 있다.
+        ("/home/kim/Acme/tools/sample.AppImage", "/home/<user>/<folder>/<folder>/sample.AppImage"),
+        ("open /home/kim/Acme failed", "open /home/<user>/<folder> failed"),
+        ("/home/kim/Applications/Sample/run", "/home/<user>/Applications/Sample/run"),
+        ("/home/kim/snap/sample/12/a.log", "/home/<user>/snap/sample/12/a.log"),
+        ("/root/acme/tool/x.sh and /root/.cache/a", "/root/<folder>/<folder>/x.sh and /root/.cache/a"),
         ("/run/systemd/system/x.service", "/run/systemd/system/x.service"),
         ("/media/kim/Acme Backup/tools/app.AppImage", "/media/<user>/<folder>/<folder>/app.AppImage"),
         ("/run/media/kim/DISK/a.zip", "/run/media/<user>/<folder>/a.zip"),
@@ -227,8 +235,12 @@ fn hides_people_and_disks_in_linux_paths() {
 
 #[cfg(not(windows))]
 #[test]
-fn hides_the_names_of_this_computer() {
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
-    let result = Redactor::system().apply(&format!("on {} now", host.trim()));
-    assert_eq!(result.text, "on <computer> now");
+fn hides_computer_names_except_the_ones_distributions_choose() {
+    let names = |host: &str| super::host_names(host).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert_eq!(names("desk-77.example.test"), ["desk-77.example.test", "desk-77"]);
+    for common in ["localhost", "ubuntu", "Debian", "linux"] {
+        assert!(names(common).is_empty(), "{common}");
+    }
+    let redactor = Redactor::with_names(super::host_names("desk-77"));
+    assert_eq!(redactor.apply("on desk-77 now").text, "on <computer> now");
 }

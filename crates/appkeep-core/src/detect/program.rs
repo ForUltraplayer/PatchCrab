@@ -44,6 +44,19 @@ pub fn is_static(path: &Path) -> bool {
     read_interpreter(path).is_some_and(|interpreter| interpreter.is_empty() || interpreter.contains("musl"))
 }
 
+/// 이 PC의 CPU용이고, 파일이 요구하는 로더가 이 PC에 있는지 확인한다.
+/// glibc용 파일은 musl만 있는 PC에서 로더를 찾지 못해 실행되지 않는다.
+pub fn runs_on_this_pc(path: &Path) -> bool {
+    arch(path) == Some(std::env::consts::ARCH) && read_interpreter(path).is_none_or(|loader| loader.is_empty() || Path::new(&loader).exists())
+}
+
+/// 이 PC에서 glibc용 프로그램을 실행할 수 없는지 확인한다.
+/// 로더를 표준 위치에 두지 않는 배포판도 있어, 지금 실행 중인 AppKeep이 glibc를 쓰면 쓸 수 있는 것으로 본다.
+pub fn is_musl_only() -> bool {
+    let standard = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"].iter().any(|loader| Path::new(loader).exists());
+    !standard && read_interpreter(Path::new("/proc/self/exe")).is_none_or(|loader| loader.is_empty() || loader.contains("musl"))
+}
+
 /// 프로그램 헤더에 적힌 로더의 경로. 로더가 필요 없으면 빈 문자열이고, 읽지 못하면 `None`이다.
 fn read_interpreter(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
@@ -151,6 +164,25 @@ pub fn desktop_value(text: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 로더의 경로만 바꾼 이 시험 프로그램. 경로는 원래보다 길 수 없다.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_program_needs_its_loader_on_this_pc() {
+        let own = std::env::current_exe().unwrap();
+        assert!(runs_on_this_pc(&own));
+        let loader = read_interpreter(&own).unwrap();
+        let mut bytes = fs::read(&own).unwrap();
+        let at = bytes.windows(loader.len()).position(|w| w == loader.as_bytes()).unwrap();
+        bytes[at + 1] = b'x';
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tmp.path().join("other");
+        fs::write(&other, &bytes).unwrap();
+        assert_eq!(arch(&other), Some(std::env::consts::ARCH));
+        assert!(!runs_on_this_pc(&other));
+        fs::write(&other, "#!/bin/sh\n").unwrap();
+        assert!(!runs_on_this_pc(&other));
+    }
 
     #[test]
     fn reads_values_of_the_main_entry_only() {

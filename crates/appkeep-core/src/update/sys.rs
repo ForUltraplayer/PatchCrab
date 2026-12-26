@@ -22,14 +22,14 @@ use std::time::Instant;
 #[cfg(not(windows))]
 mod linux;
 #[cfg(not(windows))]
-pub use linux::{can_terminate, has_window_environment, is_other_account, is_process_elevated, outside_app_image, send_signal, service_process_ids};
+pub use linux::{can_terminate, has_window_environment, is_other_account, is_process_elevated, outside_app_image, service_process_ids, SignalTarget};
 
 /// Windows의 배포 형식은 환경 변수를 바꾸지 않는다.
 #[cfg(windows)]
 pub fn outside_app_image(_command: &mut std::process::Command) {}
 
 #[cfg(not(windows))]
-use linux::{process_command_line, runs_script_in};
+use linux::{is_installed_file, process_command_line, runs_script_in};
 #[cfg(not(windows))]
 pub(crate) use linux::{process_ids, process_image_path, process_started_at};
 
@@ -754,11 +754,18 @@ fn process_ids() -> Vec<(u32, u32)> {
     ids
 }
 
+/// Windows에는 경로가 같은 다른 파일을 실행하는 컨테이너가 없다.
+#[cfg(windows)]
+fn is_installed_file(_image: &ProcessImage) -> bool {
+    true
+}
+
 fn running_images() -> Vec<ProcessImage> {
     process_ids()
         .into_iter()
         .filter(|(pid, _)| *pid > 4)
         .filter_map(|(pid, _)| process_image_path(pid).map(|image_path| ProcessImage { pid, image_path }))
+        .filter(is_installed_file)
         .collect()
 }
 

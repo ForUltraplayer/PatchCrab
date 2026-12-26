@@ -3,6 +3,7 @@
 
 use crate::message::Message;
 use crate::model::SCHEMA_VERSION;
+use crate::state::write_json_atomic;
 use crate::update::host;
 use crate::update::install_state::{InstallState, StateBasis};
 use crate::update::system::SystemRevert;
@@ -220,19 +221,11 @@ impl HistoryStore {
         let mut entries = loaded.entries;
         entries.insert(0, record);
         entries.truncate(500);
-        if let Some(parent) = self.0.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let file = HistoryFile {
             schema_version: SCHEMA_VERSION.to_string(),
             entries,
         };
-        let tmp = self.0.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(&file)?)?;
-        if self.0.exists() {
-            let _ = fs::remove_file(&self.0);
-        }
-        fs::rename(&tmp, &self.0)?;
+        write_json_atomic(&self.0, &file)?;
         Ok(loaded.corrupted_backup_path)
     }
 }
@@ -243,16 +236,39 @@ fn place_file(src: &Path, dst: &Path) -> std::io::Result<u64> {
     fs::copy(src, dst)
 }
 
-/// 같은 폴더에 다 쓴 뒤 이름을 바꿔 놓는다. 중간에 끊겨도 이전 파일이 남고, 실행 중인 파일도 내용이 섞이지 않는다.
-/// `dst`에 이미 있던 파일의 권한을 유지하고, 새 파일에 실행 권한이 있으면 더한다.
+/// 기존 파일의 권한을 유지하고, 새 파일에 실행 권한이 있으면 더한다.
 #[cfg(not(windows))]
 fn place_file(src: &Path, dst: &Path) -> std::io::Result<u64> {
+    replace_file(src, dst, |new, old| old.map_or(new, |old| old | (new & 0o111)))
+}
+
+/// 교체하는 동안 새 내용을 쓰는 파일. 파일 이름은 255바이트까지만 쓸 수 있어 긴 이름은 앞부분만 쓴다.
+#[cfg(not(windows))]
+fn unfinished_file(dst: &Path) -> PathBuf {
+    let name = dst.file_name().unwrap_or_default().to_string_lossy();
+    dst.with_file_name(format!(".{}.appkeep-new", &name[..name.floor_char_boundary(240)]))
+}
+
+/// 교체하다가 끊겨 남은 파일을 지운다.
+#[cfg(not(windows))]
+fn remove_unfinished(dst: &Path) -> std::io::Result<()> {
+    let tmp = unfinished_file(dst);
+    if tmp.symlink_metadata().is_ok() { fs::remove_file(&tmp) } else { Ok(()) }
+}
+
+/// Windows는 옆에 따로 쓰지 않으므로 남는 파일이 없다.
+#[cfg(windows)]
+fn remove_unfinished(_dst: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// 같은 폴더에 다 쓴 뒤 이름을 바꿔 놓는다. 중간에 끊겨도 이전 파일이 남고, 실행 중인 파일도 내용이 섞이지 않는다.
+/// 권한은 새 파일의 것과 이미 있던 파일의 것으로 정해, 이름을 바꾸기 전에 준다.
+#[cfg(not(windows))]
+fn replace_file(src: &Path, dst: &Path, mode_of: impl Fn(u32, Option<u32>) -> u32) -> std::io::Result<u64> {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let name = dst.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let tmp = dst.with_file_name(format!(".{name}.appkeep-new"));
-    if tmp.symlink_metadata().is_ok() {
-        fs::remove_file(&tmp)?;
-    }
+    remove_unfinished(dst)?;
+    let tmp = unfinished_file(dst);
     let placed = (|| {
         if src.is_symlink() {
             symlink(fs::read_link(src)?, &tmp)?;
@@ -260,9 +276,7 @@ fn place_file(src: &Path, dst: &Path) -> std::io::Result<u64> {
         }
         let bytes = fs::copy(src, &tmp)?;
         let mode = |path: &Path| fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.permissions().mode() & 0o777);
-        let new = mode(src).unwrap_or(0o644);
-        let kept = mode(dst).map_or(new, |old| old | (new & 0o111));
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(kept))?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode_of(mode(src).unwrap_or(0o644), mode(dst))))?;
         fs::File::open(&tmp)?.sync_all()?;
         fs::rename(&tmp, dst)?;
         Ok(bytes)
@@ -456,14 +470,7 @@ fn create_version_record(
 }
 
 pub fn save_backup_meta(record: &BackupRecord) -> Result<()> {
-    let meta_path = Path::new(&record.backup_dir).join("meta.json");
-    let tmp = meta_path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(record)?)?;
-    if meta_path.exists() {
-        let _ = fs::remove_file(&meta_path);
-    }
-    fs::rename(&tmp, &meta_path)?;
-    Ok(())
+    write_json_atomic(&Path::new(&record.backup_dir).join("meta.json"), record)
 }
 
 /// 기존 사용자 설정 파일인지 판별한다(기존 파일이 있을 때만 보존 대상).
@@ -678,7 +685,7 @@ pub fn apply_portable_overlay_with_hooks(
                     cause: msg!(NewConfigKeepFailed, detail = e),
                 })?;
             }
-            fs::copy(&src, &default_dst).map_err(|e| OverlayError::PrecheckFailed {
+            place_file(&src, &default_dst).map_err(|e| OverlayError::PrecheckFailed {
                 cause: msg!(NewConfigCopyFailed, detail = e),
             })?;
         }
@@ -842,10 +849,10 @@ fn files_match_size_and_sha256(a: &Path, b: &Path) -> Result<bool> {
 
 /// 백업의 권한까지 되돌린다. 새 파일이 더한 실행 권한은 남기지 않는다.
 fn restore_file(src: &Path, dst: &Path) -> std::io::Result<()> {
-    place_file(src, dst)?;
-    if cfg!(not(windows)) && !src.is_symlink() {
-        fs::set_permissions(dst, fs::metadata(src)?.permissions())?;
-    }
+    #[cfg(windows)]
+    fs::copy(src, dst)?;
+    #[cfg(not(windows))]
+    replace_file(src, dst, |backed_up, _| backed_up)?;
     Ok(())
 }
 
@@ -872,6 +879,7 @@ fn restore_portable_backup_subset(
             return Err(AppKeepError::NotFound(msg!(BackupSourceMissing)));
         }
         let target = &real_file(target);
+        remove_unfinished(target)?;
         if target.exists() && files_match_size_and_sha256(&src, target).unwrap_or(false) {
             return Ok(());
         }
@@ -899,6 +907,7 @@ fn restore_portable_backup_subset(
         if crosses_link(target, &rel) {
             return Err(AppKeepError::InvalidInput(msg!(ReplaceThroughLink, path = added)));
         }
+        remove_unfinished(&p)?;
         if p.is_file() || (KEEPS_LINKS && p.is_symlink()) {
             fs::remove_file(&p)?;
             if is_present(&p) {
@@ -917,11 +926,15 @@ fn restore_portable_backup_subset(
             return Err(AppKeepError::NotFound(msg!(BackupSourceFileMissing, path = rel_str)));
         }
         let dst = target.join(&rel);
+        let through_link = crosses_link(target, &rel);
+        if !through_link {
+            remove_unfinished(&dst)?;
+        }
         // 대상이 백업과 크기·해시가 이미 같으면 쓰지 않고 성공 처리해 잠긴 파일 오탐을 막는다.
         if is_present(&dst) && files_match_size_and_sha256(&src, &dst).unwrap_or(false) {
             continue;
         }
-        if crosses_link(target, &rel) {
+        if through_link {
             return Err(AppKeepError::InvalidInput(msg!(ReplaceThroughLink, path = rel_str)));
         }
         if let Some(parent) = dst.parent() {
@@ -1648,6 +1661,97 @@ mod tests {
     }
 
     // Linux에서는 파일이 읽기 전용이어도 폴더에 쓸 수 있으면 바꿀 수 있다.
+    #[test]
+    fn records_are_replaced_without_removing_the_old_file_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = HistoryStore::new(tmp.path().join("history.json"));
+        fs::write(tmp.path().join("history.json"), r#"{"schema_version":"2.0","entries":[]}"#).unwrap();
+        // 새 내용을 쓸 자리가 막혀 저장하지 못해도 이전 기록은 남는다.
+        fs::create_dir(tmp.path().join("history.json.tmp")).unwrap();
+        fs::write(tmp.path().join("history.json.tmp/x"), "").unwrap();
+        let record: HistoryRecord = serde_json::from_value(serde_json::json!({
+            "history_id": "h", "app_id": "a", "app_name": "A", "timestamp": "2026-12-26T00:00:00Z", "method": "npm", "outcome": "succeeded", "message": "", "can_rollback": false,
+        }))
+        .unwrap();
+        let blocked = tmp.path().join("history.json").with_extension("json.tmp");
+        assert!(blocked.is_dir());
+        assert!(store.append(record.clone()).is_err());
+        assert!(store.load().unwrap().is_empty());
+        fs::remove_dir_all(&blocked).unwrap();
+        store.append(record).unwrap();
+        // 이전 버전을 모르는 기록도 저장하고 읽는다.
+        assert_eq!(store.load().unwrap()[0].from_version, None);
+    }
+
+    /// 링크와 실행 권한이 든 폴더를 바꾸고 되돌린다.
+    #[cfg(not(windows))]
+    #[test]
+    fn links_and_modes_survive_an_update_and_a_rollback() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let [app, stage, backups] = ["app", "stage", "backups"].map(|name| tmp.path().join(name));
+        let write = |path: PathBuf, text: &str, mode: u32| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let mode = |path: PathBuf| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        write(app.join("run"), "old", 0o750);
+        write(app.join("plain"), "old", 0o600);
+        write(app.join("user.txt"), "mine", 0o640);
+        write(app.join("settings.toml"), "mine", 0o600);
+        symlink("run", app.join("alias")).unwrap();
+        let long = "가".repeat(84);
+        write(app.join(&long), "old", 0o644);
+
+        write(stage.join("run"), "new", 0o755);
+        write(stage.join("plain"), "new", 0o755);
+        write(stage.join("added"), "new", 0o755);
+        write(stage.join("settings.toml"), "default", 0o644);
+        write(stage.join(&long), "new", 0o644);
+        symlink("plain", stage.join("alias")).unwrap();
+
+        let mut backup = create_portable_backup("demo-1", "Demo", None, &app, &backups).unwrap();
+        let outcome = apply_portable_overlay(&stage, &app, &mut backup, None).unwrap();
+        assert_eq!((mode(app.join("run")), mode(app.join("plain"))), (0o751, 0o711));
+        assert_eq!(fs::read_link(app.join("alias")).unwrap(), Path::new("plain"));
+        assert_eq!(fs::read_to_string(app.join("settings.toml")).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(&outcome.preserved_config_files[0].new_default_path).unwrap(), "default");
+        assert_eq!(fs::read_to_string(app.join(&long)).unwrap(), "new");
+
+        // 바꾸다가 끊겨 남은 파일은 되돌릴 때 지운다.
+        let left = [unfinished_file(&app.join("run")), unfinished_file(&app.join("added")), unfinished_file(&app.join(&long))];
+        assert!(left.iter().all(|path| path.file_name().unwrap().len() <= 255));
+        left.iter().for_each(|path| fs::write(path, "half").unwrap());
+        restore_portable_backup(&backup).unwrap();
+        assert!(left.iter().all(|path| !path.exists()));
+        assert_eq!((mode(app.join("run")), mode(app.join("plain")), mode(app.join("user.txt"))), (0o750, 0o600, 0o640));
+        assert_eq!(fs::read_link(app.join("alias")).unwrap(), Path::new("run"));
+        assert_eq!(fs::read_to_string(app.join(&long)).unwrap(), "old");
+        assert!(!app.join("added").exists());
+    }
+
+    /// `~/.local/bin`의 링크로 쓰는 실행 파일 하나를 바꾸면 링크는 그대로 두고 가리키는 파일을 바꾼다.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_linked_program_is_replaced_at_its_real_place() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let [real, bin, stage] = ["tools", "bin", "stage"].map(|name| tmp.path().join(name));
+        [&real, &bin, &stage].iter().for_each(|dir| fs::create_dir(dir).unwrap());
+        fs::write(real.join("tool-1.0"), program(b"old")).unwrap();
+        fs::write(stage.join("tool"), program(b"new")).unwrap();
+        symlink(real.join("tool-1.0"), bin.join("tool")).unwrap();
+        let link = bin.join("tool");
+        let mut backup = create_portable_backup("demo-2", "Demo", Some("1.0"), &link, &tmp.path().join("backups")).unwrap();
+        apply_portable_overlay(&stage, &link, &mut backup, None).unwrap();
+        assert_eq!(fs::read(real.join("tool-1.0")).unwrap(), program(b"new"));
+        fs::write(unfinished_file(&real.join("tool-1.0")), "half").unwrap();
+        restore_portable_backup(&backup).unwrap();
+        assert_eq!(fs::read(real.join("tool-1.0")).unwrap(), program(b"old"));
+        assert!(link.is_symlink() && fs::read_dir(&real).unwrap().count() == 1);
+    }
+
     #[cfg(windows)]
     #[test]
     fn restore_skips_write_for_identical_readonly_file() {

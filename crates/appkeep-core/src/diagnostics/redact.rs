@@ -98,7 +98,7 @@ static USER_DIR: LazyLock<Regex> = LazyLock::new(|| {
 #[cfg(not(windows))]
 static UNIX_USER: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r#"((?:^|file://|[^A-Za-z0-9._~%/<>\\@+\-])/(?:home|media|run/media)/|(?i:%2f(?:home|media|run%2fmedia)%2f)|(?:^|[^A-Za-z0-9._~%/<>\\@+\-])/run/user/)([^/\\"'<>|:*?\s]+)"#,
+        r#"((?:^|file://|[^A-Za-z0-9._~%/<>\\@+\-])/(?:home|media|run/media|run/user)/|(?i:%2f(?:home|media|run%2fmedia|run%2fuser)%2f))([^/\\"'<>|:*?\s]+)"#,
     )
 });
 /// 폴더가 하나 이상 이어지는 Linux의 절대 경로. `/quiet`나 `소유자/이름`은 경로로 보지 않는다.
@@ -112,6 +112,17 @@ static EMAIL: LazyLock<Regex> =
 static GITHUB_PATH: LazyLock<Regex> =
     LazyLock::new(|| regex(r"^(?i)((?:www\.|api\.|raw\.|codeload\.)?github(?:usercontent)?\.com/(?:repos/)?)([^/]+)/([^/]+)(.*)$"));
 
+/// PC의 이름과, 도메인이 붙어 있으면 그것을 뺀 이름. 배포판이 처음에 정하는 이름은 누구의 PC인지 알려 주지 않고,
+/// 가리면 배포판과 패키지의 이름까지 사라져 뺀다.
+#[cfg(not(windows))]
+fn host_names(host: &str) -> Vec<(String, &'static str)> {
+    [host, host.split('.').next().unwrap_or_default()]
+        .into_iter()
+        .filter(|name| !["localhost", "ubuntu", "debian", "linux"].contains(&name.to_lowercase().as_str()))
+        .map(|name| (name.to_string(), "<computer>"))
+        .collect()
+}
+
 /// 모든 PC에 있는 공용 폴더의 이름
 const SHARED_PROFILES: [&str; 4] = ["public", "default", "default user", "all users"];
 
@@ -123,14 +134,8 @@ impl Redactor {
         #[cfg(not(windows))]
         {
             let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-            let short = host.split('.').next().unwrap_or_default().to_string();
-            return Self::with_names([
-                (read("USER"), "<user>"),
-                (read("LOGNAME"), "<user>"),
-                (last(read("HOME").trim_end_matches('/')), "<user>"),
-                (host, "<computer>"),
-                (short, "<computer>"),
-            ]);
+            let users = [read("USER"), read("LOGNAME"), last(read("HOME").trim_end_matches('/'))];
+            return Self::with_names(users.map(|name| (name, "<user>")).into_iter().chain(host_names(host.trim())));
         }
         #[cfg(windows)]
         let profile = read("USERPROFILE");
@@ -235,7 +240,8 @@ impl Redactor {
             text = replace(text, &UNIX_USER, &|c| {
                 // 주소에 적힌 경로는 구분자도 `%2F`로 적혀 있어 이름 뒤의 폴더까지 이어진다.
                 let rest = SEPARATOR.find(&c[2]).map_or("", |m| &c[2][m.start()..]);
-                Some(format!("{}{}{rest}", &c[1], if c[1].ends_with("/run/user/") { "<uid>" } else { "<user>" }))
+                let id = c[1].to_ascii_lowercase().replace("%2f", "/").ends_with("/run/user/");
+                Some(format!("{}{}{rest}", &c[1], if id { "<uid>" } else { "<user>" }))
             });
         }
         text = replace(text, &SID, &|_| Some("<sid>".into()));
@@ -427,6 +433,9 @@ fn hide_folders(text: &str) -> (String, usize) {
         out.push_str(&text[at..first.end]);
         at = first.end;
         let (mut depth, mut standard) = (0, false);
+        // 홈 폴더 바로 아래에서, 정해진 이름인지 확인할 폴더의 깊이
+        #[cfg(not(windows))]
+        let mut own_folder = None;
         loop {
             let rest = &text[at..];
             let end = rest.find(['\\', '/', ':', '*', '?', '"', '|', '\r', '\n']).unwrap_or(rest.len());
@@ -450,6 +459,12 @@ fn hide_folders(text: &str) -> (String, usize) {
                 #[cfg(not(windows))]
                 {
                     standard |= depth == 0 && !mount && UNIX_FOLDERS.contains(&name);
+                    if depth == 0 && ["home", "root"].contains(&name) {
+                        own_folder = Some(if name == "home" { 2 } else { 1 });
+                    }
+                    if own_folder == Some(depth) {
+                        standard = is_common_home_folder(name);
+                    }
                 }
                 if standard || hidden || mount {
                     out.push_str(name);
@@ -461,6 +476,10 @@ fn hide_folders(text: &str) -> (String, usize) {
                 at += end + separator;
                 depth += 1;
                 continue;
+            }
+            #[cfg(not(windows))]
+            if own_folder == Some(depth) {
+                standard = is_common_home_folder(name.split_whitespace().next().unwrap_or_default());
             }
             if !standard && !hidden && file.is_none() {
                 // 값 전체가 경로이면 빈칸까지 이름이고, 문장 안이면 첫 낱말까지만 이름으로 본다.
@@ -495,6 +514,11 @@ fn path_start(text: &str, at: usize) -> Option<Captures<'_>> {
 const UNIX_FOLDERS: [&str; 18] = [
     "bin", "boot", "dev", "etc", "home", "lib", "lib64", "opt", "proc", "root", "run", "sbin", "snap", "sys", "tmp", "usr", "var", "lost+found",
 ];
+/// 홈 폴더 아래에서 그대로 남기는 폴더. 다른 폴더의 이름에는 회사나 작업의 이름이 들어 있을 수 있다.
+#[cfg(not(windows))]
+fn is_common_home_folder(name: &str) -> bool {
+    name.starts_with('.') || ["bin", "Applications", "Downloads", "Desktop", "snap"].contains(&name)
+}
 #[cfg(not(windows))]
 const UNIX_MOUNTS: [&str; 3] = ["media", "mnt", "srv"];
 

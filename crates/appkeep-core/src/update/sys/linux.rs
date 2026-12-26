@@ -4,10 +4,13 @@
 use super::ProcessImage;
 use std::collections::HashSet;
 use std::fs;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
-/// AppImage가 자기 안의 파일을 연결하거나 풀어 놓는 임시 폴더
-const APPIMAGE_MOUNTS: [&str; 2] = ["/tmp/.mount_", "/tmp/appimage_extracted_"];
+/// AppImage가 자기 안의 파일을 연결하거나 풀어 놓는 폴더 이름의 앞부분. `/tmp`나 `TMPDIR`이 가리키는 곳에 만든다.
+const APPIMAGE_MOUNTS: [&str; 2] = [".mount_", "appimage_extracted_"];
+/// 스크립트의 경로를 찾을 때 보는 인자의 수. 실행 환경에 넘기는 옵션이 스크립트보다 앞에 온다.
+const SCRIPT_ARGUMENTS: usize = 24;
 /// 설치 폴더 밖의 실행 파일로 도구의 스크립트를 실행하는 프로그램
 const INTERPRETERS: [&str; 4] = ["node", "bun", "deno", "python"];
 
@@ -114,10 +117,31 @@ pub fn process_image_path(pid: u32) -> Option<String> {
     let link = fs::read_link(format!("/proc/{pid}/exe")).ok()?.to_string_lossy().into_owned();
     // 실행 중에 파일을 바꾸면 이름 뒤에 표시가 붙는다.
     let path = link.strip_suffix(" (deleted)").unwrap_or(&link).to_string();
-    if APPIMAGE_MOUNTS.iter().any(|mount| path.starts_with(mount)) {
+    if is_in_app_image(&path) {
         return environment(pid).iter().find_map(|v| v.strip_prefix("APPIMAGE=").map(str::to_string)).or(Some(path));
     }
     Some(path)
+}
+
+fn is_in_app_image(path: &str) -> bool {
+    path.split('/').any(|part| APPIMAGE_MOUNTS.iter().any(|mount| part.starts_with(mount)))
+}
+
+/// 경로가 같아도 컨테이너 안의 파일은 이 PC에 설치된 파일이 아니다. 장치와 파일 번호로 구분한다.
+/// snap과 bubblewrap은 따로 만든 마운트 공간에서 같은 파일을 실행하므로, 마운트 공간이 다르다는 것만으로는 빼지 않는다.
+pub fn is_installed_file(image: &ProcessImage) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let exe = format!("/proc/{}/exe", image.pid);
+    let (Ok(link), Ok(running)) = (fs::read_link(&exe), fs::metadata(&exe)) else { return true };
+    let link = link.to_string_lossy();
+    if is_in_app_image(&link) {
+        return true;
+    }
+    match link.strip_suffix(" (deleted)") {
+        // 바뀌기 전의 파일은 번호를 비교할 것이 없어, 설치된 폴더와 같은 장치에 있었는지만 본다.
+        Some(old) => Path::new(old).ancestors().skip(1).find_map(|dir| fs::metadata(dir).ok()).is_some_and(|dir| dir.dev() == running.dev()),
+        None => fs::metadata(&*link).is_ok_and(|file| (file.dev(), file.ino()) == (running.dev(), running.ino())),
+    }
 }
 
 fn arguments(pid: u32) -> Option<Vec<String>> {
@@ -140,7 +164,7 @@ pub fn runs_script_in(image: &ProcessImage, dir: &str) -> bool {
     let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = real(Path::new(dir));
     // uv 도구는 도구 폴더의 `bin/python` 링크로 실행된다. 링크 자체의 위치도 확인해야 한다.
-    arguments(image.pid).unwrap_or_default().iter().take(4).filter(|a| a.contains('/')).any(|arg| {
+    arguments(image.pid).unwrap_or_default().iter().take(SCRIPT_ARGUMENTS).filter(|a| a.contains('/')).any(|arg| {
         let path: PathBuf = cwd.join(arg);
         path.starts_with(&dir) || real(&path).starts_with(&dir)
     })
@@ -160,14 +184,43 @@ pub fn service_process_ids() -> Option<HashSet<u32>> {
     Some(process_ids().into_iter().map(|(pid, _)| pid).filter(is_service).collect())
 }
 
-/// 신호를 보낼 권한이 있는지 확인한다. 신호 0은 아무것도 보내지 않는다.
+/// 이 사용자의 프로세스이고 신호를 보낼 권한이 있는지 확인한다. 신호 0은 아무것도 보내지 않는다.
+/// root로 실행하면 다른 사용자의 프로세스에도 보낼 수 있어 소유자를 따로 확인한다.
 pub fn can_terminate(pid: u32) -> bool {
-    send_signal(pid, 0)
+    process_owner(pid) == Some(unsafe { libc::geteuid() }) && SignalTarget::open(pid).is_some_and(|target| target.send(0))
 }
 
-pub fn send_signal(pid: u32, signal: i32) -> bool {
-    // 0이나 음수는 프로세스 묶음 전체를 뜻하므로 보내지 않는다.
-    i32::try_from(pid).is_ok_and(|pid| pid > 1 && unsafe { libc::kill(pid, signal) } == 0)
+fn process_owner(pid: u32) -> Option<u32> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    status.lines().find_map(|line| line.strip_prefix("Uid:"))?.split_whitespace().next()?.parse().ok()
+}
+
+/// 신호를 받을 프로세스. 커널이 지원하면 ID 대신 그 프로세스를 가리키는 파일로 보내, ID가 다시 쓰여도 섞이지 않는다.
+pub struct SignalTarget {
+    pid: i32,
+    handle: Option<OwnedFd>,
+}
+
+impl SignalTarget {
+    /// 0이나 음수는 프로세스 묶음 전체를 뜻하므로 받지 않는다.
+    pub fn open(pid: u32) -> Option<Self> {
+        let pid = i32::try_from(pid).ok().filter(|pid| *pid > 1)?;
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        // 돌려받은 파일 번호는 여기서만 쓴다.
+        let handle = i32::try_from(fd).ok().filter(|fd| *fd >= 0).map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        Some(Self { pid, handle })
+    }
+
+    pub fn send(&self, signal: i32) -> bool {
+        match &self.handle {
+            Some(fd) => {
+                let no_info = std::ptr::null::<libc::siginfo_t>();
+                unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, no_info, 0) == 0 }
+            }
+            // pidfd가 없는 오래된 커널
+            None => unsafe { libc::kill(self.pid, signal) == 0 },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -211,7 +264,22 @@ mod tests {
 
     #[test]
     fn never_signals_a_group_of_processes() {
-        assert!(!send_signal(0, 0) && !send_signal(1, 0) && !send_signal(u32::MAX, 0));
+        assert!([0, 1, u32::MAX].iter().all(|pid| SignalTarget::open(*pid).is_none()));
         assert!(can_terminate(std::process::id()));
+        // 이 사용자의 것이 아닌 프로세스는 신호를 보낼 수 있어도 닫지 않는다.
+        assert_eq!(process_owner(1), Some(0));
+    }
+
+    #[test]
+    fn finds_app_images_wherever_they_are_mounted() {
+        assert!(is_in_app_image("/tmp/.mount_SampleAbC/usr/bin/sample"));
+        assert!(is_in_app_image("/home/user/scratch/appimage_extracted_0f1e/usr/bin/sample"));
+        assert!(!is_in_app_image("/opt/sample/bin/sample"));
+    }
+
+    #[test]
+    fn a_file_with_the_same_path_elsewhere_is_not_the_installed_one() {
+        let own = |pid| ProcessImage { pid, image_path: process_image_path(pid).unwrap() };
+        assert!(is_installed_file(&own(std::process::id())));
     }
 }

@@ -72,13 +72,19 @@ pub fn extract_tar(path: &Path, dest: &Path, limits: &ZipLimits) -> Result<PathB
         fs::remove_dir_all(dest)?;
     }
     fs::create_dir_all(dest)?;
-    match extract_entries(path, dest, limits) {
-        Ok(()) => program_root(dest),
-        Err(e) => {
-            let _ = fs::remove_dir_all(dest);
-            Err(e)
+    let root = extract_entries(path, dest, limits).and_then(|links| {
+        let root = program_root(dest)?;
+        // 맨 위 폴더를 벗기면 링크가 놓이는 깊이가 하나 줄어, 폴더 안을 가리키던 링크가 밖을 가리킬 수 있다.
+        let top = root.strip_prefix(dest).unwrap_or(Path::new(""));
+        match links.iter().find(|(place, to)| !place.strip_prefix(top).is_ok_and(|place| link_stays_inside(place, to))) {
+            Some((place, _)) => Err(AppKeepError::InvalidInput(msg!(ZipSymlink, path = place.display()))),
+            None => Ok(root),
         }
+    });
+    if root.is_err() {
+        let _ = fs::remove_dir_all(dest);
     }
+    root
 }
 
 enum Link {
@@ -87,7 +93,8 @@ enum Link {
     Copy(PathBuf),
 }
 
-fn extract_entries(path: &Path, dest: &Path, limits: &ZipLimits) -> Result<()> {
+/// 만든 심볼릭 링크의 위치와 대상을 돌려준다.
+fn extract_entries(path: &Path, dest: &Path, limits: &ZipLimits) -> Result<Vec<(PathBuf, PathBuf)>> {
     let unreadable = |e: std::io::Error| AppKeepError::InvalidInput(msg!(ZipEntryUnreadable, detail = e));
     let mut tar = open_tar(path)?;
     let mut links = Vec::new();
@@ -149,29 +156,35 @@ fn extract_entries(path: &Path, dest: &Path, limits: &ZipLimits) -> Result<()> {
     }
     // 링크를 먼저 만들면 뒤에 오는 파일이 링크를 지나 다른 곳에 쓰일 수 있어, 파일을 모두 쓴 뒤에 만든다.
     let blocked = |path: &Path| AppKeepError::InvalidInput(msg!(ZipSymlink, path = path.display()));
-    for (relative, link) in &links {
-        let target = dest.join(relative);
+    let mut symbolic = Vec::new();
+    for (relative, link) in links {
+        let target = dest.join(&relative);
+        // 폴더를 만드는 것도 앞서 만든 링크를 지나 다른 곳에 만들 수 있다.
+        if passes_link(dest, &relative) || target.symlink_metadata().is_ok() {
+            return Err(blocked(&relative));
+        }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
-        if passes_link(dest, relative) || target.symlink_metadata().is_ok() {
-            return Err(blocked(relative));
-        }
         match link {
-            Link::Symbolic(to) => symlink(to, &target)?,
+            Link::Symbolic(to) => {
+                symlink(&to, &target)?;
+                symbolic.push((relative, to));
+            }
             Link::Copy(from) => {
-                let source = dest.join(from);
-                if passes_link(dest, from) || !source.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                    return Err(blocked(relative));
-                }
-                total += fs::copy(&source, &target)?;
+                let source = dest.join(&from);
+                let Some(meta) = source.symlink_metadata().ok().filter(|m| m.is_file() && !passes_link(dest, &from)) else {
+                    return Err(blocked(&relative));
+                };
+                total += meta.len();
                 if total > limits.max_total_bytes {
                     return Err(AppKeepError::InvalidInput(msg!(ZipTotalTooLarge)));
                 }
+                fs::copy(&source, &target)?;
             }
         }
     }
-    Ok(())
+    Ok(symbolic)
 }
 
 /// `./`를 뺀 상대 경로. 절대 경로이거나 `..`가 있으면 `None`이다.
@@ -304,6 +317,10 @@ mod tests {
             &[(LINK, "a", "b/../../x", 0o777)],
             &[(LINK, "a", "", 0o777)],
             &[(LINK, "a", "b", 0o777), (LINK, "a/c", "x", 0o777)],
+            // 맨 위 폴더를 벗기면 밖을 가리킨다.
+            &[(FILE, "app-1.0/run", "x", 0o755), (LINK, "app-1.0/link", "../outside", 0o777)],
+            &[(FILE, "app-1.0/run", "x", 0o755), (LINK, "app-1.0/lib/link", "../../outside", 0o777)],
+            &[(LINK, "a", "b", 0o777), (LINK, "a/c/d", "x", 0o777)],
             &[(EntryType::Link, "a", "../x", 0o777)],
             &[(EntryType::Link, "a", "missing", 0o777)],
             &[(EntryType::Char, "null", "", 0o666)],
@@ -328,6 +345,12 @@ mod tests {
         let out = tmp.path().join("out");
         let small = |max_files, max_total_bytes| ZipLimits { max_files, max_total_bytes, ..ZipLimits::default() };
         assert!(extract_tar(&path, &out, &small(1, 10_000)).is_err());
+        // 하드 링크로 같은 파일을 여러 번 늘리는 압축은 복사하기 전에 멈춘다.
+        let linked = tmp.path().join("linked.tar.gz");
+        let same = (EntryType::Link, "b", "a", 0o644);
+        archive(&linked, &[(FILE, "a", &"x".repeat(5000), 0o644), same]);
+        assert!(extract_tar(&linked, &out, &small(10, 9_000)).is_err());
+        assert!(extract_tar(&linked, &out, &small(10, 10_000)).is_ok());
         assert!(extract_tar(&path, &out, &small(10, 4_000)).is_err());
         assert_eq!(extract_tar(&path, &out, &small(10, 10_000)).unwrap(), out);
         let bytes = fs::read(&path).unwrap();

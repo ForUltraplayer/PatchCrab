@@ -18,7 +18,7 @@ use crate::model::{
 };
 use crate::security::{self, cache::SecurityCacheStore};
 use crate::state::{
-    AppPaths, AppliedPortableVersion, CacheStore, InventoryStore, PortableVersionStore,
+    AppPaths, AppliedPortableVersion, CacheStore, InventoryStore, PortableVersionStore, write_json_atomic,
 };
 use crate::update::asset::{self, AssetChoice, AssetKind};
 use crate::update::backup::{
@@ -625,15 +625,7 @@ impl PlanStore {
     }
 
     pub fn save(&self, plan: &UpdatePlan) -> Result<()> {
-        fs::create_dir_all(&self.0)?;
-        let path = self.0.join(format!("{}.json", plan.plan_id));
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(plan)?)?;
-        if path.exists() {
-            let _ = fs::remove_file(&path);
-        }
-        fs::rename(&tmp, &path)?;
-        Ok(())
+        write_json_atomic(&self.0.join(format!("{}.json", plan.plan_id)), plan)
     }
 
     pub fn load(&self, plan_id: &str) -> Result<UpdatePlan> {
@@ -2958,7 +2950,7 @@ where
             };
             // 이름만 보고 고른 파일이므로, 바꾸기 전에 내용이 이 PC용 프로그램인지 확인한다.
             #[cfg(not(windows))]
-            if !runs_here(&effective_stage, &target, installed_exe_path.as_deref()) {
+            if !replacement_of(&effective_stage, &target, installed_exe_path.as_deref()).is_some_and(|new| detect::program::runs_on_this_pc(&new)) {
                 let _ = fs::remove_dir_all(&staging_root);
                 return make_result(
                     item,
@@ -3373,18 +3365,16 @@ fn extract_archive(kind: AssetKind, file: &Path, dest: &Path, limits: &ZipLimits
     verify::extract_zip_safely(file, dest, limits)
 }
 
-/// 새 파일 가운데 지금의 실행 파일을 대신할 것이 이 PC의 CPU용 프로그램인지 확인한다.
-/// 폴더에서 같은 위치의 파일을 찾지 못하면 배치가 바뀐 것이므로, 압축 안의 다른 프로그램으로 판정한다.
+/// 새 파일 가운데 지금의 실행 파일을 대신할 것.
+/// 폴더에서 같은 위치에 있는 파일을 먼저 찾고, 없으면 이름이 같은 실행 파일이 하나뿐일 때 그것으로 본다.
 #[cfg(not(windows))]
-fn runs_here(stage: &Path, target: &Path, installed: Option<&Path>) -> bool {
-    use crate::detect::program;
+fn replacement_of(stage: &Path, target: &Path, installed: Option<&Path>) -> Option<PathBuf> {
     let same_place = installed.and_then(|exe| exe.strip_prefix(target).ok()).filter(|rel| !rel.as_os_str().is_empty());
     let name = installed.and_then(|exe| exe.file_name()).unwrap_or_default().to_string_lossy();
-    let new = same_place
+    same_place
         .map(|rel| stage.join(rel))
         .filter(|path| path.is_file())
-        .or_else(|| backup::find_replacement_exe_in_dir(stage, &name).ok());
-    new.is_some_and(|path| program::arch(&path) == Some(std::env::consts::ARCH))
+        .or_else(|| backup::find_replacement_exe_in_dir(stage, &name).ok())
 }
 
 /// 명령을 실행하기 직전의 상태와 추적할 하위 프로세스.

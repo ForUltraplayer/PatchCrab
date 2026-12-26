@@ -3,7 +3,7 @@
 
 use super::{AssetChoice, AssetKind, finish_choices, is_checksum_file_name, is_debug_file, names_the_program, parse_sha256_digest};
 use crate::message::Message;
-use crate::model::{AppEntry, ReleaseAsset};
+use crate::model::ReleaseAsset;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -92,7 +92,8 @@ fn without_archive_extension(lower: &str) -> &str {
     [".tar.gz", ".tgz", ".tar.xz", ".txz", ".zip"].iter().find_map(|ext| lower.strip_suffix(ext)).unwrap_or(lower)
 }
 
-pub fn select(app: &AppEntry, assets: &[ReleaseAsset], host: LinuxHost<'_>) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
+/// `names`는 이 프로그램을 부르는 이름들이다. 같은 릴리스에 함께 올린 다른 도구와 구분할 때 쓴다.
+pub fn select(names: &[String], assets: &[ReleaseAsset], host: LinuxHost<'_>) -> (Option<AssetChoice>, Vec<AssetChoice>, bool) {
     // 이름에 CPU나 운영체제가 적혀 있지 않아 이 PC용인지 확신할 수 없는 파일
     let mut unsure = Vec::new();
     let mut choices = Vec::new();
@@ -157,10 +158,10 @@ pub fn select(app: &AppEntry, assets: &[ReleaseAsset], host: LinuxHost<'_>) -> (
         };
         score += points;
         reasons.push(reason);
-        if names_the_program(app, &asset.name) {
+        if names_the_program(names, &asset.name) {
             score += 20;
         }
-        // CPU를 적지 않은 AppImage와 deb는 대개 x64용이다. 받은 뒤 교체하기 전에 CPU를 다시 확인한다.
+        // CPU를 적지 않은 AppImage와 deb, 이름에 linux만 적은 압축과 실행 파일은 대개 x64용이다. 받은 뒤 교체하기 전에 CPU를 다시 확인한다.
         let assumed_x64 = host.arch == "x86_64" && linux;
         if arch.is_none() && !any_arch && !assumed_x64 {
             unsure.push(asset.name.clone());
@@ -176,7 +177,7 @@ pub fn select(app: &AppEntry, assets: &[ReleaseAsset], host: LinuxHost<'_>) -> (
             reason_i18n: reasons,
         });
     }
-    let (picked, choices, close) = finish_choices(app, choices);
+    let (picked, choices, close) = finish_choices(names, choices);
     let same_file = |a: &AssetChoice, b: &AssetChoice| {
         // 이전 이름으로도 받을 수 있게 같은 파일을 두 이름으로 올리는 릴리스가 있다.
         (a.digest.is_some() && a.digest == b.digest)
@@ -203,6 +204,7 @@ pub fn has_only_unsupported(assets: &[ReleaseAsset], arch: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::own_names;
     use super::super::tests::{asset, dummy_app};
     use super::*;
     use crate::model::SourceKind;
@@ -211,7 +213,7 @@ mod tests {
         let mut app = dummy_app(vec![SourceKind::Portable]);
         app.name = name.into();
         let assets: Vec<_> = files.iter().map(|f| ReleaseAsset { digest: None, ..asset(f) }).collect();
-        let (best, _, needs) = select(&app, &assets, LinuxHost { arch, form, musl_only: false, is_static: false });
+        let (best, _, needs) = select(&own_names(&app), &assets, LinuxHost { arch, form, musl_only: false, is_static: false });
         (best.map(|b| b.name), needs)
     }
 
@@ -224,10 +226,10 @@ mod tests {
         let file = |name: &str, digest: char| ReleaseAsset { digest: Some(format!("sha256:{}", digest.to_string().repeat(64))), ..asset(name) };
         let others = ["jq-linux-mips64r6el", "jq-linux-ppc64el", "jq-1.8.2.tar.gz"].map(|name| file(name, 'c'));
         let mut files = [vec![file("jq-linux64", 'a'), file("jq-linux-amd64", 'a')], others.to_vec()].concat();
-        let (best, list, needs) = select(&app, &files, host);
+        let (best, list, needs) = select(&own_names(&app), &files, host);
         assert_eq!((best.unwrap().name.as_str(), list.len(), needs), ("jq-linux-amd64", 3, false));
         files[0] = file("jq-linux64", 'b');
-        assert!(select(&app, &files, host).2);
+        assert!(select(&own_names(&app), &files, host).2);
     }
 
     #[test]
@@ -289,7 +291,7 @@ mod tests {
         let assets = [asset("demo-x86_64-linux-gnu.tar.gz"), asset("demo-x86_64-linux-musl.tar.gz")];
         let best = |musl_only, is_static| {
             let host = LinuxHost { arch: "x86_64", form: InstalledForm::Folder, musl_only, is_static };
-            let (best, _, needs) = select(&app, &assets, host);
+            let (best, _, needs) = select(&own_names(&app), &assets, host);
             assert!(!needs);
             best.unwrap().name
         };
@@ -298,6 +300,6 @@ mod tests {
         assert_eq!(best(true, false), assets[1].name);
         // glibc PC에서도 musl 파일만 있으면 쓸 수 있다.
         let host = LinuxHost { arch: "x86_64", form: InstalledForm::Folder, musl_only: false, is_static: false };
-        assert_eq!(select(&app, &assets[1..], host).0.unwrap().name, assets[1].name);
+        assert_eq!(select(&own_names(&app), &assets[1..], host).0.unwrap().name, assets[1].name);
     }
 }
