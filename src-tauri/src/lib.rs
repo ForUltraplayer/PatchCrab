@@ -13,13 +13,13 @@ use appkeep_core::model::{
 use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
     BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
-    UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, UpdateRuntime, backup as update_backup, close_app as core_close_app,
+    UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, backup as update_backup, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen::{self, ReopenTarget}, execute_update_plan as core_execute_update_plan,
     handoff::ConfirmedPlan,
     prepare_update_plan as core_prepare_update_plan, refresh_package_index as core_refresh_package_index, rollback_any, sys,
 };
 #[cfg(windows)]
-use appkeep_core::update::{handoff::{self, Handoff}, prepare_admin_plan as core_prepare_admin_plan};
+use appkeep_core::update::{UpdateRuntime, handoff::{self, Handoff}, prepare_admin_plan as core_prepare_admin_plan};
 use appkeep_core::update::system::SystemRunner;
 use appkeep_core::uninstall::{
     UninstallPlan, UninstallResult, execute_uninstall as core_execute_uninstall,
