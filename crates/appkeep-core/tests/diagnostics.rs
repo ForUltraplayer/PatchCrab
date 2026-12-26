@@ -167,6 +167,8 @@ async fn common_words_as_names_do_not_break_the_bundle() {
     assert!(item["requires_admin"].is_boolean() && item["winget_id"] == "MSI.Afterburner", "{item}");
     let record = &json("history.json")[0];
     assert_eq!((&record["app_id"], &record["app_name"]), (&id.as_str().into(), &"MSI Afterburner".into()));
+    // winget으로 업데이트한 기록은 이 자리에 패키지 ID를 적는다.
+    assert_eq!(record["artifact_name"], "MSI.Afterburner");
     let events: Vec<Value> = file("log.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let event = |name: &str| events.iter().find(|e| e["event"] == name).unwrap_or_else(|| panic!("{name}"));
     assert!(event("run_started")["running_as_admin"].is_boolean());

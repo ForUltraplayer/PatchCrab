@@ -85,6 +85,8 @@ const CODED_FIELDS: &[&str] = &[
     "scope_support", "source", "sources", "stage", "state_basis", "status", "tier", "auto_tier", "upgrade_behavior", "uv", "version",
     "version_after", "webview2", "winget", "winget_log", "winget_source",
 ];
+/// 배포 파일의 이름이나 패키지 ID, 실행한 명령. 삭제 명령처럼 경로가 들어 있을 때는 이름도 가린다.
+const FILE_FIELDS: &[&str] = &["artifact_name", "checksum_asset_name", "file", "program"];
 /// 회사 계정의 OneDrive 폴더는 사용자 폴더 안에 있어도 회사 이름이 붙는다.
 static ONEDRIVE: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?i)(OneDrive - )([^\\/:*?"<>|\r\n]+)"#));
 static USER_DIR: LazyLock<Regex> = LazyLock::new(|| {
@@ -159,7 +161,7 @@ impl Redactor {
         match value {
             Value::String(text) if is_secret_field(name) && !text.is_empty() => *text = "<redacted>".into(),
             Value::String(text) if name == "install_location" => *text = self.apply_folder(text).text,
-            Value::String(text) if is_coded_field(name) => *text = self.apply_coded(text).text,
+            Value::String(text) if is_coded_field(name) || (FILE_FIELDS.contains(&name) && !text.contains(['\\', ':'])) => *text = self.apply_coded(text).text,
             Value::String(text) => *text = self.apply(text).text,
             Value::Array(items) => {
                 // 명령의 인자 가운데 옵션 이름과 winget에 넘기는 정해진 값

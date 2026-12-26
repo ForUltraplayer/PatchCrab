@@ -173,6 +173,7 @@ fn hides_values_but_keeps_field_names_and_codes() {
         "name": "MSI Center", "winget": { "package_id": "MSI.Center", "source": "winget" }, "arp_id": r"ARP\Machine\X64\MSI",
         "reason": { "code": "app_failed", "params": { "name": "MSI Center", "detail": r"admin@MSI: D:\admin\x.msi", "path": r"C:\Tools\admin\setup.msi" } },
         "args": ["--id", "MSI.Center", "--app", "--scope", "machine", r"C:\Program Files\admin\a.exe", "admin"],
+        "artifact_name": "MSI.Center", "file": "app-admin-2.0.exe", "program": r"C:\Program Files\admin\MSI.exe",
         "install_location": r"D:\회사\MSI", "client_secret": "s3cr3t", "url": "https://example.com/a?token=x",
     });
     let mut value = before.clone();
@@ -182,6 +183,7 @@ fn hides_values_but_keeps_field_names_and_codes() {
     expected["reason"]["params"]["path"] = r"C:\<folder>\<user>\setup.msi".into();
     expected["args"][5] = r"C:\Program Files\<user>\a.exe".into();
     expected["args"][6] = "<user>".into();
+    expected["program"] = r"C:\Program Files\<user>\<computer>.exe".into();
     expected["install_location"] = r"D:\<folder>\<computer>".into();
     expected["client_secret"] = "<redacted>".into();
     expected["url"] = "https://example.com/a".into();
