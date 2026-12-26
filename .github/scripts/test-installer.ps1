@@ -106,6 +106,7 @@ public static class Ui {
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
     public static string Class(IntPtr window) { var text = new StringBuilder(99); GetClassNameW(window, text, 99); return text.ToString(); }
     public static string Text(IntPtr window) { var text = new StringBuilder(999); GetWindowTextW(window, text, 999); return text.ToString(); }
@@ -128,11 +129,19 @@ public static class Ui {
 }
 '@
 
-function Save-Screen([string]$name) {
+# 창을 주면 다른 창에 가려져 있어도 그 창만 그린다. GitHub의 ARM64 PC는 Windows의 첫 설정 화면이 화면을 모두 가린다.
+function Save-Screen([string]$name, $window) {
     $area = [Windows.Forms.SystemInformation]::VirtualScreen
     $bitmap = [Drawing.Bitmap]::new($area.Width, $area.Height)
     try {
-        [Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        if ($window) {
+            $dc = $graphics.GetHdc()
+            [void][Ui]::PrintWindow($window, $dc, 2)
+            $graphics.ReleaseHdc($dc)
+        } else {
+            $graphics.CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
+        }
         $bitmap.Save("$OutDir/installer-$name.png")
     } catch {
         Write-Host "INFO screen | $_"
@@ -174,6 +183,7 @@ function Wait-Page($process, [string]$kind) {
             $next = [Ui]::GetDlgItem($page.Window, 1)
             if ($kind -eq 'message' -or [Ui]::IsWindowEnabled($next)) { return $page }
         } elseif ($page.Kind -eq 'message') {
+            Save-Screen 'message' $page.Window
             throw "unexpected message while waiting for '$kind': $($page.Text)"
         }
         Start-Sleep -Milliseconds 100
@@ -217,7 +227,7 @@ function Install-WithScreens([bool]$addPath) {
     # 설치를 마친 뒤에도 진행 화면에 머무르며, 끝나야 다음 단추를 누를 수 있다.
     Send-Button $process (Wait-Page $process 'progress')
     $page = Wait-Page $process 'option'
-    Save-Screen "path-$addPath"
+    Save-Screen "path-$addPath" $page.Window
     $before = Test-Checked $page.Checks[0]
     Set-Checked $page.Checks[0] $addPath
     Send-Button $process $page
@@ -277,7 +287,9 @@ try {
     Assert-That ((Get-UserPath) -ceq $seed -and "$codes" -eq '0 3 0 3') 'installer-path remove' "exit $codes, $(Get-UserPath)"
 
     # 자료를 둔 채 다시 설치
-    $samples = "$config\config.json", "$data\history.json", "$data\backups\sample-app\bk-20260101000000-000\payload\sample.exe"
+    [void](& "$home1\bin\pcrab.exe" dirs add $env:TEMP)
+    Assert-That (Test-Path "$config\config.json") 'installed pcrab saves settings' "exit $LASTEXITCODE"
+    $samples = "$data\history.json", "$data\backups\sample-app\bk-20260101000000-000\payload\sample.exe"
     foreach ($file in $samples) {
         New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
         Set-Content $file "{ `"sample`": `"$(Split-Path $file -Leaf)`" }"
@@ -340,7 +352,7 @@ try {
     Send-Button $process (Wait-Page $process 'message') 2
     Start-Sleep -Seconds 1
     $page = Get-Page $process
-    Save-Screen 'uninstall-stopped'
+    Save-Screen 'uninstall-stopped' $page.Window
     Assert-That ($page.Kind -eq 'progress' -and -not $app.HasExited -and (Get-UserPath) -ceq $added -and (Get-Files $home1) -ceq $installed) 'stops when the app stays open' "page '$($page.Kind)' $($page.Text), $(Get-UserPath)"
     $process.Kill($true)
     $app.Kill($true)

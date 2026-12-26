@@ -635,7 +635,12 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
     if changes {
         tell_interrupted(recover(&paths).await);
     }
-    let mut config = load_config(&paths)?;
+    let mut config = match load_config(&paths) {
+        // 설정이 손상되어도 설치하고 제거할 때 PATH는 바꿀 수 있어야 한다.
+        #[cfg(windows)]
+        Err(_) if matches!(cli.command, Commands::InstallerPath { .. }) => Default::default(),
+        loaded => loaded?,
+    };
     let inv_store = InventoryStore::new(paths.inventory_path());
 
     match cli.command {

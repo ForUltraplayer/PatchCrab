@@ -1823,3 +1823,18 @@ fn cli_makes_a_diagnostics_file_only_where_asked() {
     assert_eq!(npm.run(&["diagnose", "--out", "x.txt"]).0, Some(1));
     assert_eq!(npm.run(&["diagnose", "missing-00000000"]).0, Some(3));
 }
+
+/// 읽지 못하면 설치 프로그램이 PATH를 바꾸지 못하고, 제거한 뒤에도 PATH의 항목이 남는다.
+#[cfg(windows)]
+#[test]
+fn installer_path_works_with_damaged_settings() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join("config.json"), r#"{ "min_release_age_days": "#).unwrap();
+    let exit = |args: &[&str]| {
+        let mut cmd = command(env!("CARGO_BIN_EXE_pcrab"));
+        cmd.args(args).env("PATCHCRAB_DATA_DIR", data.path()).output().unwrap().status.code()
+    };
+    assert_eq!(exit(&["installer-path", "has", r"C:\patchcrab-test\not-in-path"]), Some(3));
+    // 설정을 쓰는 명령은 그대로 오류를 알린다.
+    assert_eq!(exit(&["list"]), Some(1));
+}
