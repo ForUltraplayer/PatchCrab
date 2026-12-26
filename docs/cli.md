@@ -59,7 +59,7 @@
 | `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 확정한 winget ID만, `--package`는 선택한 패키지만 취소 |
 | `ignore` | `<id>` · `--undo` · `--dry-run` | 프로그램 무시 목록 추가 또는 해제(`--undo`) |
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
-| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--allow-system-changes`(Linux) · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
+| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--allow-driver-update` · `--stop-services` · `--overwrite-modified` · `--allow-locale-change` · `--allow-system-changes`(Linux) · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
 | `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램은 백업 복원, npm · uv 도구는 이전 버전 재설치(가장 최근 백업부터 순서대로만 가능)<br>Linux: flatpak은 이전 커밋, snap은 이전 리비전으로 되돌림. apt와 `.deb`로 설치한 프로그램은 되돌릴 수 없음 |
 | `protect` | `<id>` · `--undo` · `--dry-run` | 직접 수정한 프로그램의 `덮어쓰기 방지` 설정 또는 해제(`--undo`) |
 | `risk` | `<id> [<tier> \| --reset]` · `--dry-run` | 업데이트 영향 수동 지정 또는 자동 판정 복원(`--reset`) |
@@ -189,7 +189,8 @@ appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-jso
 
 # 선택 확인 게이트 옵션(필요한 경우에만 지정)
 # --allow-unverified --allow-owner-change --allow-protected --allow-recent --allow-version-mismatch
-# --allow-uninstall-previous --allow-scope-change
+# --allow-uninstall-previous --allow-scope-change --allow-driver-update --stop-services
+# --overwrite-modified --allow-locale-change
 
 # 실행 중인 프로그램에 닫기를 요청한 뒤 업데이트 (--force-close를 더하면 닫히지 않을 때 강제 종료)
 appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --close-running --json
@@ -208,7 +209,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 2. 항목마다 `block_code`, `upgrade_behavior`, `install_scope`, `scope_warning`, `running`, `running_unknown`을 확인하고, 계획의 `download`에서 받을 크기와 모자란 공간을 확인함
 3. `block_code`가 `winget_upgrade_denied`나 `winget_package_not_found`이면 winget으로 업데이트할 수 없음. 프로그램 안의 업데이트 기능이나 공식 설치 파일을 사용함
 4. `upgrade_behavior`가 `uninstall_previous`나 `may_uninstall_previous`이면 새 설치가 실패했을 때 프로그램이 없어질 수 있음. 따로 만든 환경과 설정을 먼저 백업하고, 5번 명령에 `--allow-uninstall-previous`를 더함
-5. `appkeep update <id>... --plan <plan_id> --yes --json`을 실행함. 1번과 같은 ID와 `--asset`을 넣음
+5. `appkeep update <id>... --plan <plan_id> --yes --json`을 실행함. 1번과 같은 ID와 `--asset`을 넣음. `driver`, `services`, `modified_portable`, `locale_change`가 있는 항목은 아래 `추가 확인이 필요한 업데이트`의 옵션을 더함
 6. 결과의 `removed`가 `0`이 아니면 없어진 프로그램이 있음. 해당 항목의 `next_action`과 `reinstall_command`에 따라 다시 설치함
 7. `needs_verification` 항목은 설치 창을 마친 뒤 `check`를 실행해 설치된 버전을 확인함
 
@@ -219,6 +220,28 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `may_uninstall_previous` | 적용할 방식을 하나로 정하지 못했고, 후보 가운데 먼저 지우는 방식이 있음 | `--allow-uninstall-previous` |
 | `deny` | 패키지 정보에 winget으로 업데이트하지 않도록 지정됨 | 실행할 수 없음 |
 | `unknown` | 확인하지 못함. 먼저 지우는 방식일 수도 있음 | 없음. 필요한 파일을 먼저 백업함 |
+
+### 추가 확인이 필요한 업데이트
+
+- 아래 값이 계획에 있으면 해당 옵션을 더해야 실행함. 옵션이 없으면 그 항목은 아무것도 바꾸지 않고 `block_code`와 종료 코드 `11`로 끝남
+
+| 계획의 값 | 뜻 | 옵션 | 옵션이 없을 때 `block_code` |
+|---|---|---|---|
+| `driver`: `true` | 드라이버를 바꾸는 업데이트임. 실패하면 드라이버가 없어질 수 있으므로 다시 설치할 파일을 먼저 준비함 | `--allow-driver-update` | `driver_update` |
+| `services` | 업데이트하는 동안 멈출 서비스가 있음. 관리자 권한 터미널에서 실행해야 하며, 업데이트가 실패해도 서비스를 다시 켬 | `--stop-services` | `service_running` |
+| `modified_portable` | winget 무설치 프로그램의 실행 파일(`file`)이 설치한 뒤 바뀜. `version`이 새 버전보다 높으면 업데이트하지 않아도 됨 | `--overwrite-modified` | `portable_modified` |
+| `locale_change` | 새 버전에 지금 언어(`installed`)의 설치 파일이 없어 다른 언어(`new`)로 바뀜 | `--allow-locale-change` | `locale_differs` |
+
+```powershell
+# 바뀐 무설치 파일을 덮어쓰고 설치
+appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --overwrite-modified --json
+# 다른 언어의 설치 파일로 업데이트
+appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-change --json
+```
+
+- 결과의 `services[].restore`가 `not_started`이면 서비스가 다시 켜지지 않은 것임. `warning`에 적힌 이름을 확인하고 PC를 다시 시작하거나, 관리자 권한 터미널에서 `sc start <서비스 이름>`을 실행함
+- 드라이버를 업데이트한 뒤 `outcome`이 `reboot_required`이면 PC를 다시 시작해야 새 드라이버가 적용됨. `succeeded`여도 `next_action`에서 다시 시작을 권하면 작업을 저장한 뒤 다시 시작함
+- 결과의 `leftover_files`는 이전 업데이트에서 넣었으나 새 버전에는 없는 파일임. AppKeep은 지우지 않으므로 필요 없는 파일인지 확인한 뒤 직접 지움. 직접 바꾼 파일은 여기에 나오지 않음
 
 ### 설치 범위와 실행 권한
 
@@ -238,9 +261,14 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `scope_differs` | 범위가 바뀌거나 하나 더 설치될 수 있고 `--allow-scope-change`가 없음 | 관리자 권한이면 일반 권한 터미널에서 다시 실행함. 아니면 다른 파일을 고르거나 옵션을 더함 |
 | `other_account` | 로그인한 사용자와 다른 계정으로 실행 중임 | 로그인한 계정의 일반 권한 터미널에서 다시 실행함 |
 | `admin_context_prohibited` | 관리자 권한에서 설치할 수 없는 프로그램임 | 일반 권한 터미널에서 다시 실행함 |
-| `admin_required` | 관리자 권한이 필요함 | 관리자 권한 터미널에서 다시 실행하거나 프로그램 안의 업데이트 기능을 사용함 |
+| `admin_required` | 관리자 권한이 필요함. 모든 사용자용인데 필요한 권한이 패키지 정보에 적혀 있지 않은 설치 파일도 해당함 | 관리자 권한 터미널을 열어 계획이나 결과의 `admin_command`를 실행함. 이 명령은 그 항목만 모은 새 계획을 만들므로 `업데이트 절차` 1번부터 다시 함 |
 | `elevation_declined` | 관리자 권한 확인을 거절함 | 다시 실행하고 확인 창에서 허용함 |
 | `elevation_missing` | 권한이 없어 설치 파일이 끝까지 실행되지 못함 | 관리자 권한 터미널에서 다시 실행함 |
+| `service_not_stopped` | 서비스를 멈추지 못했거나 스스로 다시 켜져 업데이트하지 않음 | `reason`의 서비스를 쓰는 프로그램을 끝낸 뒤 다시 실행함 |
+| `reboot_required_before_install` | 이전 드라이버의 삭제가 예약되어 있거나 이전 설치가 끝나지 않음 | PC를 다시 시작한 뒤 다시 실행함 |
+| `release_unread` | GitHub 요청 한도나 네트워크 문제로 릴리스를 읽지 못해 받을 파일이 있는지 모름 | `reason`의 원인을 해결하고 `check --id <ID> --force`를 실행한 뒤 다시 계획을 만듦 |
+| `no_executable_asset` | 릴리스에 이 PC에서 쓸 수 있는 파일이 없음 | 릴리스 페이지를 확인함 |
+| `unsupported_asset_format` | 실행할 수 없는 형식만 있거나, 받은 ZIP에 실행할 수 있는 파일이 둘 이상이거나 설치 파일이 없음 | 릴리스 페이지에서 직접 받아 설치함 |
 | `disk_space_low` | 받거나 설치할 공간이 모자람 | `download.shortages`의 드라이브에 공간을 만든 뒤 다시 실행함 |
 | `system_changes` | Linux: 고르지 않은 apt 패키지가 함께 바뀌거나 지워짐 | 계획의 `also_changed`를 확인한 뒤 `--allow-system-changes`를 더함 |
 | `system_conflict` | Linux: 고른 패키지나 배포판에 필요한 패키지가 지워지거나, apt가 업데이트할 수 없다고 판단함 | 옵션으로 실행할 수 없음. `reason`에 적힌 패키지를 확인함 |
@@ -262,7 +290,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 - 창이 없는 트레이 프로그램에는 닫기를 요청하지 않음. 트레이에서 직접 끝내거나 `--force-close`를 함께 넣음
 - `close_block`에 값이 있으면 두 옵션을 넣어도 닫지 않으므로 직접 닫음
 - `running_unknown`이 `true`이면 프로그램 폴더를 알 수 없어 실행 중인지 확인하지 못한 것이므로 직접 닫았는지 확인함
-- 닫은 프로그램을 다시 열지는 않음
+- 닫은 프로그램을 다시 열지는 않음. 다시 여는 방법을 알면 결과의 `reopen_command`에 명령이 있으므로 필요할 때 그 명령을 실행함
 
 | `close_block` | 닫지 않는 이유 |
 |---|---|
@@ -299,6 +327,10 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 | `exit_code` | 실행한 명령의 종료 코드(부호 있는 10진수) |
 | `installer_exit_code` | winget이 알린 설치 파일의 종료 코드 |
 | `reinstall_command` | 다시 설치하는 명령. AppKeep이 실행하지는 않음 |
+| `reopen_command` | 닫은 프로그램을 다시 여는 명령. AppKeep이 실행하지는 않음 |
+| `services` | 멈췄던 서비스의 `name` · `display_name` · `restore`(`running`: 다시 켜짐 · `gone`: 새 버전에 없음 · `not_started`: 켜지 못함) · `renamed_to` · `warning` |
+| `leftover_files` | 이전 업데이트에서 넣었으나 새 버전에 없는 파일(지우지 않음) |
+| `admin_command` | 관리자 권한이 필요해 실행하지 않은 항목만 다시 준비하는 명령(실행 요약과 계획) |
 | `removed` · `not_run` | 없어진 프로그램 수 · 실행하지 않은 항목(`app_id` · `app_name` · `reason`: `stopped` · `cancelled` · `network_lost`) |
 | `run_id` | 이 실행의 ID. 로그와 기록에서 같은 실행을 찾는 값 |
 | `scope_change` · `winget_log` | 업데이트한 뒤 바뀐 설치 범위 · 보관한 winget 로그 사본의 파일 이름(`logs\winget` 아래) |
@@ -314,7 +346,7 @@ appkeep history --id sample-app-1a2b3c4d --limit 20 --json
 |---|---|
 | `item_index` · `item_total` | 계획에서 이 항목의 순서(1부터) · 계획의 전체 항목 수 |
 | `completed` | 끝난 항목의 결과별 개수: `succeeded` · `reboot_required` · `user_cancelled` · `needs_verification` · `failed` |
-| `stage` | `close`(프로그램 닫기) · `preflight` · `download` · `verify` · `backup` · `apply` · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
+| `stage` | `close`(프로그램 닫기) · `preflight` · `download` · `verify` · `backup` · `stop_services`(서비스 멈추기) · `apply` · `start_services`(서비스 다시 켜기) · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
 | `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치나 apt · flatpak · snap 명령이 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`null`: 기다리는 창 없음 |
 | `cancellable` | `true`이면 `Ctrl+C`를 두 번 눌러 바로 취소할 수 있음. 한 번은 지금 항목을 마친 뒤 멈춤 |
 | `downloaded_bytes` · `total_bytes` | 받은 크기 · 전체 크기(모르면 `null`) |
@@ -460,6 +492,7 @@ appkeep show missing-00000000 --json
 | `2.0` 내 11차 추가 필드 | 프로그램: `winget.installed_architecture` · `winget.upgrade_behavior` · `winget.found_by_id`<br>계획: `needs_attention` · `upgrade_behavior` · `running`(`pid` · `started_at` · `name` · `path` · `started_by` · `close_block`) · `running_unknown` · `close_block`, `block_code`의 `uninstalls_previous` · `winget_upgrade_denied` · `winget_package_not_found` 값<br>결과 · 기록: `install_state` · `state_basis` · `exit_code` · `installer_exit_code` · `reinstall_command`<br>실행 요약: `removed` · `not_run` · `refresh_error`<br>진행 상황: `stage`의 `close` · `wait_finish` · `refresh` 값, `waiting_for`의 `leftover_process` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 12차 추가 필드 | 프로그램: `install_scope`(`scope` · `evidence`) · `winget.installer`(`elevation` · `scope_support` · `packaged_service`)<br>계획: `install_scope` · `both_scopes` · `scope_argument` · `installer` · `scope_warning` · `other_account` · `download`(`known_bytes` · `unknown_items` · `shortages`), `block_code`의 `disk_space_low` · `other_account` · `scope_unsupported` · `scope_ambiguous` · `scope_differs` · `elevation_declined` · `elevation_missing` 값<br>결과 · 기록: `scope_change` · `winget_log` · `run_id` · `version_after`(기록만)<br>실행 요약: `run_id` · `not_run[].reason`의 `network_lost` 값<br>진행 상황: `run_downloaded_bytes` · `run_total_bytes` | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 13차 추가 필드(Linux) | 프로그램: `system_package`(`manager` · `name` · `branch` · `arch` · `user_install` · `origin` · `available_version` · `revision` · `available_revision` · `held` · `phased` · `auto_update` · `waiting_for_close` · `essential` · `local` · `index_time` · `checked_at` · `lookup_error` · `unfinished` · `runtimes`), `management` · `sources` · `origin.kind`의 `apt` · `flatpak` · `snap` 값<br>목록 전체: `system_scan_errors`(`manager` · `code`)<br>계획: `also_changed`(`name` · `from` · `to`), `method`의 `apt` · `flatpak` · `snap` · `github_deb` 값, `block_code`의 `system_changes` · `system_conflict` · `system_locked` 값<br>결과: `state_basis`의 `system_package_list` 값<br>삭제 계획: `also_removed`, `method`의 `apt` · `flatpak` · `snap` 값 | 버전 번호 · 기존 필드 의미 유지 · Windows에서는 값이 없음 |
+| `2.0` 내 14차 추가 필드 | 프로그램: `winget.installer`의 `format` · `listed_scope` · `released`, `winget.installer_locales` · `winget.unchanged_by`<br>계획: `driver` · `services` · `modified_portable`(`file` · `version`) · `locale_change`(`installed` · `new`) · `for_admin` · `admin_command`, 배포 파일 `kind`의 `installer_zip` 값, `block_code`의 `driver_update` · `service_running` · `service_not_stopped` · `portable_modified` · `locale_differs` · `release_unread` 값<br>결과: `services` · `reopen_command` · `leftover_files`<br>기록: `target_version`<br>실행 요약: `admin_command`<br>진행 상황: `stage`의 `stop_services` · `start_services` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 
 ## Linux에서 사용
 
@@ -540,13 +573,13 @@ appkeep list --source apt --outdated --json
 | 구분 | 기본 경로 | 테스트/격리 재정의 |
 |---|---|---|
 | 설정 (`config.json`) | `%APPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
-| 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 무설치 버전 기록 (`portable-versions.json`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) · 로그 (`logs/`) · 실행 잠금 (`run.lock`) · 실행 중 표시 (`running.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
+| 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 무설치 버전 기록 (`portable-versions.json`) · 무설치 폴더에 넣은 파일의 목록 (`placed-files/`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) · 로그 (`logs/`) · 실행 잠금 (`run.lock`) · 실행 중 표시 (`running.json`) | `%LOCALAPPDATA%\AppKeep` | `APPKEEP_DATA_DIR` |
 
 | Linux 구분 | 기본 경로 | 재정의 |
 |---|---|---|
 | 설정 (`config.json`) | `~/.config/appkeep` | `XDG_CONFIG_HOME` · `APPKEEP_DATA_DIR` |
 | 다시 만들 수 있는 파일: `cache.json` · `security-cache.json` · `icons/` · `plans/` · `downloads/` | `~/.cache/appkeep` | `XDG_CACHE_HOME` · `APPKEEP_DATA_DIR` |
-| 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` | `~/.local/share/appkeep` | `XDG_DATA_HOME` · `APPKEEP_DATA_DIR` |
+| 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `placed-files/` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` | `~/.local/share/appkeep` | `XDG_DATA_HOME` · `APPKEEP_DATA_DIR` |
 
 - `APPKEEP_DATA_DIR`이 있으면 위 파일을 모두 그 폴더 하나에 저장하며 XDG 변수보다 우선함
 - 무설치 프로그램은 `/opt`(3단계 아래까지), `~/Applications`(2단계 아래까지), `~/.local/bin`, `~/bin`, `/usr/local/bin`과 `dirs add`로 추가한 폴더에서 찾음
