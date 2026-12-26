@@ -219,6 +219,7 @@ test("items that never started for lack of administrator rights are not failures
       // 설치 상태가 있으면 시작한 뒤에 실패했다는 뜻이다.
       result("ran", { block_code: "admin_required", install_state: "unchanged" }),
       result("removed", { install_state: "removed" }),
+      result("itself", { block_code: "own_app" }),
       result("failed", {}),
     ],
   } as unknown as UpdateRunSummary;

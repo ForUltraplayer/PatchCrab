@@ -7,7 +7,7 @@ use crate::risk;
 use crate::paths::folder_key;
 use crate::state::normalize_exe_path_key;
 use crate::status;
-use crate::uninstall::{is_protected_app, protected_folders, split_command};
+use crate::uninstall::{close_protection, protected_folders, split_command};
 use crate::update::services::{self, ProgramService, ServiceControl};
 use crate::update::sys;
 use serde::{Deserialize, Serialize};
@@ -212,8 +212,8 @@ impl RunningScope<'_> {
             Some(CloseBlock::Driver)
         } else if risk::is_game_or_launcher(self.app) {
             Some(CloseBlock::Game)
-        } else if is_protected_app(self.app) {
-            Some(CloseBlock::WindowsComponent)
+        } else if let Some(block) = close_protection(self.app) {
+            Some(block)
         } else if shared_runtime || status::is_runtime_entry(self.app) {
             Some(CloseBlock::SharedRuntime)
         } else {

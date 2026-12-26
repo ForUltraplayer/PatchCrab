@@ -1,7 +1,7 @@
 //! @file product.rs
 //! @brief 제품 이름과 이름에서 나온 값. 이름을 바꿀 때 고칠 곳은 `docs/releasing.md`의 목록에 있음
 
-use crate::model::AppEntry;
+use crate::model::{AppEntry, SystemManager};
 use crate::state::normalize_exe_path_key;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -21,21 +21,62 @@ pub const DEB_PACKAGE: &str = "patch-crab";
 /// 외부에 요청할 때 보내는 프로그램 이름과 버전
 pub const USER_AGENT: &str = concat!("PatchCrab/", env!("CARGO_PKG_VERSION"));
 
-static OWN_EXE: LazyLock<Option<PathBuf>> = LazyLock::new(|| std::env::current_exe().ok());
+/// 앱의 실행 파일 이름. Windows에서는 뒤에 `.exe`가 붙는다.
+const APP_FILE: &str = "patchcrab-desktop";
+
+/// 실행 중인 자기 파일. AppImage로 실행했으면 임시로 풀린 파일이 아니라 AppImage 파일이다.
+pub(crate) static OWN_EXE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+    #[cfg(not(windows))]
+    if let Some(path) = crate::update::sys::process_image_path(std::process::id()) {
+        return Some(PathBuf::from(path));
+    }
+    std::env::current_exe().ok()
+});
 
 /// 목록에 있는 이 프로그램 자신. 실행 중인 자기 파일을 스스로 바꾸거나 지우지 않게 할 때 쓴다.
 pub fn is_itself(app: &AppEntry) -> bool {
     if let Some(package) = &app.system_package {
-        return package.name == DEB_PACKAGE;
+        // 이 PC의 기본 CPU와 다른 패키지에는 이름 뒤에 `:arm64`처럼 CPU가 붙는다.
+        return package.manager == SystemManager::Apt && package.bare_name() == DEB_PACKAGE;
     }
     app.name.eq_ignore_ascii_case(NAME)
-        || OWN_EXE.as_ref().is_some_and(|own| {
-            // 넓은 폴더를 설치 위치로 등록한 다른 프로그램을 자신으로 보지 않도록, 앱의 폴더와 CLI가 든 `bin`의 위 폴더까지만 본다.
-            let folder = own.parent();
-            let above = folder.filter(|f| f.ends_with("bin")).and_then(Path::parent);
-            [Some(own.as_path()), folder, above].into_iter().flatten().any(|path| {
-                let path = normalize_exe_path_key(&path.to_string_lossy());
-                [&app.executable_path, &app.install_location].into_iter().flatten().any(|p| normalize_exe_path_key(p) == path)
-            })
-        })
+        || OWN_EXE.as_ref().zip(app.executable_path.as_ref()).is_some_and(|(own, exe)| is_own_file(own, exe))
+}
+
+/// 실행 중인 파일이거나 그 파일과 함께 설치한 앱이나 CLI인지 본다.
+/// 같은 폴더에 둔 다른 프로그램을 자신으로 보지 않도록 폴더가 아니라 파일로 비교한다.
+fn is_own_file(own: &Path, exe: &str) -> bool {
+    let [app, cli] = [APP_FILE, COMMAND].map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let folder = own.parent().unwrap_or(own);
+    // 설치하면 CLI는 앱이 든 폴더의 `bin`에 있다.
+    let top = if folder.ends_with("bin") { folder.parent().unwrap_or(folder) } else { folder };
+    let exe = normalize_exe_path_key(exe);
+    [own.to_path_buf(), folder.join(&app), folder.join(&cli), top.join(&app), top.join("bin").join(&cli)]
+        .iter()
+        .any(|file| normalize_exe_path_key(&file.to_string_lossy()) == exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::sample;
+
+    #[test]
+    fn only_its_own_files_are_itself() {
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let file = |path: &str| sample(&format!(r"C:\Tools\{path}")) + suffix;
+        let is_own = |own: &str, exe: &str| is_own_file(Path::new(&file(own)), &file(exe));
+        for (own, exe) in [
+            ("patchcrab-desktop", "patchcrab-desktop"),
+            ("patchcrab-desktop", r"bin\pcrab"),
+            (r"bin\pcrab", "patchcrab-desktop"),
+            ("pcrab", "patchcrab-desktop"),
+            ("renamed", "renamed"),
+        ] {
+            assert!(is_own(own, exe), "{own} {exe}");
+        }
+        for (own, exe) in [("patchcrab-desktop", "other"), (r"bin\pcrab", "other"), (r"bin\pcrab", r"bin\other"), ("pcrab", r"PatchCrab\patchcrab-desktop")] {
+            assert!(!is_own(own, exe), "{own} {exe}");
+        }
+    }
 }

@@ -1681,6 +1681,37 @@ fn cli_shows_the_file_version_when_it_proves_the_app_is_current() {
     }
 }
 
+/// 화면처럼 자신의 새 버전은 릴리스 페이지에서 받게 안내하고, 권한이 없어 시작하지 않은 기록을 실패와 나눈다.
+#[test]
+fn cli_says_the_same_as_the_app_about_itself_and_admin_rights() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut snapshot = sample_snapshot();
+    let app = &mut snapshot.apps[0];
+    app.name = "PatchCrab".into();
+    app.status = AppStatus::Outdated;
+    // 이 값이 없던 버전이 저장한 목록도 같은 결과여야 한다.
+    app.itself = false;
+    let (id, page) = (app.id.clone(), app.release.as_ref().unwrap().html_url.clone());
+    app.github.as_mut().unwrap().owner_changed = false;
+    snapshot.apps.truncate(1);
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&snapshot).unwrap();
+    let history = serde_json::json!({ "schema_version": "2.0", "entries": [{
+        "history_id": "h1", "app_id": "sample-notes-11223344", "app_name": "Sample Notes", "timestamp": "2026-12-01T00:00:00Z",
+        "method": "winget", "from_version": "0.9.0", "to_version": "1.0.0", "artifact_name": null, "sha256": null, "outcome": "failed",
+        "message": "x", "message_i18n": { "code": "admin_undeclared" }, "next_action": null, "backup_id": null, "can_rollback": false,
+    }] });
+    std::fs::write(tmp.path().join("history.json"), history.to_string()).unwrap();
+    let ko = |args: &[&str]| run_in(tmp.path(), &[&["--lang", "ko"], args].concat()).1;
+    let history = ko(&["history"]);
+    assert!(history.contains("| 관리자 권한 필요 — ") && !history.contains("실패"), "{history}");
+    let list = ko(&["list"]);
+    assert!(list.contains("[릴리스 페이지에서 직접 설치]"), "{list}");
+    let shown = ko(&["show", &id]);
+    assert!(shown.contains("릴리스 페이지에서 새 버전을 받은 뒤") && shown.contains(&page), "{shown}");
+    let plan = ko(&["update", &id]);
+    assert!(plan.contains("릴리스 페이지에서 새 버전을 받은 뒤") && plan.contains(&page) && !plan.contains("실행하려면"), "{plan}");
+}
+
 #[test]
 fn cli_link_accepts_a_repo_a_package_or_a_winget_id() {
     let tmp = tempfile::tempdir().unwrap();

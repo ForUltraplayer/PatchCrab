@@ -199,8 +199,9 @@ export function notStartedForAdmin(r: Pick<UpdateItemResult, "block_code" | "ins
   return r.block_code === "admin_required" && !r.install_state;
 }
 
-/** 기록에는 막힌 이유의 코드가 없어 문장의 코드로 구분한다. */
+/** 기록에는 막힌 이유의 코드가 없어 문장의 코드로 구분한다. CLI가 쓰는 `backup.rs`의 `ADMIN_REASONS`와 같아야 한다(`tests/product.rs`가 확인). */
 const ADMIN_REASONS = [
+  "winget_packaged_service_needs_admin",
   "admin_required_by_package",
   "admin_undeclared",
   "admin_unread_driver",
@@ -253,10 +254,10 @@ export type ResultKind =
   | "rolled_back"
   | "not_run";
 
-/** 다시 할 수 있는 실패 항목. 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하므로 뺀다. */
+/** 다시 할 수 있는 실패 항목. 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하고, 이 앱 자신은 다시 해도 막히므로 뺀다. */
 export function retryable(run: Pick<UpdateRunSummary, "results">): string[] {
   return run.results
-    .filter((r) => r.outcome === "failed" && r.install_state !== "removed" && !notStartedForAdmin(r))
+    .filter((r) => r.outcome === "failed" && r.install_state !== "removed" && r.block_code !== "own_app" && !notStartedForAdmin(r))
     .map((r) => r.app_id);
 }
 

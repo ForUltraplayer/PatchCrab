@@ -9,6 +9,7 @@ use patchcrab_core::model::{AppConfig, AppEntry, AppStatus, InstallerKind, Relea
 use patchcrab_core::product;
 use patchcrab_core::status::evaluate_app;
 use patchcrab_core::update::asset::{self, AssetKind, WindowsForm, WindowsHost};
+use patchcrab_core::update::backup::ADMIN_REASONS;
 use patchcrab_core::update::{BlockCode, HistoryOutcome, UpdateExecuteOptions, UpdateRuntime};
 use common::Pc;
 use serde_json::Value;
@@ -135,6 +136,16 @@ fn one_release_file_fits_each_way_of_installing() {
     assert_eq!(asset::extract_version_from_asset_name(&files[0].name).as_deref(), Some("0.2.0"));
 }
 
+/// 화면과 CLI의 기록이 같은 항목을 `관리자 권한 필요`로 표시한다.
+#[test]
+fn the_app_and_the_cli_agree_on_records_that_needed_admin_rights() {
+    let source = fs::read_to_string(root().join("src/updateRun.ts")).unwrap();
+    let list = source.split("const ADMIN_REASONS = [").nth(1).unwrap().split(']').next().unwrap();
+    let in_app: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+    let in_cli = ADMIN_REASONS.map(|code| serde_json::to_value(code).unwrap().as_str().unwrap().to_string());
+    assert_eq!(in_app, in_cli);
+}
+
 /// 설치 파일이 만드는 제거 목록과 폴더의 모양으로 자신을 만든다.
 fn installed(pc: &Pc) -> AppEntry {
     let folder = pc.path("Programs").join(product::NAME);
@@ -172,6 +183,15 @@ async fn the_installed_app_is_listed_once_and_does_not_update_itself() {
         let (chosen, choices, ask) = asset::select_for_host(&app, &app.release.as_ref().unwrap().assets);
         assert!(chosen.is_some() && choices.len() == 1 && !ask, "{choices:?}");
     }
+
+    // 이 PC의 기본 CPU와 다른 `.deb`에는 이름 뒤에 CPU가 붙는다. 이름이 같은 다른 관리자의 패키지는 자신이 아니다.
+    let package = |manager: &str, name: &str| {
+        let mut app = app.clone();
+        app.system_package = Some(serde_json::from_value(serde_json::json!({ "manager": manager, "name": name })).unwrap());
+        product::is_itself(&app)
+    };
+    assert!(package("apt", "patch-crab") && package("apt", "patch-crab:arm64"));
+    assert!(!package("apt", "patch-crab-tools") && !package("snap", "patch-crab"));
 
     let runtime = UpdateRuntime::default();
     let plan = pc.plan(vec![app], &runtime).await;

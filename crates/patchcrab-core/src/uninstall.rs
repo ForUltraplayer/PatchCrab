@@ -409,11 +409,10 @@ fn protected_kind(app: &AppEntry) -> Option<Blocked> {
     let protected_id = PROTECTED_WINGET_IDS
         .iter()
         .any(|id| winget_id.eq_ignore_ascii_case(id) || winget_id.starts_with(&format!("{id}.")));
-    let own_exe = std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned());
     // 이 프로그램이 든 폴더를 옮기거나 지우지 않게, 업데이트할 때보다 넓게 본다.
     let is_own = product::is_itself(app)
-        || own_exe.is_some_and(|own| {
-            let own = normalize_exe_path_key(&own);
+        || product::OWN_EXE.as_ref().is_some_and(|own| {
+            let own = normalize_exe_path_key(&own.to_string_lossy());
             [&app.executable_path, &app.install_location]
                 .into_iter()
                 .flatten()
@@ -441,12 +440,13 @@ fn protected_kind(app: &AppEntry) -> Option<Blocked> {
     }
 }
 
-/// 닫으면 Windows나 PatchCrab이 멈출 수 있는 항목.
-pub(crate) fn is_protected_app(app: &AppEntry) -> bool {
-    matches!(
-        protected_kind(app),
-        Some((UninstallBlock::WindowsComponent | UninstallBlock::ThisApp, _))
-    )
+/// 닫으면 Windows나 PatchCrab이 멈출 수 있는 항목이면 그 이유
+pub(crate) fn close_protection(app: &AppEntry) -> Option<CloseBlock> {
+    match protected_kind(app)?.0 {
+        UninstallBlock::WindowsComponent => Some(CloseBlock::WindowsComponent),
+        UninstallBlock::ThisApp => Some(CloseBlock::ThisApp),
+        _ => None,
+    }
 }
 
 fn find_target(

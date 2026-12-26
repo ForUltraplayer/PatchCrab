@@ -1437,6 +1437,8 @@ pub fn hydrate_snapshot_for_view(
 
     for app in &mut snapshot.apps {
         detect::merge::apply_config_overrides(app, config);
+        // 이 값이 없던 버전이 저장한 목록이거나, 저장한 뒤에 PatchCrab을 다른 폴더로 옮겼을 수 있다.
+        app.itself = product::is_itself(app);
         if manual_keys.contains(&app.canonical_key) {
             app.manual_registered = true;
         }

@@ -6,7 +6,7 @@
 
 - 명령어는 `pcrab`임. 짧게 치기 위해 제품 이름(PatchCrab)과 다르게 정함
 - Windows 설치 파일은 `%LOCALAPPDATA%\Programs\PatchCrab\bin\pcrab.exe`에, `deb`는 `/usr/bin/pcrab`에 설치함. 무설치 ZIP은 압축을 푼 폴더의 `bin\pcrab.exe`임. AppImage에는 CLI가 없음
-- Windows 설치 마지막 화면에서 PATH 추가를 고르지 않았으면 `pcrab` 대신 위의 전체 경로로 실행함
+- Windows 설치 파일의 PATH 화면(파일을 설치한 다음 화면)에서 PATH 추가를 고르지 않았으면 `pcrab` 대신 위의 전체 경로로 실행함
 - 모든 명령의 표준 출력(stdout)에는 결과만 출력하고 진행 상황 · 경고 · 오류는 표준 오류(stderr)에 출력함
 - 모든 명령이 전역 `--json`, `--lang <ko|en|ja>` 옵션을 지원하며 JSON 출력 최상위에 `schema_version: "2.0"`을 포함함
 - 언어 선택 규칙과 `_i18n` 코드 필드는 아래 `언어 선택` · `JSON 문장 필드와 코드 필드` 절 참조
@@ -233,7 +233,7 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --close-running 
 pcrab protect sample-app-1a2b3c4d --dry-run --json
 pcrab protect sample-app-1a2b3c4d --json
 pcrab rollback sample-app-1a2b3c4d --dry-run --json
-pcrab rollback sample-app-1a2b3c4d --backup backup-0123456789ab --dry-run --json
+pcrab rollback sample-app-1a2b3c4d --backup bk-20260101120000-123 --dry-run --json
 pcrab history --id sample-app-1a2b3c4d --limit 20 --json
 ```
 
@@ -307,6 +307,7 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 | `disk_space_low` | 받거나 설치할 공간이 모자람 | `download.shortages`의 드라이브에 공간을 만든 뒤 다시 실행함 |
 | `system_changes` | Linux: 고르지 않은 apt 패키지가 함께 바뀌거나 지워짐 | 계획의 `also_changed`를 확인한 뒤 `--allow-system-changes`를 더함 |
 | `system_conflict` | Linux: 고른 패키지나 배포판에 필요한 패키지가 지워지거나, apt가 업데이트할 수 없다고 판단함 | 옵션으로 실행할 수 없음. `reason`에 적힌 패키지를 확인함 |
+| `own_app` | PatchCrab 자신임(`list`와 `show`의 `itself`가 `true`) | 옵션으로 실행할 수 없음. `release_url`에서 새 버전을 받아 앱과 `pcrab` 명령을 모두 끝낸 뒤 설치함 |
 | `system_locked` | Linux: 다른 프로그램이 60초 넘게 apt를 쓰고 있음 | 그 프로그램이 끝난 뒤 다시 실행함 |
 
 ### 동시에 실행했을 때
@@ -530,6 +531,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 12차 추가 필드 | 프로그램: `install_scope`(`scope` · `evidence`) · `winget.installer`(`elevation` · `scope_support` · `packaged_service`)<br>계획: `install_scope` · `both_scopes` · `scope_argument` · `installer` · `scope_warning` · `other_account` · `download`(`known_bytes` · `unknown_items` · `shortages`), `block_code`의 `disk_space_low` · `other_account` · `scope_unsupported` · `scope_ambiguous` · `scope_differs` · `elevation_declined` · `elevation_missing` 값<br>결과 · 기록: `scope_change` · `winget_log` · `run_id` · `version_after`(기록만)<br>실행 요약: `run_id` · `not_run[].reason`의 `network_lost` 값<br>진행 상황: `run_downloaded_bytes` · `run_total_bytes` | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 13차 추가 필드(Linux) | 프로그램: `system_package`(`manager` · `name` · `branch` · `arch` · `user_install` · `origin` · `available_version` · `revision` · `available_revision` · `held` · `phased` · `auto_update` · `waiting_for_close` · `essential` · `local` · `index_time` · `checked_at` · `lookup_error` · `unfinished` · `runtimes`), `management` · `sources` · `origin.kind`의 `apt` · `flatpak` · `snap` 값<br>목록 전체: `system_scan_errors`(`manager` · `code`)<br>계획: `also_changed`(`name` · `from` · `to`), `method`의 `apt` · `flatpak` · `snap` · `github_deb` 값, `block_code`의 `system_changes` · `system_conflict` · `system_locked` 값<br>결과: `state_basis`의 `system_package_list` 값<br>삭제 계획: `also_removed`, `method`의 `apt` · `flatpak` · `snap` 값 | 버전 번호 · 기존 필드 의미 유지 · Windows에서는 값이 없음 |
 | `2.0` 내 14차 추가 필드 | 프로그램: `winget.installer`의 `format` · `listed_scope` · `released`, `winget.installer_locales` · `winget.unchanged_by` · `winget.modified_version`<br>계획: `driver` · `services` · `modified_portable`(`file` · `version` · `sha256`) · `locale_change`(`installed` · `new`) · `for_admin` · `admin_command`, 배포 파일 `kind`의 `installer_zip` 값, `block_code`의 `driver_update` · `service_running` · `service_not_stopped` · `portable_modified` · `locale_differs` · `release_unread` 값<br>결과: `services` · `reopen_command` · `leftover_files`<br>기록: `target_version`<br>실행 요약: `admin_command`<br>진행 상황: `stage`의 `stop_services` · `start_services` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
+| `2.0` 내 16차 추가 필드 | 프로그램: `itself`(PatchCrab 자신인지 여부)<br>계획 · 결과: `block_code`의 `own_app` | 버전 번호 · 기존 필드 유지 |
 
 ## Linux에서 사용
 

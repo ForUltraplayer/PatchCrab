@@ -159,6 +159,27 @@ pub struct HistoryRecord {
     pub winget_log: Option<String>,
 }
 
+/// 기록에는 막힌 이유의 코드가 없어 문장의 코드로 구분한다. 화면이 쓰는 `src/updateRun.ts`의 `ADMIN_REASONS`와 같아야 한다(`tests/product.rs`가 확인).
+pub const ADMIN_REASONS: [MessageCode; 8] = [
+    MessageCode::WingetPackagedServiceNeedsAdmin,
+    MessageCode::AdminRequiredByPackage,
+    MessageCode::AdminUndeclared,
+    MessageCode::AdminUnreadDriver,
+    MessageCode::ServiceNeedsAdmin,
+    MessageCode::ToolAdminRequired,
+    MessageCode::PortableAdminRequired,
+    MessageCode::WingetAdminRequired,
+];
+
+impl HistoryRecord {
+    /// 관리자 권한이 없어 시작하지 않은 기록. 바뀐 것이 없으므로 사용자에게는 실패와 나누어 알린다.
+    pub fn not_started_for_admin(&self) -> bool {
+        self.outcome == HistoryOutcome::Failed
+            && self.install_state.is_none()
+            && self.message_i18n.as_ref().is_some_and(|m| ADMIN_REASONS.contains(&m.code))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryLoadResult {
     pub entries: Vec<HistoryRecord>,
@@ -1059,6 +1080,9 @@ pub fn list_backups_for_app(backups_dir: &Path, app_id: &str) -> Vec<BackupRecor
             // meta.json에 적힌 경로 문자열 대신 실제로 읽은 폴더 경로를 신뢰한다.
             record.backup_dir = actual_dir.to_string_lossy().to_string();
             record.payload_dir = actual_dir.join("payload").to_string_lossy().to_string();
+            for file in &mut record.preserved_config_files {
+                file.new_default_path = actual_dir.join("new-defaults").join(&file.relative_path).to_string_lossy().to_string();
+            }
             out.push(record);
         }
     }
@@ -1639,6 +1663,14 @@ mod tests {
         assert_eq!(outcome.preserved_config_files.len(), 2);
         for p in &outcome.preserved_config_files {
             assert!(Path::new(&p.new_default_path).is_file());
+        }
+        // 자료 폴더를 옮겨도 새 위치의 파일을 가리킨다.
+        let moved = tmp.path().join("moved");
+        fs::rename(&backups, &moved).unwrap();
+        let found = find_backup(&moved, "demo-77777777", None).unwrap();
+        assert_eq!(found.preserved_config_files.len(), 2);
+        for p in &found.preserved_config_files {
+            assert!(Path::new(&p.new_default_path).starts_with(&moved) && Path::new(&p.new_default_path).is_file());
         }
     }
 

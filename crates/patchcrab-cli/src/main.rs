@@ -1695,6 +1695,12 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                         if let Some(reason) = &it.blocked_reason {
                             let reason = message_or(lang, it.blocked_reason_i18n.as_ref(), reason);
                             println!("    {}", tr!(lang, "update.blocked", reason = reason));
+                            if it.block_code == Some(BlockCode::OwnApp) {
+                                println!("    {}", tr!(lang, "update.next_action", action = tr!(lang, "core.next_install_own_release")));
+                                if let Some(url) = &it.release_url {
+                                    println!("    {}", tr!(lang, "detail.release_page", url = url));
+                                }
+                            }
                         } else if it.needs_asset_selection {
                             println!("    {}", tr!(lang, "update.blocked", reason = tr!(lang, "core.result_asset_ambiguous")));
                             it.asset_candidates.iter().for_each(|a| println!("      {}", a.name));
@@ -1763,9 +1769,11 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                     if let Some(command) = &created.admin_command {
                         println!("{}", tr!(lang, "update.admin_command", command = command));
                     }
-                    let command =
-                        format!("pcrab update {} --plan {} --yes", ids.join(" "), created.plan_id);
-                    println!("{}", tr!(lang, "update.run_hint", command = command));
+                    if created.items.iter().any(|it| it.block_code != Some(BlockCode::OwnApp)) {
+                        let command =
+                            format!("pcrab update {} --plan {} --yes", ids.join(" "), created.plan_id);
+                        println!("{}", tr!(lang, "update.run_hint", command = command));
+                    }
                 }
                 return Ok(EXIT_OK);
             }
@@ -1917,12 +1925,12 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                     println!("{}", tr!(lang, "update.admin_command", command = command));
                 }
                 // 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하므로 뺀다.
-                // 권한이 없어 시작하지 않은 항목은 같은 명령을 다시 실행해도 막히므로 화면과 같이 뺀다.
+                // 권한이 없어 시작하지 않은 항목과 이 프로그램 자신은 같은 명령을 다시 실행해도 막히므로 화면과 같이 뺀다.
                 let failed: Vec<&str> = run
                     .results
                     .iter()
                     .filter(|r| r.outcome == HistoryOutcome::Failed && r.install_state != Some(InstallState::Removed))
-                    .filter(|r| !r.not_started_for_admin())
+                    .filter(|r| !r.not_started_for_admin() && r.block_code != Some(BlockCode::OwnApp))
                     .filter(|r| run.admin_command.is_none() || r.block_code != Some(BlockCode::AdminRequired))
                     .map(|r| r.app_id.as_str())
                     .collect();
@@ -2189,7 +2197,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                         e.app_name,
                         e.app_id,
                         text::history_method(lang, &e.method),
-                        label(lang, "outcome", &e.outcome),
+                        if e.not_started_for_admin() { tr!(lang, "outcome.admin_required") } else { label(lang, "outcome", &e.outcome) },
                         message_or(lang, e.message_i18n.as_ref(), &e.message)
                     );
                 }
@@ -2300,11 +2308,17 @@ fn version_change(lang: Lang, app: &AppEntry, installed: Option<&str>, latest: O
     }
 }
 
+/// 새 버전이 있지만 이 프로그램 자신이라 릴리스 페이지에서 받아 설치해야 하는 항목
+fn waits_for_own_release(app: &AppEntry) -> bool {
+    app.itself && matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
+}
+
 fn print_app_line(lang: Lang, app: &AppEntry, show_security_level: bool) {
     let repo_note = match &app.github {
         Some(g) if g.owner_changed => format!(" [{}]", tr!(lang, "line.owner_changed")),
         Some(g) if g.repo_renamed => format!(" [{}]", tr!(lang, "line.repo_renamed")),
         _ if app.received_file.is_some() => format!(" [{}]", tr!(lang, "line.received")),
+        _ if waits_for_own_release(app) => format!(" [{}]", tr!(lang, "line.own_release")),
         _ => String::new(),
     };
     let (tier, reason) = risk_texts(lang, app);
@@ -2370,6 +2384,10 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
             reason = text::status_reason_text(lang, app)
         )
     );
+    if waits_for_own_release(app) {
+        println!("  {}", tr!(lang, "core.own_app_not_updated"));
+        println!("  {}", tr!(lang, "update.next_action", action = tr!(lang, "core.next_install_own_release")));
+    }
     text::print_security(lang, app);
     let (tier, reason) = risk_texts(lang, app);
     let source = if app.update_risk.source == RiskSource::User {
@@ -2506,6 +2524,7 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
                 None => tr!(lang, "detail.release", tag = &rel.tag_name, date = date),
             }
         );
+        println!("{}", tr!(lang, "detail.release_page", url = &rel.html_url));
         if let Some(notes) = &rel.release_notes {
             println!("{}\n{}", tr!(lang, "detail.release_notes"), notes.content);
         }
