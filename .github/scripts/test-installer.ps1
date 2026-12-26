@@ -2,8 +2,8 @@
 @file test-installer.ps1
 @brief 만든 설치 파일을 실제로 설치하고 제거해 PATH, 설정과 백업, 실행 중인 작업이 지켜지는지 확인한다.
 
-이 계정에 실제로 설치하고 사용자 PATH를 바꾸므로 쓰고 버리는 CI의 PC에서만 실행한다.
-CI 환경 변수가 없으면 아무것도 하지 않고 끝낸다. 이미 설치했거나 자료가 있는 계정이면 바꾸지 않고 실패한다.
+이 계정에 실제로 설치하고 사용자 PATH를 바꾸며 창과 소리가 나므로, 쓰고 버리는 GitHub의 PC에서만 실행한다.
+그 밖의 PC에서는 아무것도 하지 않고 끝낸다. 이미 설치했거나 자료가 있는 계정이면 바꾸지 않고 실패한다.
 #>
 param(
     [Parameter(Mandatory)][ValidateSet('arm64', 'x64')][string]$Arch,
@@ -12,8 +12,8 @@ param(
     [Parameter(Mandatory)][string]$OutDir
 )
 
-if (-not $env:CI) {
-    Write-Host 'CI 환경 변수가 없어 아무것도 하지 않음. 이 스크립트는 실제로 설치하고 사용자 PATH를 바꿈'
+if (-not $env:CI -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    Write-Host 'GitHub가 제공하는 PC가 아니어서 아무것도 하지 않음. 이 스크립트는 실제로 설치하고 사용자 PATH를 바꿈'
     exit 0
 }
 
