@@ -257,14 +257,14 @@ pcrab backups remove bk-20260101120000-123 --yes --json
 | `over_limit` | 프로그램마다 최신 백업은 남기므로 정리해도 용량 한도를 넘으면 `true` |
 | `backups` | 큰 것부터 정렬한 백업. `backup_id` · `app_id` · `app_name` · `version`(되돌리면 돌아갈 버전) · `created_at` · `size_bytes` · `restorable` · `leftover` |
 | `restorable` | `false`이면 이미 되돌리는 데 썼거나 남은 파일임 |
-| `leftover` | `true`이면 복사하거나 지우다가 멈춰 남은 파일임. 되돌리는 데 쓸 수 없음 |
+| `leftover` | `true`이면 복사하거나 지우다가 멈춰 남은 파일이거나, 바꿀 파일의 목록을 저장하기 전에 멈춘 백업임. 되돌리는 데 쓸 수 없음 |
 
 | `backups remove` 필드 | 설명 |
 |---|---|
 | `executed` | `--yes`로 실행했으면 `true` |
-| `backups` | 지운 백업. `executed`가 `false`이면 지울 백업 |
-| `failed` | 지우지 못한 백업의 `backup_id` · `app_name` · `message` · `message_i18n` |
-| `left_without_backup` | 지우면 되돌릴 수 없게 되는 프로그램의 이름 |
+| `backups` | 지운 백업. 실행을 시작하면서 먼저 정리된 백업도 들어 있음. `executed`가 `false`이면 지울 백업 |
+| `failed` | 지우지 못한 백업의 `backup_id` · `app_name` · `message` · `message_i18n`<br>최신 백업부터 지우며, 하나를 지우지 못하면 같은 프로그램의 더 오래된 백업도 지우지 않고 같은 이유로 여기에 넣음 |
+| `left_without_backup` | 지우면 되돌릴 수 없게 되는 프로그램의 이름. `--yes`로 실행했으면 실제로 지운 백업만으로 판단함 |
 | `freed_bytes` | `backups`의 크기를 더한 값 |
 
 | 종료 코드 | 상황 | 다음 동작 |
@@ -417,6 +417,9 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 - 이미 끝난 항목 수는 `completed`에 있으며, 지금 진행 중인 항목은 포함하지 않음
 - 계획을 만든 뒤 목록에서 없어진 프로그램은 진행 줄 없이 실패로 끝나므로 `item_index`가 하나 건너뛸 수 있음
 - `waiting_for`는 응답이 필요할 수 있다는 뜻이며, 권한 확인 창이 실제로 떠 있는지는 알 수 없음
+- Windows 확인 창(보안 경고 · 관리자 권한 확인)이 열려 있으면 답할 때까지 업데이트가 기다림. PatchCrab은 이 창을 닫거나 기다리는 시간을 제한하지 않음
+- 설치 파일을 실행하는 업데이트는 사람이 화면을 볼 수 있는 로그인된 바탕 화면에서 실행함. 예약 작업, 서비스, SSH처럼 창을 볼 수 없는 곳에서는 확인 창에 답할 수 없으므로 실행하지 않음
+- 확인 창에서 취소하면 결과의 `outcome`과 `block_code`가 `user_cancelled`가 되고 프로그램은 바뀌지 않음. 업데이트하려면 다시 실행하고 확인 창에서 허용함
 
 | 필드 | 내용 |
 |---|---|
@@ -572,6 +575,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 16차 추가 필드 | 프로그램: `itself`(PatchCrab 자신인지 여부)<br>계획 · 결과: `block_code`의 `own_app` | 버전 번호 · 기존 필드 유지 |
 | `2.0` 내 18차 추가 필드 | 프로그램: `earlier_result_at`(이번 조회에 실패해 이전 결과로 `status`를 정했을 때 그 결과를 확인한 시각) · `winget.checked_at`(winget에서 새 버전을 읽은 시각) · `winget.lookup_failed`(마지막 winget 조회 실패) | 값이 없거나 거짓이면 필드 생략 |
 | `2.0` 내 19차 추가 필드 | 프로그램: `installed_release`(이전 버전을 등록하는 설치 파일로 설치한 릴리스: `repo` · `tag` · `version` · `file_name` · `sha256` · `registered_version` · `installed_at`) · `own_version`(그 릴리스의 버전을 설치 버전으로 쓸 때 프로그램이 등록한 버전. 이때 `installed_version_display`는 릴리스 버전)<br>진행 상황: `stage`의 `wait_prompt` 값, `waiting_for`의 `windows_prompt` 값<br>백업: `backups` · `backups remove`의 출력, 백업 폴더의 `meta.json`에 있는 `delete_after`(보관하지 않는 설정에서 만든 백업이며, 이 버전 이상이 설치되면 지움)<br>설정: `keep_backups`(기본값 `true`). `false`이면 `update`의 `can_rollback`이 항상 `false`임<br>기록: 백업이 지워졌거나 이미 쓴 항목은 `history`의 `can_rollback`이 `false`임 | 버전 번호 · 기존 필드 의미 유지 |
+| `2.0` 내 20차 추가 필드 | 결과 · 기록 · 프로그램의 `installed_release`: `install_sign`(이전 버전을 등록하는 설치 파일이 실제로 설치되었는지 확인한 결과). `registry_written`은 제거 목록의 등록을 다시 씀, `file_changed`는 실행 파일이 바뀜, `not_found`는 설치된 흔적이 없어 `needs_verification`으로 남긴다는 뜻임<br>결과: Windows 확인 창에서 취소하면 `block_code`가 `user_cancelled`임 | 확인하지 않은 결과와 이전 기록에는 값이 없음 |
 
 ## Linux에서 사용
 
