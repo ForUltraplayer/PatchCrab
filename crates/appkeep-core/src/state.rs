@@ -300,9 +300,7 @@ pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<
     let tmp = path.with_extension("json.tmp");
     let data = serde_json::to_vec_pretty(value)?;
     fs::write(&tmp, data)?;
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
+    // Windows에서도 기존 파일을 바꾼다. 먼저 지우면 바꾸지 못했을 때 이전 내용까지 사라진다.
     fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -310,6 +308,33 @@ pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 바꾸기에 실패해도 이전 설정이 남아야 한다. 백신이 새 파일을 읽는 중이거나 다른 프로그램이 설정 파일을 잡고 있을 때이다.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_save_keeps_the_previous_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_WRITE: u32 = 1 | 2;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        let read = || serde_json::from_slice::<String>(&fs::read(&path).unwrap()).unwrap();
+        write_json_atomic(&path, &"처음").unwrap();
+        write_json_atomic(&path, &"이전").unwrap();
+        assert_eq!(read(), "이전");
+
+        let target = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert!(write_json_atomic(&path, &"새 값").is_err());
+        drop(target);
+        assert_eq!(read(), "이전");
+
+        let written = fs::OpenOptions::new().read(true).share_mode(SHARE_READ_WRITE).open(path.with_extension("json.tmp")).unwrap();
+        assert!(write_json_atomic(&path, &"새 값").is_err());
+        drop(written);
+        assert_eq!(read(), "이전");
+
+        write_json_atomic(&path, &"새 값").unwrap();
+        assert_eq!(read(), "새 값");
+    }
 
     #[test]
     fn portable_version_store_normalizes_paths_and_restores_previous() {

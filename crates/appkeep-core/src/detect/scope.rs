@@ -3,7 +3,7 @@
 //!
 //! 제거 목록의 위치, winget의 설치 범위, 실제 파일 위치를 본다. "설치할 때 관리자 권한으로 실행했는지"는 Windows에 남지 않아 판정하지 않는다.
 
-use crate::model::{AppEntry, InstallScope, InstallScopeInfo, ScopeEvidence, ScopeSource};
+use crate::model::{AppEntry, InstallScope, InstallScopeInfo, ScopeEvidence, ScopeSource, SourceKind};
 use crate::state::normalize_exe_path_key;
 use std::sync::OnceLock;
 
@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 pub struct KnownFolders {
     pub machine: Vec<String>,
     pub user: Vec<String>,
-    /// 설치하고 남은 설치 파일이 있는 곳. 프로그램의 위치를 알려 주지 않는다.
+    /// 설치하고 남은 설치 파일이 있는 곳. 무설치가 아니면 프로그램의 위치를 알려 주지 않는다.
     pub downloads: Vec<String>,
 }
 
@@ -24,17 +24,20 @@ impl KnownFolders {
     }
 
     pub fn of(&self, path: &str) -> Option<InstallScope> {
-        let path = format!("{}\\", normalize_exe_path_key(path).trim_end_matches('\\'));
-        let within = |roots: &[String]| roots.iter().any(|root| path.starts_with(root.as_str()));
         // 스토어 앱은 현재 사용자용이어도 Program Files\WindowsApps에 있어 근거가 되지 않는다.
-        if path.contains(r"\windowsapps\") || within(&self.downloads) {
+        if format!("{}\\", normalize_exe_path_key(path)).contains(r"\windowsapps\") {
             None
-        } else if within(&self.machine) {
+        } else if within(&self.machine, path) {
             Some(InstallScope::Machine)
         } else {
-            within(&self.user).then_some(InstallScope::User)
+            within(&self.user, path).then_some(InstallScope::User)
         }
     }
+}
+
+fn within(roots: &[String], path: &str) -> bool {
+    let path = format!("{}\\", normalize_exe_path_key(path).trim_end_matches('\\'));
+    roots.iter().any(|root| path.starts_with(root.as_str()))
 }
 
 #[cfg(windows)]
@@ -98,10 +101,15 @@ pub fn judge(app: &AppEntry, folders: &KnownFolders) -> InstallScopeInfo {
     let evidence: Vec<ScopeEvidence> = [
         (ScopeSource::UninstallEntry, app.registry_arp_id.as_deref().and_then(of_entry)),
         (ScopeSource::Winget, winget),
-        // 제거 목록의 실행 파일은 다운로드 폴더에 남은 설치 파일일 때가 있어, 설치 폴더를 모를 때만 쓴다.
+        // 제거 목록의 실행 파일은 다운로드 폴더에 남은 설치 파일일 때가 있어, 설치 폴더를 모를 때만 쓰고 다운로드 폴더는 뺀다.
+        // 무설치는 실행 파일이 곧 프로그램이므로 다운로드 폴더도 쓴다.
         (
             ScopeSource::FileLocation,
-            app.install_location.as_deref().or(app.executable_path.as_deref()).and_then(|p| folders.of(p)),
+            app.install_location
+                .as_deref()
+                .or(app.executable_path.as_deref())
+                .filter(|p| app.sources == [SourceKind::Portable] || !within(&folders.downloads, p))
+                .and_then(|p| folders.of(p)),
         ),
     ]
     .into_iter()
@@ -167,6 +175,13 @@ mod tests {
                 assert_eq!((judged.scope, judged.evidence.len()), (scope, usize::from(arp.is_some())), "{setup}");
             }
         }
+        // 무설치 프로그램은 다운로드 폴더의 실행 파일이 곧 프로그램이다. 다른 출처가 함께 있으면 남은 설치 파일일 수 있다.
+        let mut portable = app(None, None, None);
+        portable.executable_path = Some(r"D:\Users\홍길동\Downloads\sample.exe".into());
+        portable.sources = vec![SourceKind::Portable];
+        assert_eq!(judge(&portable, &folders).scope, InstallScope::User);
+        portable.sources.push(SourceKind::Winget);
+        assert_eq!(judge(&portable, &folders).scope, InstallScope::Unknown);
     }
 
     #[cfg(windows)]
