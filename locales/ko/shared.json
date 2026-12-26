@@ -233,7 +233,7 @@
   "core.local_deb_no_source": "다운로드한 .deb 파일로 설치해 apt가 새 버전을 알 수 없습니다. GitHub 저장소를 연결하면 확인할 수 있습니다.",
   "core.system_package_held": "새 버전이 있지만 {manager} 설정에서 업데이트를 보류한 프로그램입니다.",
   "core.system_package_unfinished": "설치나 삭제가 중간에 멈춘 패키지입니다. 터미널에서 sudo dpkg --configure -a를 실행하세요. 삭제하던 중이었으면 다시 삭제하세요.",
-  "core.system_package_phased": "배포판이 새 버전을 단계적 배포 중이라 이 PC의 차례를 기다립니다.",
+  "core.system_package_phased": "단계적 배포 중인 버전이며 아직 이 PC의 차례가 아닙니다.",
   "core.snap_waiting_for_close": "프로그램이 실행 중이라 snap이 미룬 업데이트가 있습니다. 프로그램을 닫으면 업데이트할 수 있습니다.",
   "core.snap_update_available": "새 버전이 있습니다. snap이 스스로 업데이트하는 프로그램이라 기다리면 자동으로 설치됩니다.",
   "core.system_update_available": "{manager} 저장소에 새 버전이 있습니다.",
