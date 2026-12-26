@@ -35,7 +35,9 @@ function app(id, name, from, to, extra = {}) {
   };
 }
 
-const REMOVES_FIRST = { tier: "when_needed", reason: "", reason_i18n: message("risk_removes_first"), source: "auto" };
+/** 영향의 등급과 이유는 `risk.rs`가 같은 이름과 조건에서 정하는 값이다. */
+const risk = (tier, code) => ({ tier, reason: "", reason_i18n: message(code), source: "auto" });
+const REMOVES_FIRST = risk("when_needed", "risk_removes_first");
 
 const withWinget = (entry, fields) => ({ ...entry, winget: { ...entry.winget, ...fields } });
 
@@ -125,6 +127,7 @@ const allChecks = fifty.map((it, i) => ({
   both_scopes: i === 0,
   owner_change_detail: i === 4 ? "old-org → new-org" : null,
   upgrade_behavior: i === 6 ? "may_uninstall_previous" : it.upgrade_behavior,
+  update_risk: i === 6 ? risk("when_needed", "risk_may_remove_first") : it.update_risk,
   ...(i === 5 && {
     method: "github_portable",
     asset_version_mismatch: true,
@@ -160,12 +163,32 @@ const risky = [
 ];
 
 /** 관리자 권한이 필요한 항목이 섞인 계획과, 그 항목만 모아 다시 확인하는 계획 */
-const adminItem = (extra) => item("driver", "Sample Virtual Display Driver", { requires_admin: true, needs_attention: true, driver: true, ...extra });
+const adminItem = (extra) =>
+  item("driver", "Sample Virtual Display Driver", { requires_admin: true, needs_attention: true, driver: true, update_risk: risk("when_needed", "risk_device_driver"), ...extra });
 const needsAdmin = [
   adminItem({ block_code: "admin_required", blocked_reason: "x", blocked_reason_i18n: message("admin_undeclared") }),
   item("subsystem", "Sample Subsystem", { block_code: "admin_required", blocked_reason: "x", blocked_reason_i18n: message("admin_required_by_package") }),
   item("notes", "Sample Notes"),
 ];
+/** 관리자 권한과 다른 이유로 막힌 항목이 섞인 계획 */
+const mixedBlocks = [needsAdmin[0], needsAdmin[1], risky[2], { ...risky[1], running_processes: ["sample-studio.exe"] }, item("notes", "Sample Notes")];
+
+/** 점수가 같은 배포 파일이 둘이라 하나를 골라야 하는 항목. 첫 파일이 골라진 채로 오지만 정해진 것은 아니다. */
+const asset = (name, size, reason) => ({ name, size, download_url: "", digest: null, kind: "portable_zip", score: 50, reason: "", reason_i18n: [message(reason)] });
+const files = [asset("sample-tool-1.5.0-win-x64.zip", 23400000, "asset_portable_archive"), asset("sample-tool-cli-1.5.0-win-x64.zip", 8100000, "asset_portable_archive")];
+const pickFile = item("tool", "Sample Tool", {
+  management: "github",
+  method: "github_portable",
+  winget_id: null,
+  winget_source: null,
+  upgrade_behavior: undefined,
+  selected_asset: files[0],
+  asset_candidates: files,
+  needs_asset_selection: true,
+  block_code: "asset_selection_required",
+  verification: { kind: "github_digest", expected_sha256: null, checksum_asset_name: null, warning: null },
+  can_rollback: true,
+});
 
 const closing = ["Editor", "Paint", "Music", "Chat", "Reader", "Board"].map((name) =>
   item(name.toLowerCase(), `Sample ${name}`, { running_processes: [`sample-${name.toLowerCase()}.exe`] }),
@@ -331,6 +354,7 @@ const uninstall = {
 };
 
 const statuses = ["outdated", "recent", "needs_check", "up_to_date", "untracked", "ignored"];
+const counted = (apps) => ({ total: apps.length, ...Object.fromEntries(statuses.map((s) => [s, apps.filter((a) => a.status === s).length])) });
 const base = {
   config: {
     schema_version: "2.0",
@@ -352,8 +376,7 @@ const base = {
     apps: APPS,
   },
   summary: {
-    total: APPS.length,
-    ...Object.fromEntries(statuses.map((s) => [s, APPS.filter((a) => a.status === s).length])),
+    ...counted(APPS),
     winget_upgrades: 5,
     github_linked: 0,
     partial_failures: 0,
@@ -395,7 +418,7 @@ const LINUX_APPS = [
   packaged("apt", "sample-archive", "Sample Archive", "3.0-13", "3.0-14", { held: true }, { status: "ignored", status_reason_i18n: message("system_package_held", { manager: "apt" }) }),
   packaged("apt", "sample-agent", "Sample Agent", "1.8.1", "1.8.2", { phased: true }, { status: "recent", status_reason_i18n: message("system_package_phased") }),
   packaged("flatpak", "org.example.Viewer", "Sample Viewer", "0.40.0", "0.41.0", { revision: "0f".repeat(32), available_revision: "1f".repeat(32) }),
-  packaged("flatpak", "runtimes", "Flatpak Runtime", null, null, { revision: Array.from({ length: 12 }, (_, i) => `org.example.Platform/x86_64/${i} 0f0f0f0f0f0f`).join(", ") }, { status: "up_to_date", status_reason_i18n: message("system_up_to_date", { manager: "flatpak" }) }),
+  packaged("flatpak", "runtimes", "Flatpak Runtime", null, null, { essential: true, revision: Array.from({ length: 12 }, (_, i) => `org.example.Platform/x86_64/${i} 0f0f0f0f0f0f`).join(", ") }, { status: "up_to_date", status_reason_i18n: message("system_up_to_date", { manager: "flatpak" }), install_location: null, update_risk: risk("one_by_one", "risk_language_runtime") }),
   packaged("snap", "sample-player", "Sample Player", "20.1", "22.0", { revision: "101", available_revision: "120", waiting_for_close: true }, { status_reason_i18n: message("snap_waiting_for_close") }),
   app("sample-tool", "Sample Tool", "1.4.0", "1.5.0", {
     management: "github",
@@ -420,8 +443,8 @@ const systemItem = (id, name, method, extra = {}) =>
 
 const LINUX_PLAN = {
   ...plan([
-    systemItem("sample-editor", "Sample Editor", "apt", { command: "apt-get install --only-upgrade --no-remove sample-editor=1.5.0", requires_admin: true, needs_attention: true }),
-    systemItem("org.example.Viewer", "Sample Viewer", "flatpak", { command: "flatpak update --system app/org.example.Viewer/x86_64/stable", requires_admin: true, needs_attention: true, can_rollback: true }),
+    systemItem("sample-editor", "Sample Editor", "apt", { from_version: "1.4.0-1ubuntu1", to_version: "1.5.0-1ubuntu1", command: "apt-get install --only-upgrade sample-editor=1.5.0-1ubuntu1", requires_admin: true, needs_attention: true }),
+    systemItem("org.example.Viewer", "Sample Viewer", "flatpak", { from_version: "0.40.0", to_version: "0.41.0", command: "flatpak update --system app/org.example.Viewer/x86_64/stable", requires_admin: true, needs_attention: true, can_rollback: true }),
   ]),
   also_changed: [
     { name: "libsample1", from: "1.4.0", to: "1.5.0" },
@@ -465,11 +488,11 @@ export const SAMPLES = {
       system_scan_errors: [{ manager: "snap", code: "timeout" }],
       apps: LINUX_APPS,
     },
-    summary: { ...base.summary, total: LINUX_APPS.length, outdated: 4, recent: 1, needs_check: 0, up_to_date: 0, untracked: 0, ignored: 1, winget_upgrades: 0 },
+    summary: { ...base.summary, ...counted(LINUX_APPS), winget_upgrades: 0 },
     qaPlan: LINUX_PLAN,
     qaRun: run([
-      result("sample-editor", "Sample Editor", "failed", message("result_apt_locked"), { method: "apt", install_state: "kept", verified_version: "1.4.0", ...next("next_wait_apt") }),
-      result("org.example.Viewer", "Sample Viewer", "succeeded", message("result_version_confirmed"), { method: "flatpak", verified_version: "1.5.0" }),
+      result("sample-editor", "Sample Editor", "failed", message("result_apt_locked"), { method: "apt", from_version: "1.4.0-1ubuntu1", to_version: "1.5.0-1ubuntu1", install_state: "kept", verified_version: "1.4.0-1ubuntu1", ...next("next_wait_apt") }),
+      result("org.example.Viewer", "Sample Viewer", "succeeded", message("result_version_confirmed"), { method: "flatpak", from_version: "0.40.0", to_version: "0.41.0", verified_version: "0.41.0" }),
       result("sample-portable", "Sample Portable", "failed", message("portable_admin_required"), { method: "github_portable", block_code: "admin_required", ...next("next_open_release_page") }),
     ]),
     qaUninstall: {
@@ -495,6 +518,9 @@ export const SAMPLES = {
       ...results.slice(5),
     ]),
   },
+  mixed: { ...base, qaPlan: plan(mixedBlocks) },
+  asset: { ...base, qaPlan: plan([pickFile, item("notes", "Sample Notes")]) },
+  closable: { ...base, qaPlan: plan(closing.slice(0, 2)), qaRun: run(["editor", "paint"].map((id) => result(id, `Sample ${id === "editor" ? "Editor" : "Paint"}`, "succeeded", message("result_version_confirmed"), { verified_version: "1.5.0" }))) },
   elevated: {
     ...base,
     qaRun: run([

@@ -3,8 +3,10 @@
  * @brief 빌드한 화면을 창 없는 브라우저로 열어 배치와 업데이트 창의 동작을 점검하고 캡처를 저장
  *
  * 외부 패키지와 인터넷을 쓰지 않는다. 먼저 `npm run build`를 실행한다.
+ * 언어, 테마, 폭마다 브라우저를 따로 띄워 여섯 개씩 동시에 점검한다.
  * 사용: node scripts/check-screens/run.mjs [캡처 폴더] [언어,...] [파일 이름 앞부분]
  * Edge가 기본 위치에 없으면 환경 변수 `BROWSER_PATH`에 Chromium 계열 브라우저의 경로를 넣는다.
+ * 다른 빌드를 점검하려면 `SCREENS_DIST`에 그 폴더를, 일부만 점검하려면 `SCREENS_JOB`에 `en-dark-1280`처럼 넣는다.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -14,7 +16,7 @@ import path from "node:path";
 import { SAMPLES } from "./sample.mjs";
 
 const [outDir, langArg = "ko,en,ja", prefix = "screen"] = process.argv.slice(2);
-const DIST = path.resolve(import.meta.dirname, "../../dist");
+const DIST = path.resolve(process.env.SCREENS_DIST ?? path.join(import.meta.dirname, "../../dist"));
 const LAYOUT = fs.readFileSync(path.join(import.meta.dirname, "layout.js"), "utf8");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 const SIZES = [
@@ -29,6 +31,37 @@ if (!fs.existsSync(path.join(DIST, "index.html"))) {
   process.exit(2);
 }
 if (outDir) fs.mkdirSync(outDir, { recursive: true });
+
+if (!process.env.SCREENS_JOB) {
+  const jobs = langArg.split(",").flatMap((lang) => [
+    ...SIZES.map(([width]) => `${lang}-light-${width}`),
+    `${lang}-dark-1280`,
+    ...SIZES.map(([width]) => `${lang}-linux-${width}`),
+  ]);
+  const outputs = [];
+  const work = async () => {
+    for (let job = jobs.shift(); job; job = jobs.shift()) {
+      const child = spawn(process.execPath, [import.meta.filename, ...process.argv.slice(2)], {
+        env: { ...process.env, SCREENS_JOB: job },
+        windowsHide: true,
+      });
+      let output = "";
+      child.stdout.on("data", (data) => (output += data));
+      child.stderr.on("data", (data) => (output += data));
+      const code = await new Promise((resolve) => child.on("close", resolve));
+      // 브라우저가 죽어 점검을 마치지 못한 것도 문제로 센다.
+      if (!/^통과 /m.test(output)) output = `실패 ${job} 점검을 마치지 못함(종료 코드 ${code}): ${output.trim()}\n`;
+      outputs.push(output);
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, work));
+  const lines = outputs.join("\n").split(/\r?\n/).filter(Boolean);
+  const failed = lines.filter((line) => line.startsWith("실패"));
+  failed.sort().forEach((line) => console.log(line));
+  const passedTotal = lines.reduce((sum, line) => sum + Number(/^통과 (\d+)건/.exec(line)?.[1] ?? 0), 0);
+  console.log(`통과 ${passedTotal}건, 문제 ${failed.length}건`);
+  process.exit(failed.length > 0 ? 1 : 0);
+}
 
 const server = http.createServer((request, response) => {
   const name = new URL(request.url, "http://localhost").pathname;
@@ -123,7 +156,8 @@ const doubleClick = (button) =>
     button.click();
     await new Promise((resolve) => setTimeout(resolve, 150));
     delete window.__TAURI_INTERNALS__;
-    return sent.join();
+    // 상세를 열 때 저절로 보내는 조회는 누른 결과가 아니다.
+    return sent.filter((command) => !["preview_uninstall", "get_app_icons", "fetch_winget_description"].includes(command)).join();
   })()`);
 /** 브라우저가 그리는 막대의 움직임은 스크립트로 읽을 수 없어, 그 자리의 그림이 달라지는지 본다. */
 const barMoves = async () => {
@@ -390,11 +424,9 @@ async function checkLinux(lang, size) {
 }
 
 try {
-  for (const lang of langArg.split(",")) {
-    for (const size of SIZES) await checkSize(lang, "light", size);
-    if (lang === "ko") await checkSize(lang, "dark", SIZES[0]);
-    for (const size of [SIZES[0], SIZES[2]]) await checkLinux(lang, size);
-  }
+  const [lang, kind, width] = process.env.SCREENS_JOB.split("-");
+  const size = SIZES.find(([w]) => w === Number(width));
+  await (kind === "linux" ? checkLinux(lang, size) : checkSize(lang, kind, size));
 } finally {
   socket.close();
   browser.kill();
