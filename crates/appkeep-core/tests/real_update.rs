@@ -4,9 +4,11 @@
 
 mod common;
 
+use appkeep_core::diagnostics::run::recover_with;
 use appkeep_core::model::AppEntry;
 use appkeep_core::update::drivers::DriverService;
 use appkeep_core::update::handoff::{self, Handoff};
+use appkeep_core::update::services::{ServiceControl, ServiceInfo, ServiceRestore, ServiceState};
 use appkeep_core::update::sys::ShellExecOutcome;
 use appkeep_core::update::{
     BlockCode, HistoryOutcome, InstallState, RunControl, RunLock, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary,
@@ -15,7 +17,9 @@ use appkeep_core::update::{
 use common::{FAILED, Pc};
 use std::collections::HashMap;
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -235,4 +239,142 @@ async fn passes_the_stop_request_on_and_explains_a_missing_result() {
     assert!(result.unwrap_err().to_string().contains("결과를 남기지 않고"));
     let result = create().run(&control, &|_| {}, |_, _| ShellExecOutcome::UserCancelled);
     assert!(result.unwrap_err().to_string().contains("거절해"));
+}
+
+/// 임시 폴더에 복사한 `ping.exe`를 서비스의 프로세스로 삼는 가짜 서비스. 실행 중이면 `flag` 파일이 있다.
+struct FakeService {
+    exe: PathBuf,
+    flag: PathBuf,
+    process: Mutex<Option<Child>>,
+}
+
+impl FakeService {
+    fn new(folder: &Path) -> Arc<Self> {
+        fs::create_dir_all(folder).unwrap();
+        let exe = folder.join("sample-svc.exe");
+        fs::copy(r"C:\Windows\System32\ping.exe", &exe).unwrap();
+        let service = Arc::new(Self { exe, flag: folder.join("running.flag"), process: Mutex::new(None) });
+        service.start("SampleService").unwrap();
+        service
+    }
+}
+
+impl ServiceControl for FakeService {
+    fn list(&self) -> Option<Vec<ServiceInfo>> {
+        let pid = self.process.lock().unwrap().as_ref().map(Child::id);
+        Some(vec![ServiceInfo {
+            name: "SampleService".into(),
+            display_name: "Sample Service".into(),
+            image: Some(self.exe.clone()),
+            state: if pid.is_some() { ServiceState::Running } else { ServiceState::Stopped },
+            pid: pid.unwrap_or(0),
+            accepts_stop: true,
+        }])
+    }
+
+    fn has_dependents(&self, _name: &str) -> Option<bool> {
+        Some(false)
+    }
+
+    fn state(&self, _name: &str) -> Option<ServiceState> {
+        self.list().map(|all| all[0].state)
+    }
+
+    fn stop(&self, _name: &str) -> Result<(), u32> {
+        if let Some(mut child) = self.process.lock().unwrap().take() {
+            child.kill().and_then(|()| child.wait()).unwrap();
+        }
+        let _ = fs::remove_file(&self.flag);
+        Ok(())
+    }
+
+    fn start(&self, _name: &str) -> Result<(), u32> {
+        let mut command = Command::new(&self.exe);
+        let child = command.args(["-n", "300", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(0x0800_0000).spawn();
+        *self.process.lock().unwrap() = Some(child.map_err(|_| 2u32)?);
+        fs::write(&self.flag, "").unwrap();
+        Ok(())
+    }
+}
+
+impl Drop for FakeService {
+    fn drop(&mut self) {
+        let _ = self.stop("");
+    }
+}
+
+/// Claude, ChatGPT, GameInput은 창이 없는 서비스만 실행 중이어서 닫을 방법이 없었고, 관리자 권한에서도 멈춘 채였다.
+#[tokio::test]
+async fn a_running_service_is_stopped_for_the_update_and_started_again() {
+    let pc = Pc::new();
+    let folder = pc.path("Microsoft GameInput");
+    let service = FakeService::new(&folder);
+    let mut app = real(&pc, "Microsoft GameInput", "Microsoft.GameInput", (Some("Machine"), "msi"), ("3.4.0.0", "4.1.327"));
+    app.install_location = Some(folder.to_string_lossy().into());
+    let with_service = |admin: bool, then: &str| {
+        let busy = format!("if exist \"{}\" exit /b {FAILED}\r\n{then}", service.flag.display());
+        let watched = watched(&pc, admin, &busy);
+        let runtime = UpdateRuntime { mock_running_processes: None, services: Some(service.clone()), ..watched.runtime };
+        Watched { ran: watched.ran, runtime }
+    };
+
+    // Windows Installer는 스스로 권한을 요청하고 서비스를 멈추므로 일반 권한에서도 막지 않는다(Tailscale도 그렇게 끝났다).
+    let normal = with_service(false, "exit /b 0");
+    let plan = pc.plan(vec![app.clone()], &normal.runtime).await;
+    let item = &plan.items[0];
+    assert_eq!((item.block_code, item.close_block, item.running_processes.len()), (None, None, 0));
+    assert!(item.services.is_empty());
+    // 그 밖의 형식은 AppKeep이 서비스를 멈춰야 하므로 관리자 권한으로 이어서 하게 한다.
+    let mut other = real(&pc, "HWiNFO", "REALiX.HWiNFO", (Some("Machine"), "exe"), ("8.60", "8.70"));
+    other.install_location = app.install_location.clone();
+    let plan = pc.plan(vec![other.clone()], &normal.runtime).await;
+    assert_eq!((plan.items[0].block_code, plan.items[0].close_block), (Some(BlockCode::AdminRequired), None));
+    assert_eq!(plan.items[0].services[0].display_name, "Sample Service");
+    assert_eq!(plan.admin_command, Some(format!("appkeep update {}", other.id)));
+    let result = pc.run(&plan, &UpdateExecuteOptions::default(), &normal.runtime).await.results.remove(0);
+    assert_eq!(result.block_code, Some(BlockCode::AdminRequired));
+    assert!(normal.commands().is_empty() && service.flag.exists());
+
+    let done = format!("echo 4.1.327>\"{}\"\r\nexit /b 0", pc.path("arp").join("Microsoft GameInput").display());
+    let allow = UpdateExecuteOptions { allow_stop_services: true, ..Default::default() };
+    for (then, outcome) in [("exit /b 1", HistoryOutcome::Failed), (done.as_str(), HistoryOutcome::Succeeded)] {
+        let admin = with_service(true, then);
+        let plan = pc.plan(vec![app.clone()], &admin.runtime).await;
+        assert_eq!(plan.items[0].block_code, None);
+        let asked = pc.run(&plan, &UpdateExecuteOptions::default(), &admin.runtime).await.results.remove(0);
+        assert_eq!(asked.block_code, Some(BlockCode::ServiceRunning));
+        assert!(admin.commands().is_empty() && service.flag.exists());
+
+        // 실패해도 서비스는 다시 켜진다.
+        let result = pc.run(&plan, &allow, &admin.runtime).await.results.remove(0);
+        assert_eq!(result.outcome, outcome, "{}", result.reason);
+        assert_eq!(result.services[0].restore, ServiceRestore::Running);
+        assert!(service.flag.exists() && !admin.commands().is_empty());
+    }
+}
+
+/// 서비스를 멈춘 채로 꺼졌으면 다음에 시작할 때 다시 켜고, 켜지 못하면 이름을 알린다.
+#[tokio::test]
+async fn starts_a_service_left_stopped_by_an_interrupted_run() {
+    let pc = Pc::new();
+    let service = FakeService::new(&pc.path("Sample"));
+    let app = pc.install_in("Machine", "Sample", None);
+    pc.save(vec![app.clone()]);
+    let runtime = UpdateRuntime { services: Some(service.clone()), ..pc.runtime("exit /b 0") };
+    let marker = serde_json::json!({
+        "run_id": "run", "kind": "update", "started_at": "2026-12-26T00:00:00Z", "stage": "apply",
+        "app": { "id": app.id, "name": app.name, "method": "winget", "from_version": "1.0.0", "to_version": "2.0.0" },
+        "services": [{ "name": "SampleService", "display_name": "Sample Service", "process": "sample-svc.exe" }]
+    });
+    for missing in [false, true] {
+        service.stop("").unwrap();
+        if missing {
+            fs::remove_file(&service.exe).unwrap();
+        }
+        fs::write(pc.paths.data_dir.join("running.json"), marker.to_string()).unwrap();
+        let found = recover_with(&pc.paths, &runtime).await.unwrap();
+        assert_eq!(service.flag.exists(), !missing);
+        assert_eq!(found.stopped_services, if missing { vec!["SampleService".to_string()] } else { vec![] });
+        assert_eq!(found.message.contains("SampleService"), missing, "{}", found.message);
+    }
 }

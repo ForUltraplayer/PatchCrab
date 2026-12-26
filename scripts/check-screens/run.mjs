@@ -229,11 +229,16 @@ async function checkSize(lang, theme, size) {
   expect(name("result-admin"), !(await text("[data-testid=retry-failed]")), "관리자 권한이 필요한 항목을 그대로 다시 하게 함");
   await go("elevated", "&qaUpdate=confirm");
   await capture(name("elevated"));
-  expect(name("elevated"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 1, "드라이버 확인란 없음");
+  expect(name("elevated"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 2, "드라이버와 서비스 확인란이 없음");
+  expect(name("elevated"), (await text("[data-testid=item-services]")).includes("Sample VM Service"), "멈출 서비스의 이름 없음");
   expect(name("elevated"), await evaluate("document.querySelectorAll('[data-testid=driver-warning]').length === 1 && document.querySelector('[data-testid=continue-as-admin]') === null"), "드라이버 경고가 없거나 관리자 권한 단추가 다시 나옴");
-  await click("[data-testid=start-checks] input");
+  await evaluate("document.querySelectorAll('[data-testid=start-checks] input').forEach((box) => box.click())");
   const elevated = await doubleClick(`document.querySelector("${RUN}")`);
   expect(name("elevated"), elevated === "execute_admin_plan", `관리자 권한 계획을 다른 명령으로 실행함: ${elevated}`);
+
+  await go("elevated", "&qaUpdate=result");
+  await capture(name("result-service"));
+  expect(name("result-service"), (await text("[data-testid=service-warning]")).includes("SampleVMService"), "다시 켜지 못한 서비스 안내 없음");
 
   await go("closing", "&qaUpdate=confirm");
   await capture(name("closing"));

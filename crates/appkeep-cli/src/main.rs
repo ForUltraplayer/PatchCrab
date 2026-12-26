@@ -202,6 +202,8 @@ enum Commands {
         allow_uninstall_previous: bool,
         #[arg(long)]
         allow_driver_update: bool,
+        #[arg(long)]
+        stop_services: bool,
         #[arg(long, hide = cfg!(windows))]
         allow_system_changes: bool,
         #[arg(long, requires = "yes")]
@@ -1579,6 +1581,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             allow_scope_change,
             allow_uninstall_previous,
             allow_driver_update,
+            stop_services,
             allow_system_changes,
             close_running,
             force_close,
@@ -1713,6 +1716,10 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         if it.driver {
                             println!("    {}", tr!(lang, "update.driver_warning"));
                         }
+                        if !it.services.is_empty() {
+                            let names = it.services.iter().map(|s| s.display_name.as_str()).collect::<Vec<_>>().join(", ");
+                            println!("    {}", tr!(lang, "update.services", services = names));
+                        }
                         if !it.running_processes.is_empty() {
                             let processes = it.running_processes.join(", ");
                             println!(
@@ -1811,6 +1818,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     allow_scope_change,
                     allow_uninstall_previous,
                     allow_driver_update,
+                    allow_stop_services: stop_services,
                     allow_system_changes,
                     close_running,
                     force_close,
@@ -1854,6 +1862,12 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     }
                     if let Some(change) = &r.scope_change {
                         println!("    {}", tr!(lang, "warning_prefix", message = message(lang, &change.message_i18n)));
+                    }
+                    for service in &r.services {
+                        if let Some(warning) = &service.warning {
+                            let warning = message_or(lang, service.warning_i18n.as_ref(), warning);
+                            println!("    {}", tr!(lang, "warning_prefix", message = warning));
+                        }
                     }
                     if let Some(next) = &r.next_action {
                         let next = message_or(lang, r.next_action_i18n.as_ref(), next);

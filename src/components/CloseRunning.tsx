@@ -34,7 +34,7 @@ export interface Closer {
 }
 
 /** `onClosed`는 하나라도 닫혔을 때 한 번 부른다. */
-export function useCloser(onClosed: (closed: CloseOutcome[]) => void): Closer {
+export function useCloser(forUpdate: boolean, onClosed: (closed: CloseOutcome[]) => void): Closer {
   const [views, setViews] = useState<Record<string, CloseView>>({});
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
@@ -88,7 +88,7 @@ export function useCloser(onClosed: (closed: CloseOutcome[]) => void): Closer {
     busy: Object.values(views).some((v) => v.step === "closing" || v.step === "forcing"),
     request: (appIds) => {
       appIds.forEach((id) => change(id, () => ({ step: "closing", phase: "waiting", force: false })));
-      void finish(appIds.map((id) => settle(id, closeRunningApp(id))));
+      void finish(appIds.map((id) => settle(id, closeRunningApp(id, forUpdate))));
     },
     stop: (appId, force) => {
       change(appId, (prev) => (prev?.step === "closing" ? { ...prev, force } : prev));
@@ -102,7 +102,7 @@ export function useCloser(onClosed: (closed: CloseOutcome[]) => void): Closer {
       const view = views[appId];
       if (view?.step !== "confirm") return;
       change(appId, () => ({ ...view, step: "forcing" }));
-      void finish([settle(appId, forceCloseApp(appId, view.remaining))]);
+      void finish([settle(appId, forceCloseApp(appId, forUpdate, view.remaining))]);
     },
     reset: () => setViews({}),
   };

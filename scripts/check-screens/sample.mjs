@@ -494,7 +494,23 @@ export const SAMPLES = {
       ...results.slice(5),
     ]),
   },
-  elevated: { ...base, qaPlan: { ...plan([adminItem()]), for_admin: true, running_as_admin: true } },
+  elevated: {
+    ...base,
+    qaRun: run([
+      result("assistant", "Sample Assistant", "succeeded", message("result_version_confirmed"), {
+        verified_version: "1.5.0",
+        services: [
+          {
+            name: "SampleVMService",
+            display_name: "Sample VM Service",
+            restore: "not_started",
+            warning: "x",
+            warning_i18n: message("service_not_restored", { name: "Sample VM Service", service: "SampleVMService", code: 1053 }),
+          },
+        ],
+      }),
+    ]),
+    qaPlan: { ...plan([adminItem(), item("assistant", "Sample Assistant", { services: [{ name: "SampleVMService", display_name: "Sample VM Service", process: "sample-svc.exe" }] })]), for_admin: true, running_as_admin: true } },
   removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
   checks: {

@@ -515,6 +515,8 @@
   "update.admin_maybe": "May be needed (see the installer)",
   "update.admin_no": "Not needed",
   "update.running": "Running now",
+  "update.services": "Services",
+  "update.services_stop": "{services} · Stops during the update, then starts again.",
   "update.running_yes": "Running ({processes})",
   "update.running_no": "Not running",
   "update.rollback_yes": "Available (the folder is backed up first)",
@@ -535,6 +537,7 @@
   "update.check.allow_protected": "Allow overwriting \"Don't overwrite\" apps this one time ({apps}).",
   "update.check.allow_uninstall_previous": "I understand the current version is removed first, and the app may be gone if the update fails ({apps}).",
   "update.check.allow_driver_update": "I understand this replaces a driver, and the driver may be gone if the update fails ({apps}).",
+  "update.check.allow_stop_services": "I understand the service stops during the update, and features that use it won't work until it starts again ({apps}).",
   "update.check.allow_system_changes": "I understand that packages I didn't select will also change or be removed ({apps}).",
   "update.affected": {
     "one": "{count} app: {names}",

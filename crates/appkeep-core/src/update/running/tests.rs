@@ -59,7 +59,7 @@ fn touch(path: &Path) -> PathBuf {
 }
 
 fn dir_of(app: &AppEntry, others: &[AppEntry], uninstaller: Option<&Path>) -> Option<PathBuf> {
-    program_dir(&RunningScope { app, apps: others, config: &AppConfig::default() }, uninstaller, |_| Vec::new())
+    program_dir(&RunningScope { app, apps: others, config: &AppConfig::default(), services: None }, uninstaller, |_| Vec::new())
 }
 
 /// 시험이 실패해도 남지 않게 한다.
@@ -99,7 +99,7 @@ fn start(exe: &Path) -> Running {
 }
 
 fn blocks(app: &AppEntry, others: &[AppEntry]) -> Vec<(String, Option<CloseBlock>)> {
-    let check = RunningScope { app, apps: others, config: &AppConfig::default() }.check();
+    let check = RunningScope { app, apps: others, config: &AppConfig::default(), services: None }.check();
     let mut found: Vec<_> = check.processes.into_iter().map(|p| (p.name, p.close_block)).collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
     found
@@ -113,7 +113,7 @@ fn finds_processes_when_only_the_uninstaller_is_registered() {
     let app = Sample::new("Snake3 2025.12-1 (Python 3.13)").exe(&touch(&folder.join("Uninstall-Snake3.exe"))).app();
     assert!(blocks(&app, &[]).is_empty());
     let _python = start(&folder.join("python.exe"));
-    let scope = RunningScope { app: &app, apps: &[], config: &AppConfig::default() };
+    let scope = RunningScope { app: &app, apps: &[], config: &AppConfig::default(), services: None };
     let check = scope.check();
     assert_eq!(check.processes.len(), 1);
     // 다른 작업이 쓰는 중일 수 있으므로 닫지 않고, 실행한 프로그램을 알려 준다.
@@ -123,7 +123,7 @@ fn finds_processes_when_only_the_uninstaller_is_registered() {
 
     // 폴더도 실행 파일도 모르면 "실행 중이 아님"과 구분한다.
     let blind = Sample::new("Blind").app();
-    assert!(RunningScope { app: &blind, apps: &[], config: &AppConfig::default() }.check().unknown);
+    assert!(RunningScope { app: &blind, apps: &[], config: &AppConfig::default(), services: None }.check().unknown);
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn never_closes_shared_tools_games_or_unchecked_programs() {
     let dir = tmp.path().join("Plain");
     let running = start(&dir.join("plain.exe"));
     let app = Sample::new("Plain").at(&dir).app();
-    let scope = RunningScope { app: &app, apps: &[], config: &AppConfig::default() };
+    let scope = RunningScope { app: &app, apps: &[], config: &AppConfig::default(), services: None };
     let mut processes = scope.check().processes;
     let mut block = |services: Option<Vec<u32>>| {
         scope.mark_blocks(&mut processes, Some(&dir), services.map(|ids| ids.into_iter().collect()));
@@ -256,7 +256,7 @@ fn lists_a_tool_process_once() {
     ));
     // 전체 경로로 실행하므로 명령줄에도 도구 폴더가 들어간다.
     let running = start(&exe);
-    let found = RunningScope { app: &app, apps: &[], config: &AppConfig::default() }.check().processes;
+    let found = RunningScope { app: &app, apps: &[], config: &AppConfig::default(), services: None }.check().processes;
     assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [running.0.id()]);
 }
 
@@ -271,7 +271,7 @@ fn finds_the_folder_of_an_msi_from_its_installed_files() {
     let find = |app: &AppEntry, others: &[AppEntry], files: Vec<PathBuf>| {
         // 실제 제거 명령은 경로 없이 적혀 있거나 Windows 폴더의 파일을 가리킨다.
         let found = ["MsiExec.exe", r"C:\Windows\System32\msiexec.exe"].map(|command| {
-            let scope = RunningScope { app, apps: others, config: &AppConfig::default() };
+            let scope = RunningScope { app, apps: others, config: &AppConfig::default(), services: None };
             program_dir(&scope, Some(Path::new(command)), |code| {
                 assert_eq!(code, "{0A1B2C3D-0000-0000-0000-000000000000}");
                 files.clone()

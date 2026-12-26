@@ -194,7 +194,7 @@ export function UninstallDialog({
     }
   }, []);
 
-  const closer = useCloser(() => {
+  const closer = useCloser(false, () => {
     if (app) void load(app.id);
   });
 

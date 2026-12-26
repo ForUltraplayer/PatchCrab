@@ -8,6 +8,7 @@ use crate::paths::folder_key;
 use crate::state::normalize_exe_path_key;
 use crate::status;
 use crate::uninstall::{is_protected_app, protected_folders, split_command};
+use crate::update::services::{self, ProgramService, ServiceControl};
 use crate::update::sys;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -86,6 +87,8 @@ impl RunningProcess {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunningCheck {
     pub processes: Vec<RunningProcess>,
+    /// 업데이트하는 동안 멈출 수 있는 서비스. `processes`에는 없다.
+    pub services: Vec<ProgramService>,
     /// 프로그램 폴더도 실행 파일도 몰라 실행 중인지 확인하지 못함
     pub unknown: bool,
 }
@@ -101,7 +104,7 @@ impl RunningCheck {
             started_by: None,
             close_block: None,
         };
-        Self { processes: names.iter().map(process).collect(), unknown: false }
+        Self { processes: names.iter().map(process).collect(), ..Self::default() }
     }
 
     /// 같은 이름은 한 번만 적는다.
@@ -132,6 +135,8 @@ pub struct RunningScope<'a> {
     pub app: &'a AppEntry,
     pub apps: &'a [AppEntry],
     pub config: &'a AppConfig,
+    /// 업데이트할 때만 넣는다. 있으면 이 프로그램의 서비스를 닫을 프로세스와 구분한다.
+    pub services: Option<&'a dyn ServiceControl>,
 }
 
 impl RunningScope<'_> {
@@ -172,7 +177,7 @@ impl RunningScope<'_> {
             .filter(|p| !p.trim().is_empty() && !pe_version::is_helper_exe(Path::new(p)))
             .map(|p| normalize_exe_path_key(&real_path(p)));
         if dir.is_none() && exe.is_none() {
-            return RunningCheck { processes: Vec::new(), unknown: true };
+            return RunningCheck { unknown: true, ..RunningCheck::default() };
         }
         let prefix = dir.as_deref().map(|dir| folder_key(&real_path(&dir.to_string_lossy())));
         let mut processes = sys::running_processes_where(|path| {
@@ -186,17 +191,24 @@ impl RunningScope<'_> {
             let scripts = sys::script_processes_in(dir);
             processes.extend(scripts.into_iter().filter(|s| processes.iter().all(|p| p.pid != s.pid)).collect::<Vec<_>>());
         }
+        // 안티치트가 있는 게임이나 여러 작업이 함께 쓰는 실행 환경의 서비스는 건드리지 않는다.
+        let services = self.services.zip(dir.as_deref()).map_or_else(Vec::new, |(control, dir)| {
+            let others = |path: &str| self.belongs_to_other(path, Some(dir));
+            let own = services::stoppable_in(dir, control, &others);
+            if own.is_empty() || !matches!(self.whole_app_block(Some(dir)), None | Some(CloseBlock::Driver)) {
+                return Vec::new();
+            }
+            services::set_apart(&mut processes, &own, &sys::parent_ids());
+            services::describe(&own)
+        });
         self.mark_blocks(&mut processes, dir.as_deref(), sys::service_process_ids());
-        RunningCheck { processes, unknown: false }
+        RunningCheck { processes, services, unknown: false }
     }
 
-    /// `services`가 `None`이면 서비스인지 알 수 없다는 뜻이다.
-    fn mark_blocks(&self, processes: &mut [RunningProcess], dir: Option<&Path>, services: Option<HashSet<u32>>) {
-        if processes.is_empty() {
-            return;
-        }
+    /// 프로그램 전체를 닫지 않는 이유
+    fn whole_app_block(&self, dir: Option<&Path>) -> Option<CloseBlock> {
         let shared_runtime = risk::is_shared_runtime(self.app);
-        let whole_app = if status::is_driver_entry(self.app) {
+        if status::is_driver_entry(self.app) {
             Some(CloseBlock::Driver)
         } else if risk::is_game_or_launcher(self.app) {
             Some(CloseBlock::Game)
@@ -210,7 +222,16 @@ impl RunningScope<'_> {
                 Some(None) => Some(CloseBlock::Unchecked),
                 Some(Some(false)) | None => None,
             }
-        };
+        }
+    }
+
+    /// `services`가 `None`이면 서비스인지 알 수 없다는 뜻이다.
+    fn mark_blocks(&self, processes: &mut [RunningProcess], dir: Option<&Path>, services: Option<HashSet<u32>>) {
+        if processes.is_empty() {
+            return;
+        }
+        let shared_runtime = risk::is_shared_runtime(self.app);
+        let whole_app = self.whole_app_block(dir);
         let family = sys::own_process_family();
         let windows = std::env::var("SystemRoot").map(|r| folder_key(&r));
         for process in processes {

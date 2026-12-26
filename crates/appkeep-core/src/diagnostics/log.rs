@@ -10,6 +10,7 @@ use crate::message::Message;
 use crate::state::AppPaths;
 use crate::update::install_state::{InstallState, StateBasis};
 use crate::update::runner::{BlockCode, OutcomeCounts, UpdateItemResult};
+use crate::update::services::ServiceOutcome;
 use crate::update::{CloseBlock, HistoryOutcome, UpdateMethod};
 use chrono::Utc;
 use serde::Serialize;
@@ -86,6 +87,8 @@ pub enum Event<'a> {
         close_block: Option<CloseBlock>,
         remaining: Vec<&'a str>,
     },
+    /// 업데이트하느라 멈춘 서비스를 되돌린 결과
+    Services { app_id: &'a str, services: &'a [ServiceOutcome] },
     ItemFinished(ItemFinished<'a>),
     RunFinished { kind: RunKind, elapsed_ms: u64, counts: Option<OutcomeCounts>, not_run: usize },
     Interrupted { kind: RunKind, interrupted_run_id: &'a str, app_id: &'a str, stage: &'a str, still_running: bool },

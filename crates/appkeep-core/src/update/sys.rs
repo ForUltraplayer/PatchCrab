@@ -660,7 +660,7 @@ fn file_name_of(image_path: &str) -> &str {
 
 /// 이 프로세스를 실행한 상위 프로세스들의 ID. 부모보다 먼저 시작한 것은 ID가 다시 쓰인 것이므로 뺀다.
 pub fn own_process_family() -> HashSet<u32> {
-    let parents: HashMap<u32, u32> = process_ids().into_iter().collect();
+    let parents = parent_ids();
     let mut family = HashSet::new();
     let mut child = std::process::id();
     while let Some(&parent) = parents.get(&child) {
@@ -673,6 +673,11 @@ pub fn own_process_family() -> HashSet<u32> {
         child = parent;
     }
     family
+}
+
+/// 프로세스마다 그것을 실행한 프로세스
+pub(crate) fn parent_ids() -> HashMap<u32, u32> {
+    process_ids().into_iter().collect()
 }
 
 /// 이 프로세스를 실행한 프로그램의 파일 이름. 이미 끝났으면 `None`이다.

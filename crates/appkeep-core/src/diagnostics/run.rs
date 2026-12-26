@@ -13,6 +13,7 @@ use crate::update::backup::{self, HistoryOutcome, HistoryRecord, HistoryStore};
 use crate::update::install_state::{self, InstallState, StateBasis};
 use crate::update::run_lock::RunLock;
 use crate::update::runner::{OutcomeCounts, UpdateRuntime, winget_reinstall_command};
+use crate::update::services::{self, ProgramService, ServiceOutcome, ServiceState};
 use crate::update::{download, sys};
 use crate::version::{self, VersionCompare};
 use chrono::Utc;
@@ -53,6 +54,9 @@ struct Marker {
     /// 실행한 설치 · 제거 프로그램의 프로세스 ID와 시작 시각. ID는 다시 쓰일 수 있어 함께 적는다.
     #[serde(default)]
     children: Vec<(u32, u64)>,
+    /// 업데이트하느라 멈췄고 아직 되돌리지 못한 서비스
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    services: Vec<ProgramService>,
 }
 
 impl Marker {
@@ -95,6 +99,7 @@ impl Recorder {
             app: None,
             stage: String::new(),
             children: Vec::new(),
+            services: Vec::new(),
         };
         Self {
             log,
@@ -174,6 +179,22 @@ impl Recorder {
         }
     }
 
+    /// 서비스를 멈추기 전에 적는다. 되돌리기 전에 꺼지면 다음에 시작할 때 다시 켜거나 알린다.
+    pub fn services(&self, stopping: &[ProgramService]) {
+        let mut marker = self.marker();
+        marker.services = stopping.to_vec();
+        self.save(&marker);
+    }
+
+    pub fn services_restored(&self, restored: &[ServiceOutcome]) {
+        let mut marker = self.marker();
+        marker.services.clear();
+        self.save(&marker);
+        if let Some(app) = &marker.app {
+            self.log.write(&Event::Services { app_id: self.id(&app.id), services: restored });
+        }
+    }
+
     /// 삭제 명령의 결과. 마지막 종료 코드는 기록에도 남긴다.
     pub fn command(&self, app_id: &str, program: &str, args: &[String], exit_code: Option<i32>, started: Instant) {
         *self.exit_code.lock().unwrap_or_else(PoisonError::into_inner) = exit_code;
@@ -217,6 +238,9 @@ pub struct Interruption {
     /// 설치 · 제거 프로그램이 아직 실행 중이라 결과를 확인하지 않음. 다음에 시작할 때 다시 확인한다.
     pub still_running: bool,
     pub install_state: Option<InstallState>,
+    /// 업데이트하느라 멈춘 뒤 다시 켜지 못한 서비스의 이름
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped_services: Vec<String>,
     pub message: String,
     pub message_i18n: Message,
 }
@@ -264,23 +288,36 @@ async fn inspect(lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> O
         stage: &marker.stage,
         still_running,
     });
-    let found = |install_state, message_i18n: Message| Interruption {
+    let found = |install_state, stopped_services: Vec<String>, message_i18n: Message| Interruption {
         kind: marker.kind,
         run_id: marker.run_id.clone(),
         app_id: marked.id.clone(),
         app_name: marked.name.clone(),
         still_running,
         install_state,
+        stopped_services,
         message: message_i18n.to_string(),
         message_i18n,
     };
     if still_running {
-        return Some(found(None, msg!(InterruptedStillRunning)));
+        return Some(found(None, Vec::new(), msg!(InterruptedStillRunning)));
     }
+
+    // 다시 켜려면 관리자 권한이 필요하다. 켜지 못한 것은 이름을 알린다.
+    let stopped_services: Vec<String> = runtime
+        .services()
+        .into_iter()
+        .flat_map(|control| {
+            marker.services.iter().filter(move |s| {
+                control.state(&s.name) == Some(ServiceState::Stopped) && services::start(control, &s.name).is_err()
+            })
+        })
+        .map(|s| s.name.clone())
+        .collect();
 
     let snapshot = InventoryStore::new(paths.inventory_path()).load().ok().flatten();
     let app = snapshot.as_ref().and_then(|s| s.apps.iter().find(|a| a.id == marked.id));
-    let applied = !matches!(marker.stage.as_str(), "preflight" | "close" | "download" | "verify" | "backup");
+    let applied = !matches!(marker.stage.as_str(), "preflight" | "close" | "stop_services" | "download" | "verify" | "backup");
     let (state, basis, version) = match app {
         Some(app) if applied => probe(app, snapshot.as_ref().map_or(&[], |s| s.apps.as_slice()), &marked, runtime).await,
         _ if applied => (InstallState::Unknown, None, None),
@@ -357,7 +394,11 @@ async fn inspect(lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> O
         winget_log: None,
     });
     let _ = fs::remove_file(&path);
-    Some(found(Some(state), reason))
+    let message = match stopped_services.is_empty() {
+        true => reason,
+        false => msg!(InterruptedServicesStopped, reason = reason, services = stopped_services.join(", ")),
+    };
+    Some(found(Some(state), stopped_services, message))
 }
 
 async fn probe(

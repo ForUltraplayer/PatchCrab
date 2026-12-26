@@ -670,6 +670,8 @@ export type BlockCode =
   | "no_executable_asset"
   | "unsupported_asset_format"
   | "running_process"
+  | "service_running"
+  | "service_not_stopped"
   | "user_cancelled"
   | "reboot_required_before_install"
   | "winget_in_use"
@@ -800,6 +802,8 @@ export interface UpdatePlanItem {
   running_processes: string[];
   running_unknown?: boolean;
   close_block?: CloseBlock | null;
+  /** 업데이트하는 동안 멈췄다가 다시 켤 서비스 */
+  services?: { name: string; display_name: string; process: string }[];
   running?: RunningProcess[];
   can_rollback: boolean;
   owner_changed: boolean;
@@ -852,6 +856,7 @@ export interface UpdateExecuteOptions {
   allow_version_mismatch: boolean;
   allow_scope_change: boolean;
   allow_uninstall_previous: boolean;
+  allow_stop_services: boolean;
   allow_driver_update: boolean;
   allow_system_changes: boolean;
 }
@@ -907,6 +912,15 @@ export interface UpdateItemResult {
   exit_code?: number | null;
   installer_exit_code?: string | null;
   reinstall_command?: string | null;
+  /** 업데이트하는 동안 멈춘 서비스를 되돌린 결과. 다시 켜져 있지 않은 것에만 `warning`이 있다. */
+  services?: {
+    name: string;
+    display_name: string;
+    restore: "running" | "gone" | "not_started";
+    renamed_to?: string | null;
+    warning?: string | null;
+    warning_i18n?: Message | null;
+  }[];
   block_code?: BlockCode | null;
   reason: string;
   reason_i18n?: Message | null;

@@ -115,7 +115,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let app = app(tmp.path());
         let config = AppConfig::default();
-        let scope = RunningScope { app: &app, apps: &[], config: &config };
+        let scope = RunningScope { app: &app, apps: &[], config: &config, services: None };
 
         let _polite = start(tmp.path(), false);
         let closed = request_close(&scope, Duration::from_secs(5), &|| false, &|_| ());
@@ -138,7 +138,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let app = app(tmp.path());
         let running = start(tmp.path(), false);
-        let found = RunningScope { app: &app, apps: &[], config: &AppConfig::default() }.check().processes;
+        let found = RunningScope { app: &app, apps: &[], config: &AppConfig::default(), services: None }.check().processes;
         let mut stale = visible(&found).remove(0);
         stale.process.started_at = Some("1".into());
         super::request_close(&stale);
@@ -159,7 +159,7 @@ mod tests {
         std::fs::copy("/bin/true", tmp.path().join("new")).unwrap();
         std::fs::rename(tmp.path().join("new"), &exe).unwrap();
         let config = AppConfig::default();
-        let scope = RunningScope { app: &app, apps: &[], config: &config };
+        let scope = RunningScope { app: &app, apps: &[], config: &config, services: None };
         assert_eq!(scope.check().processes.len(), 1);
         assert!(request_close(&scope, Duration::from_secs(5), &|| false, &|_| ()).closed);
     }
@@ -170,7 +170,7 @@ mod tests {
         let mut app = app(own.parent().unwrap());
         app.executable_path = Some(own.to_string_lossy().into_owned());
         let outcome = request_close(
-            &RunningScope { app: &app, apps: &[], config: &AppConfig::default() },
+            &RunningScope { app: &app, apps: &[], config: &AppConfig::default(), services: None },
             Duration::from_secs(1),
             &|| false,
             &|_| (),

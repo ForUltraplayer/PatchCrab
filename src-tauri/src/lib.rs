@@ -808,6 +808,7 @@ async fn close_running_app(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, CloseState>,
     app_id: String,
+    for_update: bool,
 ) -> Result<CloseOutcome, Message> {
     let stop = Arc::new(AtomicBool::new(false));
     if let Ok(mut slot) = state.waiting.lock() {
@@ -815,7 +816,7 @@ async fn close_running_app(
     }
     let id = app_id.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        core_close_app(&AppPaths::resolve(), &id, CLOSE_LIMIT, &|| stop.load(Ordering::Relaxed), &|progress| {
+        core_close_app(&AppPaths::resolve(), &id, for_update, CLOSE_LIMIT, &|| stop.load(Ordering::Relaxed), &|progress| {
             let _ = app_handle.emit("close-progress", &progress);
         })
     })
@@ -843,10 +844,11 @@ fn stop_close_wait(state: tauri::State<'_, CloseState>, app_id: String) {
 async fn force_close_app(
     state: tauri::State<'_, CloseState>,
     app_id: String,
+    for_update: bool,
     confirmed: Vec<RunningProcess>,
 ) -> Result<CloseOutcome, Message> {
     let result = tauri::async_runtime::spawn_blocking(move || {
-        core_force_close_app(&AppPaths::resolve(), &app_id, &confirmed)
+        core_force_close_app(&AppPaths::resolve(), &app_id, for_update, &confirmed)
     })
     .await;
     let outcome = result.map_err(|e| msg!(AsyncTaskFailed, detail = e.to_string()))??;

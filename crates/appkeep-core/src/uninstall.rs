@@ -335,7 +335,7 @@ fn build_plan(
     let now = Utc::now();
     let running = match &runtime.running_processes {
         Some(names) => RunningCheck::named(names),
-        None => RunningScope { app, apps: &snapshot.apps, config }.check(),
+        None => RunningScope { app, apps: &snapshot.apps, config, services: None }.check(),
     };
     let mut plan = UninstallPlan {
         schema_version: SCHEMA_VERSION.to_string(),
@@ -582,7 +582,7 @@ fn resolve_program(raw: &str) -> Option<PathBuf> {
 }
 
 /// `%ProgramFiles%\...`처럼 확장되지 않은 환경 변수를 바꾼다. 없는 변수는 그대로 둔다.
-fn expand_env(raw: &str) -> String {
+pub(crate) fn expand_env(raw: &str) -> String {
     let mut out = String::new();
     let mut rest = raw;
     while let Some((before, after)) = rest.split_once('%') {

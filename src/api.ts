@@ -343,9 +343,10 @@ export async function stopAfterCurrent(stop: boolean): Promise<boolean> {
   return invoke<boolean>("stop_after_current", { stop });
 }
 
-export async function closeRunningApp(appId: string): Promise<CloseOutcome> {
+/** `forUpdate`이면 업데이트할 때 따로 멈추는 서비스는 두고 나머지만 닫는다. */
+export async function closeRunningApp(appId: string, forUpdate: boolean): Promise<CloseOutcome> {
   if (!isTauriRuntime()) throw new Error(t("desktop_only.close"));
-  return invoke<CloseOutcome>("close_running_app", { appId });
+  return invoke<CloseOutcome>("close_running_app", { appId, forUpdate });
 }
 
 export async function stopCloseWait(appId: string): Promise<void> {
@@ -353,9 +354,13 @@ export async function stopCloseWait(appId: string): Promise<void> {
 }
 
 /** `confirmed`에 있는 프로세스만 끝낸다. 그사이 새로 실행된 것은 건드리지 않는다. */
-export async function forceCloseApp(appId: string, confirmed: RunningProcess[]): Promise<CloseOutcome> {
+export async function forceCloseApp(
+  appId: string,
+  forUpdate: boolean,
+  confirmed: RunningProcess[],
+): Promise<CloseOutcome> {
   if (!isTauriRuntime()) throw new Error(t("desktop_only.close"));
-  return invoke<CloseOutcome>("force_close_app", { appId, confirmed });
+  return invoke<CloseOutcome>("force_close_app", { appId, forUpdate, confirmed });
 }
 
 export async function reopenApp(appId: string): Promise<void> {

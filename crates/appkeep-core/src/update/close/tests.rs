@@ -204,7 +204,7 @@ impl Sample {
     }
 
     fn scope(&self) -> RunningScope<'_> {
-        RunningScope { app: &self.app, apps: &[], config: &self.config }
+        RunningScope { app: &self.app, apps: &[], config: &self.config, services: None }
     }
 
     fn alive(&mut self) -> bool {

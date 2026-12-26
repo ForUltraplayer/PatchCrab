@@ -13,7 +13,7 @@ use crate::detect::system::apt::Simulated;
 use crate::detect::winget_manifest::{self, WingetCheckSource};
 use crate::detect::zone;
 use crate::model::{
-    AppConfig, AppEntry, AppStatus, ElevationRequirement, InstallScope, InstallerFacts, InventorySnapshot, ManagementChannel,
+    AppConfig, AppEntry, AppStatus, ElevationRequirement, InstallScope, InstallerFacts, InstallerFormat, InventorySnapshot, ManagementChannel,
     PackageManager, SCHEMA_VERSION, ScopeSupport, SourceKind, SystemManager, SystemPackage, UpgradeBehavior, WingetMatch, sentence,
 };
 use crate::security::{self, cache::SecurityCacheStore};
@@ -33,6 +33,7 @@ use crate::update::install_state::{self, InstallState, Probe, StateBasis};
 use crate::update::privilege::{self, InstallerProfile};
 use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
+use crate::update::services::{self, ProgramService, ServiceControl, ServiceOutcome, Stopped};
 use crate::update::space::{self, DownloadEstimate};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
 use crate::update::system::{self, NoRoot, SystemRevert, SystemRunner};
@@ -105,6 +106,10 @@ pub enum BlockCode {
     NoExecutableAsset,
     UnsupportedAssetFormat,
     RunningProcess,
+    /// 실행 중인 서비스를 멈춰야 해서 따로 확인해야 함
+    ServiceRunning,
+    /// 서비스가 멈추지 않거나 스스로 다시 켜져 실행하지 않음
+    ServiceNotStopped,
     UserCancelled,
     RebootRequiredBeforeInstall,
     WingetInUse,
@@ -169,6 +174,7 @@ impl BlockCode {
                 | BlockCode::NoExecutableAsset
                 | BlockCode::UnsupportedAssetFormat
                 | BlockCode::RunningProcess
+                | BlockCode::ServiceRunning
                 | BlockCode::UserCancelled
                 | BlockCode::AdminContextProhibited
                 | BlockCode::AdminRequired
@@ -293,6 +299,9 @@ pub struct UpdatePlanItem {
     /// 프로그램 폴더를 몰라 실행 중인지 확인하지 못함
     #[serde(default)]
     pub running_unknown: bool,
+    /// 업데이트하는 동안 멈췄다가 되돌릴 Windows 서비스. 관리자 권한과 확인이 필요하다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ProgramService>,
     /// AppKeep이 닫지 않는 이유
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_block: Option<CloseBlock>,
@@ -352,6 +361,9 @@ pub struct UpdateExecuteOptions {
     /// 설치 범위가 지금 프로그램과 다른 파일을 허용함
     #[serde(default)]
     pub allow_scope_change: bool,
+    /// 업데이트하는 동안 프로그램의 서비스를 멈추는 것을 허용함
+    #[serde(default)]
+    pub allow_stop_services: bool,
     /// 기존 버전을 먼저 지우는 업데이트를 허용함
     #[serde(default)]
     pub allow_uninstall_previous: bool,
@@ -518,6 +530,9 @@ pub struct UpdateItemResult {
     /// 삭제된 프로그램을 다시 설치하는 명령
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reinstall_command: Option<String>,
+    /// 업데이트하는 동안 멈춘 서비스를 되돌린 결과
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_code: Option<BlockCode>,
     pub reason: String,
@@ -605,6 +620,8 @@ pub struct UpdateRuntime {
     pub read_registry: Option<ReadRegistry>,
     /// 등록된 드라이버 대신 읽을 값
     pub read_drivers: Option<ReadDrivers>,
+    /// 이 PC의 서비스 대신 읽고 바꿀 서비스
+    pub services: Option<Arc<dyn ServiceControl>>,
     /// winget 패키지 정보를 찾을 폴더
     pub manifest_dir: Option<PathBuf>,
     pub leftover_limit: Option<Duration>,
@@ -631,6 +648,10 @@ impl UpdateRuntime {
 
     fn drivers(&self) -> Vec<DriverService> {
         self.read_drivers.as_ref().map_or_else(drivers::list, |read| read())
+    }
+
+    pub(crate) fn services(&self) -> Option<&dyn ServiceControl> {
+        self.services.as_deref().or_else(|| services::system())
     }
 
     pub(crate) fn system(&self) -> SystemRunner {
@@ -829,6 +850,7 @@ async fn prepare_plan(
     let config = load_config(paths).unwrap_or_default();
     let running_as_admin = for_admin || runtime.map_or_else(sys::is_process_elevated, UpdateRuntime::running_as_admin);
     let other_account = runtime.map_or_else(sys::is_other_account, UpdateRuntime::other_account);
+    let service_control = runtime.map_or_else(|| services::system(), UpdateRuntime::services);
     let driver_services = runtime.map_or_else(drivers::list, UpdateRuntime::drivers);
     let mut items = Vec::new();
     let mut seen_ids = HashSet::new();
@@ -1051,8 +1073,13 @@ async fn prepare_plan(
             });
         }
 
-        let scope = RunningScope { app, apps: &snapshot.apps, config: &config };
-        let running = check_running(&scope, runtime);
+        let scope = RunningScope { app, apps: &snapshot.apps, config: &config, services: service_control };
+        let own_handling = installer_stops_services(app, method, facts, selected_asset.as_ref(), running_as_admin);
+        let running = check_running(&scope, runtime, own_handling);
+        if block_code.is_none() && !running_as_admin && !running.services.is_empty() {
+            block_code = Some(BlockCode::AdminRequired);
+            blocked_reason = Some(service_needs_admin(&running.services));
+        }
         let requires_admin = match facts.and_then(|f| f.elevation) {
             Some(ElevationRequirement::ElevationRequired | ElevationRequirement::ElevatesSelf) => true,
             Some(ElevationRequirement::ElevationProhibited) => false,
@@ -1169,6 +1196,7 @@ async fn prepare_plan(
             running_processes: running.names(),
             running_unknown: running.unknown,
             close_block: running.close_block(),
+            services: running.services,
             running: running.processes,
             can_rollback: method.is_tool()
                 || method == UpdateMethod::GithubPortable
@@ -1411,6 +1439,7 @@ pub(crate) async fn run_plan(
     let running_as_admin = runtime.mock_running_as_admin.unwrap_or_else(sys::is_process_elevated);
 
     // 한 명령으로 함께 실행한 배포판 패키지의 결과. 차례가 된 항목부터 꺼내 쓴다.
+    let service_control = runtime.services();
     let mut system_results: HashMap<String, UpdateItemResult> = HashMap::new();
     for (index, item) in plan.items.iter().enumerate() {
         if let Some(res) = system_results.remove(&item.app_id) {
@@ -1574,7 +1603,7 @@ pub(crate) async fn run_plan(
         }
 
         // 안전 게이트 확인 (우회 불가 차단 먼저 검사)
-        let scope = RunningScope { app: &app, apps: &snapshot.apps, config: &config };
+        let scope = RunningScope { app: &app, apps: &snapshot.apps, config: &config, services: service_control };
         let mut gate = check_safety_gates(item, &scope, options, runtime);
         if options.close_running && gate.as_ref().is_some_and(|(code, ..)| *code == BlockCode::RunningProcess) {
             emit("close", false, 0, None, msg!(ProgressClosing, name = &app.name));
@@ -1610,6 +1639,47 @@ pub(crate) async fn run_plan(
             continue;
         }
 
+        // 멈춘 서비스는 아래에서 결과와 관계없이 되돌린다. 그 전에 꺼지면 다음에 시작할 때 알 수 있도록 먼저 적어 둔다.
+        let own_handling =
+            installer_stops_services(&app, item.method, item.installer, item.selected_asset.as_ref(), running_as_admin);
+        let services = check_running(&scope, Some(runtime), own_handling).services;
+        // 실행한 뒤에는 등록이 바뀌어 알 수 없으므로 폴더도 미리 구한다.
+        let service_dir = scope.program_dir().filter(|_| !services.is_empty());
+        let stopped = match service_control.filter(|_| !services.is_empty()) {
+            None => None,
+            Some(control) => {
+                emit("stop_services", false, 0, None, msg!(ProgressStopServices, services = service_names(&services)));
+                rec.services(&services);
+                let gone = || {
+                    let check = check_running(&scope, Some(runtime), own_handling);
+                    check.processes.is_empty() && check.services.is_empty()
+                };
+                match Stopped::stop(control, &services, &gone) {
+                    Ok(stopped) => Some(stopped),
+                    Err((reason, restored)) => {
+                        rec.services_restored(&restored);
+                        let failed = make_result(
+                            item,
+                            HistoryOutcome::Failed,
+                            None,
+                            Some(BlockCode::ServiceNotStopped),
+                            reason,
+                            Some(msg!(NextServiceNotStopped)),
+                            None,
+                            None,
+                            SignerComparison::Skipped,
+                            None,
+                            Vec::new(),
+                        );
+                        let res = UpdateItemResult { services: restored, ..failed };
+                        record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
+                        results.push(res);
+                        continue;
+                    }
+                }
+            }
+        };
+
         let res = match item.method {
             UpdateMethod::Winget => run_winget_update(paths, &rec, item, &scope, &known_entries, runtime, &emit).await,
             UpdateMethod::Npm | UpdateMethod::Uv => Box::pin(run_tool_update(paths, &rec, &config, item, &app, &emit)).await,
@@ -1617,7 +1687,7 @@ pub(crate) async fn run_plan(
                 let mut batch = vec![(item, &app)];
                 for other in &plan.items[index + 1..] {
                     let Some(other_app) = snapshot.apps.iter().find(|a| a.id == other.app_id) else { continue };
-                    let scope = RunningScope { app: other_app, apps: &snapshot.apps, config: &config };
+                    let scope = RunningScope { app: other_app, apps: &snapshot.apps, config: &config, services: service_control };
                     let same_command = other.method == item.method && user_install(other_app) == user_install(&app);
                     // 조건에 막힌 항목은 차례가 되었을 때 그 이유를 결과로 남긴다.
                     if same_command
@@ -1644,7 +1714,16 @@ pub(crate) async fn run_plan(
             }
         };
 
-        let res = with_install_state(res, &app, &known_entries, runtime).await;
+        let mut res = with_install_state(res, &app, &known_entries, runtime).await;
+        if let Some(stopped) = stopped {
+            emit("start_services", false, 0, None, msg!(ProgressStartServices, services = service_names(&services)));
+            let updated = matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired);
+            let now = runtime.registry().into_iter().find(|e| app.registry_arp_id.as_ref() == Some(&e.arp_id));
+            let dirs: Vec<PathBuf> =
+                service_dir.into_iter().chain(now.and_then(|e| e.install_location).map(PathBuf::from)).collect();
+            res.services = stopped.restore(&dirs, updated);
+            rec.services_restored(&res.services);
+        }
         inventory_dirty |= apply_verified_version(&mut snapshot.apps[app_idx], &res, paths, &config);
         record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
         results.push(res);
@@ -1854,11 +1933,36 @@ async fn with_install_state(
 }
 
 /// 폴더를 몰라 확인하지 못한 것은 막지 않고 계획에 표시만 한다.
-fn check_running(scope: &RunningScope<'_>, runtime: Option<&UpdateRuntime>) -> RunningCheck {
-    match runtime.and_then(|r| r.mock_running_processes.as_ref()) {
+/// `installer_stops_services`이면 일반 권한에서는 서비스를 설치 파일에 맡기고 묻거나 막지 않는다.
+fn check_running(scope: &RunningScope<'_>, runtime: Option<&UpdateRuntime>, installer_stops_services: bool) -> RunningCheck {
+    let mut check = match runtime.and_then(|r| r.mock_running_processes.as_ref()) {
         Some(names) => RunningCheck::named(names),
         None => scope.check(),
+    };
+    if installer_stops_services {
+        check.services.clear();
     }
+    check
+}
+
+/// Windows Installer는 권한을 스스로 요청하고 파일을 쓰고 있는 서비스를 멈췄다가 다시 켠다.
+/// 서비스가 켜진 Tailscale도 일반 권한에서 이 방법으로 정상으로 끝났다.
+/// 새 버전의 형식을 읽지 못했으면 지금 설치된 형식으로 정한다.
+fn installer_stops_services(
+    app: &AppEntry,
+    method: UpdateMethod,
+    facts: Option<InstallerFacts>,
+    asset: Option<&AssetChoice>,
+    running_as_admin: bool,
+) -> bool {
+    let windows_installer = match (method, facts.and_then(|f| f.format)) {
+        (UpdateMethod::Winget, Some(format)) => matches!(format, InstallerFormat::WindowsInstaller | InstallerFormat::Burn),
+        (UpdateMethod::Winget, None) => {
+            app.winget.as_ref().and_then(|w| w.installer_category.as_deref()).is_some_and(|c| c.eq_ignore_ascii_case("msi"))
+        }
+        _ => asset.is_some_and(|a| a.kind == AssetKind::InstallerMsi),
+    };
+    windows_installer && !running_as_admin
 }
 
 fn check_safety_gates(
@@ -2008,7 +2112,10 @@ fn check_safety_gates(
     if item.driver && !options.allow_driver_update {
         return Some((BlockCode::DriverUpdate, msg!(ResultDriverUpdate), msg!(NextAllowDriverUpdate)));
     }
-    let running = check_running(scope, Some(runtime)).names();
+    let own_handling =
+        installer_stops_services(app, item.method, item.installer, item.selected_asset.as_ref(), running_as_admin);
+    let check = check_running(scope, Some(runtime), own_handling);
+    let running = check.names();
     if !running.is_empty() {
         return Some((
             BlockCode::RunningProcess,
@@ -2016,7 +2123,25 @@ fn check_safety_gates(
             msg!(NextCloseApp),
         ));
     }
+    if !check.services.is_empty() && !running_as_admin {
+        return Some((BlockCode::AdminRequired, service_needs_admin(&check.services), msg!(NextContinueAsAdmin)));
+    }
+    if !check.services.is_empty() && !options.allow_stop_services {
+        return Some((
+            BlockCode::ServiceRunning,
+            msg!(ResultServiceRunning, services = service_names(&check.services)),
+            msg!(NextAllowStopServices),
+        ));
+    }
     None
+}
+
+fn service_names(services: &[ProgramService]) -> String {
+    services.iter().map(|s| s.display_name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+fn service_needs_admin(services: &[ProgramService]) -> Message {
+    msg!(ServiceNeedsAdmin, services = service_names(services))
 }
 
 fn user_install(app: &AppEntry) -> bool {
@@ -2226,7 +2351,7 @@ where
                 end.reason = run.with_removed(end.reason, &packages);
             }
             if end.outcome == HistoryOutcome::Succeeded {
-                let running = RunningScope { app, apps, config }.check_any();
+                let running = RunningScope { app, apps, config, services: None }.check_any();
                 end.next = (!running.processes.is_empty()).then(|| msg!(NextRestartProgram));
             }
             let version = now.and_then(|now| now.version.clone());
@@ -4056,6 +4181,7 @@ fn make_result(
         scope_change: None,
         winget_log: None,
         reinstall_command: None,
+        services: Vec::new(),
         block_code,
         reason: reason.to_string(),
         reason_i18n: Some(reason),
@@ -4164,7 +4290,7 @@ async fn rollback_tool(paths: &AppPaths, mut record: BackupRecord, rec: &Recorde
     let (Some(target), Some(pkg)) = (record.reinstall.clone(), &app.package) else {
         return Err(AppKeepError::InvalidInput(msg!(RollbackLocationUnknown)));
     };
-    let scope = RunningScope { app: &app, apps: &apps, config: &load_config(paths).unwrap_or_default() };
+    let scope = RunningScope { app: &app, apps: &apps, config: &load_config(paths).unwrap_or_default(), services: None };
     let running = scope.check().names();
     if !running.is_empty() {
         return Err(AppKeepError::InvalidInput(msg!(RollbackAppRunning, processes = running.join(", "))));
@@ -4502,6 +4628,7 @@ mod tests {
             },
             requires_admin: false,
             driver: false,
+            services: Vec::new(),
             install_scope: InstallScope::Unknown,
             both_scopes: false,
             scope_argument: None,

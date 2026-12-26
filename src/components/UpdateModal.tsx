@@ -145,6 +145,8 @@ function stageLabel(stage: string): string {
     case "apply":
     case "post_verify":
     case "close":
+    case "stop_services":
+    case "start_services":
     case "wait_finish":
     case "refresh":
       return t(`stage.${stage}`);
@@ -192,7 +194,7 @@ export function UpdateModal({
   const [reopenError, setReopenError] = useState<string | null>(null);
   /** 다른 패키지도 바꿔야 해서 멈춘 항목. 결과를 본 뒤 다시 할 때 확인받는다. */
   const [changedIds, setChangedIds] = useState<string[]>([]);
-  const closer = useCloser((closed) => {
+  const closer = useCloser(true, (closed) => {
     setReopenable((prev) => [...prev, ...closed.filter((c) => c.reopen_path).map((c) => c.app_id)]);
     void onRefreshPlan(overrides);
   });
@@ -828,6 +830,15 @@ export function UpdateModal({
                           <span style={{ color: "var(--a-ink-muted)" }}>{t("update.running_no")}</span>
                         )}
                       </dd>
+
+                      {(item.services?.length ?? 0) > 0 && (
+                        <>
+                          <dt style={{ color: "var(--a-ink-subtle)" }}>{t("update.services")}</dt>
+                          <dd data-testid="item-services" className="m-0 break-words" style={{ color: "var(--a-ink-muted)" }}>
+                            {t("update.services_stop", { services: item.services!.map((s) => s.display_name).join(", ") })}
+                          </dd>
+                        </>
+                      )}
 
                       <dt style={{ color: "var(--a-ink-subtle)" }}>{t("common.roll_back")}</dt>
                       <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
@@ -1571,6 +1582,13 @@ export function UpdateModal({
                         {messageText(r.scope_change.message_i18n, r.scope_change.message)}
                       </div>
                     )}
+                    {r.services
+                      ?.filter((s) => s.warning)
+                      .map((s) => (
+                        <div key={s.name} data-testid="service-warning" className="font-medium break-words" style={{ fontSize: 13, color: "var(--a-check)" }}>
+                          {messageText(s.warning_i18n, s.warning)}
+                        </div>
+                      ))}
                     {r.next_action && (
                       <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
                         {t("common.next_action", { action: messageText(r.next_action_i18n, r.next_action) })}
@@ -1736,6 +1754,7 @@ export function UpdateModal({
                     allow_version_mismatch: checked.includes("allow_version_mismatch"),
                     allow_scope_change: checked.includes("allow_scope_change"),
                     allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
+                    allow_stop_services: checked.includes("allow_stop_services"),
                     allow_driver_update: checked.includes("allow_driver_update"),
                     allow_system_changes: checked.includes("allow_system_changes"),
                   });

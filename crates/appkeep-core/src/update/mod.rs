@@ -16,6 +16,7 @@ pub mod run_lock;
 pub mod run_slot;
 pub mod runner;
 pub mod running;
+pub mod services;
 pub mod space;
 pub mod sys;
 pub mod system;

@@ -11,6 +11,7 @@ use crate::message::Message;
 use crate::state::{AppPaths, InventoryStore};
 use crate::update::sys;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
+use crate::update::services;
 use crate::{AppKeepError, Result, load_config};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -75,17 +76,19 @@ impl CloseOutcome {
 }
 
 /// 프로그램 하나에 닫기를 요청하고 닫힐 때까지 기다린다. `stop`이 참이 되면 기다리기만 멈춘다.
+/// `for_update`이면 업데이트할 때 따로 멈추는 서비스는 그대로 두고 나머지만 닫는다.
 pub fn close_app(
     paths: &AppPaths,
     app_id: &str,
+    for_update: bool,
     limit: Duration,
     stop: &dyn Fn() -> bool,
     on_progress: &dyn Fn(CloseProgress),
 ) -> Result<CloseOutcome> {
-    logged(paths, false, with_scope(paths, app_id, |scope| request_close(scope, limit, stop, on_progress)))
+    logged(paths, false, with_scope(paths, app_id, for_update, |scope| request_close(scope, limit, stop, on_progress)))
 }
 
-/// 명령줄용. 닫히지 않으면 `force`일 때만 강제로 끝낸다. 멈추라고 했거나 전체 상한이 지났으면 강제로 끝내지 않는다.
+/// 명령줄의 삭제용. 닫히지 않으면 `force`일 때만 강제로 끝낸다. 멈추라고 했거나 전체 상한이 지났으면 강제로 끝내지 않는다.
 pub fn close_app_or_force(
     paths: &AppPaths,
     app_id: &str,
@@ -93,7 +96,7 @@ pub fn close_app_or_force(
     stop: &dyn Fn() -> bool,
     on_progress: &dyn Fn(CloseProgress),
 ) -> Result<CloseOutcome> {
-    logged(paths, force, with_scope(paths, app_id, |scope| request_or_force(scope, force, CLI_TOTAL_LIMIT, stop, on_progress)))
+    logged(paths, force, with_scope(paths, app_id, false, |scope| request_or_force(scope, force, CLI_TOTAL_LIMIT, stop, on_progress)))
 }
 
 pub(crate) fn request_or_force(
@@ -114,8 +117,13 @@ pub(crate) fn request_or_force(
 }
 
 /// 사용자가 확인한 프로세스만 강제로 끝낸다. 그사이 바뀐 프로세스는 건드리지 않는다.
-pub fn force_close_app(paths: &AppPaths, app_id: &str, confirmed: &[RunningProcess]) -> Result<CloseOutcome> {
-    logged(paths, true, with_scope(paths, app_id, |scope| force_close(scope, confirmed)))
+pub fn force_close_app(
+    paths: &AppPaths,
+    app_id: &str,
+    for_update: bool,
+    confirmed: &[RunningProcess],
+) -> Result<CloseOutcome> {
+    logged(paths, true, with_scope(paths, app_id, for_update, |scope| force_close(scope, confirmed)))
 }
 
 fn logged(paths: &AppPaths, forced: bool, outcome: Result<CloseOutcome>) -> Result<CloseOutcome> {
@@ -161,7 +169,12 @@ pub fn reopen_program(paths: &AppPaths, app_id: &str, saved: &Path) -> Result<()
     Ok(())
 }
 
-fn with_scope<T>(paths: &AppPaths, app_id: &str, run: impl FnOnce(&RunningScope<'_>) -> T) -> Result<T> {
+fn with_scope<T>(
+    paths: &AppPaths,
+    app_id: &str,
+    for_update: bool,
+    run: impl FnOnce(&RunningScope<'_>) -> T,
+) -> Result<T> {
     let snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| AppKeepError::InvalidInput(msg!(ScanRequired)))?;
@@ -170,7 +183,8 @@ fn with_scope<T>(paths: &AppPaths, app_id: &str, run: impl FnOnce(&RunningScope<
         .iter()
         .find(|a| a.id == app_id)
         .ok_or_else(|| AppKeepError::NotFound(Message::external(app_id)))?;
-    Ok(run(&RunningScope { app, apps: &snapshot.apps, config: &load_config(paths)? }))
+    let services = services::system().filter(|_| for_update);
+    Ok(run(&RunningScope { app, apps: &snapshot.apps, config: &load_config(paths)?, services }))
 }
 
 fn outcome(scope: &RunningScope<'_>, check: RunningCheck) -> CloseOutcome {
