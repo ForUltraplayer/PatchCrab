@@ -121,6 +121,8 @@
   "outcome.failed": "失敗",
   "outcome.rolled_back": "元に戻し済み",
   "outcome.uninstalled": "アンインストール済み",
+  "outcome.admin_required": "管理者権限が必要",
+  "outcome.service_check": "サービスを要確認",
   "install_state.kept": "現在のバージョンはそのまま残っています",
   "install_state.changed": "インストール済み (バージョンは変わっています)",
   "install_state.removed": "更新に失敗し、アプリが削除されました",

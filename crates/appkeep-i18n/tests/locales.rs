@@ -133,6 +133,20 @@ fn linux_texts_do_not_mention_windows_tools() {
     }
 }
 
+/// `linux.json`은 화면과 CLI에 함께 적용되므로, 두 곳에서 뜻이 다른 키를 덮어쓰면 한쪽에 엉뚱한 문장이 나온다.
+#[test]
+fn linux_texts_override_only_keys_with_one_meaning() {
+    let filled = |entry: &Entry| texts(entry).into_iter().flat_map(placeholders).map(str::to_string).collect::<BTreeSet<_>>();
+    let (screen, cli) = (load("ko", &["ui"]), load("ko", &["cli"]));
+    let problems = load("ko", &["linux"])
+        .into_iter()
+        .filter_map(|(key, entry)| Some((filled(&entry), screen.get(&key)?, cli.get(&key)?, key)))
+        .filter(|(own, screen, cli, _)| !own.is_subset(&filled(screen)) || !own.is_subset(&filled(cli)))
+        .map(|(.., key)| key)
+        .collect::<Vec<_>>();
+    assert!(problems.is_empty(), "화면과 CLI에서 뜻이 다른 키: {problems:?}");
+}
+
 /// `docs/glossary.md`의 "쓰지 않는 말". 다른 낱말의 일부로 걸리지 않는 형태만 넣는다.
 const RETIRED_TERMS: [&str; 23] = [
     "새로 확인", "업데이트 구분", "새로 나옴", "덮어쓰지 않음", "출처를 찾지 않음", "출처 검색 제외", "설치 버전",

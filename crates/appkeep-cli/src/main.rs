@@ -200,13 +200,14 @@ enum Commands {
         allow_scope_change: bool,
         #[arg(long)]
         allow_uninstall_previous: bool,
-        #[arg(long)]
+        // 이 네 가지는 winget과 Windows 서비스에만 해당한다.
+        #[arg(long, hide = cfg!(not(windows)))]
         allow_driver_update: bool,
-        #[arg(long)]
+        #[arg(long, hide = cfg!(not(windows)))]
         overwrite_modified: bool,
-        #[arg(long)]
+        #[arg(long, hide = cfg!(not(windows)))]
         allow_locale_change: bool,
-        #[arg(long)]
+        #[arg(long, hide = cfg!(not(windows)))]
         stop_services: bool,
         #[arg(long, hide = cfg!(windows))]
         allow_system_changes: bool,
@@ -1484,7 +1485,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     eprintln!("{}", label(lang, "close_block", &reason));
                 }
             }
-            eprintln!("{}", tr!(lang, "uninstall.running"));
+            eprintln!("{}", tr!(lang, "uninstall.in_progress_cli"));
             let result = execute_uninstall(&lock, &paths, &id, &plan_id, stop).await?;
             sig_task.abort();
             if cli.json {
@@ -1635,7 +1636,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                             "{}",
                             tr!(
                                 lang,
-                                "update.disk_short",
+                                "update.disk_short_cli",
                                 drive = &short.drive,
                                 name = &short.app_name,
                                 needed_mb = mb(short.needed_bytes),
@@ -1849,19 +1850,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             if cli.json {
                 print_json(&run)?;
             } else {
-                println!(
-                    "{}",
-                    tr!(
-                        lang,
-                        "update.result",
-                        plan_id = &run.plan_id,
-                        succeeded = run.succeeded,
-                        reboot = run.reboot_required,
-                        cancelled = run.user_cancelled,
-                        unverified = run.needs_verification,
-                        failed = run.failed
-                    )
-                );
+                println!("{}", text::run_summary(lang, &run));
                 if run.removed > 0 {
                     println!("{}", tr!(lang, "update.removed_notice", count = run.removed));
                 }
@@ -1870,7 +1859,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         "  {} ({}): {} — {}",
                         r.app_name,
                         r.app_id,
-                        label(lang, "outcome", &r.outcome),
+                        text::result_label(lang, r),
                         message_or(lang, r.reason_i18n.as_ref(), &r.reason)
                     );
                     if let Some(state) = &r.install_state {

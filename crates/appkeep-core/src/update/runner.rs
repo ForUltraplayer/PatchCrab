@@ -5,7 +5,7 @@ use crate::diagnostics::log::{Event, ItemFinished, RunKind};
 use crate::diagnostics::run::Recorder;
 use crate::diagnostics::winget_log;
 use crate::github::GitHubClient;
-use crate::message::{Message, Param};
+use crate::message::{Message, MessageCode, Param};
 use crate::detect::portable_entry::{self, EntryDetails, ModifiedPortable, ReadDetails};
 use crate::detect::registry::{self, RegistryRawEntry};
 use crate::detect::scope::{self, KnownFolders};
@@ -38,7 +38,7 @@ use crate::update::privilege::{self, InstallerProfile};
 use crate::update::reopen::ReopenTarget;
 use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
-use crate::update::services::{self, ProgramService, ServiceControl, ServiceOutcome, Stopped};
+use crate::update::services::{self, ProgramService, ServiceControl, ServiceOutcome, ServiceRestore, Stopped};
 use crate::update::space::{self, DownloadEstimate};
 use crate::update::staging::{self, MakeProtected, Staging};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
@@ -594,6 +594,20 @@ impl UpdateItemResult {
     /// 실행 조건에 막히지 않고 실제로 시도했으면 참이다. 시도한 항목은 결과와 관계없이 설치 상태를 다시 읽는다.
     pub fn was_attempted(&self) -> bool {
         self.state_basis.is_some() || matches!(self.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired)
+    }
+
+    /// 관리자 권한이 없어 시작하지 않은 항목. 바뀐 것이 없으므로 사용자에게는 실패와 나누어 알린다.
+    pub fn not_started_for_admin(&self) -> bool {
+        self.block_code == Some(BlockCode::AdminRequired) && !self.was_attempted()
+    }
+
+    /// 업데이트하느라 멈춘 서비스가 켜져 있지 않음. 새 버전에서 없어진 서비스는 세지 않는다.
+    pub fn service_left_stopped(&self) -> bool {
+        self.services.iter().any(|s| match s.restore {
+            ServiceRestore::Running => false,
+            ServiceRestore::NotStarted => true,
+            ServiceRestore::Gone => s.warning_i18n.as_ref().is_some_and(|w| w.code == MessageCode::ServiceMissing),
+        })
     }
 }
 

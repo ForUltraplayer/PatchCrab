@@ -6,7 +6,7 @@ use appkeep_core::model::{
     SecurityInfo, SecurityLevel, SecurityLookup, SignatureInfo, SignatureStatus, StatusCode,
     ToolScanErrorCode,
 };
-use appkeep_core::update::{RunningProcess, started_by};
+use appkeep_core::update::{RunningProcess, UpdateItemResult, UpdateRunSummary, started_by};
 use appkeep_core::uninstall::{AutostartEntry, UninstallPlan, UninstallResult};
 use appkeep_i18n::{Lang, label, message_or, tr};
 
@@ -270,7 +270,7 @@ pub fn print_uninstall_plan(lang: Lang, plan: &UninstallPlan) {
     if !plan.also_removed.is_empty() {
         println!("  {}", tr!(lang, "uninstall.also_removed", count = plan.also_removed.len(), names = plan.also_removed.join(", ")));
     }
-    let restore = if plan.can_restore { "uninstall.can_restore" } else { "uninstall.cannot_restore" };
+    let restore = if plan.can_restore { "uninstall.can_restore_cli" } else { "uninstall.cannot_restore" };
     println!("  {}", tr!(lang, restore));
     println!("  {}", tr!(lang, "uninstall.leftovers"));
     print_autostart(lang, "uninstall.autostart", &plan.autostart);
@@ -286,6 +286,36 @@ pub fn print_uninstall_plan(lang: Lang, plan: &UninstallPlan) {
     }
     let command = format!("appkeep uninstall {} --plan {} --yes", plan.app_id, plan.plan_id);
     println!("{}", tr!(lang, "update.run_hint", command = command));
+}
+
+/// 결과별 개수. 관리자 권한이 없어 시작하지 않은 항목은 실패와 나누어 센다. JSON과 종료 코드에서는 실패로 센다.
+pub fn run_summary(lang: Lang, run: &UpdateRunSummary) -> String {
+    let admin = run.results.iter().filter(|r| r.not_started_for_admin()).count();
+    let services = run.results.iter().filter(|r| r.service_left_stopped()).count();
+    let counts = tr!(
+        lang,
+        "update.result",
+        plan_id = &run.plan_id,
+        succeeded = run.succeeded,
+        reboot = run.reboot_required,
+        cancelled = run.user_cancelled,
+        unverified = run.needs_verification,
+        failed = run.failed - admin
+    );
+    let extra = [(tr!(lang, "outcome.admin_required"), admin), (tr!(lang, "outcome.service_check"), services)];
+    std::iter::once(counts)
+        .chain(extra.into_iter().filter(|(_, count)| *count > 0).map(|(label, count)| format!("{label} {count}")))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+pub fn result_label(lang: Lang, result: &UpdateItemResult) -> String {
+    let outcome = if result.not_started_for_admin() {
+        tr!(lang, "outcome.admin_required")
+    } else {
+        label(lang, "outcome", &result.outcome)
+    };
+    if result.service_left_stopped() { format!("{outcome} · {}", tr!(lang, "outcome.service_check")) } else { outcome }
 }
 
 /// 여러 작업이 함께 쓰는 실행 환경이면 무엇이 쓰고 있는지 알려 준다.
@@ -322,5 +352,46 @@ pub fn print_uninstall_result(lang: Lang, result: &UninstallResult) {
     if let Some(warning) = &result.history_warning {
         let warning = message_or(lang, result.history_warning_i18n.as_ref(), warning);
         println!("{}", tr!(lang, "warning_prefix", message = warning));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn result(outcome: &str, extra: Value) -> Value {
+        let mut value = json!({
+            "app_id": "a", "app_name": "Sample", "method": "winget", "from_version": null, "to_version": null, "verified_version": null,
+            "outcome": outcome, "reason": "", "next_action": null, "artifact_name": null, "sha256": null,
+            "signer_comparison": { "status": "skipped" }, "backup_id": null, "can_rollback": false,
+        });
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        value
+    }
+
+    #[test]
+    fn items_stopped_for_admin_and_stopped_services_are_counted_apart() {
+        let service = |restore: &str, code: &str| {
+            json!({ "services": [{ "name": "S", "display_name": "S", "restore": restore, "warning": "", "warning_i18n": { "code": code } }] })
+        };
+        let run: UpdateRunSummary = serde_json::from_value(json!({
+            "schema_version": "2.0", "plan_id": "p", "total": 5, "succeeded": 2, "reboot_required": 0, "user_cancelled": 0,
+            "needs_verification": 0, "failed": 3,
+            "results": [
+                result("failed", json!({ "block_code": "admin_required" })),
+                // 실행했다가 권한 때문에 실패한 항목은 실패이다.
+                result("failed", json!({ "block_code": "admin_required", "state_basis": "winget_found", "install_state": "kept" })),
+                result("failed", json!({})),
+                result("succeeded", service("not_started", "service_not_restored")),
+                // 새 버전에서 없어진 서비스는 켤 것이 없다.
+                result("succeeded", service("gone", "service_not_in_new_version")),
+            ],
+        }))
+        .unwrap();
+        let summary = run_summary(Lang::Ko, &run);
+        assert!(summary.ends_with("완료 2 · 다시 시작 필요 0 · 취소 0 · 결과 확인 필요 0 · 실패 2 · 관리자 권한 필요 1 · 서비스 확인 필요 1"), "{summary}");
+        let labels: Vec<String> = run.results.iter().map(|r| result_label(Lang::Ko, r)).collect();
+        assert_eq!(labels, ["관리자 권한 필요", "실패", "실패", "완료 · 서비스 확인 필요", "완료"]);
     }
 }

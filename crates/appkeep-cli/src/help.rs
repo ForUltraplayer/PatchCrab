@@ -181,6 +181,18 @@ mod tests {
     }
 
     #[test]
+    fn options_for_the_other_system_are_hidden() {
+        let cmd = Cli::command();
+        let update = cmd.find_subcommand("update").unwrap();
+        let hidden = |id: &str| update.get_arguments().find(|a| a.get_id() == id).unwrap().is_hide_set();
+        ["allow_driver_update", "overwrite_modified", "allow_locale_change", "stop_services"]
+            .into_iter()
+            .for_each(|id| assert_eq!(hidden(id), cfg!(not(windows)), "{id}"));
+        assert_eq!(hidden("allow_system_changes"), cfg!(windows));
+        assert!(!hidden("allow_uninstall_previous") && !hidden("allow_scope_change"));
+    }
+
+    #[test]
     fn language_argument_is_found_before_parsing() {
         let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(requested_language(&args(&["list", "--lang", "ja"])), Some(LanguageSetting::Ja));

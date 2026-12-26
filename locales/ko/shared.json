@@ -121,6 +121,8 @@
   "outcome.failed": "실패",
   "outcome.rolled_back": "되돌림",
   "outcome.uninstalled": "삭제됨",
+  "outcome.admin_required": "관리자 권한 필요",
+  "outcome.service_check": "서비스 확인 필요",
   "install_state.kept": "기존 버전이 그대로 있음",
   "install_state.changed": "설치되어 있으나 버전이 바뀜",
   "install_state.removed": "업데이트 실패, 프로그램이 삭제됨",

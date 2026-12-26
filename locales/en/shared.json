@@ -124,6 +124,8 @@
   "outcome.failed": "Failed",
   "outcome.rolled_back": "Rolled back",
   "outcome.uninstalled": "Uninstalled",
+  "outcome.admin_required": "Needs administrator rights",
+  "outcome.service_check": "Check the service",
   "install_state.kept": "Your current version is still installed",
   "install_state.changed": "Installed, but the version changed",
   "install_state.removed": "Update failed and the app was removed",
