@@ -1718,15 +1718,15 @@ export function App() {
           {rateLimited && (
             <div
               role="status"
-              className="flex flex-wrap items-center gap-2 px-4 py-2"
+              className="flex items-start gap-2 px-4 py-2"
               style={{
                 backgroundColor: "var(--a-banner-bg)",
                 borderBottom: "1px solid var(--a-banner-border)",
                 fontSize: 13,
               }}
             >
-              <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-recent)" }} />
-              <span>
+              <AlertTriangle aria-hidden="true" size={14} className="mt-0.5 shrink-0" style={{ color: "var(--a-recent)" }} />
+              <span className="min-w-0 break-words">
                 {t("banner.rate_limited", {
                   count: limited.length,
                   time: formatTimeShort(limited.map((a) => a.check_meta.rate_limit_reset_at).sort().at(-1)),
@@ -1832,15 +1832,15 @@ export function App() {
           {wingetErrorText && (
             <div
               role="alert"
-              className="flex flex-wrap items-center gap-2 px-4 py-2"
+              className="flex items-start gap-2 px-4 py-2"
               style={{
                 backgroundColor: "var(--a-error-bg)",
                 borderBottom: "1px solid var(--a-error-border)",
                 fontSize: 13,
               }}
             >
-              <AlertTriangle aria-hidden="true" size={14} style={{ color: "var(--a-check)" }} />
-              <span className="break-words">
+              <AlertTriangle aria-hidden="true" size={14} className="mt-0.5 shrink-0" style={{ color: "var(--a-check)" }} />
+              <span className="min-w-0 break-words">
                 {snapshot?.winget_error_i18n?.code === "winget_not_installed" ? wingetErrorText : t("banner.winget_failed", { reason: wingetErrorText })}
               </span>
             </div>
