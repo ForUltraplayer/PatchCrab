@@ -1,8 +1,9 @@
 [package]
 name = "appkeep-i18n"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Korean, English and Japanese text for the AppKeep CLI and desktop app"
 
 [dependencies]

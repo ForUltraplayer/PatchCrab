@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "bundle/licenses/": "licenses/"
+    },
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/bin/appkeep": "bundle/bin/appkeep"
+        }
+      }
+    }
+  }
+}

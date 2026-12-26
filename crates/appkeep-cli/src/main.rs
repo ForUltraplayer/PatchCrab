@@ -3,6 +3,8 @@
 
 mod help;
 mod text;
+#[cfg(windows)]
+mod user_path;
 
 use appkeep_core::diagnostics::{bundle, log::install_panic_hook, run::{Interruption, recover}};
 use appkeep_core::model::{
@@ -68,6 +70,13 @@ enum Commands {
     /// apt의 패키지 목록을 새로 받는다.
     #[command(hide = cfg!(windows))]
     RefreshIndex,
+
+    /// 설치 프로그램만 부르는 명령이라 도움말에 나오지 않는다.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    InstallerPath {
+        action: user_path::PathAction,
+    },
 
     Diagnose {
         id: Option<String>,
@@ -1953,6 +1962,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             };
             Ok(exit_code)
         }
+
+        #[cfg(windows)]
+        Commands::InstallerPath { action } => Ok(user_path::run(action)),
 
         Commands::Diagnose { id, out, all_apps } => {
             let language = serde_json::to_value(lang)?;

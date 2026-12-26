@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "bundle/bin/appkeep.exe": "bin/appkeep.exe",
+      "bundle/licenses/": "licenses/"
+    }
+  }
+}

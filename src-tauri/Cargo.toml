@@ -1,9 +1,10 @@
 [package]
 name = "appkeep-desktop"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-description = "Read-only Windows update tracker desktop app built on appkeep-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Desktop app that lists, checks and updates installed apps"
 
 [lib]
 name = "appkeep_desktop_lib"

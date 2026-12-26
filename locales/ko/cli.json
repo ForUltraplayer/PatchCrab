@@ -312,6 +312,8 @@
   "diagnose.not_sent": "이 파일은 자동으로 보내지 않습니다. 보내기 전에 내용을 확인하세요.",
   "interrupted.notice": "지난번에 끝나지 않은 작업이 있습니다. {name}: {message}",
   "help.diagnose": "문제를 제보할 때 붙이는 진단 파일(ZIP) 만들기. 기본은 최근에 실패한 프로그램의 자료만 넣고, --out이 없으면 들어갈 내용만 표시",
+  "help.installer-path": "설치 프로그램이 사용자 PATH를 바꿀 때 부르는 명령입니다.",
+  "help.installer-path.action": "PATH에 있는지 확인, 추가, 제거",
   "help.diagnose.id": "자료를 넣을 프로그램 ID",
   "help.diagnose.out": "저장할 파일(.zip)",
   "help.diagnose.all_apps": "설치된 전체 프로그램의 요약도 넣기"

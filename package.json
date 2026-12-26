@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "test": "node --test src/*.test.ts",
     "check:screens": "node scripts/check-screens/run.mjs",
+    "package": "node scripts/package.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

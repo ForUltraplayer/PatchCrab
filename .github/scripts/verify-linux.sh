@@ -119,11 +119,13 @@ verify_app() {
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$deb" > "$out/deb-install.log" 2>&1
   check "deb install" "$(dpkg-query -W -f '${Status} ${Version}' "$package" 2>&1)" dpkg-query -W "$package"
   files=$(dpkg-query -L "$package")
-  exe=$(grep '^/usr/bin/.' <<< "$files")
+  exe=/usr/bin/appkeep-desktop
   desktop=$(grep '\.desktop$' <<< "$files")
   icon=$(sed -n 's/^Icon=//p' "$desktop")
   check "deb libraries" "$exe" bash -c '! ldd "$1" | grep "not found"' _ "$exe"
   check "deb desktop file" "$desktop: $(grep -E '^(Name|Exec|Icon|Categories)=' "$desktop" | paste -sd' ')" desktop-file-validate "$desktop"
+  check "deb command" "$(/usr/bin/appkeep --version 2>&1)" /usr/bin/appkeep --version
+  check "deb licenses" "$(grep -c '/licenses/' <<< "$files") files" grep -q '/licenses/THIRD-PARTY.txt$' <<< "$files"
   check "deb icons" "$(grep "/$icon.png" <<< "$files" | paste -sd' ')" grep -q "/hicolor/128x128/apps/$icon.png" <<< "$files"
 
   # 2. 창 표시

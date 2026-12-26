@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "AppKeep",
-  "version": "0.1.0",
   "identifier": "app.appkeep.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -25,11 +24,16 @@
       "icons/icon.ico"
     ],
     "publisher": "AppKeep",
-    "shortDescription": "Read-only Windows update tracker for GitHub releases and winget",
+    "homepage": "https://github.com/ForUltraplayer/AppKeep",
+    "shortDescription": "Lists and updates installed apps from GitHub, winget, npm, uv and portable folders",
+    "copyright": "Copyright (c) 2026 AppKeep contributors",
+    "license": "MIT",
     "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "nsis": {
-        "languages": ["Korean", "English"],
-        "installMode": "currentUser"
+        "languages": ["English", "Korean", "Japanese"],
+        "installMode": "currentUser",
+        "installerHooks": "installer/hooks.nsh"
       }
     }
   }

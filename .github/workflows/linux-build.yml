@@ -84,7 +84,7 @@ jobs:
         if: ${{ !cancelled() && inputs.target != 'cli' }}
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: npx tauri build --bundles deb,appimage -- --locked
+        run: npm run package
 
       - name: Verify desktop packages
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}

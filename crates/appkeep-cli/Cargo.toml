@@ -1,9 +1,10 @@
 [package]
 name = "appkeep-cli"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-description = "Read-only Windows update tracker CLI built on appkeep-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Command line tool that lists, checks and updates installed apps"
 
 [[bin]]
 name = "appkeep"
@@ -17,6 +18,9 @@ clap = { version = "4", features = ["derive", "string"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
 
 [dev-dependencies]
 tempfile = "3"

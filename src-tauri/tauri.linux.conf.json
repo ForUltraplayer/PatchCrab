@@ -8,7 +8,7 @@
       "icons/icon.png"
     ],
     "category": "Utility",
-    "shortDescription": "Check and update installed apps from apt, flatpak, snap, GitHub, npm and uv",
+    "shortDescription": "Lists and updates installed apps from apt, flatpak, snap, GitHub, npm and uv",
     "linux": {
       "deb": {
         "depends": ["libc6 (>= 2.39)", "xdg-utils"],
