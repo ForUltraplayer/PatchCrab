@@ -241,15 +241,18 @@ pub fn is_windows_upgrade_tool(app: &AppEntry) -> bool {
 }
 
 /// winget의 새 버전이 설치된 버전보다 높게 보여도 실제로 새 버전인지 의심할 근거. 근거가 없으면 평소처럼 업데이트로 알린다.
-fn doubt_winget_version(app: &AppEntry, installed: &str, available: &str) -> Option<Message> {
+fn doubt_winget_version(app: &AppEntry, installed: &str, available: &str, now: DateTime<Utc>) -> Option<Message> {
     let winget = app.winget.as_ref()?;
     if winget.unchanged_by.as_deref() == Some(available) {
         return Some(msg!(WingetVersionDidNotChange, latest = version::display_version(available)));
     }
     let released = winget.installer.and_then(|f| f.released)?;
-    let made = version::calendar_month(installed)?;
-    // 설치된 버전이 새 버전보다 나중에 나왔고 번호도 날짜 방식이 아니면 서로 다른 것의 번호이다.
-    (version::calendar_month(available).is_none() && released < made).then(|| {
+    // 아직 오지 않은 달이면 `29.1.3`처럼 날짜와 관계없는 번호이다.
+    let made = version::calendar_month(installed).filter(|month| *month <= now.date_naive())?;
+    let digits = |version: &str| version.trim_start_matches(['v', 'V']).chars().take_while(char::is_ascii_digit).count();
+    // 설치된 버전이 새 버전보다 나중에 나왔고 첫 숫자의 자릿수까지 다르면 서로 다른 것의 번호이다.
+    // `26.1.0`에서 `27.0.0`으로 가는 일반 번호를 의심하지 않도록 둘을 함께 본다.
+    (digits(available) != digits(installed) && released < made).then(|| {
         msg!(
             WingetNumberingDiffers,
             latest = version::display_version(available),
@@ -483,7 +486,7 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
                     .as_ref()
                     .and_then(|w| w.available_version.as_deref())
                     && matches!(version::compare_versions(inst, wg_avail), VersionCompare::Older)
-                    && doubt_winget_version(app, inst, wg_avail).is_none()
+                    && doubt_winget_version(app, inst, wg_avail, now).is_none()
                 {
                     let wg_disp = version::display_version(wg_avail);
                     app.latest_version_raw = Some(wg_avail.to_string());
@@ -547,7 +550,7 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
                 if is_skipped(app, &wg_disp, &wg_avail) {
                     app.status = AppStatus::Ignored;
                     app.set_status_reason(msg!(VersionSkipped, version = wg_disp));
-                } else if let Some(reason) = doubt_winget_version(app, inst, &wg_avail) {
+                } else if let Some(reason) = doubt_winget_version(app, inst, &wg_avail, now) {
                     app.status = AppStatus::NeedsCheck;
                     app.set_status_reason(reason);
                 } else {
@@ -1359,5 +1362,30 @@ mod tests {
         assert_eq!(status(vec![record(&|r| r["target_version"] = serde_json::json!("2.1.3"))]), AppStatus::Outdated);
         assert_eq!(status(vec![record(&|r| r["version_after"] = serde_json::json!("1.1.1"))]), AppStatus::Outdated);
         assert_eq!(status(vec![]), AppStatus::Outdated);
+    }
+
+    /// 번호가 연도와 달처럼 보여도 일반 번호일 수 있으므로 정상 업데이트를 숨기지 않는다.
+    #[test]
+    fn ordinary_numbers_that_look_like_a_month_are_not_doubted() {
+        let mut app = base_app(None);
+        (app.github, app.management) = (None, ManagementChannel::Winget);
+        for (installed, available, released, status) in [
+            ("29.1.3", "30.0.0", "2026-12-01", AppStatus::Outdated),
+            ("26.1.0", "27.0.0", "2025-12-20", AppStatus::Outdated),
+            ("29.1.3", "100.0.0", "2026-12-01", AppStatus::Outdated),
+            ("26.13.1", "160.0.1", "2026-11-13", AppStatus::Outdated),
+            ("26.12.154.2", "160.0.8193.0", "2026-12-05", AppStatus::Outdated),
+            ("26.12.154.2", "160.0.8193.0", "2026-11-13", AppStatus::NeedsCheck),
+        ] {
+            app.installed_version_raw = Some(installed.into());
+            app.winget = Some(crate::model::WingetInfo {
+                package_id: "Acme.Demo".into(),
+                available_version: Some(available.into()),
+                installer: serde_json::from_value(serde_json::json!({ "scope_support": "listed", "released": released })).unwrap(),
+                ..Default::default()
+            });
+            evaluate_app(&mut app, 3, "2026-12-26T00:00:00Z".parse().unwrap());
+            assert_eq!(app.status, status, "{installed} {available} {released}");
+        }
     }
 }
