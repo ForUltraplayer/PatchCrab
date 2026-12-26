@@ -1871,7 +1871,27 @@ fn cli_lists_and_deletes_backups_only_after_confirmation() {
     assert_eq!((code, &done["executed"], &done["freed_bytes"], &done["left_without_backup"]), (Some(0), &true.into(), &2048.into(), &serde_json::json!([])), "{done}");
     assert_eq!(run(&["backups"]).1["backups"][0]["backup_id"], second.as_str());
     assert_eq!(run(&["backups", "remove", &second, "--yes"]).0, Some(0));
-    assert_eq!(run(&["rollback", id]).0, Some(3));
+
+    // 지운 백업을 가리키는 기록이 남아 있어도 오류가 아니라 되돌릴 백업이 없다고 알린다. 폴더를 통째로 지운 때도 같다.
+    let history = serde_json::json!({ "schema_version": "2.0", "entries": [{
+        "history_id": "h1", "app_id": id, "app_name": "Alpha Tool", "timestamp": "2026-12-01T00:00:00Z", "method": "github_portable",
+        "from_version": "1.0.0", "to_version": "1.2.0", "artifact_name": null, "sha256": null, "outcome": "succeeded", "message": "x",
+        "next_action": null, "backup_id": second, "can_rollback": true,
+    }] });
+    std::fs::write(paths.history_path(), history.to_string()).unwrap();
+    for whole in [false, true] {
+        if whole {
+            std::fs::remove_dir_all(paths.backups_dir()).unwrap();
+        } else {
+            std::fs::create_dir_all(paths.backups_dir().join(id)).unwrap();
+        }
+        let (code, shown) = run(&["history"]);
+        assert_eq!((code, &shown["entries"][0]["can_rollback"]), (Some(0), &false.into()), "{shown}");
+        assert_eq!(run(&["backups"]).1["backups"], serde_json::json!([]));
+        for args in [&["rollback", id][..], &["rollback", id, "--backup", &second]] {
+            assert_eq!(run(args).0, Some(3), "{args:?}");
+        }
+    }
 }
 
 /// 업데이트 도중에 프로세스를 강제로 끝낸 뒤, 다음 명령이 그 사실을 알리고 결과를 확인하는지 본다.

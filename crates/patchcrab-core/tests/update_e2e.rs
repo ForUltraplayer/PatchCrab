@@ -2132,6 +2132,9 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
     };
     app.release = Some(rel_v52.clone());
     patchcrab_core::status::evaluate_app(&mut app, 3, Utc::now());
+    // 실행 파일 하나만 백업하므로 폴더 전체의 크기를 표시하지 않는다.
+    fs::write(portable_root.join("unrelated.bin"), vec![0; 4096]).unwrap();
+    let expected_backup = stored_backups::estimate_backup_bytes(&app);
     save_snap(&paths, vec![app]);
 
     let plan = prepare_update_plan_with_client(
@@ -2163,6 +2166,8 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
     .unwrap();
     assert_eq!(run.succeeded, 1, "res={:?}", run.results);
     assert!(run.results[0].reason.contains("SHA-256"));
+    let stored = stored_backups::list_stored(&paths, &patchcrab_core::load_config(&paths).unwrap()).backups;
+    assert_eq!((Some(stored[0].size_bytes), stored[0].size_bytes), (expected_backup, exe_v51.len() as u64));
     let bk_id = run.results[0].backup_id.clone().unwrap();
 
     // 재스캔 시 기록된 v5.2가 반영되고 이름·ID가 유지된다.
@@ -2847,8 +2852,11 @@ async fn without_kept_backups_an_update_still_restores_on_failure_and_leaves_not
 
     // 전에 보관한 백업은 개수 한도가 1이어도 그대로 있고, 그 백업으로 되돌리면 이번에 바뀐 파일도 돌아간다.
     keep(true);
+    let apps = InventoryStore::new(paths.inventory_path()).load().unwrap().unwrap().apps;
+    let expected = stored_backups::estimate_backup_bytes(&apps[0]);
     let (offered, kept) = update(v2()).await;
     assert_eq!((offered, kept.can_rollback), (true, true));
+    assert_eq!(stored().iter().find(|b| Some(&b.backup_id) == kept.backup_id.as_ref()).map(|b| b.size_bytes), expected);
     keep(false);
     fs::remove_file(app_dir.join("sub.dll")).unwrap();
     fs::write(app_dir.join("demo.exe"), program(b"v1")).unwrap();

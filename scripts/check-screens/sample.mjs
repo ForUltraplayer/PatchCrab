@@ -707,6 +707,8 @@ export const SAMPLES = {
     qaBackupSizes: { subtitles: 2309 * MB },
     qaPlan: plan([portable("subtitles", "Sample Subtitle Editor", { can_rollback: false }), item("player", "Sample Player")]),
   },
+  // 기록은 남았는데 백업은 모두 지움
+  nobackups: { ...base, qaHistory: { ...history, entries: history.entries.map((e) => ({ ...e, can_rollback: false })), backups_by_app: {} } },
   // 설치 파일이 이전 버전을 등록한 릴리스
   ownversion: {
     ...base,

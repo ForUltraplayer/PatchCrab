@@ -351,12 +351,16 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
         .and_then(|a| Some(winget_reinstall_command(&a.winget.as_ref()?.package_id, a)));
     let next = if reinstall_command.is_some() { Some(msg!(NextReinstallCommand)) } else { next };
     // 파일을 바꾸는 도중에 꺼졌으면 그 실행에서 만든 백업으로 되돌릴 수 있다.
-    let backup_id = backup::list_active_backups_for_app(&paths.backups_dir(), &marked.id)
+    let mut made = backup::list_active_backups_for_app(&paths.backups_dir(), &marked.id)
         .into_iter()
         .next()
-        .filter(|_| load_config(paths).unwrap_or_default().keep_backups)
-        .filter(|b| marker.kind == RunKind::Update && applied && b.created_at >= marker.started_at)
-        .map(|b| b.backup_id);
+        .filter(|b| marker.kind == RunKind::Update && applied && b.created_at >= marker.started_at);
+    // 일부 파일만 바뀌었을 수 있다. 실행 파일의 버전만 보고 하나뿐인 백업을 지우지 않게, 보관하지 않는 설정이어도 남긴다.
+    if let Some(backup) = made.as_mut().filter(|b| marker.stage == "apply" && b.delete_after.is_some()) {
+        backup.delete_after = None;
+        let _ = backup::save_backup_meta(backup);
+    }
+    let backup_id = made.filter(|_| load_config(paths).unwrap_or_default().keep_backups).map(|b| b.backup_id);
     log.write(&Event::ItemFinished(ItemFinished {
         app_id: logged_id,
         method: None,

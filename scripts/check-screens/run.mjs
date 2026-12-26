@@ -710,6 +710,12 @@ async function checkRest(lang, theme, size) {
   await capture(name("backup-unkept"));
   expect(name("backup-unkept"), (await text("dialog[open]")).includes(TEXTS[lang]["update.rollback_off"]), "백업을 보관하지 않아 되돌릴 수 없다는 표시가 없음");
 
+  await go("nobackups", "&qaHistory=1");
+  await capture(name("history-nobackups"));
+  expect(name("history-nobackups"), (await text("dialog[open]")).includes("Sample Notes") && (await count("[data-testid=history-rollback]")) === 0, "백업이 없는 기록에 되돌리기 버튼이 있음");
+  await go("nobackups", "&select=notes");
+  expect(name("detail-nobackups"), !(await text(".ak-detail-pane")).includes(TEXTS[lang]["action.rollback_previous"]), "백업이 없는 프로그램의 상세에 되돌리기 버튼이 있음");
+
   await go("ownversion", "&select=flute");
   await capture(name("own-version"));
   expect(name("own-version"), (await text("[data-testid=own-version]")).includes("1.2") && (await text("[data-testid=detail-version]")).includes("1.3") && !(await text("[data-testid=detail-version]")).includes("1.2"), "설치한 릴리스 버전이 아니거나 프로그램에 적힌 버전이 없음");
