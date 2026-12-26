@@ -2412,9 +2412,12 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
             lang,
             "detail.version",
             version =
-                version_change(lang, app, app.installed_version_raw.as_deref(), app.latest_version_raw.as_deref())
+                version_change(lang, app, app.current_version(), app.latest_version_raw.as_deref())
         )
     );
+    if let Some(own) = &app.own_version {
+        println!("  {}", tr!(lang, "version.own", version = version::display_version(own)));
+    }
     let scope_name = |scope| label(lang, "install_scope", scope);
     println!("{}", tr!(lang, "detail.install_scope", scope = scope_name(&app.install_scope.scope)));
     if app.install_scope.scope == InstallScope::Unknown && !app.install_scope.evidence.is_empty() {

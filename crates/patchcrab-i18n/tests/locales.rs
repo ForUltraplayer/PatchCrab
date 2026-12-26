@@ -101,7 +101,7 @@ fn texts_are_filled_and_use_the_same_placeholders() {
 const WINDOWS_ONLY_KEYS: &[&str] = &[
     "winget", "msi", "exe_", "over_", "scope", "admin", "elevation", "installer", "catalog", "pin", "both", "run_key", "generic_windows",
     "com_init", "windows_asset", "only_archives", "failed_but_installed", "behavior.deny", "badge.not_found", "block.not_found", "upgrade_denied",
-    "service_stop_failed", "service_not_restored", "windows_upgrade_tool",
+    "service_stop_failed", "service_not_restored", "windows_upgrade_tool", "wait_prompt", "windows_prompt", "prompt_cancelled",
 ];
 
 /// 덮어쓴 뒤에도 Windows에서만 쓰는 말이 남은 문장이 없어야 한다.

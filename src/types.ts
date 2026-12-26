@@ -454,6 +454,8 @@ export interface AppEntry {
   publisher: string | null;
   installed_version_raw: string | null;
   installed_version_display: string | null;
+  /** 설치한 릴리스의 버전을 설치 버전으로 쓸 때, 프로그램이 등록한 버전 */
+  own_version?: string;
   latest_version_raw: string | null;
   latest_version_display: string | null;
   status: AppStatus;

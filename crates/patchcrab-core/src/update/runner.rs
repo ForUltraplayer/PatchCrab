@@ -5,6 +5,7 @@ use crate::diagnostics::log::{Event, ItemFinished, RunKind};
 use crate::diagnostics::run::Recorder;
 use crate::diagnostics::winget_log;
 use crate::github::GitHubClient;
+use crate::installed_release::release_file_sha256;
 use crate::message::{Message, MessageCode, Param};
 use crate::detect::portable_entry::{self, EntryDetails, ModifiedPortable, ReadDetails};
 use crate::detect::registry::{self, RegistryRawEntry};
@@ -1263,7 +1264,7 @@ async fn prepare_plan(
         items.push(UpdatePlanItem {
             app_id: app.id.clone(),
             app_name: app.name.clone(),
-            from_version: app.installed_version_raw.clone(),
+            from_version: app.current_version().map(str::to_string),
             to_version,
             management: app.management,
             method,
@@ -2091,7 +2092,7 @@ async fn with_install_state(
     let found_before = app.winget.as_ref().and_then(|w| w.found_by_id);
     let (probe, basis) =
         install_state::probe(app, known_entries, found_before, || runtime.registry(), &runtime.winget_exe()).await;
-    let state = match probe.state(res.from_version.as_deref()) {
+    let state = match probe.state(app.installed_version_raw.as_deref()) {
         InstallState::Removed => InstallState::Unknown,
         state => state,
     };
@@ -3989,7 +3990,7 @@ where
             let attempt = UpdateItemResult { exit_code, ..attempt };
             let concluded = conclude(item, app, attempt, settled, watch.program_dir.as_deref());
             let concluded = UpdateItemResult { scope_change: watch.scope_change(app, runtime), ..concluded };
-            explain_unchanged_version(concluded, file_version.as_deref())
+            explain_unchanged_version(concluded, app, file_version.as_deref())
         }
         UpdateMethod::GithubDeb => {
             let res = Box::pin(run_deb_update(rec, item, app, &dl.file_path, &dl.sha256, runtime, options, emit)).await;
@@ -4118,7 +4119,7 @@ where
     if let Some(mock) = runtime.mock_reprobed_version.clone() {
         // 대신 넣은 버전은 "명령이 성공했을 때 읽히는 버전"이다. winget이 실패한 항목은 그대로 있는 것으로 둔다.
         let kept = item.method == UpdateMethod::Winget && !ended_well;
-        let version = if kept { item.from_version.clone() } else { Some(mock) };
+        let version = if kept { app.installed_version_raw.clone() } else { Some(mock) };
         let probe = Probe::Installed { version, exe_missing: false };
         return Settled { probe, basis: StateBasis::RegistryEntry, still_running: false };
     }
@@ -4206,7 +4207,7 @@ fn conclude(
             Some(msg!(NextFinishThenRefresh)),
         );
     }
-    let state = settled.probe.state(item.from_version.as_deref());
+    let state = settled.probe.state(app.installed_version_raw.as_deref());
     if state != InstallState::Removed {
         return UpdateItemResult {
             install_state: Some(state),
@@ -4296,16 +4297,35 @@ fn app_file_name(id: &str) -> String {
     id.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).take(80).collect()
 }
 
-/// 설치는 끝났으나 버전이 그대로일 때, 제작자가 올린 설치 파일 자체에 이전 버전이 적혀 있는지 알려 준다.
-fn explain_unchanged_version(mut result: UpdateItemResult, file_version: Option<&str>) -> UpdateItemResult {
+/// 설치는 끝났으나 목표 버전이 되지 않았을 때, 제작자가 올린 설치 파일 자체에 이전 버전이 적혀 있는지 본다.
+/// 받은 파일이 그 릴리스의 파일임을 GitHub의 해시로 확인했으면 설치한 것으로 끝낸다.
+fn explain_unchanged_version(mut result: UpdateItemResult, app: &AppEntry, file_version: Option<&str>) -> UpdateItemResult {
     let same = |a: &str, b: &str| version::compare_versions(a, b) == version::VersionCompare::Equal;
     if result.outcome == HistoryOutcome::NeedsVerification
-        && result.install_state == Some(InstallState::Kept)
+        && matches!(result.install_state, Some(InstallState::Kept | InstallState::Changed))
         && let (Some(file), Some(installed), Some(target)) =
             (file_version, result.verified_version.as_deref(), result.to_version.as_deref())
         && same(file, installed)
         && !same(file, target)
     {
+        let published = app.release.as_ref().filter(|r| r.version_raw() == target).zip(result.artifact_name.as_deref());
+        let published = published.and_then(|(release, name)| release_file_sha256(release, name));
+        if result.exit_code == Some(0) && published.is_some() && published == result.sha256 {
+            let reason = msg!(ResultInstalledOwnVersion, own_version = version::display_version(installed));
+            return UpdateItemResult {
+                outcome: HistoryOutcome::Succeeded,
+                block_code: None,
+                install_state: None,
+                reason: reason.to_string(),
+                reason_i18n: Some(reason),
+                next_action: None,
+                next_action_i18n: None,
+                ..result
+            };
+        }
+        if result.install_state == Some(InstallState::Changed) {
+            return result;
+        }
         let reason = msg!(ResultInstallerSaysOldVersion, file_version = file, target = version::display_version(target));
         result.reason = reason.to_string();
         result.reason_i18n = Some(reason);
@@ -4568,7 +4588,10 @@ fn record_history_nonfatal(
         timestamp: now.to_rfc3339(),
         method: method_name(res.method),
         from_version: res.from_version.clone(),
-        to_version: res.verified_version.clone().or_else(|| res.to_version.clone()),
+        to_version: match &res.reason_i18n {
+            Some(reason) if reason.code == MessageCode::ResultInstalledOwnVersion => res.to_version.clone(),
+            _ => res.verified_version.clone().or_else(|| res.to_version.clone()),
+        },
         artifact_name: res.artifact_name.clone(),
         sha256: res.sha256.clone(),
         outcome: res.outcome,

@@ -510,6 +510,8 @@
   "core.result_app_removed": "更新に失敗し、アプリが削除されました。{reason}",
   "core.result_failed_but_installed": "winget は失敗と報告しましたが、新しいバージョン ({version}) がインストールされています。{reason}",
   "core.result_leftover_running": "更新コマンドはエラーで終了しましたが、インストーラーまたはアンインストーラーがまだ実行中のため、インストール状態を確認できませんでした。{reason}",
+  "core.result_installed_own_version": "インストールしました。アプリに記載されたバージョンは {own_version} です。",
+  "version.own": "アプリに記載されたバージョン: {version}",
   "core.result_installer_says_old_version": "ダウンロードしたインストーラー自体に古いバージョン ({file_version}) が記録されています。インストールは終わりましたが、{target} とは表示されません。",
   "core.winget_installer_failed": "インストーラーがエラーで終了しました。",
   "core.winget_download_failed": "インストーラーをダウンロードできませんでした。",

@@ -533,7 +533,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 14차 추가 필드 | 프로그램: `winget.installer`의 `format` · `listed_scope` · `released`, `winget.installer_locales` · `winget.unchanged_by` · `winget.modified_version`<br>계획: `driver` · `services` · `modified_portable`(`file` · `version` · `sha256`) · `locale_change`(`installed` · `new`) · `for_admin` · `admin_command`, 배포 파일 `kind`의 `installer_zip` 값, `block_code`의 `driver_update` · `service_running` · `service_not_stopped` · `portable_modified` · `locale_differs` · `release_unread` 값<br>결과: `services` · `reopen_command` · `leftover_files`<br>기록: `target_version`<br>실행 요약: `admin_command`<br>진행 상황: `stage`의 `stop_services` · `start_services` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 16차 추가 필드 | 프로그램: `itself`(PatchCrab 자신인지 여부)<br>계획 · 결과: `block_code`의 `own_app` | 버전 번호 · 기존 필드 유지 |
 | `2.0` 내 18차 추가 필드 | 프로그램: `earlier_result_at`(이번 조회에 실패해 이전 결과로 `status`를 정했을 때 그 결과를 확인한 시각) · `winget.checked_at`(winget에서 새 버전을 읽은 시각) · `winget.lookup_failed`(마지막 winget 조회 실패) | 값이 없거나 거짓이면 필드 생략 |
-| `2.0` 내 19차 추가 필드 | 진행 상황: `stage`의 `wait_prompt` 값, `waiting_for`의 `windows_prompt` 값 | 버전 번호 · 기존 필드 의미 유지 |
+| `2.0` 내 19차 추가 필드 | 프로그램: `installed_release`(이전 버전을 등록하는 설치 파일로 설치한 릴리스: `repo` · `tag` · `version` · `file_name` · `sha256` · `registered_version` · `installed_at`) · `own_version`(그 릴리스의 버전을 설치 버전으로 쓸 때 프로그램이 등록한 버전. 이때 `installed_version_display`는 릴리스 버전)<br>진행 상황: `stage`의 `wait_prompt` 값, `waiting_for`의 `windows_prompt` 값 | 버전 번호 · 기존 필드 의미 유지 |
 
 ## Linux에서 사용
 
@@ -620,7 +620,7 @@ pcrab list --source apt --outdated --json
 |---|---|---|
 | 설정 (`config.json`) | `~/.config/patchcrab` | `XDG_CONFIG_HOME` · `PATCHCRAB_DATA_DIR` |
 | 다시 만들 수 있는 파일: `cache.json` · `security-cache.json` · `icons/` · `plans/` · `downloads/` | `~/.cache/patchcrab` | `XDG_CACHE_HOME` · `PATCHCRAB_DATA_DIR` |
-| 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `placed-files/` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` | `~/.local/share/patchcrab` | `XDG_DATA_HOME` · `PATCHCRAB_DATA_DIR` |
+| 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `placed-files/` · `installed-releases.json` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` | `~/.local/share/patchcrab` | `XDG_DATA_HOME` · `PATCHCRAB_DATA_DIR` |
 
 - `PATCHCRAB_DATA_DIR`이 있으면 위 파일을 모두 그 폴더 하나에 저장하며 XDG 변수보다 우선함
 - 무설치 프로그램은 `/opt`(3단계 아래까지), `~/Applications`(2단계 아래까지), `~/.local/bin`, `~/bin`, `/usr/local/bin`과 `dirs add`로 추가한 폴더에서 찾음

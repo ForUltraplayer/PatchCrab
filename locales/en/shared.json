@@ -531,6 +531,8 @@
   "core.result_app_removed": "The update failed and the app was removed. {reason}",
   "core.result_failed_but_installed": "winget reported a failure, but the new version ({version}) is installed. {reason}",
   "core.result_leftover_running": "The update command ended with an error, but an installer or uninstaller is still running, so the install state couldn't be confirmed. {reason}",
+  "core.result_installed_own_version": "Installed. The app lists itself as version {own_version}.",
+  "version.own": "The app lists itself as {version}",
   "core.result_installer_says_old_version": "The downloaded installer itself is labeled with the older version ({file_version}). The install finished, but it won't show as {target}.",
   "core.winget_installer_failed": "The installer ended with an error.",
   "core.winget_download_failed": "The installer couldn't be downloaded.",

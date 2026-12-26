@@ -100,6 +100,10 @@ impl AppPaths {
         self.data_dir.join("portable-versions.json")
     }
 
+    pub fn installed_releases_path(&self) -> PathBuf {
+        self.data_dir.join("installed-releases.json")
+    }
+
     pub fn placed_files_dir(&self) -> PathBuf {
         self.data_dir.join("placed-files")
     }

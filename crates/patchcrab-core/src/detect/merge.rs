@@ -140,6 +140,8 @@ pub fn merge_sources(
             itself: false,
             no_update_file: false,
             executable_version: None,
+            installed_release: None,
+            own_version: None,
             install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         });
@@ -285,6 +287,8 @@ pub fn merge_sources(
                 itself: false,
                 no_update_file: false,
                 executable_version: None,
+                installed_release: None,
+                own_version: None,
                 install_scope: Default::default(),
                 check_meta: CheckMeta::default(),
             });
@@ -452,6 +456,8 @@ pub fn merge_sources(
             itself: false,
             no_update_file: false,
             executable_version: None,
+            installed_release: None,
+            own_version: None,
             install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         });
@@ -562,6 +568,8 @@ fn new_entry(name: &str, canonical_key: String, source: SourceKind) -> AppEntry 
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     }

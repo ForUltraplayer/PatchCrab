@@ -108,7 +108,7 @@ pub fn classify_auto_risk(app: &AppEntry) -> (UpdateRiskTier, Message) {
 
     if base_tier == UpdateRiskTier::Easy
         && let (Some(inst), Some(latest)) = (
-            app.installed_version_raw.as_deref(),
+            app.current_version(),
             app.latest_version_raw.as_deref(),
         )
         && let Some(jump) = version::detect_major_version_jump(inst, latest)
@@ -1278,6 +1278,8 @@ mod tests {
             itself: false,
             no_update_file: false,
             executable_version: None,
+            installed_release: None,
+            own_version: None,
             install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         }

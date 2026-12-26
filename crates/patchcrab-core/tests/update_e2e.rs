@@ -201,6 +201,8 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     }
@@ -521,6 +523,8 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
@@ -950,6 +954,8 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
@@ -1844,6 +1850,8 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
@@ -1994,6 +2002,8 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
@@ -2783,4 +2793,73 @@ async fn names_files_that_the_new_version_no_longer_has() {
     let idle = UpdateRuntime { mock_running_processes: Some(vec![]), ..fixed_runtime() };
     rollback_app_with_runtime(&paths, "fake-left-11111111", second.backup_id.as_deref(), &idle).unwrap();
     assert_eq!(update(2).await.leftover_files, ["kept.dll", "플러그인/gone.dll"]);
+}
+
+/// 제작자가 설치 파일의 버전을 올리지 않은 릴리스. 받은 파일이 그 릴리스의 파일로 확인됐을 때만 설치한 것으로 끝낸다.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_installer_that_reports_an_old_version_is_recorded_as_the_release() {
+    use patchcrab_core::message::MessageCode;
+    use patchcrab_core::update::HistoryStore;
+    let tmp = tempfile::tempdir().unwrap();
+    // 옮긴 파일은 언어 파일(`.mui`)이 없어 다른 버전 값이 읽히므로 복사본에서 읽는다.
+    let installer = tmp.path().join("setup.exe");
+    fs::copy(std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32").join("lz32.dll"), &installer).unwrap();
+    let own = patchcrab_core::detect::pe_version::read_pe_metadata(&installer).unwrap().best_version().unwrap();
+    let payload = fs::read(&installer).unwrap();
+    let digest = format!("sha256:{}", sha256_hex(&payload));
+    let base = spawn_asset_server(HashMap::from([("/setup.exe".to_string(), payload)])).await;
+    let command = |code: i32| {
+        let path = tmp.path().join(format!("exit{code}.cmd"));
+        fs::write(&path, format!("@echo off\r\nexit /b {code}\r\n")).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    // (설치 전 등록된 버전, 종료 코드, GitHub의 해시, 결과, 문장)
+    let cases = [
+        (own.as_str(), 0, Some(&digest), HistoryOutcome::Succeeded, Some(MessageCode::ResultInstalledOwnVersion)),
+        ("1.0.0", 0, Some(&digest), HistoryOutcome::Succeeded, Some(MessageCode::ResultInstalledOwnVersion)),
+        (own.as_str(), 0, None, HistoryOutcome::NeedsVerification, Some(MessageCode::ResultInstallerSaysOldVersion)),
+        (own.as_str(), 1, Some(&digest), HistoryOutcome::Failed, None),
+        (own.as_str(), 1223, Some(&digest), HistoryOutcome::UserCancelled, None),
+    ];
+    for (i, (before, exit_code, digest, outcome, code)) in cases.into_iter().enumerate() {
+        let paths = AppPaths::from_root(tmp.path().join(format!("data{i}")));
+        let id = "own-version-12345678";
+        let mut app = portable_app(id, &tmp.path().join("app").to_string_lossy(), format!("{base}/setup.exe"), digest.cloned(), false);
+        app.sources = vec![SourceKind::Registry];
+        app.installed_version_raw = Some(before.into());
+        let release = app.release.as_mut().unwrap();
+        release.tag_name = "v99.0".into();
+        release.assets[0].name = "FakeApp-win-x64-setup.exe".into();
+        app.latest_version_raw = Some("v99.0".into());
+        save_snap(&paths, vec![app]);
+        let quiet = || UpdateRuntime { mock_running_processes: Some(vec![]), ..fixed_runtime() };
+        let plan = prepare_update_plan_with_client(&paths, &[id.into()], &HashMap::new(), None, Some(&quiet())).await.unwrap();
+        let run = execute_update_plan_with_runtime(
+            &paths,
+            &plan.plan_id,
+            &UpdateExecuteOptions { allow_unverified: true, ..Default::default() },
+            Arc::new(AtomicBool::new(false)),
+            &UpdateRuntime {
+                allow_insecure_localhost: true,
+                mock_installer_command_override: Some(command(exit_code)),
+                mock_reprobed_version: Some(own.clone()),
+                ..quiet()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let result = &run.results[0];
+        assert_eq!(result.outcome, outcome, "{i}: {}", result.reason);
+        let saved = &HistoryStore::new(paths.history_path()).load().unwrap()[0];
+        assert_eq!(saved.version_after.as_ref(), Some(&own), "{i}");
+        if let Some(code) = code {
+            assert_eq!(result.reason_i18n.as_ref().unwrap().code, code, "{i}");
+        }
+        if outcome == HistoryOutcome::Succeeded {
+            assert_eq!((saved.to_version.as_deref(), saved.target_version.as_deref(), saved.exit_code), (Some("v99.0"), Some("v99.0"), Some(0)));
+            assert_eq!(result.next_action, None);
+        }
+    }
 }

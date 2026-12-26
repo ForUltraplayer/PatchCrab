@@ -6,6 +6,7 @@
 
 use crate::detect::merge::apply_config_overrides;
 use crate::detect::registry::{self, RegistryRawEntry};
+use crate::installed_release::InstalledReleaseStore;
 use crate::message::{Message, MessageCode};
 use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, PackageOrigin, SourceKind, SystemManager, WingetInfo, WingetMatch};
 use crate::origin::{self, OriginRecordStore};
@@ -39,6 +40,7 @@ pub async fn refresh_inventory(paths: &AppPaths, attempted: &[String]) -> Result
     let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
     let history = HistoryStore::new(paths.history_path()).load().unwrap_or_default();
     crate::status::mark_unchanged(&mut snapshot.apps, &history);
+    InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now);
     crate::detect::portable_entry::mark_modified(&mut snapshot.apps, &crate::detect::portable_entry::read);
     for app in &mut snapshot.apps {
         app.origin = origin::compute_origin_summary(app);
@@ -74,7 +76,9 @@ pub async fn rescan(
     }
     carry_over(&mut snapshot, previous, &renames);
     // 상태는 이어받기 전에 정한 것이므로 다시 정한다.
-    crate::status::mark_unchanged(&mut snapshot.apps, &HistoryStore::new(paths.history_path()).load().unwrap_or_default());
+    let history = HistoryStore::new(paths.history_path()).load().unwrap_or_default();
+    crate::status::mark_unchanged(&mut snapshot.apps, &history);
+    InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now);
     let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
     for app in &mut snapshot.apps {
         app.origin = origin::compute_origin_summary(app);
@@ -93,6 +97,8 @@ fn save_moves(paths: &AppPaths, config: &mut AppConfig, moves: &[(String, String
     if moves.is_empty() {
         return Ok(());
     }
+    // 옮기지 못하면 설치한 릴리스를 업데이트 기록으로 다시 판단한다.
+    let _ = InstalledReleaseStore::new(paths.installed_releases_path()).move_keys(moves);
     let origin_store = OriginRecordStore::new(paths.origin_records_path());
     let mut loaded = origin_store.load_or_recover_for_write(now);
     if loaded.can_save {

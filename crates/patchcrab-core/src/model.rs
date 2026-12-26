@@ -1,6 +1,7 @@
 //! @file model.rs
 //! @brief PatchCrab 공용 데이터 모델 · 스키마 버전 · 안정적 프로그램 ID 생성
 
+use crate::installed_release::InstalledRelease;
 use crate::message::Message;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -1368,6 +1369,12 @@ pub struct AppEntry {
     /// 설치 정보와 별도로 읽은 실행 파일의 버전. 설치 등록이 있는 프로그램만 채운다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executable_version: Option<ExecutableVersion>,
+    /// 설치 파일이 이전 버전을 등록해 따로 기억한 릴리스
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_release: Option<InstalledRelease>,
+    /// 위 릴리스의 버전을 설치 버전으로 쓸 때, 프로그램이 등록한 버전
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_version: Option<String>,
     #[serde(default)]
     pub install_scope: InstallScopeInfo,
     pub check_meta: CheckMeta,
@@ -1381,6 +1388,14 @@ pub struct OwnerUrlHint {
 }
 
 impl AppEntry {
+    /// 비교하고 표시할 설치 버전. 등록된 버전이 맞지 않는 것이 확인된 프로그램은 설치한 릴리스의 버전이다.
+    pub fn current_version(&self) -> Option<&str> {
+        match &self.installed_release {
+            Some(release) if release.is_valid(self) => Some(&release.version),
+            _ => self.installed_version_raw.as_deref(),
+        }
+    }
+
     pub fn set_status_reason(&mut self, reason: Message) {
         self.status_reason = reason.to_string();
         self.status_reason_i18n = Some(reason);

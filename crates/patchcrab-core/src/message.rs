@@ -448,6 +448,7 @@ message_codes! {
     ResultAppRemoved => "업데이트에 실패했고 프로그램이 삭제되었습니다. {reason}",
     ResultFailedButInstalled => "winget은 실패로 끝났지만 새 버전({version})이 설치되어 있습니다. {reason}",
     ResultLeftoverRunning => "제거 프로그램이나 설치 프로그램이 아직 실행 중이라 설치 상태를 확인하지 못했습니다. {reason}",
+    ResultInstalledOwnVersion => "설치했습니다. 프로그램에 적힌 버전은 {own_version}입니다.",
     ResultInstallerSaysOldVersion => "받은 설치 파일 자체에 이전 버전({file_version})이 적혀 있습니다. 설치는 끝났지만 {target} 버전으로 표시되지 않습니다.",
     WingetInstallerFailed => "설치 파일이 오류로 끝났습니다.",
     WingetDownloadFailed => "설치 파일을 내려받지 못했습니다.",
