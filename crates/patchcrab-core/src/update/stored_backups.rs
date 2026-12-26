@@ -9,6 +9,7 @@ use crate::update::backup::{self, BackupRecord, HistoryRecord, REMOVING};
 use crate::update::runner::{UpdateMethod, choose_update_method};
 use crate::version::{self, VersionCompare};
 use crate::{Result, load_config, paths};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -74,6 +75,13 @@ fn folder_name(dir: &Path) -> String {
     dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// 기록이 없는 폴더는 만든 시각을 쓴다. 파일 시스템이 알려 주지 않으면 마지막으로 바뀐 시각이다.
+fn folder_date(dir: &Path) -> Option<String> {
+    let meta = fs::metadata(dir).ok()?;
+    let made = meta.created().or_else(|_| meta.modified()).ok()?;
+    Some(DateTime::<Utc>::from(made).to_rfc3339())
+}
+
 fn installed_apps(paths: &AppPaths) -> Vec<AppEntry> {
     InventoryStore::new(paths.inventory_path()).load().ok().flatten().map(|s| s.apps).unwrap_or_default()
 }
@@ -112,7 +120,7 @@ fn read_all(root: &Path, apps: &[AppEntry]) -> Vec<Found> {
                             app_id: app.map(|a| a.id.clone()),
                             app_name: app.map_or_else(|| folder_name(&dir), |a| a.name.clone()),
                             version: None,
-                            created_at: None,
+                            created_at: folder_date(&dir),
                             size_bytes: backup::folder_size(&dir).unwrap_or(0),
                             restorable: false,
                             leftover: true,

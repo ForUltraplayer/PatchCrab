@@ -180,7 +180,9 @@ const type = async (selector, value) => {
   await sleep(80);
 };
 const press = async (key) => {
-  const extra = key === "Enter" ? { text: "\r", windowsVirtualKeyCode: 13 } : {};
+  const codes = { Enter: [13, "\r"], Escape: [27], Tab: [9] };
+  const [windowsVirtualKeyCode, text] = codes[key] ?? (key.length === 1 ? [key.charCodeAt(0), key] : []);
+  const extra = { ...(windowsVirtualKeyCode && { windowsVirtualKeyCode }), ...(text && { text }) };
   for (const type of ["keyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key, code: key, ...extra });
   await sleep(80);
 };
@@ -197,7 +199,10 @@ const doubleClick = (button) =>
     // 상세를 열 때 저절로 보내는 조회는 누른 결과가 아니다.
     return sent.filter((command) => !["preview_uninstall", "get_app_icons", "fetch_winget_description"].includes(command)).join();
   })()`);
-/** 앱이 답하는 것처럼 명령마다 정해 둔 값을 돌려준다. `{ error }`는 실패로 돌려준다. 다음 화면을 열 때까지 이어진다. */
+/**
+ * 앱이 답하는 것처럼 명령마다 정해 둔 값을 돌려준다. 다음 화면을 열 때까지 이어진다.
+ * `{ error }`는 실패로 돌려주고, `{ held }`는 `release()`를 부를 때까지 기다렸다가 그 값을 돌려준다.
+ */
 const answer = (answers) =>
   evaluate(`(() => {
     window.sentCommands = [];
@@ -206,10 +211,18 @@ const answer = (answers) =>
       invoke: async (command, args) => {
         window.sentCommands.push([command, args]);
         if (answers[command]?.error) throw answers[command].error;
+        if (answers[command]?.held) {
+          await new Promise((resolve) => (window.releaseHeld = resolve));
+          return answers[command].held;
+        }
         return answers[command];
       },
     };
   })()`);
+const release = async () => {
+  await evaluate("window.releaseHeld()");
+  await sleep(200);
+};
 const sent = (command) => evaluate(`window.sentCommands.filter(([name]) => name === ${JSON.stringify(command)}).map(([, args]) => args)`);
 const count = (selector) => evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
 const BODY = "[data-testid=update-body]";
@@ -700,6 +713,84 @@ async function checkRest(lang, theme, size) {
   await answer({ update_settings: { error: { code: "settings_save_failed_sample" } }, list_backups: qaBackups });
   await click(RUN);
   expect(name("backups-off"), (await sent("update_settings"))[0]?.keepBackups === false && (await sent("preview_backup_limits")).length === 0, "보관하지 않는 설정을 저장하지 않음");
+
+  // 숫자는 치는 대로 들어가고, 칸을 벗어날 때 범위에 맞춘다.
+  const typed = (selector) => evaluate(`document.querySelector("${selector}").value`);
+  const retype = async (selector, keys) => {
+    await evaluate(`(() => { const e = document.querySelector("${selector}"); e.focus(); e.select(); })()`);
+    for (const key of keys) await press(key);
+  };
+  await go("backups", "&qaSettings=1");
+  await retype("#backup-mb-input", "512");
+  await retype("#backup-count-input", "5");
+  expect(name("backups-typing"), [await typed("#backup-mb-input"), await typed("#backup-count-input")].join() === "512,5", `한도에 친 숫자가 그대로 들어가지 않음: ${await typed("#backup-mb-input")}, ${await typed("#backup-count-input")}`);
+  await retype("#backup-mb-input", ["7", "Tab"]);
+  await retype("#backup-count-input", ["9", "9", "Tab"]);
+  await retype("#min-age-input", ["9", "9", "9", "Tab"]);
+  expect(name("backups-typing"), [await typed("#backup-mb-input"), await typed("#backup-count-input"), await typed("#min-age-input")].join() === "64,20,90", "칸을 벗어나도 범위에 맞추지 않음");
+
+  // 지우거나 저장하는 동안에는 바꾸거나 닫거나 다시 누를 수 없다.
+  const CLOSE = "dialog[open] .ak-dialog-foot .ak-btn";
+  const locked = () => evaluate(`["#language-select", "#min-age-input", "#keep-backups-input", "#backup-mb-input", "${CLOSE}", "${RUN}"].every((s) => document.querySelector(s).matches(":disabled"))`);
+  const pressEscape = async () => {
+    await press("Escape");
+    await press("Escape");
+    await evaluate(`document.querySelector("${CLOSE}")?.click()`);
+  };
+  const history = { entries: [], backups_by_app: {} };
+  const twins = [
+    ...["2026-12-22T03:00:00Z", "2026-12-22T09:30:00Z"].map((created_at, i) => ({ ...qaBackups.backups[1], backup_id: `twin-${i}`, created_at })),
+    ...["2026-12-01T03:00:00Z", "2026-12-02T03:00:00Z"].map((created_at, i) => ({ ...qaBackups.backups[5], backup_id: `half-${i}`, created_at })),
+  ];
+  await go("backups", "&qaSettings=1");
+  await answer({ remove_backups: { held: { removed: [], failed: [] } }, list_backups: { ...qaBackups, backups: twins }, load_update_history: history });
+  await click("[data-testid=backup-list] li button");
+  await click("[data-testid=backup-ask-yes]");
+  const lockedWhileRemoving = await locked();
+  await pressEscape();
+  expect(name("backups-locked"), lockedWhileRemoving && (await count("dialog[open]")) === 1, "백업을 지우는 동안 설정을 바꾸거나 닫을 수 있음");
+  await release();
+  expect(name("backups-locked"), !(await locked()) && (await count("[data-testid=backup-list] li")) === twins.length, "지운 뒤에도 잠겨 있거나 목록이 그대로임");
+  const spoken = await evaluate("[...document.querySelectorAll('[data-testid=backup-list] [aria-label]')].map((e) => e.ariaLabel)");
+  expect(name("backups-names"), new Set(spoken).size === twins.length * 2, `읽어 주는 이름이 같은 백업이 있음: ${spoken.join(" / ")}`);
+
+  // 같은 백업을 다시 물어도 확인으로 옮기고, 대상과 마지막 백업이라는 안내까지 읽어 준다.
+  const asked = "document.activeElement.contains(document.querySelector('[data-testid=backup-ask]')) && document.activeElement !== document.body";
+  await click("[data-testid=backup-list] li button");
+  await evaluate("document.querySelector('#language-select').focus()");
+  await click("[data-testid=backup-list] li button");
+  const described = await evaluate("document.getElementById(document.activeElement.getAttribute('aria-describedby'))?.innerText ?? ''");
+  expect(name("backups-asked-again"), (await evaluate(asked)) && (await evaluate(seen("[data-testid=backup-ask-yes]"))) && described.includes("Sample Notes 1.4.0"), "같은 백업을 다시 물을 때 확인으로 옮기지 않거나 대상을 읽어 주지 않음");
+  await answer({ remove_backups: { removed: [], failed: [] }, list_backups: { error: { code: "core_sample_unreadable" } }, load_update_history: history });
+  await click("[data-testid=backup-ask-yes]");
+  await sleep(200);
+  await showBackups();
+  await capture(name("backups-unreadable"));
+  expect(name("backups-unreadable"), !(await text(backupTitle)).includes(TEXTS[lang]["common.checking"] ?? SHARED[lang]["common.checking"]) && (await text("[data-testid=backups-error]")).includes("core_sample_unreadable"), "목록을 읽지 못했는데 확인 중으로 남거나 이유가 없음");
+  // 화면 읽기 프로그램은 미리 있던 자리에 글이 들어올 때만 읽는다.
+  const status = "document.querySelector('#keep-backups-input').closest('div').querySelector('[role=status]')";
+  await evaluate(`void (window.statusBefore = ${status})`);
+  await click("#keep-backups-input");
+  expect(name("backups-off-spoken"), await evaluate(`Boolean(window.statusBefore?.innerText) && window.statusBefore === ${status}`), "보관을 껐을 때의 안내를 읽어 주지 않음");
+
+  // 지워질 백업을 확인하는 동안 두 번 누르거나 닫아도 한 번만 저장한다.
+  await go("backups", "&qaSettings=1");
+  await type("#backup-count-input", "10");
+  await answer({ preview_backup_limits: { held: [] }, update_settings: { error: { code: "settings_save_failed_sample" } }, list_backups: qaBackups });
+  await evaluate(`(() => { const b = document.querySelector("${RUN}"); b.click(); b.click(); })()`);
+  await sleep(120);
+  const lockedWhileAsking = await locked();
+  await pressEscape();
+  expect(name("backups-save-once"), lockedWhileAsking && (await count("dialog[open]")) === 1, "저장하는 동안 설정을 바꾸거나 닫을 수 있음");
+  await release();
+  expect(name("backups-save-once"), (await sent("preview_backup_limits")).length === 1 && (await sent("update_settings")).length === 1, "두 번 누르면 두 번 저장함");
+  // 지워질 백업을 알 수 없으면 저장하지 않는다.
+  await go("backups", "&qaSettings=1");
+  await type("#backup-count-input", "1");
+  await answer({ preview_backup_limits: { error: { code: "core_sample_unreadable" } }, update_settings: { error: { code: "settings_save_failed_sample" } }, list_backups: qaBackups });
+  await click(RUN);
+  await sleep(150);
+  expect(name("backups-preview-failed"), (await sent("update_settings")).length === 0 && (await text("[data-testid=settings-error]")).includes("core_sample_unreadable"), "지워질 백업을 확인하지 못했는데 저장하거나 이유를 알리지 않음");
 
   await go("backups", "&qaUpdate=confirm");
   await capture(name("backup-estimate"));
