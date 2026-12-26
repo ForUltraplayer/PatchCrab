@@ -35,7 +35,7 @@ fn wide(text: &str) -> Vec<u16> {
 fn enter_desktop(name: &str) {
     unsafe {
         let desktop = CreateDesktopW(wide(name).as_ptr(), std::ptr::null(), std::ptr::null(), 0, GENERIC_ALL, std::ptr::null());
-        assert!(!desktop.is_null() && SetThreadDesktop(desktop) != 0);
+        assert!(!desktop.is_null() && SetThreadDesktop(desktop) != 0, "{:?} {}", desktop, std::io::Error::last_os_error());
     }
 }
 
@@ -179,11 +179,18 @@ fn app_at(dir: &Path, exe: &Path) -> AppEntry {
 
 impl Sample {
     fn start(mode: &str) -> Self {
-        let desktop = format!("AppKeepTest-{}-{mode}", std::process::id());
+        Self::start_with(mode, |_| {})
+    }
+
+    fn start_with(mode: &str, prepare: impl FnOnce(&Path)) -> Self {
+        // 같은 방식의 시험을 동시에 실행해도 데스크톱을 함께 쓰지 않게 한다.
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let desktop = format!("AppKeepTest-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
         enter_desktop(&desktop);
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("sample.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        prepare(&exe);
         let child = Command::new(&exe)
             .args(["--ignored", "--exact", "update::close::tests::sample_window"])
             .env(MODE, mode)
@@ -217,7 +224,8 @@ fn closes_a_window_normally() {
     let mut sample = Sample::start("normal");
     let outcome = request_close(&sample.scope(), Duration::from_secs(10), &|| false, &|_| {});
     assert!(outcome.closed && outcome.remaining.is_empty(), "{outcome:?}");
-    assert_eq!(outcome.reopen_path.as_deref(), Some(&*sample.dir.path().join("sample.exe").to_string_lossy()));
+    let exe = sample.dir.path().join("sample.exe").to_string_lossy().into_owned();
+    assert_eq!(outcome.reopen, Some(ReopenTarget { path: exe, args: String::new() }));
     sample.child.wait().unwrap();
     assert!(!sample.alive());
 }
@@ -295,6 +303,23 @@ fn stops_early_when_the_program_moves_to_the_tray() {
 fn never_asks_a_program_without_a_window() {
     let mut sample = Sample::start("background");
     let outcome = request_close(&sample.scope(), Duration::from_secs(15), &|| false, &|_| panic!("기다리지 않아야 함"));
-    assert_eq!((outcome.closed, outcome.phase, outcome.reopen_path), (false, Some(ClosePhase::NoWindow), None));
+    assert_eq!((outcome.closed, outcome.phase, &outcome.reopen), (false, Some(ClosePhase::NoWindow), &None));
     assert!(sample.alive());
+}
+
+/// 트레이에만 있는 프로그램은 창이 없어 강제로 끝내야 하고, 그 뒤에도 다시 열 수 있어야 한다.
+#[test]
+fn a_tray_program_can_be_reopened_after_it_is_ended() {
+    // 시험 프로그램은 콘솔용이므로 실행 파일 헤더의 종류를 창을 쓰는 프로그램으로 바꾼다.
+    let mut sample = Sample::start_with("background", |exe| {
+        let mut bytes = std::fs::read(exe).unwrap();
+        let header = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+        bytes[header + 92..header + 94].copy_from_slice(&2u16.to_le_bytes());
+        std::fs::write(exe, bytes).unwrap();
+    });
+    let asked = request_close(&sample.scope(), Duration::from_secs(5), &|| false, &|_| {});
+    let outcome = force_close(&sample.scope(), &asked.remaining);
+    let exe = sample.dir.path().join("sample.exe").to_string_lossy().into_owned();
+    assert_eq!((outcome.closed, outcome.reopen), (true, Some(ReopenTarget { path: exe, args: String::new() })));
+    assert!(!sample.alive());
 }

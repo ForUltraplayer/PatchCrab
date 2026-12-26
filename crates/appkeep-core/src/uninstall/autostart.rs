@@ -48,6 +48,32 @@ pub fn find(install_location: Option<&str>, executable_path: Option<&str>) -> Ve
     found
 }
 
+/// 로그인할 때 프로그램을 시작하는 명령. 시작 프로그램 폴더의 바로 가기는 그 파일을 그대로 열면 된다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartCommand {
+    pub path: PathBuf,
+    pub args: String,
+}
+
+/// 설치 폴더 안의 실행 파일을 시작하는 `Run` 등록과 바로 가기. 예약 작업과 서비스는 조건이 따로 있어 넣지 않는다.
+#[cfg(windows)]
+pub(crate) fn start_commands(dir: &Path) -> Vec<StartCommand> {
+    let own = [folder_key(&dir.to_string_lossy())];
+    if own[0].len() <= 4 {
+        return Vec::new();
+    }
+    let registered = run_values().into_iter().filter_map(|(_, value)| super::split_command(&value));
+    let links = startup_dirs().into_iter().flat_map(|(root, kind)| {
+        let files = matching_files(&root, &own, kind).into_iter().map(move |entry| root.join(entry.name));
+        files.filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect::<Vec<_>>()
+    });
+    registered
+        .filter(|(path, _)| normalize_exe_path_key(&path.to_string_lossy()).starts_with(&own[0]))
+        .map(|(path, args)| StartCommand { path, args })
+        .chain(links.map(|path| StartCommand { path, args: String::new() }))
+        .collect()
+}
+
 fn mentions(text: &str, needles: &[String]) -> bool {
     let text = if cfg!(windows) { text.replace('/', "\\").to_lowercase() } else { text.to_string() };
     needles.iter().any(|n| text.contains(n))
@@ -123,12 +149,13 @@ fn matching_files(root: &Path, needles: &[String], kind: AutostartKind) -> Vec<A
     found
 }
 
+/// `Run` 키의 (이름, 명령)
 #[cfg(windows)]
-fn registered_values(needles: &[String]) -> Vec<AutostartEntry> {
+fn run_values() -> Vec<(String, String)> {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
     const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
-    let mut found: Vec<AutostartEntry> = Vec::new();
+    let mut found = Vec::new();
     for (root, view) in [
         (HKEY_CURRENT_USER, KEY_WOW64_64KEY),
         (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
@@ -138,13 +165,23 @@ fn registered_values(needles: &[String]) -> Vec<AutostartEntry> {
             continue;
         };
         let names: Vec<String> = key.enum_values().flatten().map(|(name, _)| name).collect();
-        found.extend(
-            names
-                .into_iter()
-                .filter(|name| key.get_value::<String, _>(name).is_ok_and(|v| mentions(&v, needles)))
-                .map(|name| AutostartEntry { kind: AutostartKind::RunKey, name }),
-        );
+        found.extend(names.into_iter().filter_map(|name| {
+            let value = key.get_value::<String, _>(&name).ok()?;
+            Some((name, value))
+        }));
     }
+    found
+}
+
+#[cfg(windows)]
+fn registered_values(needles: &[String]) -> Vec<AutostartEntry> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    let mut found: Vec<AutostartEntry> = run_values()
+        .into_iter()
+        .filter(|(_, value)| mentions(value, needles))
+        .map(|(name, _)| AutostartEntry { kind: AutostartKind::RunKey, name })
+        .collect();
     if let Ok(services) =
         RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services", KEY_READ)
     {

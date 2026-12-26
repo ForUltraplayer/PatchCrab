@@ -195,7 +195,7 @@ export function UpdateModal({
   /** 다른 패키지도 바꿔야 해서 멈춘 항목. 결과를 본 뒤 다시 할 때 확인받는다. */
   const [changedIds, setChangedIds] = useState<string[]>([]);
   const closer = useCloser(true, (closed) => {
-    setReopenable((prev) => [...prev, ...closed.filter((c) => c.reopen_path).map((c) => c.app_id)]);
+    setReopenable((prev) => [...prev, ...closed.filter((c) => c.reopen).map((c) => c.app_id)]);
     void onRefreshPlan(overrides);
   });
 

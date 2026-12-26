@@ -1873,6 +1873,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         let next = message_or(lang, r.next_action_i18n.as_ref(), next);
                         println!("    {}", tr!(lang, "update.next_action", action = next));
                     }
+                    if let Some(command) = &r.reopen_command {
+                        println!("    {}", tr!(lang, "update.reopen", command = command));
+                    }
                     if let Some(command) = &r.reinstall_command {
                         println!("    {}", tr!(lang, "update.reinstall", command = command));
                     }

@@ -31,6 +31,7 @@ use crate::update::drivers::{self, DriverService, ReadDrivers};
 use crate::update::host::{self, KeepAwake};
 use crate::update::install_state::{self, InstallState, Probe, StateBasis};
 use crate::update::privilege::{self, InstallerProfile};
+use crate::update::reopen::ReopenTarget;
 use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::services::{self, ProgramService, ServiceControl, ServiceOutcome, Stopped};
@@ -530,6 +531,9 @@ pub struct UpdateItemResult {
     /// 삭제된 프로그램을 다시 설치하는 명령
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reinstall_command: Option<String>,
+    /// 업데이트하려고 닫은 프로그램을 다시 여는 명령. 실행하지 않고 보여 주기만 한다(CLI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopen_command: Option<String>,
     /// 업데이트하는 동안 멈춘 서비스를 되돌린 결과
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<ServiceOutcome>,
@@ -1605,6 +1609,7 @@ pub(crate) async fn run_plan(
         // 안전 게이트 확인 (우회 불가 차단 먼저 검사)
         let scope = RunningScope { app: &app, apps: &snapshot.apps, config: &config, services: service_control };
         let mut gate = check_safety_gates(item, &scope, options, runtime);
+        let mut reopen_command = None;
         if options.close_running && gate.as_ref().is_some_and(|(code, ..)| *code == BlockCode::RunningProcess) {
             emit("close", false, 0, None, msg!(ProgressClosing, name = &app.name));
             let stopped = || cancel.load(Ordering::Relaxed) || stop_after_current.load(Ordering::Relaxed);
@@ -1618,10 +1623,11 @@ pub(crate) async fn run_plan(
             let closed =
                 close::request_or_force(&scope, options.force_close, close::CLI_TOTAL_LIMIT, &stopped, &on_wait);
             rec.log.write(&closed.log_event(options.force_close));
+            reopen_command = closed.reopen.as_ref().filter(|_| closed.closed).map(ReopenTarget::command);
             gate = check_safety_gates(item, &scope, options, runtime);
         }
         if let Some((code, msg, next)) = gate {
-            let res = make_result(
+            let blocked = make_result(
                 item,
                 HistoryOutcome::Failed,
                 None,
@@ -1634,6 +1640,7 @@ pub(crate) async fn run_plan(
                 None,
                 Vec::new(),
             );
+            let res = UpdateItemResult { reopen_command, ..blocked };
             record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
             results.push(res);
             continue;
@@ -1671,7 +1678,7 @@ pub(crate) async fn run_plan(
                             None,
                             Vec::new(),
                         );
-                        let res = UpdateItemResult { services: restored, ..failed };
+                        let res = UpdateItemResult { services: restored, reopen_command, ..failed };
                         record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
                         results.push(res);
                         continue;
@@ -1715,6 +1722,7 @@ pub(crate) async fn run_plan(
         };
 
         let mut res = with_install_state(res, &app, &known_entries, runtime).await;
+        res.reopen_command = reopen_command.filter(|_| res.install_state != Some(InstallState::Removed));
         if let Some(stopped) = stopped {
             emit("start_services", false, 0, None, msg!(ProgressStartServices, services = service_names(&services)));
             let updated = matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired);
@@ -4181,6 +4189,7 @@ fn make_result(
         scope_change: None,
         winget_log: None,
         reinstall_command: None,
+        reopen_command: None,
         services: Vec::new(),
         block_code,
         reason: reason.to_string(),

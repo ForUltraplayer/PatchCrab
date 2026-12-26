@@ -28,6 +28,8 @@ mod autostart;
 mod recycle;
 
 pub use autostart::{AutostartEntry, AutostartKind};
+#[cfg(windows)]
+pub(crate) use autostart::{StartCommand, start_commands};
 
 /// 계획 화면에 이름을 적는 파일 수. 개수와 용량은 전체를 센다.
 const FILE_LIST_LIMIT: usize = 200;

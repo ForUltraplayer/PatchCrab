@@ -12,6 +12,7 @@ pub mod handoff;
 pub mod host;
 pub mod install_state;
 pub mod privilege;
+pub mod reopen;
 pub mod run_lock;
 pub mod run_slot;
 pub mod runner;
@@ -28,7 +29,7 @@ pub use backup::{
     BackupRecord, HistoryLoadResult, HistoryOutcome, HistoryRecord, HistoryStore, OverlayError,
     OverlayOutcome, PreservedConfigFile,
 };
-pub use close::{CLOSE_LIMIT, CloseOutcome, ClosePhase, CloseProgress, close_app, close_app_or_force, force_close_app, reopen_program};
+pub use close::{CLOSE_LIMIT, CloseOutcome, ClosePhase, CloseProgress, close_app, close_app_or_force, force_close_app};
 pub use install_state::{InstallState, StateBasis};
 pub use runner::{
     BlockCode, NotRunItem, NotRunReason, OutcomeCounts, PlanStore, ProgressWait, RollbackOutcome, RunControl, ScopeChange, ScopeChangeKind, UpdateExecuteOptions, UpdateItemResult, UpdateMethod,
@@ -37,6 +38,7 @@ pub use runner::{
     execute_update_plan, execute_update_plan_with_runtime, prepare_admin_plan, prepare_update_plan,
     prepare_update_plan_with_client, rollback_any, rollback_app, rollback_app_with_runtime,
 };
+pub use reopen::ReopenTarget;
 pub use run_lock::RunLock;
 pub use system::refresh_package_index;
 pub use run_slot::{RunGuard, RunSlot};

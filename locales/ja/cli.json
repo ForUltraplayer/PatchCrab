@@ -93,6 +93,7 @@
   "update.removed_notice": "注意: 失敗した項目のうち {count} 件はアプリが削除されました。下の案内に従って再インストールしてください。",
   "update.install_state": "インストール状態: {state}",
   "update.reinstall": "再インストールのコマンド: {command}",
+  "update.reopen": "更新のために閉じたアプリを開き直すコマンド: {command}",
   "update.not_run": "未実行 {count} 件 (失敗ではありません):",
   "update.retry_failed": "失敗した項目だけをやり直すには: {command}",
   "update.admin_command": "管理者権限が必要な項目は、管理者ターミナルでもう一度準備してください: {command}",

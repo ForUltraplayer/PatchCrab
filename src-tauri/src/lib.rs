@@ -14,7 +14,7 @@ use appkeep_core::state::{AppPaths, InventoryStore};
 use appkeep_core::update::{
     BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
     UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, UpdateRuntime, backup as update_backup, close_app as core_close_app,
-    force_close_app as core_force_close_app, reopen_program, execute_update_plan as core_execute_update_plan,
+    force_close_app as core_force_close_app, reopen::{self, ReopenTarget}, execute_update_plan as core_execute_update_plan,
     handoff::{self, Handoff}, prepare_admin_plan as core_prepare_admin_plan,
     prepare_update_plan as core_prepare_update_plan, refresh_package_index as core_refresh_package_index, rollback_any, sys,
 };
@@ -60,8 +60,8 @@ struct UninstallState {
 struct CloseState {
     /// 닫히기를 기다리는 프로그램 ID와 기다리기를 멈추는 신호
     waiting: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    /// 닫기 전에 창이 있던 실행 파일. 화면이 보낸 경로가 아니라 여기에 있는 것만 다시 연다.
-    reopen: Mutex<HashMap<String, String>>,
+    /// 닫은 프로그램을 다시 열 대상. 화면이 보낸 경로가 아니라 여기에 있는 것만 연다.
+    reopen: Mutex<HashMap<String, ReopenTarget>>,
 }
 
 /// 화면에 보여 준 관리자 권한 계획. 저장된 파일이 바뀌어도 확인한 내용만 실행하도록 여기에 있는 것을 넘긴다.
@@ -795,10 +795,10 @@ fn stop_after_current(state: tauri::State<'_, RunSlot>, stop: bool) -> bool {
 
 fn remember_reopen(state: &CloseState, outcome: &CloseOutcome) {
     if outcome.closed
-        && let Some(path) = &outcome.reopen_path
+        && let Some(target) = &outcome.reopen
         && let Ok(mut slot) = state.reopen.lock()
     {
-        slot.insert(outcome.app_id.clone(), path.clone());
+        slot.insert(outcome.app_id.clone(), target.clone());
     }
 }
 
@@ -861,7 +861,7 @@ async fn force_close_app(
 fn reopen_app(state: tauri::State<'_, CloseState>, app_id: String) -> Result<(), Message> {
     let missing = || msg!(ReopenFailed);
     let saved = state.reopen.lock().ok().and_then(|slot| slot.get(&app_id).cloned()).ok_or_else(missing)?;
-    reopen_program(&AppPaths::resolve(), &app_id, Path::new(&saved))?;
+    reopen::open(&AppPaths::resolve(), &app_id, &saved)?;
     Ok(())
 }
 

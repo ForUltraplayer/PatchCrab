@@ -722,7 +722,7 @@ export interface CloseOutcome {
   close_block: CloseBlock | null;
   phase: ClosePhase | null;
   remaining: RunningProcess[];
-  reopen_path: string | null;
+  reopen: { path: string; args?: string } | null;
 }
 
 /** 성공하지 못한 항목을 실행한 뒤 다시 읽은 설치 상태 */

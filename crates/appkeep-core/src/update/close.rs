@@ -5,16 +5,14 @@
 //! Windows의 창이 없는 트레이 프로그램에는 요청할 표준 방법이 없어 보내지 않고, 트레이에서 끝내도록 안내한다.
 
 use crate::diagnostics::log::{Event, Log};
-use crate::detect::pe_version::is_helper_exe;
-use crate::detect::program;
 use crate::message::Message;
 use crate::state::{AppPaths, InventoryStore};
 use crate::update::sys;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
+use crate::update::reopen::{self, ReopenTarget};
 use crate::update::services;
 use crate::{AppKeepError, Result, load_config};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(200);
@@ -58,8 +56,8 @@ pub struct CloseOutcome {
     /// 닫히지 않았을 때의 마지막 상태
     pub phase: Option<ClosePhase>,
     pub remaining: Vec<RunningProcess>,
-    /// 닫기 전에 창이 있던 실행 파일. "다시 열기"에 쓴다.
-    pub reopen_path: Option<String>,
+    /// "다시 열기"로 열 대상. 닫혔을 때만 쓴다.
+    pub reopen: Option<ReopenTarget>,
 }
 
 impl CloseOutcome {
@@ -133,42 +131,6 @@ fn logged(paths: &AppPaths, forced: bool, outcome: Result<CloseOutcome>) -> Resu
     outcome
 }
 
-/// 닫았던 프로그램을 연다. 업데이트로 실행 파일의 위치가 바뀌었으면 다시 읽은 목록의 위치를 쓴다.
-/// Windows에서는 `explorer.exe`로 열어 AppKeep이 관리자 권한이어도 프로그램은 일반 권한으로 실행되게 한다.
-/// Linux에는 그런 방법이 없어, AppKeep을 관리자 권한으로 실행했으면 열지 않는다.
-pub fn reopen_program(paths: &AppPaths, app_id: &str, saved: &Path) -> Result<()> {
-    let runnable = |path: &Path| program::is_program_file(path) && (cfg!(windows) || !sys::is_process_elevated());
-    let moved = || {
-        let apps = InventoryStore::new(paths.inventory_path()).load().ok()??.apps;
-        let path = PathBuf::from(apps.into_iter().find(|a| a.id == app_id)?.executable_path?);
-        (!is_helper_exe(&path)).then_some(path)
-    };
-    let program = Some(saved.to_path_buf())
-        .filter(|p| runnable(p))
-        .or_else(|| moved().filter(|p| runnable(p)))
-        .ok_or_else(|| AppKeepError::InvalidInput(msg!(ReopenFailed)))?;
-    #[cfg(windows)]
-    {
-        let explorer = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default().join("explorer.exe");
-        let mut command = std::process::Command::new(explorer);
-        // 경로에 쉼표가 있으면 나누어 읽으므로 항상 따옴표로 묶는다.
-        std::os::windows::process::CommandExt::raw_arg(&mut command, format!("\"{}\"", program.display()));
-        command.spawn()?;
-    }
-    #[cfg(not(windows))]
-    {
-        use std::process::Stdio;
-        let mut command = std::process::Command::new(&program);
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        super::sys::outside_app_image(&mut command);
-        // AppKeep을 닫아도 함께 끝나지 않게 한다.
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command.spawn()?;
-        std::thread::spawn(move || child.wait());
-    }
-    Ok(())
-}
-
 fn with_scope<T>(
     paths: &AppPaths,
     app_id: &str,
@@ -195,7 +157,7 @@ fn outcome(scope: &RunningScope<'_>, check: RunningCheck) -> CloseOutcome {
         close_block: check.close_block(),
         phase: None,
         remaining: check.processes,
-        reopen_path: None,
+        reopen: None,
     }
 }
 
@@ -213,11 +175,7 @@ pub fn request_close(
     if before.is_empty() {
         return CloseOutcome { phase: Some(ClosePhase::NoWindow), ..outcome(scope, first) };
     }
-    let reopen_path = first
-        .processes
-        .iter()
-        .find(|p| before.iter().any(|w| w.pid == p.pid) && can_reopen(p))
-        .map(|p| p.path.clone());
+    let reopen = reopen::find(scope, &first.processes, &|p| before.iter().any(|w| w.pid == p.pid) && sys::can_reopen(p.pid));
     before.iter().for_each(windows::request_close);
 
     let mut waited = Duration::ZERO;
@@ -227,7 +185,7 @@ pub fn request_close(
         std::thread::sleep(POLL);
         let now = scope.check();
         if now.processes.is_empty() {
-            return CloseOutcome { reopen_path, ..outcome(scope, now) };
+            return CloseOutcome { reopen, ..outcome(scope, now) };
         }
         let phase = windows::phase(&now.processes, &before);
         on_progress(CloseProgress {
@@ -243,18 +201,9 @@ pub fn request_close(
         }
         windowless = if phase == ClosePhase::NoWindow { windowless + elapsed } else { Duration::ZERO };
         if waited >= limit || windowless >= TRAY_GRACE || stop() {
-            return CloseOutcome { phase: Some(phase), reopen_path, ..outcome(scope, now) };
+            return CloseOutcome { phase: Some(phase), reopen, ..outcome(scope, now) };
         }
     }
-}
-
-/// 창이 있는 프로그램만 다시 열 수 있다. Windows에서는 이미 창으로 가려냈다.
-fn can_reopen(process: &RunningProcess) -> bool {
-    #[cfg(windows)]
-    let shown = process.pid != 0;
-    #[cfg(not(windows))]
-    let shown = sys::has_window_environment(process.pid);
-    shown
 }
 
 pub fn force_close(scope: &RunningScope<'_>, confirmed: &[RunningProcess]) -> CloseOutcome {
@@ -262,11 +211,9 @@ pub fn force_close(scope: &RunningScope<'_>, confirmed: &[RunningProcess]) -> Cl
     if first.close_block().is_some() {
         return outcome(scope, first);
     }
-    let reopen_path = first
-        .processes
-        .iter()
-        .find(|p| windows::visible(std::slice::from_ref(p)).iter().any(|w| w.pid == p.pid) && can_reopen(p))
-        .map(|p| p.path.clone());
+    let reopen = reopen::find(scope, &first.processes, &|p| {
+        windows::visible(std::slice::from_ref(p)).iter().any(|w| w.pid == p.pid) && sys::can_reopen(p.pid)
+    });
     first
         .processes
         .iter()
@@ -274,7 +221,7 @@ pub fn force_close(scope: &RunningScope<'_>, confirmed: &[RunningProcess]) -> Cl
         .for_each(windows::terminate);
     let now = scope.check();
     let phase = (!now.processes.is_empty()).then_some(ClosePhase::Waiting);
-    CloseOutcome { phase, reopen_path, ..outcome(scope, now) }
+    CloseOutcome { phase, reopen, ..outcome(scope, now) }
 }
 
 #[cfg(windows)]

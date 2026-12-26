@@ -102,6 +102,7 @@
   "update.removed_notice": "Warning: {count} of the failed items were removed from this PC. Follow the steps below to reinstall.",
   "update.install_state": "Install state: {state}",
   "update.reinstall": "Reinstall command: {command}",
+  "update.reopen": "To open the app that was closed for the update: {command}",
   "update.not_run": "{count} not started (not failures):",
   "update.retry_failed": "To retry only the failed apps: {command}",
   "update.admin_command": "For items that need administrator rights, prepare them again in an administrator terminal: {command}",

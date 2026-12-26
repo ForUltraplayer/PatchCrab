@@ -91,6 +91,7 @@
   "update.removed_notice": "주의: 실패한 항목 가운데 {count}개는 프로그램이 삭제되었습니다. 아래 안내에 따라 다시 설치하세요.",
   "update.install_state": "설치 상태: {state}",
   "update.reinstall": "다시 설치하는 명령: {command}",
+  "update.reopen": "업데이트하려고 닫은 프로그램을 다시 여는 명령: {command}",
   "update.not_run": "실행하지 않은 항목 {count}개(실패 아님):",
   "update.retry_failed": "실패한 항목만 다시 하려면: {command}",
   "update.admin_command": "관리자 권한이 필요한 항목은 관리자 터미널에서 다시 준비하세요: {command}",

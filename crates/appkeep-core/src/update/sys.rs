@@ -264,6 +264,88 @@ pub fn run_as_admin(file_path: &Path, parameters: &str, on_wait: &mut dyn FnMut(
     .expect("기다리기를 멈추지 않음")
 }
 
+/// 인자까지 넘겨 일반 권한으로 실행한다. AppKeep이 관리자 권한이면 바탕 화면을 띄운 `explorer.exe`의 권한을 빌린다.
+/// 실행하지 못하면 거짓이다.
+#[cfg(windows)]
+pub fn spawn_without_admin(program: &Path, args: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let folder = program.parent().unwrap_or(Path::new("."));
+    if !is_process_elevated() {
+        return std::process::Command::new(program).raw_arg(args).current_dir(folder).spawn().is_ok();
+    }
+    spawn_as_shell(program, args, folder)
+}
+
+#[cfg(windows)]
+fn spawn_as_shell(program: &Path, args: &str, folder: &Path) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY,
+        TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessWithTokenW, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+        STARTUPINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    let wide = |text: &OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (application, folder) = (wide(program.as_os_str()), wide(folder.as_os_str()));
+    let mut command = wide(OsStr::new(&format!("\"{}\" {args}", program.display())));
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetShellWindow(), &mut pid);
+        let shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if pid == 0 || shell.is_null() {
+            return false;
+        }
+        let (mut token, mut primary): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let opened = OpenProcessToken(shell, TOKEN_DUPLICATE, &mut token) != 0;
+        CloseHandle(shell);
+        if !opened {
+            return false;
+        }
+        let access = TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+        let duplicated =
+            DuplicateTokenEx(token, access, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut primary) != 0;
+        CloseHandle(token);
+        if !duplicated {
+            return false;
+        }
+        let startup = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+        let mut process = PROCESS_INFORMATION::default();
+        let started = CreateProcessWithTokenW(
+            primary,
+            0,
+            application.as_ptr(),
+            command.as_mut_ptr(),
+            0,
+            std::ptr::null(),
+            folder.as_ptr(),
+            &startup,
+            &mut process,
+        ) != 0;
+        CloseHandle(primary);
+        if started {
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        }
+        started
+    }
+}
+
+/// 창이 있는 프로그램만 다시 열 수 있다. Windows에서는 창으로 이미 가려냈다.
+#[cfg(windows)]
+pub(crate) fn can_reopen(pid: u32) -> bool {
+    pid != 0
+}
+
+#[cfg(not(windows))]
+pub(crate) fn can_reopen(pid: u32) -> bool {
+    has_window_environment(pid)
+}
+
 #[cfg(not(windows))]
 pub fn run_as_admin(_file_path: &Path, _parameters: &str, _on_wait: &mut dyn FnMut()) -> ShellExecOutcome {
     ShellExecOutcome::Failed(msg!(InstallerWindowsOnly))
