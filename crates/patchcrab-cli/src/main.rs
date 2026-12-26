@@ -23,7 +23,7 @@ use patchcrab_core::update::system::SystemRunner;
 use patchcrab_core::uninstall::{execute_uninstall, prepare_uninstall};
 use patchcrab_core::{
     PatchCrabError, BatchSuggestOptions, check_updates, find_winget_candidates, hydrate_snapshot_for_view, load_config,
-    msg, old_data, refresh, register_manual_app, risk as core_risk, save_config_and_refresh, scan_inventory_with_paths,
+    msg, refresh, register_manual_app, risk as core_risk, save_config_and_refresh, scan_inventory_with_paths,
     set_app_note, set_link_package, set_origin_hidden, set_received_shown, set_winget_id, split_full_name, status, suggest_all_repos, suggest_repos,
     unregister_manual_app, version,
 };
@@ -574,8 +574,6 @@ struct ErrorOutput {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // 설치 프로그램이 부를 때는 자료를 건드리지 않는다.
-    let old_data = if std::env::args_os().nth(1).is_some_and(|a| a == "installer-path") { None } else { old_data::move_to_new_name() };
     install_panic_hook(AppPaths::resolve());
     patchcrab_core::update::system::use_sudo();
     let args = std::env::args_os().collect::<Vec<_>>();
@@ -590,9 +588,6 @@ async fn main() -> ExitCode {
         .and_then(|matches| Cli::from_arg_matches(&matches))
         .unwrap_or_else(|e| e.exit());
     let json = cli.json;
-    if let Some(notice) = old_data {
-        eprintln!("{}", tr!(lang, "warning_prefix", message = message(lang, &notice)));
-    }
     match Box::pin(run(cli, lang)).await {
         Ok(code) => ExitCode::from(code),
         Err(err) => {

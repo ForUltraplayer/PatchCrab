@@ -574,7 +574,6 @@ export interface InitialPayload {
   /** 저장소를 공개한 뒤에만 제보하기 단추를 보여 준다. */
   reports_open: boolean;
   log_dir: string;
-  old_data_notice?: Message | null;
   platform: Platform;
   snapshot: InventorySnapshot | null;
   summary: ScanSummary | null;
@@ -1032,7 +1031,7 @@ export interface WingetDescriptionUpdate {
 
 export interface QaPayload
   extends Pick<InitialPayload, "config" | "snapshot" | "summary">,
-    Partial<Pick<InitialPayload, "running_as_admin" | "other_account" | "reports_open" | "old_data_notice" | "platform">> {
+    Partial<Pick<InitialPayload, "running_as_admin" | "other_account" | "reports_open" | "platform">> {
   icons?: Record<string, string>;
   qaPlan?: UpdatePlan;
   qaProgress?: UpdateProgressEvent;

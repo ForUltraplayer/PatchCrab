@@ -349,10 +349,7 @@ async function checkConfirm(lang, theme, size) {
 
   await go("limited");
   await capture(name("limited"));
-  expect(name("limited"), (await text("[data-testid=old-data-banner]")).includes("OldName"), "옮기지 않은 이전 자료의 위치를 알리지 않음");
   expect(name("limited"), await evaluate("[...document.querySelectorAll('[role=status] > svg, [role=alert] > svg')].every((icon) => Math.abs(icon.getBoundingClientRect().top - icon.nextElementSibling.getBoundingClientRect().top) < 8)"), "배너의 아이콘이 글과 다른 줄에 있음");
-  await click("[data-testid=old-data-banner] button");
-  expect(name("limited"), (await count("[data-testid=old-data-banner]")) === 0, "이전 자료 안내를 닫을 수 없음");
   const shown = await evaluate("document.body.innerText");
   expect(name("limited"), shown.includes("gh auth login") && shown.includes(SHARED[lang]["core.winget_not_installed"]), "요청 한도나 winget이 없을 때의 해결 방법이 없음");
 

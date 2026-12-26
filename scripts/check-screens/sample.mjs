@@ -546,7 +546,6 @@ export const SAMPLES = {
   first_linux: { ...base, platform: "linux", snapshot: null, summary: null },
   limited: {
     ...base,
-    old_data_notice: message("old_data_kept", { path: "C:\\Users\\me\\AppData\\Local\\OldName" }),
     snapshot: {
       ...base.snapshot,
       winget_error: "x",

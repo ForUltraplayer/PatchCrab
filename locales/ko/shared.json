@@ -352,8 +352,6 @@
   "core.progress_preflight": "업데이트 계획과 실행 조건을 확인하는 중...",
   "core.winget_exit_code": "종료 코드 {code}: {detail}",
   "core.winget_launch_failed": "winget을 실행하지 못했습니다({exe}): {detail}",
-  "core.old_data_kept": "이전 이름으로 저장한 자료가 {path}에 남아 있습니다. 지금은 새 폴더의 자료를 쓰며 이전 자료는 바꾸지 않았습니다. 필요 없으면 이전 폴더를 직접 삭제하세요.",
-  "core.old_data_not_moved": "이전 이름으로 저장한 자료를 옮기지 못해 {path} 폴더를 그대로 씁니다. 자료는 바뀌지 않았습니다. 이전 버전의 앱과 명령을 모두 끝낸 뒤 {app} 앱을 다시 실행하면 옮깁니다.",
   "core.winget_not_installed": "이 PC에 winget이 없어 winget에 등록된 프로그램의 업데이트를 확인하지 못했습니다. 다른 출처의 프로그램은 그대로 확인합니다. winget은 Microsoft Store의 '앱 설치 관리자'를 설치하면 쓸 수 있습니다.",
   "core.winget_upgrade_list_failed": "winget 업데이트 목록을 조회하지 못했습니다: {detail}",
   "core.winget_list_failed": "winget 설치 목록을 조회하지 못했습니다: {detail}",

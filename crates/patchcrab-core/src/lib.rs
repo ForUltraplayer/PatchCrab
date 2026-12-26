@@ -10,7 +10,6 @@ pub mod icons;
 pub mod model;
 pub mod origin;
 pub mod paths;
-pub mod old_data;
 pub mod product;
 #[cfg(test)]
 #[path = "../tests/common/program.rs"]

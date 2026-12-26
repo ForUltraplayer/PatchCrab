@@ -352,8 +352,6 @@
   "core.progress_preflight": "計画との一致と実行条件を確認中...",
   "core.winget_exit_code": "終了コード {code}: {detail}",
   "core.winget_launch_failed": "winget を起動できません ({exe}): {detail}",
-  "core.old_data_kept": "以前の名前で保存したデータが {path} に残っています。現在は新しいフォルダーのデータを使用しており、以前のデータは変更していません。不要であれば、以前のフォルダーを自分で削除してください。",
-  "core.old_data_not_moved": "以前の名前で保存したデータを移動できなかったため、{path} をそのまま使用します。データは変更されていません。以前のバージョンのアプリとコマンドをすべて終了してから {app} をもう一度起動すると移動します。",
   "core.winget_not_installed": "この PC に winget がないため、winget に登録されたアプリの更新を確認できませんでした。ほかの入手元のアプリはそのまま確認します。winget を使うには、Microsoft Store の「アプリ インストーラー」をインストールしてください。",
   "core.winget_upgrade_list_failed": "winget の更新一覧を取得できません: {detail}",
   "core.winget_list_failed": "winget のアプリ一覧を取得できません: {detail}",

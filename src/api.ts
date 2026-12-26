@@ -97,7 +97,6 @@ export async function loadInitialState(): Promise<InitialPayload> {
       running_as_admin: data.running_as_admin ?? false,
       other_account: data.other_account ?? false,
       reports_open: data.reports_open ?? false,
-      old_data_notice: data.old_data_notice,
       log_dir: data.platform === "linux" ? "~/.local/state/patchcrab/logs" : "%LOCALAPPDATA%\\PatchCrab\\logs",
       platform: data.platform ?? "windows",
       config: data.config,

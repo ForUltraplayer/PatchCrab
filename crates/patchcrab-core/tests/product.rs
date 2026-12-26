@@ -73,9 +73,9 @@ fn every_place_uses_the_same_product_name() {
     assert!(defined("CLI_NAME", product::COMMAND) && (cfg!(not(windows)) || defined("DATA_FOLDER", product::DATA_FOLDER)));
 }
 
-/// 이전 이름은 자료를 옮기고 임시 폴더를 정리하는 곳에만 남아야 한다.
+/// 이전 이름으로 공개한 적이 없으므로 저장소의 어떤 파일에도 남기지 않는다.
 #[test]
-fn the_previous_name_is_left_only_where_it_is_needed() {
+fn the_previous_name_is_not_left_anywhere() {
     fn files(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
         fs::read_dir(folder).unwrap().flatten().for_each(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -90,8 +90,8 @@ fn the_previous_name_is_left_only_where_it_is_needed() {
             }
         });
     }
-    let old = product::OLD_DATA_FOLDER.to_lowercase();
-    let forms = [old.clone(), old.replace("keep", "-keep"), old.replace("keep", "_keep"), old.replace("keep", " keep")];
+    // 이 파일도 확인하므로 이전 이름을 나누어 적는다.
+    let forms = ["", "-", "_", " "].map(|between| ["app", "keep"].join(between));
     let mut all = Vec::new();
     files(&root(), &mut all);
     assert!(all.len() > 100);
@@ -103,7 +103,6 @@ fn the_previous_name_is_left_only_where_it_is_needed() {
             forms.iter().any(|form| text.contains(form) || name.contains(form))
         })
         .map(|path| path.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/"))
-        .filter(|path| !matches!(path.as_str(), "crates/patchcrab-core/src/product.rs" | "docs/releasing.md" | "docs/guide.md" | "docs/guide.en.md"))
         .collect();
     assert!(left.is_empty(), "이전 이름이 남은 파일: {left:?}");
 }

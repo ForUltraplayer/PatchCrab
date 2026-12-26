@@ -26,7 +26,7 @@ use patchcrab_core::uninstall::{
     prepare_uninstall as core_prepare_uninstall, preview_uninstall as core_preview_uninstall,
 };
 use patchcrab_core::{
-    BatchSuggestOptions, BatchSuggestReport, WingetDescriptionUpdate, check_updates, old_data,
+    BatchSuggestOptions, BatchSuggestReport, WingetDescriptionUpdate, check_updates,
     fetch_single_winget_description, hydrate_snapshot_for_view, icons,
     link_repos_batch as core_link_repos_batch, load_config, msg,
     register_manual_app as core_register_manual_app, save_config_and_refresh,
@@ -143,8 +143,6 @@ struct InitialPayload {
     /// 저장소를 공개한 뒤에만 제보하기 단추를 보여 준다.
     reports_open: bool,
     log_dir: String,
-    /// 이전 이름의 자료 폴더에 관해 알릴 것
-    old_data_notice: Option<Message>,
     /// 화면이 Linux 문장과 출처 탭을 고르는 값
     platform: &'static str,
     snapshot: Option<InventorySnapshot>,
@@ -181,7 +179,7 @@ fn summarize_snapshot(snapshot: &InventorySnapshot) -> ScanSummary {
 }
 
 #[tauri::command]
-fn load_initial_state(old_data: tauri::State<OldData>) -> Result<InitialPayload, Message> {
+fn load_initial_state() -> Result<InitialPayload, Message> {
     let paths = AppPaths::resolve();
     let config = load_config(&paths)?;
     let mut snapshot = InventoryStore::new(paths.inventory_path())
@@ -198,7 +196,6 @@ fn load_initial_state(old_data: tauri::State<OldData>) -> Result<InitialPayload,
         reports_open: bundle::REPORTS_OPEN,
         log_dir: log_dir(&paths).display().to_string(),
         platform: std::env::consts::OS,
-        old_data_notice: old_data.0.clone(),
         config,
         snapshot,
         summary,
@@ -706,7 +703,6 @@ fn update_settings(
         reports_open: bundle::REPORTS_OPEN,
         log_dir: log_dir(&paths).display().to_string(),
         platform: std::env::consts::OS,
-        old_data_notice: None,
         config,
         snapshot,
         summary,
@@ -1134,12 +1130,7 @@ fn explain_missing_webview(paths: &AppPaths) {
     }
 }
 
-/// 시작할 때 이전 이름의 자료 폴더를 옮긴 결과
-struct OldData(Option<Message>);
-
 pub fn run() {
-    // 관리자 권한으로 이어서 하는 실행은 인수가 있고, 먼저 켜진 앱이 정한 폴더를 써야 한다.
-    let old_data = OldData(if std::env::args_os().nth(1).is_none() { old_data::move_to_new_name() } else { None });
     let paths = AppPaths::resolve();
     install_panic_hook(paths.clone());
     #[cfg(windows)]
@@ -1160,7 +1151,6 @@ pub fn run() {
         return;
     }
     tauri::Builder::default()
-        .manage(old_data)
         .manage(BatchSuggestState::default())
         .manage(RunSlot::default())
         .manage(ConfirmedPlan::default())
@@ -1261,8 +1251,7 @@ pub fn run() {
         .expect("error while running the desktop application")
         .run(move |_, event| {
             if let RunEvent::Exit = event {
-                // 켜 둔 동안 CLI가 자료 폴더를 옮겼을 수 있어 위치를 다시 정한다.
-                Log::new(&AppPaths::resolve()).write(&Event::AppStopped);
+                log.write(&Event::AppStopped);
             }
         });
 }

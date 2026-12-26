@@ -192,7 +192,7 @@ impl HistoryStore {
         if !self.0.exists() {
             return Ok(Vec::new());
         }
-        let text = crate::old_data::fix_paths(fs::read_to_string(&self.0)?, &self.0);
+        let text = fs::read_to_string(&self.0)?;
         let parsed: HistoryFile = serde_json::from_str(&text)?;
         Ok(parsed.entries)
     }
@@ -205,7 +205,7 @@ impl HistoryStore {
                 corrupted_backup_path: None,
             });
         }
-        let text = crate::old_data::fix_paths(fs::read_to_string(&self.0)?, &self.0);
+        let text = fs::read_to_string(&self.0)?;
         match serde_json::from_str::<HistoryFile>(&text) {
             Ok(parsed) => Ok(HistoryLoadResult {
                 entries: parsed.entries,
