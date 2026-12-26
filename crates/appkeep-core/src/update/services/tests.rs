@@ -1,3 +1,6 @@
+//! @file tests.rs
+//! @brief 서비스를 가려내고 멈췄다가 되돌리는 동작을 가짜 서비스로 확인하는 시험
+
 use super::*;
 use std::sync::Mutex;
 
