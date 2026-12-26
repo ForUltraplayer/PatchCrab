@@ -422,6 +422,53 @@ const base = {
   },
 };
 
+/** README의 화면 그림에 쓰는 목록. 출처, 영향, 표시가 고르게 나오게 한다. */
+const PREVIEW_APPS = (() => {
+  const github = (id, name, from, to, days, extra = {}) => {
+    const repo = `example-labs/${id}`;
+    const url = `https://github.com/${repo}`;
+    return app(id, name, from, to, {
+      publisher: "Example Labs",
+      management: "github",
+      sources: ["portable"],
+      registry_arp_id: null,
+      winget: null,
+      status_reason_i18n: message("github_release_available"),
+      github: { owner: "example-labs", repo: id, full_name: repo, html_url: url, original_full_name: null, owner_changed: false, repo_renamed: false, archived: false, evidence: { kind: "zone_identifier", file_path: `C:\\Tools\\${id}\\${id}.exe`, url: `${url}/releases/download/v${from}/${id}-win-x64.zip` } },
+      origin: { kind: "github", confirmed: true, repo, url, evidence_code: "zone_identifier" },
+      release: { tag_name: `v${to}`, display_version: to, name: `${name} ${to}`, published_at: "2026-12-06T03:00:00Z", age_days: days, prerelease: false, html_url: `${url}/releases/tag/v${to}`, release_notes: { untrusted: true, warning: "", source: "GitHub", content: "- Faster start\n- Export to SVG and PNG" } },
+      install_location: `C:\\Tools\\${id}`,
+      executable_path: `C:\\Tools\\${id}\\${id}.exe`,
+      ...extra,
+    });
+  };
+  const tool = (manager, name, from, to, days) =>
+    app(name, name, from, to, {
+      publisher: null,
+      management: manager,
+      sources: [manager],
+      registry_arp_id: null,
+      winget: null,
+      status_reason_i18n: message("package_update_available"),
+      update_risk: risk("one_by_one", "risk_dev_tool"),
+      package: { manager, name, origin: "public_registry", latest_version: to, published_at: "2026-12-10T03:00:00Z", age_days: days, checked_at: "2026-12-26T03:00:00Z", lookup_error: null, update_command: `${manager} install ${name}@${to}` },
+    });
+  return [
+    github("canvas-note", "Canvas Note", "1.2.0", "1.4.0", 20, {
+      descriptions: [{ untrusted: true, warning: "", source: "github_repo_description", content: "Offline diagram scratchpad with plain SVG export." }],
+    }),
+    github("clip-shelf", "Clip Shelf", "0.8.1", "0.9.0", 12),
+    tool("npm", "@example/build-tool", "3.1.0", "3.4.2", 16),
+    tool("uv", "example-linter", "0.6.1", "0.9.0", 9),
+    app("terminal", "Sample Terminal", "1.22.0", "1.23.1", { update_risk: risk("one_by_one", "risk_dev_tool") }),
+    app("player", "Sample Player", "3.0.1", "3.1.0"),
+    withWinget(app("studio", "Sample Studio", "2026.1.1", "2026.2.0", { update_risk: REMOVES_FIRST }), { upgrade_behavior: "uninstall_previous" }),
+    app("vault", "Sample Vault", "5.2.0", "5.3.0", { protected: true }),
+    github("photo-sorter", "Photo Sorter", "2.0.0", "2.1.0", 1, { status: "recent", status_reason_i18n: message("release_too_recent", { age: 1, min_days: 3 }) }),
+    ...["Sample Notes", "Sample Backup", "Sample Reader", "Sample Mixer"].map((name) => app(name, name, "2.4.0", "2.4.0", { status: "up_to_date", status_reason_i18n: message("winget_up_to_date") })),
+  ];
+})();
+
 /** 배포판 패키지로 설치한 프로그램(Linux) */
 function packaged(manager, id, name, from, to, fields = {}, extra = {}) {
   return app(id, name, from, to, {
@@ -494,6 +541,7 @@ const LINUX_PLAN = {
 
 /** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
 export const SAMPLES = {
+  preview: { ...base, snapshot: { ...base.snapshot, apps: PREVIEW_APPS }, summary: { ...base.summary, ...counted(PREVIEW_APPS) } },
   first: { ...base, snapshot: null, summary: null },
   first_linux: { ...base, platform: "linux", snapshot: null, summary: null },
   limited: {

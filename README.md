@@ -5,7 +5,7 @@
 <h1 align="center">AppKeep</h1>
 
 <p align="center">
-  <strong>GitHub · 무설치 · winget · npm · uv 프로그램의 설치 내역과 새 버전을 한 목록에서 확인하는 Windows · Linux 업데이트 도구</strong>
+  <strong>어디서 받았는지 잊은 프로그램까지 한 목록에서 챙기는 Windows · Linux 업데이트 도구</strong>
 </p>
 
 <p align="center">
@@ -18,143 +18,103 @@
 
 <p align="center">
   한국어 · <a href="README.en.md">English</a><br>
-  <a href="#특징">특징</a> ·
   <a href="#설치">설치</a> ·
-  <a href="#빠른-시작">빠른 시작</a> ·
-  <a href="#세부-레퍼런스">세부 레퍼런스</a> ·
-  <a href="#소스에서-빌드">빌드</a> ·
-  <a href="#라이선스">라이선스</a>
+  <a href="#처음-할-일">처음 할 일</a> ·
+  <a href="#하지-않는-일">하지 않는 일</a> ·
+  <a href="#자주-묻는-질문">자주 묻는 질문</a> ·
+  <a href="#비슷한-도구">비슷한 도구</a> ·
+  <a href="#자세한-문서">자세한 문서</a>
 </p>
 
 ---
 
-AppKeep은 GitHub 릴리스로 직접 받은 프로그램, 무설치 프로그램, winget 패키지, npm · uv 전역 도구의 설치 내역과 새 버전을 한 목록에서 보여 주는 Windows 데스크톱 앱과 CLI(`appkeep`)입니다. Linux(우분투 중심, 시험판)에서는 winget 대신 apt, flatpak, snap 패키지를 함께 보여 줍니다.
+GitHub에서 직접 받은 프로그램, 압축만 풀어 쓰는 무설치 프로그램, npm이나 uv로 설치한 도구는 새 버전이 나와도 알려 주는 곳이 따로 없습니다. AppKeep은 이런 프로그램을 winget에 등록된 프로그램과 함께 한 목록에 모아 새 버전을 확인하고, 고른 것만 업데이트합니다.
 
-받을 수 있는 업데이트로 해결되는 확인된 취약점이 있을 때만 `보안 수정`을 부가 기능으로 표시합니다. 보안 프로그램이나 백신이 아니며, 취약점 전수 점검을 목적으로 하지 않습니다.
+- **출처를 찾아 줍니다.** 설치 정보, 파일에 남은 다운로드 출처 표시, 서명을 대조해 어느 GitHub 저장소나 winget 패키지에서 온 프로그램인지 연결합니다. 이름만 비슷하면 연결하지 않고 후보로만 보여 줍니다.
+- **실행하기 전에 위험을 알립니다.** 기존 버전을 먼저 지우는 업데이트, 관리자 권한이 필요한 업데이트, 실행 중인 프로그램, 멈춰야 하는 서비스, 검증할 수 없는 파일을 미리 보여 줍니다.
+- **되돌릴 수 있습니다.** 무설치 프로그램은 백업으로, npm과 uv 도구는 이전 버전을 다시 설치해 되돌립니다. 설치 파일과 winget으로 업데이트한 프로그램은 되돌릴 수 없으므로 실행하기 전에 그렇게 표시합니다.
+- **화면과 명령이 같습니다.** 같은 일을 하는 CLI(`appkeep`)가 있고, AI 에이전트가 쓸 수 있도록 JSON 출력과 계획 확인 절차를 갖췄습니다.
 
-![AppKeep Preview](docs/preview.png)
+한국어, 영어, 일본어로 쓸 수 있습니다. Linux(우분투 중심, 시험판)에서는 winget 대신 apt, flatpak, snap 패키지를 함께 보여 줍니다.
 
-> [!NOTE]
-> **선택 업데이트 전용**: 사용자가 직접 고르고 확인한 항목만 업데이트합니다. 자동 업데이트, 예약 실행, 상시 실행(백그라운드 감시) 기능은 제공하지 않습니다.
-
-## 특징
-
-- **여러 출처 통합 조회**: HKLM 64/32비트 · HKCU 제거 목록, winget 패키지, `%LOCALAPPDATA%\Programs`와 사용자 지정 무설치 폴더, npm 전역 폴더, uv 도구 폴더를 한 목록에서 확인합니다. 같은 프로그램이 winget과 GitHub 양쪽에 있으면 한 행으로 합칩니다.
-- **근거 기반 출처 연결 & 저장소 변경 추적**: 설치 정보 URL, 제작자 URL, NTFS `Zone.Identifier`, 다운로드 폴더의 압축 파일 출처가 정확히 일치할 때만 연결하며, 이름만 비슷한 저장소는 사용자 확인용 후보로만 제시합니다. GitHub 301/302 리다이렉트로 소유자 변경과 이름 변경도 표시합니다.
-- **winget ID 직접 확정**: winget에 있는데도 이름이 달라 연결되지 않은 프로그램은 같은 이름의 후보를 찾아 설치된 프로그램과 대조하고, 사용자가 확정한 ID로만 새 버전을 확인합니다.
-- **버전을 알 수 없는 파일 판정**: 버전 정보가 없는 무설치 파일은 연결된 저장소의 릴리스 파일과 해시(SHA-256)가 같을 때 그 버전으로 판정하고 근거를 표시합니다.
-- **설치 정보가 낡은 프로그램 판정**: 스스로 업데이트하는 프로그램은 설치 정보에 이전 버전이 남을 수 있습니다. 실행 파일의 버전이 최신 버전 이상이고 같은 제품의 버전으로 확인되면 `최신`으로, 확실하지 않으면 `확인 필요`로 표시합니다.
-- **선택 업데이트 · 검증 · 무설치 백업/되돌리기**: `winget`은 계획된 `--version`으로 고정 실행하고, GitHub 설치 파일은 `Zone.Identifier`를 유지한 채 표시 실행하며, 무설치 프로그램은 SHA-256 검증, Authenticode 서명자 비교, 설정 파일 보존(`new-defaults`), 백업 및 실패 시 변경분 복원을 지원합니다.
-- **프로그램이 사라질 수 있는 업데이트 확인**: 기존 버전을 먼저 지우고 새 버전을 설치하는 winget 업데이트를 미리 알리고, 따로 확인한 때만 실행합니다. 실패하면 프로그램이 아직 있는지 다시 확인하고, 없어졌으면 다시 설치하는 방법을 안내합니다. 실패 이유는 공식 문서의 뜻에 맞춰 설명합니다.
-- **실행 중인 프로그램 닫기 & 실행 중 멈추기**: 실행 중인 프로그램은 단추를 눌렀을 때만 닫기를 요청하고, 저장 여부를 물으면 대답할 때까지 기다립니다. 강제 종료는 한 번 더 확인합니다. 여러 개를 업데이트하는 중에는 `이것만 끝내고 멈추기`로 멈추고 나중에 남은 것만 이어서 할 수 있습니다.
-- **설치 범위 유지**: 프로그램이 모든 사용자용인지 현재 사용자용인지 표시하고, 업데이트가 범위를 바꾸거나 다른 범위에 하나 더 설치하지 않게 막습니다. 관리자 권한이 필요하거나 관리자 권한에서 설치할 수 없는 업데이트는 실행하기 전에 이유를 알려 줍니다. 관리자 권한이 필요한 항목은 그것만 모아 확인한 뒤 관리자 권한으로 이어서 할 수 있습니다.
-- **서비스와 드라이버 확인**: 업데이트하려면 멈춰야 하는 서비스를 미리 보여 주고, 확인한 때만 멈췄다가 업데이트가 실패해도 다시 켭니다. 드라이버를 바꾸는 업데이트는 따로 확인받고, 끝난 뒤 다시 시작해야 하는지 알려 줍니다.
-- **느린 회선에서도 끝까지 받는 다운로드**: 데이터가 들어오는 동안에는 시간 제한으로 끊지 않고, 끊기면 이어받습니다. 실행하기 전에 받을 크기와 모자란 디스크 공간을 표시하고, 실패한 항목만 다시 실행할 수 있습니다.
-- **로컬 로그 & 진단 파일**: 업데이트와 삭제의 단계별 로그를 PC에만 보관하고(최대 5 MB), 제보할 때 붙일 진단 파일을 만듭니다. 사용자 이름, PC 이름, 비밀 값은 가리고 자동으로 보내지 않습니다. 업데이트 도중에 앱이 꺼졌으면 다음에 열 때 결과를 확인해 알립니다.
-- **업데이트 영향 필터 & `출처 모름` 정리**: 프로그램마다 `영향 작음`, `영향 보통`, `영향 큼`, `영향 모름`을 표시하고, 영향별로 걸러 보거나 `모두 선택`할 수 있습니다. 기존 버전을 먼저 지우는 업데이트는 `영향 큼`으로 판정합니다. `영향 큼`은 `모두 선택`에서 빠지며, `큼`만 걸러 볼 때는 함께 선택할 수 있습니다. `출처 모름` 묶음(서명 없음 우선 정렬), 한 줄 메모(200자 이하, 검색 포함), 드래그 앤 드롭 `직접 등록`도 제공합니다.
-- **받은 파일 분리**: 다운로드 폴더에 남은 설치 파일과 이전 실행 파일은 `받은 파일`로 따로 접어 두어 설치된 프로그램으로 오해하지 않게 합니다. 파일을 옮기거나 지우지 않습니다.
-- **npm · uv 도구 업데이트**: 전역 도구의 설치된 버전, 최신 버전, 배포 날짜를 같은 목록에 표시하고, 다른 프로그램과 함께 선택해 업데이트합니다. 화면에 표시한 버전을 정확히 지정해 설치하며, 이전 버전을 다시 설치해 되돌릴 수 있습니다. npm 공개 저장소와 PyPI에서 설치한 도구만 실행합니다.
-- **Linux의 apt · flatpak · snap (시험판)**: 직접 설치한 패키지만 목록에 표시하고 배포판 기본 패키지는 뺍니다. 고르지 않은 패키지가 함께 바뀌거나 지워지면 먼저 보여 주고 따로 확인받습니다. 관리자 권한은 필요한 명령 하나에만 요청합니다. GitHub에서 받은 AppImage, 압축 파일, 단일 실행 파일, `.deb`도 업데이트합니다.
-- **프로그램 삭제**: 등록된 제거 프로그램, Windows Installer, winget으로 삭제하거나 무설치 프로그램을 휴지통으로 옮깁니다. 한 번에 하나씩 내용을 확인한 뒤 실행하고, 실제로 없어졌는지 다시 확인합니다.
-- **부가 기능: 확인된 `보안 수정` 표시**: 받을 수 있는 업데이트로 해결되는 확인된 취약점이 있을 때만 목록에 `보안 수정`을 표시하고 `업데이트 있음` 안에서 위에 둡니다. 상세 화면에서 이유와 접어 둔 `근거`(식별 번호, 심각도, 버전 범위, 수정 버전, 자료, 확인 시각, 원문 링크)를 확인할 수 있습니다.
-- **오프라인 UI & 에이전트용 CLI**: 로컬 번들(Pretendard 서브셋 woff2, `lucide-react`)만으로 동작하며 외부 웹폰트나 CDN을 요청하지 않습니다. 핵심 판정 로직을 공유하는 `appkeep` CLI가 `--json`(`schema_version: "2.0"`), `--dry-run`, 종료 코드를 지원합니다.
-- **한국어 · 영어 · 일본어 지원**: 화면과 CLI가 한국어, 영어, 일본어로 표시됩니다. 처음에는 Windows 표시 언어를 따르며(지원하지 않는 언어는 영어), `설정`의 `언어`나 CLI `--lang`으로 바꿀 수 있습니다. 저장소 소개, 릴리스 노트, 보안 공지 제목, winget 출력은 원문으로 표시합니다.
+![업데이트할 프로그램의 목록과 상세 화면](docs/preview.png)
 
 ## 설치
 
-아직 공개 배포 파일이 없으므로 [소스에서 빌드](#소스에서-빌드)하여 실행 파일(`appkeep-desktop.exe`, `appkeep.exe`)을 직접 만들어 사용합니다.
+[릴리스 페이지](https://github.com/ForUltraplayer/AppKeep/releases/latest)에서 PC에 맞는 파일 하나를 받습니다. 앱과 CLI가 함께 들어 있습니다(AppImage에는 앱만 있습니다).
 
-| 항목 | 내용 |
-|---|---|
-| 운영체제 | Windows 10/11 (x64)<br>Windows 11 (ARM64, 시험판)<br>Linux (x64 · ARM64, Ubuntu 24.04 이상, 시험판) |
-| 필수 런타임 | Windows: WebView2 런타임<br>Linux: WebKitGTK 4.1(`deb`는 함께 설치, AppImage는 파일에 포함) |
-| 설정 경로 | Windows: `%APPDATA%\AppKeep\config.json`<br>Linux: `~/.config/appkeep/config.json` |
-| 데이터 경로 | Windows: `%LOCALAPPDATA%\AppKeep`<br>Linux: `~/.local/share/appkeep` · `~/.cache/appkeep`<br>(`APPKEEP_DATA_DIR`로 재정의 가능) |
-| 로그 경로 | Windows: `%LOCALAPPDATA%\AppKeep\logs`<br>Linux: `~/.local/share/appkeep/logs`<br>(앱을 끈 뒤 폴더를 지워도 됨) |
+| 환경 | 파일 | 비고 |
+|---|---|---|
+| Windows 10 · 11 (x64) | `AppKeep_<버전>_windows_x64-setup.exe` | 대부분의 PC. 현재 사용자용으로 설치하며 관리자 권한이 필요 없음 |
+| Windows 10 · 11 (x64), 설치하지 않고 사용 | `AppKeep_<버전>_windows_x64_portable.zip` | 압축을 풀고 `appkeep-desktop.exe` 실행 |
+| Windows 11 (ARM64, 시험판) | `AppKeep_<버전>_windows_arm64-setup.exe` · `_portable.zip` | ARM64 PC에서는 x64용 대신 이 파일을 사용 |
+| Ubuntu 24.04 이상 (x64 · ARM64, 시험판) | `AppKeep_<버전>_linux_<x64 또는 arm64>.deb` | `sudo apt install ./<파일>` |
+| Ubuntu 24.04 이상, 설치하지 않고 사용 | `AppKeep_<버전>_linux_<x64 또는 arm64>.AppImage` | 실행 권한을 준 뒤 실행 |
 
-> [!NOTE]
-> **Windows ARM64는 시험판입니다.** GitHub Actions의 Windows 11 ARM64 가상 머신에서 빌드, 자동 테스트, CLI 실행, 창 표시까지 확인했습니다. 사람이 실제 ARM64 PC에서 사용해 본 적은 없으며, 프로그램 업데이트와 삭제를 끝까지 실행해 보지도 않았습니다. 확인한 범위는 [docs/design.md](docs/design.md#지원-플랫폼)에 있습니다.
+- **WebView2**: Windows에서 화면을 표시할 때 Microsoft Edge WebView2 런타임을 씁니다. Windows 11과 대부분의 Windows 10에는 이미 있습니다. 없으면 설치 파일이 Microsoft에서 받아 설치하므로 그때만 인터넷이 필요합니다. 무설치 ZIP은 설치하지 않고 받을 곳을 안내합니다.
+- **명령어**: 설치 마지막 화면에서 `appkeep` 명령을 PATH에 추가할지 고릅니다. 고르지 않으면 PATH를 바꾸지 않습니다. `deb`는 `/usr/bin/appkeep`에 설치합니다.
+- **새 버전**: AppKeep도 목록에 나오지만 스스로 바꾸지는 않습니다. 릴리스 페이지에서 새 설치 파일을 받아 그대로 실행하면 설정과 기록을 유지한 채 바뀝니다.
+- **제거**: Windows의 `설정` → `앱`에서 제거합니다. 설정, 기록, 백업은 남겨 두며, 제거 화면에서 고르고 한 번 더 확인하면 함께 지웁니다.
 
-> [!NOTE]
-> **Linux는 시험판입니다.** Ubuntu 24.04(x64)에서 apt, flatpak, snap, AppImage, 압축 파일의 업데이트와 삭제, npm과 uv 도구의 업데이트를 끝까지 실행해 확인했습니다. ARM64는 GitHub Actions의 Ubuntu 24.04 가상 머신에서 빌드, 자동 테스트, CLI 실행, `deb` 설치와 삭제, 창 표시까지 확인했습니다. 창은 가상 화면에서만 확인했고, 실제 GNOME · KDE 바탕 화면에서 사용해 본 적은 없습니다. dnf와 rpm은 지원하지 않습니다. 확인한 범위는 [docs/design.md](docs/design.md#지원-플랫폼)에 있습니다.
+설치 파일은 약 11MB입니다. 프로그램 234개가 든 목록으로 개발 PC(Windows 11 x64, Ryzen 7 9800X3D)에서 5번씩 잰 중앙값은 다음과 같습니다. 앱을 켜서 목록이 준비되기까지 0.6초, 켜 둔 동안의 메모리는 WebView2까지 합쳐 전용 약 116MB(공유 메모리 포함 약 430MB), 연결된 저장소 35개까지 모두 다시 확인하는 데 9초가 걸렸습니다. PC와 인터넷 속도에 따라 달라집니다.
 
-## 빠른 시작
+ARM64와 Linux는 시험판입니다. 무엇을 확인했고 무엇을 확인하지 못했는지는 [사용 안내](docs/guide.md#시험판의-확인-범위)에 있습니다.
 
-### 화면
+### Windows에서 경고가 나올 때
 
-| 작업 | 방법 |
-|---|---|
-| 목록과 새 버전 조회 | 첫 실행 시 상단 `업데이트 확인` 버튼 클릭 |
-| 선택 업데이트 | `업데이트 있음` · `최근 출시` 체크(또는 `모두 선택`) → 하단 실행 막대 `선택한 프로그램 업데이트` → 방식 · 파일 · 검증 · 되돌리기 확인 후 실행 |
-| 프로그램 하나만 업데이트 | 프로그램 선택 → 상세 오른쪽 위 `이 프로그램 업데이트` → 확인 후 실행(목록에서 체크한 항목은 그대로 유지) |
-| 영향별로 보기 | 출처 탭 옆 `영향` 필터에서 `작음` · `보통` · `큼` · `모름` 선택(여러 개 가능) |
-| 실행 중인 프로그램 업데이트 | 확인 창에서 `닫고 업데이트에 포함` → 저장 여부를 묻는 창이 뜨면 대답 → 닫힌 뒤 업데이트 실행 |
-| 업데이트 멈추기 | 진행 창에서 `이것만 끝내고 멈추기` → 결과 창에서 `남은 n개 이어서 하기` |
-| npm · uv 도구 | 상단 `npm · uv` 탭 → 새 버전이 있는 도구 체크 → `선택한 프로그램 업데이트` → 실행할 명령과 설치 위치 확인 후 실행 |
-| winget ID 확정 | 연결되지 않은 프로그램 선택 → 상세 `winget ID 찾기` → 후보의 버전과 주의 문구 확인 → `이 ID로 확정` |
-| 프로그램 삭제 | 프로그램 선택 → 상세 맨 아래 `삭제...`(우클릭 메뉴에도 있음) → 방법 · 위치 · 되돌리기 여부 확인 후 실행 |
-| 진단 파일 만들기 | `설정` 맨 아래 또는 실패한 결과의 `진단 파일 만들기` → 들어가는 파일과 가린 곳 확인 → `저장 위치 선택`(저장한 폴더가 열림) |
-| `보안 수정` 근거 | `보안 수정` 표시 항목 선택 → 상세 상단 이유 확인 → `근거` 펼치기 |
-| 직접 등록 · 출처 모름 | 상단 `직접 등록` 또는 파일/폴더 드래그 앤 드롭(이동 · 실행 · 삭제 없음) · `출처 모름` 탭에서 서명 상태별 확인 |
-| 표시 언어 변경 | `설정` → `언어`에서 `한국어` · `English` · `日本語` 선택 후 `저장`(CLI에도 반영 · 한 번만 바꿀 때는 `--lang`) |
+AppKeep에는 아직 코드 서명 인증서가 없습니다. 그래서 `알 수 없는 게시자`로 표시되고, 받은 사람이 적은 새 파일이라 Microsoft Defender SmartScreen이 경고할 수 있습니다. 경고를 끄지 말고, 실행하기 전에 받은 파일이 릴리스에 올린 파일과 같은지 확인하세요.
 
-| 단축키 | 동작 |
-|---|---|
-| `↑` / `↓` | 목록 이동 |
-| `/` | 검색창 이동 |
-| `Enter` | 릴리스 페이지 열기(좁은 창에서는 상세 이동) |
-| `Esc` | 검색 초기화 또는 상세 닫기 |
+1. 파일은 위의 릴리스 페이지에서만 받습니다.
+2. PowerShell에서 받은 파일의 SHA-256을 계산합니다.
 
-### CLI
+   ```powershell
+   Get-FileHash .\AppKeep_0.1.0_windows_x64-setup.exe
+   ```
+
+3. 같은 릴리스의 `SHA256SUMS.txt`에 적힌 값과 비교합니다. 다르면 실행하지 말고 파일을 지우세요.
+4. GitHub CLI(`gh`)가 있으면 이 저장소의 GitHub Actions에서 만든 파일인지도 확인할 수 있습니다.
+
+   ```powershell
+   gh attestation verify .\AppKeep_0.1.0_windows_x64-setup.exe --repo ForUltraplayer/AppKeep
+   ```
+
+값이 같다는 것은 릴리스에 올린 파일 그대로라는 뜻이며, 프로그램에 문제가 없다는 보증은 아닙니다.
+
+## 처음 할 일
+
+1. AppKeep을 열고 `업데이트 확인`을 누릅니다. 처음에는 목록을 만들고 새 버전을 조회하느라 1분쯤 걸릴 수 있습니다.
+2. `업데이트 있음`에서 업데이트할 프로그램을 체크하고 `선택한 프로그램 업데이트`를 누릅니다.
+3. 방법, 받을 파일, 검증 방법, 되돌릴 수 있는지를 확인한 뒤 실행합니다. 확인해야 할 것이 있는 프로그램은 위쪽에 이유와 함께 나옵니다.
+4. 연결되지 않은 프로그램은 상세에서 저장소 후보나 winget ID를 찾아 직접 확정합니다. 자동으로 찾지 못한 무설치 프로그램은 창에 끌어다 놓습니다.
+
+GitHub에서 받은 프로그램이 30개쯤을 넘으면 GitHub CLI로 로그인해 두는 것이 좋습니다. 이유는 [아래](#github-요청-한도에-도달했다고-나옵니다)에 있습니다.
+
+터미널에서는 이렇게 씁니다. 모든 명령과 AI 에이전트가 따를 순서는 [CLI 문서](docs/cli.md)에 있습니다.
 
 ```powershell
-# 설치된 프로그램 전체 검색 (네트워크 미호출)
-appkeep scan --json
-
-# GitHub 릴리스 · winget · 보안 자료 확인
-appkeep check --json
-
-# 표시 언어 한 번만 변경
-appkeep --lang en list --outdated
-
-# 업데이트 있음 / 보안 정보 항목 필터링
-appkeep list --outdated --json
-appkeep list --security --json
-
-# 상세 조회
-appkeep show sample-app-1a2b3c4d --json
-
-# 업데이트 계획 생성 후 plan_id 대조 실행 (전체 일괄 옵션 없음)
-appkeep update sample-app-1a2b3c4d --json
-appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json
-
-# 삭제 계획 확인 (실행하려면 출력된 계획 ID와 --yes 필요)
-appkeep uninstall sample-app-1a2b3c4d --json
-
-# 진단 파일에 들어갈 내용 확인 후 저장
-appkeep diagnose
-appkeep diagnose --out appkeep-diagnostics.zip
+appkeep check                      # 새 버전 확인
+appkeep list --outdated            # 업데이트 있는 프로그램
+appkeep update <ID>                # 계획만 표시하고 실행하지 않음
+appkeep update <ID> --plan <계획 ID> --yes
 ```
 
-Linux에서도 명령은 같습니다. apt가 아는 새 버전은 이 PC의 패키지 목록이 기준이므로, 오래되었으면 먼저 새로 받습니다.
+## 하지 않는 일
 
-```bash
-# apt 패키지 목록 새로 받기 (sudo 비밀번호 필요)
-appkeep refresh-index
-appkeep check
-appkeep list --source apt --outdated
-```
-
-전체 명령, 옵션, `--lang` 규칙, JSON `_i18n` 코드 필드, 종료 코드, `schema_version` 이력, 데이터 저장 위치는 [docs/cli.md](docs/cli.md)에서 확인할 수 있습니다.
-
-## 세부 레퍼런스
+- **자동으로 업데이트하지 않습니다.** 예약 실행이나 상시 실행이 없고, 창을 닫으면 모두 끝납니다. 업데이트는 직접 고르고 확인한 것만 실행합니다.
+- **설치 목록 전체를 외부로 보내지 않습니다.** 새 버전과 취약점을 조회할 때 해당 저장소나 패키지의 이름처럼 필요한 값만 각 서비스에 따로 보냅니다. 운영자가 받는 서버나 사용 통계는 없습니다.
+- **백신이 아닙니다.** 받을 수 있는 업데이트로 해결되는 확인된 취약점이 있을 때만 `보안 수정`을 표시합니다. 표시가 없다고 취약점이 없다는 뜻은 아닙니다.
+- **게임을 건드리지 않습니다.** 게임, 안티치트가 있는 프로그램, Windows 구성 요소는 닫거나 끝내지 않습니다. 게임의 새 버전은 게임을 받은 곳에서 확인하세요.
+- **새 프로그램을 찾아 설치하지 않습니다.** 이미 설치된 프로그램만 다룹니다.
 
 <details>
-<summary><strong>외부로 보내는 값과 개인정보 보호</strong></summary>
+<summary><strong>외부로 보내는 값 전체</strong></summary>
 
 | 대상 | 보내는 값 | 전송 시점 |
 |---|---|---|
 | npm 저장소 (`registry.npmjs.org`) · PyPI (`pypi.org`) | 해당 저장소에서 설치한 도구의 이름과 설치된 버전(도구별 개별 요청) | `check` · `업데이트 확인` |
+| GitHub 릴리스 (`api.github.com`) | 연결된 저장소 이름(`owner/repo`)<br>설치 정보에 GitHub 제작자 주소만 있는 프로그램은 제작자 이름과 프로그램 이름으로 만든 저장소 이름 | `check` · `업데이트 확인` |
+| winget (`winget` 명령이 직접 접속) | `winget`이 패키지 목록을 받고 조회할 때 직접 보내는 값 | `scan` · `check` · `업데이트 확인` |
+| GitHub 릴리스 파일 · winget · npm · PyPI | 업데이트할 파일의 다운로드 요청 | 업데이트를 확인하고 실행했을 때 |
 | GitHub 보안 공지 (`api.github.com`) | 연결된 저장소 이름(`owner/repo`) | `check` · `업데이트 확인` |
 | CISA KEV (`www.cisa.gov`) | 없음(전체 목록 다운로드 후 로컬 대조) | `check` · `업데이트 확인` |
 | NVD (`services.nvd.nist.gov`) | CVE 번호만(1회 확인 최대 5건) | `check` · `업데이트 확인` |
@@ -173,112 +133,52 @@ appkeep list --source apt --outdated
 
 </details>
 
-<details>
-<summary><strong>보안 표시와 검증의 한계</strong></summary>
+## 자주 묻는 질문
 
-- **보안 정보가 없다는 표시는 취약점이 없다는 뜻이 아닙니다.** 조회 대상이 아님, 조회했으나 자료가 없음, 조회 실패, 조회 대기를 나누어 표시합니다.
-- **체크섬(SHA-256) 검증은 파일 손상이나 전송 중 변조를 잡을 뿐, 제작자 계정이 탈취되거나 악성 릴리스 자체가 올라온 경우를 막지 못합니다.**
-- **npm · uv 도구의 설치 스크립트**: 업데이트하는 동안 패키지의 설치 스크립트가 실행될 수 있습니다. 다른 저장소, git, 로컬 폴더에서 설치한 도구는 업데이트하지 않습니다.
-- **먼저 지우는 업데이트의 한계**: 패키지 정보를 읽지 못하면 `확인하지 못함`으로 표시하므로, 그때는 필요한 파일을 먼저 백업하세요. 프로그램이 삭제되면 다시 설치하는 방법만 안내하며 자동으로 복구하지 않습니다.
-- **이어받기의 한계**: 앱을 껐다 켜면 처음부터 다시 받습니다. winget, npm, uv가 스스로 받는 파일의 크기와 진행률은 표시하지 못합니다.
-- **진단 파일의 한계**: 알려진 형식의 비밀 값만 가리므로, 다른 사람에게 보내기 전에 ZIP을 열어 확인하세요.
-- **닫지 않는 프로그램**: 게임, 안티치트가 있는 프로그램, Windows 구성 요소, 드라이버, Python 같은 실행 환경은 닫지 않습니다. 직접 닫은 뒤 업데이트하세요. 서비스는 그 프로그램의 것이 확실하고 관리자 권한이 있을 때만 멈춥니다.
-- **삭제의 한계**: 설정과 저장 파일은 남을 수 있으며 남은 폴더를 찾아 지우지 않습니다. 휴지통으로 옮긴 무설치 프로그램만 되돌릴 수 있습니다. 드라이버, 런타임, Windows 구성 요소는 삭제할 수 없게 막습니다.
-- **winget ID 확정의 한계**: winget은 이름으로 대조하므로 시험판(Beta, Nightly) 패키지도 일치로 나올 수 있습니다. 잘못 확정하면 업데이트할 때 다른 종류로 바뀔 수 있어 후보에 주의 문구를 표시합니다.
-- **Linux의 한계**: 배포판 패키지의 보안 정보는 확인하지 않습니다. apt 패키지와 `.deb`로 설치한 프로그램은 되돌릴 수 없습니다. 앱에서 관리자 권한을 얻으려면 비밀번호 확인 창을 띄우는 프로그램(PolicyKit 인증 프로그램)이 바탕 화면에 있어야 합니다.
-- 보안 정보와 업데이트 영향(`영향 작음`, `영향 보통`, `영향 큼`, `영향 모름`)은 서로 영향을 주지 않습니다. `영향 큼` 프로그램은 보안 수정이어도 `모두 선택`에 포함하지 않습니다(영향 필터에서 `큼`만 선택한 경우 제외).
-- 제작자가 릴리스 노트에 보안 수정이라고 적은 것만으로는 `보안 수정`을 표시하거나 3일 대기(`최근 출시`)를 줄이지 않습니다.
-- 세부 한계(하위 패키지 미확인, winget 적용 제품 9종, GitHub 최근 100건 조회, npm GHSA/출처 판별 한계)는 [docs/security-data.md](docs/security-data.md)에서 확인할 수 있습니다.
+**Mac은요?** 돈이 없어서 Mac이 없고, Mac이 없어서 못 만들었습니다. Mac에서 직접 시험해 주실 분이 있으면 이슈로 알려 주세요.
 
-</details>
+#### GitHub 요청 한도에 도달했다고 나옵니다
 
-<details>
-<summary><strong>상세 문서</strong></summary>
+GitHub은 로그인하지 않은 PC의 요청을 한 시간에 60번까지만 받습니다. 저장소 하나를 확인할 때 보통 두 번 요청하므로 한 번에 약 30개까지 확인할 수 있습니다. 남은 프로그램은 한도가 초기화된 뒤 다시 확인하면 먼저 확인합니다.
+
+[GitHub CLI](https://cli.github.com)를 설치하고 터미널에서 `gh auth login`으로 로그인하면 한도가 시간당 5,000번으로 늘어납니다. AppKeep은 `gh`에서 토큰을 받아 메모리에서만 쓰고 저장하지 않습니다.
+
+#### winget이 없어도 쓸 수 있나요?
+
+GitHub, 무설치, npm, uv 프로그램은 그대로 확인합니다. winget에 등록된 프로그램의 새 버전만 확인하지 못합니다. winget은 Microsoft Store의 `앱 설치 관리자`에 들어 있습니다.
+
+#### 목록에 있는데 새 버전을 알려 주지 않는 프로그램이 있습니다
+
+어디서 받았는지 확실하지 않으면 추측해서 연결하지 않습니다. 상세에서 저장소를 직접 연결하거나 winget ID를 찾아 확정하면 다음부터 확인합니다.
+
+#### 업데이트가 실패했습니다
+
+결과 창에 이유와 다음에 할 일이 나옵니다. AppKeep의 문제로 보이면 `문제 정보 복사`를 눌러 [버그 제보](https://github.com/ForUltraplayer/AppKeep/issues/new?template=bug.yml)에 붙여 주세요. 진단 파일은 PC에만 만들며 자동으로 보내지 않습니다.
+
+## 비슷한 도구
+
+2026-12-26에 각 도구의 공식 문서와 소스에서 확인한 내용입니다. 실제로 설치해 비교하지는 않았습니다.
+
+| 도구(확인한 버전) | 이럴 때는 그 도구가 낫습니다 | AppKeep과 다른 점 |
+|---|---|---|
+| [Komi Store](https://github.com/komi-store/komi-store) 1.9.4 (이전 이름 GitHub Store) | GitHub, Codeberg, Forgejo에서 새 앱을 찾아 설치할 때. Android와 macOS에서 쓸 때 | 설치된 앱을 찾아 저장소와 연결하고 새 버전을 알리는 기능은 Android판에만 있음. 데스크톱판은 받은 설치 파일을 운영체제에 넘기고 설치 기록을 남기지 않음. winget, npm 연동과 CLI는 찾지 못함 |
+| [UniGetUI](https://github.com/Devolutions/UniGetUI) 2027.1.0 | winget, Scoop, Chocolatey 같은 여러 패키지 관리자에서 새 프로그램을 찾아 설치할 때. 예약 자동 업데이트나 새 PC로 목록을 옮기는 기능이 필요할 때 | 패키지 관리자에 없는 무설치 프로그램을 GitHub 저장소와 연결하는 기능은 찾지 못함 |
+| [winget](https://github.com/microsoft/winget-cli) 1.30.320 | 명령 하나로 winget 패키지를 설치하고 업데이트할 때. PC 구성을 파일로 옮기거나 회사 정책으로 관리할 때 | winget에 등록된 패키지만 업데이트함. AppKeep도 이 패키지는 winget으로 업데이트함 |
+| [Topgrade](https://github.com/topgrade-rs/topgrade) 18.0.0 | 운영체제, 펌웨어, 개발 도구까지 명령 하나로 모두 업데이트할 때. macOS와 BSD에서 쓸 때 | 각 패키지 관리자의 업데이트 명령을 차례로 실행함. 프로그램별 목록이나 출처 연결은 찾지 못함 |
+
+AppKeep은 이미 설치되어 있는데 출처를 잊었거나 패키지 관리자에 없는 프로그램이 많을 때, 그리고 업데이트마다 내용을 확인하고 싶을 때 맞습니다.
+
+## 자세한 문서
 
 | 문서 | 내용 |
 |---|---|
-| [docs/cli.md](docs/cli.md) | CLI 공통 규약 · 종료 코드 · 전체 명령과 예시 · `schema_version` 이력 · 데이터 저장 위치 |
-| [docs/security-data.md](docs/security-data.md) | 보안 자료 · 외부 전송 값 · 로그와 진단 파일 · 표시의 뜻 · 한계 |
-| [docs/design.md](docs/design.md) | 기술 구성과 대안 검토 · 디자인 참고 출처 · 기능별 상세 동작 |
-| [docs/glossary.md](docs/glossary.md) | 한국어 · 영어 · 일본어 용어표 · 작성 규칙 · 언어 파일 구성 |
-
-</details>
-
-## 소스에서 빌드
-
-Rust 1.97+ (edition 2024), Node.js 20+(`npm test`와 `npm run check:screens`는 22.18+), Windows WebView2 런타임이 필요합니다.
-
-ARM64 PC에서는 같은 명령으로 ARM64용 실행 파일을 만듭니다. Visual Studio의 ARM64용 MSVC 빌드 도구와 `clang`(LLVM)이 추가로 필요하며, `clang`은 PATH에 있어야 합니다.
-
-```powershell
-# (선택) 병렬 빌드 수와 출력 폴더 분리
-$env:CARGO_BUILD_JOBS = "12"
-$env:CARGO_TARGET_DIR = "<출력 폴더>"
-
-# 의존성 설치 · 프런트엔드 빌드 · 워크스페이스 빌드
-npm install --no-audit --no-fund
-npm run build
-cargo build --workspace
-
-# 자동 테스트
-cargo test --workspace
-npm test
-
-# 화면 배치 점검 (npm run build 뒤, 창 없는 Edge 사용)
-npm run check:screens
-
-# 릴리스 빌드
-cargo build --release -p appkeep-cli
-cargo build --release -p appkeep-desktop --features tauri/custom-protocol
-```
-
-`CARGO_TARGET_DIR`를 지정하지 않았다면 릴리스 빌드 결과물은 `.\target\release\`에 생성되며 아래 명령으로 데스크톱 앱을 실행합니다.
-
-```powershell
-.\target\release\appkeep-desktop.exe
-```
-
-### Linux
-
-Ubuntu 24.04에서 아래 패키지를 먼저 설치합니다. AppImage와 `deb`는 빌드한 배포판보다 오래된 배포판에서 실행되지 않을 수 있습니다.
-
-```bash
-# 빌드에 필요한 패키지
-sudo apt install build-essential curl file libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils
-
-# 의존성 설치 · 자동 테스트
-npm install --no-audit --no-fund
-npm run build
-cargo test --workspace
-npm test
-
-# CLI
-cargo build --release -p appkeep-cli
-
-# 데스크톱 앱 (deb · AppImage)
-npx tauri build --bundles deb,appimage
-```
-
-결과물은 `target/release/appkeep`, `target/release/bundle/deb`, `target/release/bundle/appimage`에 생성됩니다. `npm run check:screens`는 `BROWSER_PATH`에 Chromium 계열 브라우저의 실행 파일을 지정해야 합니다.
-
-```bash
-# deb 설치 · 삭제
-sudo apt install ./target/release/bundle/deb/AppKeep_*.deb
-sudo apt remove app-keep
-
-# AppImage 실행
-chmod +x target/release/bundle/appimage/AppKeep_*.AppImage
-./target/release/bundle/appimage/AppKeep_*.AppImage
-```
-
-## 번역 참여
-
-영어와 일본어 번역은 원어민 검토를 받지 않았습니다. 문구는 `locales/<언어>`(`ko`, `en`, `ja`)에 있으며 용어 기준은 [docs/glossary.md](docs/glossary.md)를 따릅니다. 문구를 수정한 뒤 아래 명령으로 누락된 키와 자리표시 불일치를 확인합니다.
-
-```powershell
-cargo test -p appkeep-i18n
-```
+| [사용 안내](docs/guide.md) | 화면에서 하는 일 · 전체 기능 · 저장 위치 · 시험판의 확인 범위 · 한계 |
+| [CLI](docs/cli.md) | 명령과 옵션 · 종료 코드 · JSON 형식 · AI 에이전트가 따를 순서 |
+| [보안 자료와 외부 전송 값](docs/security-data.md) | 조회하는 자료 · 외부로 보내는 값 · 로그와 진단 파일 |
+| [기술 구성과 상세 동작](docs/design.md) | 구성과 대안 검토 · 기능별 판정 방법 |
+| [용어집](docs/glossary.md) | 한국어 · 영어 · 일본어 용어 |
+| [바뀐 내용](CHANGELOG.md) · [참여 안내](CONTRIBUTING.md) · [보안 제보](SECURITY.md) | 버전별 변경 · 제보와 번역, 소스에서 빌드 · 취약점을 알리는 방법 |
 
 ## 라이선스
 
-본 프로젝트는 [MIT 라이선스](LICENSE)를 따릅니다. 포함된 Pretendard 글꼴은 SIL OFL 1.1 라이선스([LICENSES/Pretendard-OFL.txt](LICENSES/Pretendard-OFL.txt))를 따릅니다.
+본 프로젝트는 [MIT 라이선스](LICENSE)를 따릅니다. 포함된 Pretendard 글꼴은 SIL OFL 1.1 라이선스([LICENSES/Pretendard-OFL.txt](LICENSES/Pretendard-OFL.txt))를 따릅니다. 함께 배포하는 외부 라이브러리의 고지는 설치 폴더의 `licenses\THIRD-PARTY.txt`에 있습니다.

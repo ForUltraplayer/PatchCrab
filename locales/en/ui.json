@@ -86,7 +86,7 @@
   "list.never_checked_hint": "Check for updates finds the installed and portable apps on this PC and the tools you installed with npm and uv, then looks up new versions on GitHub, winget, npm and PyPI. Updates run only after you pick and confirm them.",
   "list.first_privacy": "Your full list of installed apps isn't sent anywhere. Looking up a new version or a vulnerability sends the name and version of that repository or package.",
   "list.first_checking": "Finding installed apps and looking up new versions",
-  "list.first_checking_hint": "The first check can take more than a minute. The list appears when it finishes.",
+  "list.first_checking_hint": "This can take about a minute, depending on how many apps you have and your connection. The list appears when it finishes.",
   "list.label": "App list",
   "list.source_filter": "Source filter",
   "impact.group": "Filter by update impact",

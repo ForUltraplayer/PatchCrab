@@ -1,0 +1,26 @@
+name: 기능 제안 / Feature request
+description: 있으면 하는 기능, 불편한 점, Mac 시험 참여 / Something missing or awkward, or an offer to test on a Mac
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        자동 업데이트, 예약 실행, 상시 실행은 넣지 않습니다. 이유는 README의 "하지 않는 일"에 있습니다.
+
+        Automatic updates, scheduled runs and background services won't be added. See "What it doesn't do" in the README.
+  - type: textarea
+    id: need
+    attributes:
+      label: 무엇을 하려고 했나요? / What were you trying to do?
+      description: 필요한 상황과 지금은 어떻게 하는지 적어 주세요. / Describe the situation and what you do today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 원하는 동작 / What you'd like to happen
+  - type: input
+    id: system
+    attributes:
+      label: 운영체제 / Operating system
+      placeholder: Windows 11 x64

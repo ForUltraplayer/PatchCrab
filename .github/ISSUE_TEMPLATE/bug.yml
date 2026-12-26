@@ -20,6 +20,16 @@ body:
       label: AppKeep 버전 / AppKeep version
       description: 문제 정보를 붙여 넣었으면 비워 두어도 됩니다. / You can leave this empty if you pasted the problem details.
       placeholder: 0.1.0
+  - type: dropdown
+    id: install
+    attributes:
+      label: 설치 방법 / How you installed it
+      options:
+        - 설치 파일 / Installer (setup.exe)
+        - 무설치 ZIP / Portable ZIP
+        - deb
+        - AppImage
+        - 소스에서 빌드 / Built from source
   - type: input
     id: code
     attributes:

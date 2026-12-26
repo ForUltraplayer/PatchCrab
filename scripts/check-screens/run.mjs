@@ -5,6 +5,7 @@
  * 외부 패키지와 인터넷을 쓰지 않는다. 먼저 `npm run build`를 실행한다.
  * 언어, 테마, 폭, 화면 묶음마다 브라우저를 따로 띄워 두 개씩 동시에 점검한다.
  * 사용: node scripts/check-screens/run.mjs [캡처 폴더] [언어,...] [파일 이름 앞부분]
+ * README의 화면 그림은 `SCREENS_JOB`에 `ko-preview-1280`과 `en-preview-1280`을 넣고 캡처 폴더를 `docs`로 해서 다시 만든다.
  * Edge가 기본 위치에 없으면 환경 변수 `BROWSER_PATH`에 Chromium 계열 브라우저의 경로를 넣는다.
  * 다른 빌드를 점검하려면 `SCREENS_DIST`에 그 폴더를, 일부만 점검하려면 `SCREENS_JOB`에 `en-dark-1280-confirm`처럼 넣는다.
  */
@@ -263,6 +264,13 @@ async function capture(name) {
   const again = () => restoreWindow().then(shoot);
   const { data } = await shoot().catch(again).catch(again);
   fs.writeFileSync(path.join(outDir, `${name}.png`), Buffer.from(data, "base64"));
+}
+
+/** README에 넣는 화면 그림 */
+async function takePreview(lang, size) {
+  await open("preview", lang, "light", size, "&select=canvas-note");
+  for (const id of ["canvas-note", "@example/build-tool", "example-linter"]) await click(`li:has([data-app-id="${id}"]) input[type=checkbox]`);
+  await capture(lang === "ko" ? "preview" : `preview.${lang}`);
 }
 
 /** 목록과 업데이트 확인 창 */
@@ -725,7 +733,7 @@ async function checkLinux(lang, size) {
 try {
   const [lang, kind, width, part] = process.env.SCREENS_JOB.split("-");
   const size = SIZES.find(([w]) => w === Number(width));
-  await (kind === "linux" ? checkLinux(lang, size) : (part === "confirm" ? checkConfirm : checkRest)(lang, kind, size));
+  await (kind === "linux" ? checkLinux(lang, size) : kind === "preview" ? takePreview(lang, size) : (part === "confirm" ? checkConfirm : checkRest)(lang, kind, size));
 } finally {
   socket.close();
   browser.kill();

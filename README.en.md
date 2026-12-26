@@ -5,7 +5,7 @@
 <h1 align="center">AppKeep</h1>
 
 <p align="center">
-  <strong>A Windows and Linux update tracker that lists installed apps and new releases from GitHub, portable folders, winget, npm, and uv in one place</strong>
+  <strong>Keep every installed app up to date from one list, even the ones you forgot where you got. For Windows and Linux.</strong>
 </p>
 
 <p align="center">
@@ -18,143 +18,103 @@
 
 <p align="center">
   <a href="README.md">한국어</a> · English<br>
-  <a href="#highlights">Highlights</a> ·
-  <a href="#installation">Installation</a> ·
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#reference">Reference</a> ·
-  <a href="#building-from-source">Build</a> ·
-  <a href="#license">License</a>
+  <a href="#install">Install</a> ·
+  <a href="#first-steps">First steps</a> ·
+  <a href="#what-it-doesnt-do">What it doesn't do</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="#similar-tools">Similar tools</a> ·
+  <a href="#more-documentation">More documentation</a>
 </p>
 
 ---
 
-AppKeep is a Windows desktop app and CLI (`appkeep`) that brings installed software and new versions from GitHub releases, portable folders, winget packages, and global npm/uv tools into one unified list. On Linux (Ubuntu-focused, preview), it lists apt, flatpak, and snap packages instead of winget.
+Apps you downloaded from GitHub, portable apps you only unzipped, and tools installed with npm or uv have no common place that tells you about new versions. AppKeep puts them in one list together with your winget apps, checks for new versions, and updates only the ones you pick.
 
-As an optional indicator, it marks a row with `Security fix` only when an available update resolves a confirmed vulnerability in the installed version. It is not a security suite or antivirus and does not aim to audit every vulnerability.
+- **It finds where an app came from.** AppKeep compares install records, download marks on files, and signatures to link an app to its GitHub repository or winget package. If only the name is similar, it shows a candidate and doesn't link it.
+- **It warns you before it runs anything.** You see in advance which updates remove the current version first, need administrator rights, involve a running app or a service that has to stop, or use a file that can't be verified.
+- **You can roll back.** Portable apps are restored from a backup, and npm and uv tools by reinstalling the previous version. Apps updated with an installer or winget can't be rolled back, and AppKeep says so before you start.
+- **The app and the command line do the same things.** The CLI (`appkeep`) has JSON output and a plan-then-confirm flow, so AI agents can use it too.
 
-![AppKeep Preview](docs/preview.en.png)
+AppKeep is available in English, Korean, and Japanese. On Linux (Ubuntu-focused, preview), it lists apt, flatpak, and snap packages instead of winget.
 
-> [!NOTE]
-> **User-selected updates only**: AppKeep updates only the items you explicitly select and confirm. It has no auto-update, scheduled tasks, or background daemon.
+![The list of apps with updates and the details of one app](docs/preview.en.png)
 
-## Highlights
+## Install
 
-- **Unified multi-source detection**: Scans HKLM 64/32-bit and HKCU uninstall entries, winget packages, `%LOCALAPPDATA%\Programs` plus user-added portable folders, global npm packages, and uv tools. Entries managed by both winget and GitHub are merged into a single row.
-- **Evidence-based linking & rename tracking**: Links a GitHub repository only on exact evidence (registry URL, resolved owner URL, NTFS `Zone.Identifier`, or `Downloads` archive stream). Name-similar repositories are shown only as user-confirmed candidates. Tracks GitHub 301/302 transfers and renames.
-- **Confirmed winget IDs**: When winget lists an app under another name and doesn't recognize it, AppKeep finds packages with the same name, compares them with the installed app, and checks for updates only with the ID you confirm.
-- **Version detection by file hash**: A portable file without version information gets its version from the linked repository when its SHA-256 matches a release file. The match is shown as evidence.
-- **Outdated install records**: Apps that update themselves can leave an old version in the install record. If the version of the .exe file is at or above the latest version and clearly belongs to the same product, the app is shown as `Up to date`; if that is uncertain, it is shown as `Needs review`.
-- **Verified selective updates & portable rollback**: Pins `winget` upgrades to the planned `--version`, launches GitHub installers visibly with `Zone.Identifier` preserved, and protects portable updates with SHA-256 verification, Authenticode signer checks, user-config preservation (`new-defaults`), backups, and subset-only rollback on failure.
-- **Confirm updates that could remove an app**: Some winget updates uninstall the current version before installing the new one. AppKeep points these out and runs them only after you confirm separately. If an update fails, AppKeep checks whether the app is still installed and, if it's gone, shows how to reinstall it. Failure reasons follow the official documentation.
-- **Close running apps and stop midway**: AppKeep asks a running app to close only when you click the button, and waits for your answer if the app asks about unsaved work. Force closing needs one more confirmation. While updating several apps, choose `Stop after this one` and continue with the rest later.
-- **Keeps the install scope**: Shows whether an app is installed for all users or only for you, and stops updates that would switch the scope or install a second copy. If an update needs administrator rights, or can't run with them, AppKeep tells you before it starts. You can review just the items that need administrator rights and continue with them.
-- **Checks services and drivers**: Shows which services have to stop for an update, stops them only after you confirm, and starts them again even if the update fails. Updates that replace a driver need a separate confirmation, and AppKeep tells you whether to restart afterwards.
-- **Downloads that finish on slow connections**: There is no overall time limit while data keeps arriving, and interrupted downloads resume. AppKeep shows the download size and any lack of disk space before you start, and can retry only the failed items.
-- **Local logs and diagnostics file**: Keeps step-by-step logs of updates and uninstalls on your PC only (up to 5 MB) and creates a diagnostics file you can attach to a report. User name, PC name, and secrets are hidden, and nothing is sent automatically. If AppKeep closed in the middle of an update, it checks the result and tells you the next time it opens.
-- **Update impact filter & `Unknown source` view**: Shows each app as `Low impact`, `Medium impact`, `High impact`, or `Unknown impact` (you can change it), and lets you filter by impact and use `Select all`. Updates that uninstall the current version first count as `High impact`. `High impact` is left out of `Select all` unless `High` is the only filter you turned on. Includes an `Unknown source` view sorted with unsigned binaries first, searchable single-line notes (up to 200 chars), and drag-and-drop `Add app`.
-- **Downloaded files kept apart**: Installers and older executables left in the Downloads folder are folded into `Downloaded files`, so they aren't mistaken for installed apps. AppKeep never moves or deletes them.
-- **npm & uv tool updates**: Shows installed version, latest version, and publish date for global tools in the same list and updates them together with other apps. It installs the exact version shown and can roll back by reinstalling the previous one. Only tools installed from the public npm registry or PyPI are updated.
-- **apt, flatpak, and snap on Linux (preview)**: Lists only the packages you installed yourself, not the ones that came with the distribution. If packages you didn't select would change or be removed, AppKeep shows them first and asks for a separate confirmation. It asks for administrator rights only for the one command that needs them. AppImages, archives, single executables, and `.deb` files from GitHub are updated too.
-- **Uninstall**: Runs the registered uninstaller, Windows Installer, or winget, or moves a portable app to the Recycle Bin. You review one app at a time, and AppKeep then checks whether it is really gone.
-- **Confirmed security-fix indicator (secondary feature)**: Labels `Security fix` only when an available update resolves a confirmed vulnerability and floats those entries to the top of `Update available`. The detail pane shows the reason and collapsible `Evidence` (IDs, severity, vulnerable range, fixed version, source, check time, link).
-- **Offline-first UI & agent-friendly CLI**: Renders with locally bundled assets (Pretendard subset woff2 and `lucide-react`) with no CDN or webfont requests. The shared-core `appkeep` CLI supports `--json` (`schema_version: "2.0"`), `--dry-run`, and structured exit codes.
-- **Korean, English, and Japanese support**: Both the desktop app and CLI support Korean, English, and Japanese. They follow your Windows display language by default (falling back to English for other languages), and you can switch in `Settings` → `Language` or with CLI `--lang`. Repository descriptions, release notes, security advisory titles, and winget output stay in their original text.
+Download one file for your PC from the [releases page](https://github.com/ForUltraplayer/AppKeep/releases/latest). It contains both the app and the CLI (the AppImage has only the app).
 
-## Installation
+| PC | File | Notes |
+|---|---|---|
+| Windows 10 and 11 (x64) | `AppKeep_<version>_windows_x64-setup.exe` | For most PCs. Installs for the current user, no administrator rights needed |
+| Windows 10 and 11 (x64), without installing | `AppKeep_<version>_windows_x64_portable.zip` | Extract it and run `appkeep-desktop.exe` |
+| Windows 11 (ARM64, preview) | `AppKeep_<version>_windows_arm64-setup.exe` · `_portable.zip` | Use this instead of the x64 file on an ARM64 PC |
+| Ubuntu 24.04 or later (x64 and ARM64, preview) | `AppKeep_<version>_linux_<x64 or arm64>.deb` | `sudo apt install ./<file>` |
+| Ubuntu 24.04 or later, without installing | `AppKeep_<version>_linux_<x64 or arm64>.AppImage` | Make it executable, then run it |
 
-No prebuilt release binaries are published yet. Follow [Building from Source](#building-from-source) to compile `appkeep-desktop.exe` and `appkeep.exe`.
+- **WebView2**: On Windows, AppKeep uses the Microsoft Edge WebView2 Runtime to show its window. Windows 11 and most Windows 10 PCs already have it. If it's missing, the installer downloads it from Microsoft, which is the only time installing needs the internet. The portable ZIP doesn't install it but shows where to get it.
+- **Command line**: The last page of the installer asks whether to add the `appkeep` command to your PATH. If you leave it off, PATH isn't changed. The `deb` installs `/usr/bin/appkeep`.
+- **New versions**: AppKeep appears in its own list but doesn't replace itself. Download the new installer from the releases page and run it. Your settings and history are kept.
+- **Uninstall**: Use Windows `Settings` → `Apps`. Your settings, history, and backups are kept unless you select the option in the uninstaller and confirm once more.
 
-| Item | Details |
-|---|---|
-| OS | Windows 10/11 (x64)<br>Windows 11 (ARM64, preview)<br>Linux (x64 and ARM64, Ubuntu 24.04 or later, preview) |
-| Runtime | Windows: WebView2 Runtime<br>Linux: WebKitGTK 4.1 (installed with the `deb`, bundled in the AppImage) |
-| Config path | Windows: `%APPDATA%\AppKeep\config.json`<br>Linux: `~/.config/appkeep/config.json` |
-| Data path | Windows: `%LOCALAPPDATA%\AppKeep`<br>Linux: `~/.local/share/appkeep` and `~/.cache/appkeep`<br>(overridable via `APPKEEP_DATA_DIR`) |
-| Log path | Windows: `%LOCALAPPDATA%\AppKeep\logs`<br>Linux: `~/.local/share/appkeep/logs`<br>(safe to delete once the app is closed) |
+The installer is about 11 MB. These are medians of five runs on the development PC (Windows 11 x64, Ryzen 7 9800X3D) with 234 apps in the list: 0.6 seconds from starting the app until the list is ready, about 116 MB of private memory while it's open, including WebView2 (about 430 MB with shared memory), and 9 seconds to check everything again, including 35 linked repositories. Your PC and connection will differ.
 
-> [!NOTE]
-> **Windows ARM64 support is a preview.** The build, automated tests, CLI, and app window were checked on a Windows 11 ARM64 virtual machine in GitHub Actions. Nobody has used it on a real ARM64 PC yet, and no app update or uninstall has been run to completion there. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
+ARM64 and Linux are previews. The [user guide](docs/guide.en.md#what-was-checked-in-the-previews) lists what has and hasn't been checked.
 
-> [!NOTE]
-> **Linux support is a preview.** Updates and uninstalls of apt, flatpak, snap, AppImage, and archive installs, and updates of npm and uv tools, were run to completion on Ubuntu 24.04 (x64). On ARM64, the build, automated tests, CLI, `deb` install and removal, and app window were checked on an Ubuntu 24.04 virtual machine in GitHub Actions. The window was checked on a virtual display only; nobody has used it on a real GNOME or KDE desktop yet. dnf and rpm are not supported. See [docs/design.md](docs/design.md#지원-플랫폼) (Korean) for what was checked.
+### If Windows shows a warning
 
-## Quick Start
+AppKeep doesn't have a code signing certificate yet. Windows shows it as an `Unknown publisher`, and Microsoft Defender SmartScreen may warn about it because it's a new file that few people have downloaded. Don't turn the warning off. Before you run the file, check that it's the same one that was published.
 
-### Desktop App
+1. Download only from the releases page above.
+2. Calculate the SHA-256 of the file in PowerShell.
 
-| Task | Action |
-|---|---|
-| Scan and check updates | Click `Check for updates` in the top bar on first launch |
-| Selective update | Check `Update available` or `Just released` items (or `Select all`) → bottom bar `Review updates` → verify method, file, checks, and rollback before running |
-| Update a single app | Select an app → `Update this app` at the top right of the details → review, then run (apps checked in the list stay checked) |
-| Filter by impact | Turn on `Low`, `Medium`, `High`, or `Unknown` next to the source tabs (more than one is fine) |
-| Update a running app | `Close and include in update` in the review window → answer if the app asks about unsaved work → run the update once it's closed |
-| Stop updating | `Stop after this one` in the progress window → `Continue with the remaining n` in the results |
-| npm · uv tools | Open the `npm · uv` tab → check a tool with an update → `Review updates` → verify the command and install location before running |
-| Confirm a winget ID | Select an app that isn't linked → `Find winget ID` in the details → read the version and any caution → `Confirm this ID` |
-| Uninstall an app | Select an app → `Uninstall...` at the bottom of the details (also in the right-click menu) → review the method, location, and undo option before running |
-| Create a diagnostics file | `Create diagnostics file` at the bottom of `Settings` or on a failed result → check the files and hidden details → `Choose where to save` (the folder opens when it's done) |
-| Security-fix evidence | Select an entry marked `Security fix` → read the reason at the top of the detail pane → expand `Evidence` |
-| Manual registration & unknown source | Click `Add app` or drag and drop an exe/folder (never moves, runs, or deletes files); inspect signature states under `Unknown source` |
-| Change display language | Open `Settings` → `Language`, choose Korean, English, or Japanese, then click `Save` (applies to CLI too; use `--lang` for a single run) |
+   ```powershell
+   Get-FileHash .\AppKeep_0.1.0_windows_x64-setup.exe
+   ```
 
-| Shortcut | Action |
-|---|---|
-| `↑` / `↓` | Move selection |
-| `/` | Focus search box |
-| `Enter` | Open release page (or open detail view in a narrow window) |
-| `Esc` | Clear search or close detail view |
+3. Compare it with the value in `SHA256SUMS.txt` in the same release. If they differ, delete the file and don't run it.
+4. With GitHub CLI (`gh`), you can also check that the file was built by GitHub Actions in this repository.
 
-### CLI
+   ```powershell
+   gh attestation verify .\AppKeep_0.1.0_windows_x64-setup.exe --repo ForUltraplayer/AppKeep
+   ```
+
+A match means the file is exactly the one that was published. It doesn't guarantee that the program has no problems.
+
+## First steps
+
+1. Open AppKeep and click `Check for updates`. The first check builds the list and looks up new versions, which can take about a minute.
+2. Under `Update available`, check the apps you want to update and click `Review updates`.
+3. Review the method, the file, how it's verified, and whether you can roll back, then run it. Apps that need your attention come first, with the reason.
+4. For an app that isn't linked, look for repository candidates or a winget ID in its details and confirm one yourself. If a portable app wasn't found, drag it into the window.
+
+If you have more than about 30 apps from GitHub, sign in with GitHub CLI first. The reason is [below](#it-says-the-github-rate-limit-was-reached).
+
+In a terminal, it looks like this. All commands and the steps for AI agents are in the [CLI documentation](docs/cli.md) (Korean); the [user guide](docs/guide.en.md#command-line) has more examples in English.
 
 ```powershell
-# Scan installed software (no network requests)
-appkeep scan --json
-
-# Check GitHub releases, winget upgrades, and security data
-appkeep check --json
-
-# Override display language for one run
-appkeep --lang en list --outdated
-
-# Filter outdated items or entries with security data
-appkeep list --outdated --json
-appkeep list --security --json
-
-# Inspect one entry
-appkeep show sample-app-1a2b3c4d --json
-
-# Create an update plan, then execute with plan_id (no "update all" flag)
-appkeep update sample-app-1a2b3c4d --json
-appkeep update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json
-
-# Review an uninstall plan (running it needs the plan ID and --yes)
-appkeep uninstall sample-app-1a2b3c4d --json
-
-# See what a diagnostics file would contain, then save it
-appkeep diagnose
-appkeep diagnose --out appkeep-diagnostics.zip
+appkeep check                      # look for new versions
+appkeep list --outdated            # apps with an update
+appkeep update <ID>                # shows a plan, runs nothing
+appkeep update <ID> --plan <plan ID> --yes
 ```
 
-The commands are the same on Linux. New apt versions come from the package lists on your PC, so refresh them first if they are old.
+## What it doesn't do
 
-```bash
-# Download the apt package lists again (asks for your sudo password)
-appkeep refresh-index
-appkeep check
-appkeep list --source apt --outdated
-```
-
-See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--lang` rules, JSON `_i18n` code fields, exit codes, `schema_version` history, and data storage paths.
-
-## Reference
+- **It doesn't update by itself.** There are no scheduled runs or background services, and closing the window ends everything. Only the updates you pick and confirm are run.
+- **It doesn't send your full list of installed apps anywhere.** Looking up a new version or a vulnerability sends each service only what it needs, such as the name of that repository or package. There is no server of ours and no usage statistics.
+- **It isn't antivirus software.** `Security fix` appears only when an available update resolves a confirmed vulnerability. No label doesn't mean no vulnerabilities.
+- **It leaves games alone.** Games, apps with anti-cheat, and Windows components are never closed. Look for new versions of a game where you got it.
+- **It doesn't find and install new apps.** It works with what is already installed.
 
 <details>
-<summary><strong>Outbound requests &amp; privacy</strong></summary>
+<summary><strong>Everything that is sent</strong></summary>
 
 | Target | Values sent | When |
 |---|---|---|
 | npm registry (`registry.npmjs.org`) · PyPI (`pypi.org`) | Name and installed version of tools installed from that registry (one request per tool) | `check` · `Check for updates` |
+| GitHub releases (`api.github.com`) | Linked repository name (`owner/repo`)<br>For apps whose install record has only the GitHub address of the maker: repository names built from the maker name and the app name | `check` · `Check for updates` |
+| winget (the `winget` command connects by itself) | Whatever `winget` sends when it downloads its package list and looks up packages | `scan` · `check` · `Check for updates` |
+| GitHub release files · winget · npm · PyPI | Download requests for the files to update | After you confirm and run an update |
 | GitHub advisories (`api.github.com`) | Linked repository name (`owner/repo`) | `check` · `Check for updates` |
 | CISA KEV (`www.cisa.gov`) | None (full list downloaded and matched locally) | `check` · `Check for updates` |
 | NVD (`services.nvd.nist.gov`) | CVE IDs only (max 5 per check) | `check` · `Check for updates` |
@@ -173,112 +133,52 @@ See [docs/cli.md](docs/cli.md) (Korean) for the full command table, options, `--
 
 </details>
 
-<details>
-<summary><strong>Security label &amp; verification limits</strong></summary>
+## FAQ
 
-- **No security information does not mean there are no vulnerabilities.** Not covered, no data, lookup failed, and pending are reported separately.
-- **Checksum (SHA-256) verification catches file corruption and transit tampering only; it does not prevent attacks from a compromised publisher account or a malicious release uploaded directly.**
-- **Install scripts of npm and uv tools**: A package's install scripts may run during an update. Tools installed from another registry, git, or a local folder are not updated.
-- **Limits of updates that remove the current version first**: If the package information can't be read, AppKeep says so, and you should back up what you need first. If an app is removed, AppKeep shows how to reinstall it but doesn't restore it for you.
-- **Resume limits**: Downloads start over if you close and reopen AppKeep. The size and progress of files that winget, npm, and uv download themselves aren't shown.
-- **Diagnostics file limits**: Only secrets in known formats are hidden, so open the ZIP and check it before you share it.
-- **Apps AppKeep doesn't close**: Games, apps with anti-cheat, Windows components, drivers, and runtimes such as Python. Close them yourself, then update. Services are stopped only when they clearly belong to the app and AppKeep has administrator rights.
-- **Uninstall limits**: Settings and saved files may remain, and AppKeep does not look for leftover folders. Only portable apps moved to the Recycle Bin can be restored. Drivers, runtimes, and Windows components are blocked.
-- **winget ID limits**: winget matches by name, so a preview package (Beta, Nightly) can also match. Confirming the wrong one may switch your app to that edition on the next update, so such matches carry a caution.
-- **Linux limits**: Security information isn't checked for distribution packages. apt packages and apps installed from a `.deb` can't be rolled back. To get administrator rights from the app, your desktop needs a program that shows the password prompt (a PolicyKit authentication agent).
-- Security information and update impact tiers (`Low impact`, `Medium impact`, `High impact`, `Unknown impact`) are independent. `High impact` apps are excluded from `Select all` even for a security fix (unless `High` is the only impact filter turned on).
-- A maker calling a release a security fix never triggers `Security fix` or shortens the 3-day `Just released` waiting period.
-- See [docs/security-data.md](docs/security-data.md) (Korean) for remaining limits (dependencies not scanned, 9 supported winget products, latest 100 GitHub advisories, npm GHSA/origin caveats).
+**What about macOS?** No money, so no Mac. No Mac, so no macOS version. If you have one and would like to help test, please open an issue.
 
-</details>
+#### It says the GitHub rate limit was reached
 
-<details>
-<summary><strong>Detailed documentation (Korean)</strong></summary>
+GitHub accepts only 60 requests an hour from a PC that isn't signed in. Checking one repository usually takes two requests, so about 30 can be checked at a time. The remaining apps are checked first the next time, after the limit resets.
+
+Install [GitHub CLI](https://cli.github.com) and run `gh auth login` in a terminal to raise the limit to 5,000 requests an hour. AppKeep gets the token from `gh`, keeps it in memory only, and never saves it.
+
+#### Does it work without winget?
+
+Apps from GitHub, portable apps, and npm and uv tools are still checked. Only new versions of apps listed in winget can't be. winget comes with App Installer from Microsoft Store.
+
+#### An app is in the list, but AppKeep never shows a new version for it
+
+AppKeep doesn't guess when it isn't sure where an app came from. Link the repository or find and confirm the winget ID in the details, and it's checked from then on.
+
+#### An update failed
+
+The results show the reason and what to do next. If it looks like a problem in AppKeep, click `Copy problem details` and paste it into a [bug report](https://github.com/ForUltraplayer/AppKeep/issues/new?template=bug.yml). A diagnostics file is created only on your PC and never sent automatically.
+
+## Similar tools
+
+Checked on 2026-12-26 in each tool's official documentation and source code. We didn't install them to compare.
+
+| Tool (version checked) | Better choice when | How it differs from AppKeep |
+|---|---|---|
+| [Komi Store](https://github.com/komi-store/komi-store) 1.9.4 (formerly GitHub Store) | You want to discover and install new apps from GitHub, Codeberg, or Forgejo, or you use Android or macOS | Finding installed apps, linking them to repositories, and tracking new versions are only in the Android version. The desktop version hands the downloaded installer to the operating system and keeps no record of it. We found no winget or npm support and no CLI |
+| [UniGetUI](https://github.com/Devolutions/UniGetUI) 2027.1.0 | You want to find and install new apps from many package managers such as winget, Scoop, and Chocolatey, or need scheduled automatic updates or moving your list to a new PC | We found no way to link portable apps outside a package manager to their GitHub repositories |
+| [winget](https://github.com/microsoft/winget-cli) 1.30.320 | You want one command to install and update winget packages, set up a PC from a file, or manage PCs with company policies | Updates only packages listed in winget. AppKeep also updates those through winget |
+| [Topgrade](https://github.com/topgrade-rs/topgrade) 18.0.0 | You want one command to update everything, including the operating system, firmware, and developer tools, or you use macOS or BSD | Runs the update command of each package manager in turn. We found no per-app list or linking to a source |
+
+AppKeep fits when you have many installed apps whose source you forgot or that no package manager covers, and when you want to review each update.
+
+## More documentation
 
 | Document | Contents |
 |---|---|
-| [docs/cli.md](docs/cli.md) | CLI conventions, exit codes, commands and examples, `schema_version` history, data paths (Korean) |
-| [docs/security-data.md](docs/security-data.md) | Security data sources, outbound values, logs and diagnostics files, label meanings, limits (Korean) |
-| [docs/design.md](docs/design.md) | Stack and alternatives considered, design references, detailed feature behavior (Korean) |
-| [docs/glossary.md](docs/glossary.md) | Korean, English, and Japanese terminology table, writing rules, locale file layout (Korean) |
-
-</details>
-
-## Building from Source
-
-Requires Rust 1.97+ (edition 2024), Node.js 20+ (22.18+ for `npm test` and `npm run check:screens`), and the Windows WebView2 Runtime.
-
-On an ARM64 PC, the same commands produce ARM64 binaries. You also need the MSVC ARM64 build tools from Visual Studio and `clang` (LLVM) on your PATH.
-
-```powershell
-# (Optional) Limit parallel build jobs and separate build output
-$env:CARGO_BUILD_JOBS = "12"
-$env:CARGO_TARGET_DIR = "<output-dir>"
-
-# Install dependencies, build frontend, and build workspace
-npm install --no-audit --no-fund
-npm run build
-cargo build --workspace
-
-# Run automated tests
-cargo test --workspace
-npm test
-
-# Layout check (after npm run build, uses Edge without a window)
-npm run check:screens
-
-# Build release binaries
-cargo build --release -p appkeep-cli
-cargo build --release -p appkeep-desktop --features tauri/custom-protocol
-```
-
-Without `CARGO_TARGET_DIR`, release binaries appear in `.\target\release\`. Launch the desktop app with:
-
-```powershell
-.\target\release\appkeep-desktop.exe
-```
-
-### Linux
-
-Install these packages first on Ubuntu 24.04. The AppImage and `deb` may not run on distributions older than the one they were built on.
-
-```bash
-# Packages needed to build
-sudo apt install build-essential curl file libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils
-
-# Install dependencies and run automated tests
-npm install --no-audit --no-fund
-npm run build
-cargo test --workspace
-npm test
-
-# CLI
-cargo build --release -p appkeep-cli
-
-# Desktop app (deb and AppImage)
-npx tauri build --bundles deb,appimage
-```
-
-The results appear in `target/release/appkeep`, `target/release/bundle/deb`, and `target/release/bundle/appimage`. For `npm run check:screens`, set `BROWSER_PATH` to the executable of a Chromium-based browser.
-
-```bash
-# Install and remove the deb
-sudo apt install ./target/release/bundle/deb/AppKeep_*.deb
-sudo apt remove app-keep
-
-# Run the AppImage
-chmod +x target/release/bundle/appimage/AppKeep_*.AppImage
-./target/release/bundle/appimage/AppKeep_*.AppImage
-```
-
-## Contributing Translations
-
-The English and Japanese translations have not been reviewed by native speakers. UI and CLI strings live under `locales/<lang>` (`ko`, `en`, `ja`), and terminology rules are in [docs/glossary.md](docs/glossary.md) (Korean). After editing strings, verify missing keys and placeholders with:
-
-```powershell
-cargo test -p appkeep-i18n
-```
+| [User guide](docs/guide.en.md) | What you can do in the app, all features, command examples, where files are kept, what was checked in the previews, limits |
+| [CLI](docs/cli.md) (Korean) | Commands and options, exit codes, JSON format, steps for AI agents |
+| [Security data and outbound values](docs/security-data.md) (Korean) | Data sources, what is sent, logs and diagnostics files |
+| [Design](docs/design.md) (Korean) | Stack and alternatives, how each feature decides |
+| [Glossary](docs/glossary.md) (Korean) | Terms in Korean, English, and Japanese |
+| [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.en.md) · [Security policy](SECURITY.md) | Changes by version · reports, translations, building from source · how to report a vulnerability |
 
 ## License
 
-MIT License ([LICENSE](LICENSE)). The bundled Pretendard font subset is licensed under SIL OFL 1.1 ([LICENSES/Pretendard-OFL.txt](LICENSES/Pretendard-OFL.txt)).
+MIT License ([LICENSE](LICENSE)). The bundled Pretendard font subset is licensed under SIL OFL 1.1 ([LICENSES/Pretendard-OFL.txt](LICENSES/Pretendard-OFL.txt)). Notices for the third-party libraries are in `licenses\THIRD-PARTY.txt` in the install folder.

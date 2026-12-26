@@ -8,6 +8,8 @@
 |---|---|---|---|
 | npm 도구 | npm 저장소 보안 공지(`registry.npmjs.org`) · 최신 버전 | 도구 이름 · 설치된 버전(도구별 개별 요청) | 설치된 버전과 취약 범위 비교 |
 | uv 도구 | PyPI 버전별 취약점 정보(`pypi.org`) · 최신 버전 | 도구 이름 · 설치된 버전(도구별 개별 요청) | PyPI의 해당 버전 취약점 목록 |
+| GitHub 연결 프로그램 | 저장소 정보 · 릴리스 목록(`api.github.com`) | 저장소 이름(`owner/repo`) · 설치 정보에 제작자 주소만 있으면 제작자 이름과 프로그램 이름으로 만든 저장소 이름 | 설치된 버전과 릴리스 버전 비교 |
+| winget 프로그램의 목록 | `winget list`가 읽는 패키지 목록 | `winget`이 직접 보내는 값 | winget이 알려 준 새 버전 사용 |
 | GitHub 연결 프로그램 | 저장소 보안 공지(`api.github.com`) | 저장소 이름(`owner/repo`) | 버전 범위 정확 해석 시에만 비교 |
 | winget 프로그램 | CISA KEV(`www.cisa.gov`) · NVD(`services.nvd.nist.gov`) | CISA: 없음 · NVD: CVE 번호만 | `kev_map.rs` 표 대상 제품만 NVD 버전 범위 비교 |
 | 실제 공격 여부 | CISA KEV 목록 | 없음(전체 목록 다운로드 후 로컬 대조) | 위 확인 취약점과 식별 번호 일치 시에만 표시 |
@@ -20,6 +22,9 @@
 - 설치 목록 전체를 한 번에 보내지 않으며, 컴퓨터 이름 · 사용자 이름 · 설치 경로도 보내지 않음
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음
 - winget ID 후보는 사용자가 `winget ID 찾기`를 누르거나 `suggest --winget`을 실행할 때만 찾으며, 프로그램 이름을 `winget search --source winget` 명령에 넘김
+- GitHub에서 받은 프로그램을 업데이트하면 고른 릴리스 파일을 `github.com`에서 내려받음
+- 모든 요청에는 프로그램 이름과 버전(`AppKeep/<버전>`)을 `User-Agent`로 보냄
+- 운영자가 받는 서버와 사용 통계는 없음
 - 업데이트를 확인할 때 새 버전이 있는 winget 패키지의 ID를 `winget list --id <ID> --exact` 명령에 넘김
 - npm · uv 도구를 업데이트하면 `npm`과 `uv`가 각자의 저장소에서 패키지를 내려받음
 - Linux에서 apt · flatpak · snap 패키지를 업데이트하면 각 관리자가 설정된 저장소에서 패키지를 내려받음. AppKeep은 저장소 설정을 바꾸지 않음

@@ -80,7 +80,7 @@
   "list.never_checked_hint": "업데이트 확인을 누르면 이 PC의 설치 프로그램과 무설치 프로그램, npm과 uv로 설치한 도구를 찾아 GitHub, winget, npm, PyPI에서 새 버전을 조회합니다. 업데이트는 직접 고르고 확인한 뒤에만 실행합니다.",
   "list.first_privacy": "설치 목록 전체는 외부로 보내지 않습니다. 새 버전과 취약점을 조회할 때 해당 저장소나 패키지의 이름과 버전을 보냅니다.",
   "list.first_checking": "설치된 프로그램을 찾고 새 버전을 조회하는 중입니다",
-  "list.first_checking_hint": "처음에는 1분 넘게 걸릴 수 있습니다. 끝나면 목록이 나타납니다.",
+  "list.first_checking_hint": "프로그램 수와 인터넷 속도에 따라 1분쯤 걸릴 수 있습니다. 끝나면 목록이 나타납니다.",
   "list.label": "프로그램 목록",
   "list.source_filter": "출처 필터",
   "impact.group": "업데이트 영향 필터",
