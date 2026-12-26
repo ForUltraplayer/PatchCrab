@@ -110,6 +110,10 @@ jobs:
           run-id: ${{ inputs.packages_from }}
           github-token: ${{ github.token }}
 
+      - name: Remove the earlier results
+        if: ${{ steps.download.outcome == 'success' }}
+        run: Remove-Item -Recurse -Force verify -ErrorAction Ignore
+
       - name: Verify binaries
         if: ${{ !cancelled() && (steps.frontend.outcome == 'success' || steps.download.outcome == 'success') }}
         run: ./.github/scripts/verify-windows.ps1 -Arch $env:ARCH -BinDir target/release -OutDir verify
