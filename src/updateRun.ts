@@ -149,7 +149,7 @@ const CARD_WARNINGS: ((item: UpdatePlanItem) => boolean)[] = [
   (i) => (i.services?.length ?? 0) > 0,
   (i) => Boolean(i.driver) || Boolean(i.modified_portable) || Boolean(i.locale_change),
   (i) => Boolean(i.asset_version_warning) || Boolean(i.installer_format_warning) || Boolean(i.scope_warning),
-  (i) => i.owner_changed || i.is_recent || i.protected || Boolean(i.modified_warning),
+  (i) => i.owner_changed || i.is_recent || Boolean(i.phased) || i.protected || Boolean(i.modified_warning),
 ];
 
 /** 실행하기 전에 사용자가 봐야 할 것이 있는 항목. 위에 모아 펼친다. */

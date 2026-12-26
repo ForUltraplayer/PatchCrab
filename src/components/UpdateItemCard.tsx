@@ -385,7 +385,7 @@ function ItemWarnings({
         </Warning>
       )}
 
-      {item.is_recent && (
+      {(item.is_recent || item.phased) && (
         <Warning>{item.phased ? t("core.system_package_phased") : t("update.recent", { count: item.release_age_days ?? 0 })}</Warning>
       )}
 

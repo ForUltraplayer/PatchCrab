@@ -188,6 +188,8 @@ test("every warning a card can show keeps the card out of the folded list", () =
     scope: { scope_warning: "x" } as Partial<UpdatePlanItem>,
     owner: { owner_changed: true },
     recent: { is_recent: true },
+    // 무시한 패키지도 나누어 배포 중일 수 있다.
+    phased: { phased: true },
     protected: { protected: true },
     modified: { modified_warning: "x" } as Partial<UpdatePlanItem>,
     high: { update_risk: { tier: "when_needed", reason: "", source: "auto" } },
