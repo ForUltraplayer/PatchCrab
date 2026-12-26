@@ -251,6 +251,9 @@ test("the result summary splits what is not a plain success or failure", () => {
     ["not_run", 1],
   ]);
   assert.deepEqual(resultCounts({ results: [] }), [["succeeded", 0], ["failed", 0]]);
+  // 되돌린 항목은 완료로 세지 않고, 되돌리는 중인 항목은 아직 완료로 센다.
+  const undoable = { results: [result("succeeded", { backup_id: "b1" }), result("succeeded", { backup_id: "b2" })] } as unknown as UpdateRunSummary;
+  assert.deepEqual(resultCounts(undoable, { b1: "done", b2: "running" }), [["succeeded", 1], ["failed", 0], ["rolled_back", 1]]);
 });
 
 test("a service that is off or missing asks for a check", () => {

@@ -7,7 +7,7 @@ import { RotateCcw } from "lucide-react";
 import { formatDateTime, formatDisplayVersionForUi, outcomeLabel } from "../format.ts";
 import { messageText, t } from "../i18n.ts";
 import type { BackupRecord, HistoryRecord } from "../types.ts";
-import { leftoverFolder, recordNotStartedForAdmin } from "../updateRun.ts";
+import { leftoverFolder, recordNotStartedForAdmin, type Rollbacks } from "../updateRun.ts";
 import { CopyCommand } from "./CopyCommand.tsx";
 import { ActionButton, CloseButton, DialogError, OpenFolderButton, PathText } from "./DialogParts.tsx";
 import { ProblemActions } from "./ProblemActions.tsx";
@@ -24,6 +24,7 @@ interface HistoryDialogProps {
   reportsOpen: boolean;
   onDiagnose: (appId: string) => void;
   onRollback: (appId: string, backupId: string) => Promise<void>;
+  rollbacks: Rollbacks;
 }
 
 export function HistoryDialog({
@@ -37,6 +38,7 @@ export function HistoryDialog({
   reportsOpen,
   onDiagnose,
   onRollback,
+  rollbacks,
 }: HistoryDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -181,7 +183,11 @@ export function HistoryDialog({
                     )}
                   </div>
 
-                  {canRollbackThis && entry.backup_id && (
+                  {entry.backup_id && rollbacks[entry.backup_id] === "running" ? (
+                    <span role="status" data-testid="rollback-status" className="self-center" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
+                      {t("outcome.rolling_back")}
+                    </span>
+                  ) : canRollbackThis && entry.backup_id && (
                     <ActionButton small data-testid="history-rollback" disabled={busy} onClick={() => void onRollback(entry.app_id, entry.backup_id!)}>
                       <RotateCcw aria-hidden="true" size={12} />
                       <span>{t("common.roll_back")}</span>

@@ -3,12 +3,21 @@
  * @brief 업데이트 결과: 요약 · 이어서 할 일 · 프로그램별 결과와 다음 조치
  */
 import { useState, type ReactNode } from "react";
-import { AlertTriangle, CheckCircle2, RotateCw, Shield, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, RotateCcw, RotateCw, Shield, XCircle } from "lucide-react";
 import { reopenApp } from "../api.ts";
 import { formatDisplayVersionForUi, outcomeLabel } from "../format.ts";
 import { errorText, messageText, t } from "../i18n.ts";
 import type { UpdateItemResult, UpdateRunSummary } from "../types.ts";
-import { leftoverFolder, notStartedForAdmin, resultCounts, stoppedServices, type ResultKind } from "../updateRun.ts";
+import {
+  leftoverFolder,
+  notStartedForAdmin,
+  resultCounts,
+  rollbackOf,
+  stoppedServices,
+  type ResultKind,
+  type Rollbacks,
+  type RollbackState,
+} from "../updateRun.ts";
 import { CopyCommand } from "./CopyCommand.tsx";
 import { ActionButton, Banner, MoreList, NameLinks, OpenFolderButton, PathText } from "./DialogParts.tsx";
 import { ProblemActions } from "./ProblemActions.tsx";
@@ -24,6 +33,7 @@ interface UpdateResultProps {
   onReopened: (appId: string) => void;
   adminBanner: ReactNode;
   onRollback: (appId: string, backupId?: string) => Promise<void>;
+  rollbacks: Rollbacks;
   onResume: (appIds: string[]) => Promise<void>;
   reportsOpen: boolean;
   onDiagnose: (appId: string) => void;
@@ -47,6 +57,7 @@ export function UpdateResult({
   onReopened,
   adminBanner,
   onRollback,
+  rollbacks,
   onResume,
   reportsOpen,
   onDiagnose,
@@ -69,7 +80,7 @@ export function UpdateResult({
         className="tabular-nums m-0 flex list-none flex-wrap gap-x-4 gap-y-1 rounded-md px-3.5 py-2.5"
         style={{ backgroundColor: "var(--a-surface-subtle)", border: "1px solid var(--a-border)", fontSize: 13 }}
       >
-        {resultCounts(run).map(([kind, count]) => (
+        {resultCounts(run, rollbacks).map(([kind, count]) => (
           <li
             key={kind}
             data-kind={kind}
@@ -184,6 +195,7 @@ export function UpdateResult({
                 : null
             }
             onRollback={onRollback}
+            rollback={rollbackOf(r, rollbacks)}
             reportsOpen={reportsOpen}
             onDiagnose={onDiagnose}
           />
@@ -198,18 +210,20 @@ function ResultCard({
   busy,
   onReopen,
   onRollback,
+  rollback,
   reportsOpen,
   onDiagnose,
-}: Pick<UpdateResultProps, "busy" | "onRollback" | "reportsOpen" | "onDiagnose"> & { result: UpdateItemResult; onReopen: (() => void) | null }) {
+}: Pick<UpdateResultProps, "busy" | "onRollback" | "reportsOpen" | "onDiagnose"> & { result: UpdateItemResult; onReopen: (() => void) | null; rollback: RollbackState | undefined }) {
   const needsAdmin = notStartedForAdmin(r);
   const stopped = stoppedServices(r);
-  const folder = leftoverFolder(r.next_action_i18n);
-  const { label, color } = needsAdmin
-    ? { label: t("outcome.admin_required"), color: "var(--a-recent)" }
-    : r.install_state === "removed"
-      ? { label: t("install_state.removed"), color: "var(--a-check)" }
-      : outcomeLabel(r.outcome);
-  const Icon = needsAdmin ? Shield : r.outcome === "succeeded" ? CheckCircle2 : r.outcome === "failed" ? XCircle : AlertTriangle;
+  const { label, color } = rollback
+    ? { label: t(rollback === "done" ? "outcome.rolled_back" : "outcome.rolling_back"), color: "var(--a-ink-muted)" }
+    : needsAdmin
+      ? { label: t("outcome.admin_required"), color: "var(--a-recent)" }
+      : r.install_state === "removed"
+        ? { label: t("install_state.removed"), color: "var(--a-check)" }
+        : outcomeLabel(r.outcome);
+  const Icon = rollback ? RotateCcw : needsAdmin ? Shield : r.outcome === "succeeded" ? CheckCircle2 : r.outcome === "failed" ? XCircle : AlertTriangle;
   return (
     <li
       id={cardId(r.app_id)}
@@ -224,7 +238,7 @@ function ResultCard({
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 font-semibold" style={{ fontSize: 14 }}>
           <Icon aria-hidden="true" size={16} className="shrink-0" style={{ color }} />
           <span className="min-w-0 break-words">{r.app_name}</span>
-          <span data-testid="result-label" style={{ fontSize: 12, color }}>
+          <span role="status" data-testid="result-label" style={{ fontSize: 12, color }}>
             {label}
           </span>
           {stopped.length > 0 && (
@@ -239,13 +253,27 @@ function ResultCard({
             {t("close.reopen")}
           </ActionButton>
         )}
-        {r.can_rollback && r.backup_id && (
+        {r.can_rollback && r.backup_id && !rollback && (
           <ActionButton small disabled={busy} onClick={() => void onRollback(r.app_id, r.backup_id!)}>
             {t("common.roll_back")}
           </ActionButton>
         )}
       </div>
-      <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>{messageText(r.reason_i18n, r.reason)}</div>
+      <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
+        {rollback === "done" ? t("flash.rolled_back") : messageText(r.reason_i18n, r.reason)}
+      </div>
+      {/* 되돌린 뒤에는 업데이트의 결과와 다음 조치가 더 맞지 않는다. */}
+      {rollback !== "done" && <ResultDetails result={r} reportsOpen={reportsOpen} onDiagnose={onDiagnose} />}
+    </li>
+  );
+}
+
+function ResultDetails({ result: r, reportsOpen, onDiagnose }: Pick<UpdateResultProps, "reportsOpen" | "onDiagnose"> & { result: UpdateItemResult }) {
+  const needsAdmin = notStartedForAdmin(r);
+  const stopped = stoppedServices(r);
+  const folder = leftoverFolder(r.next_action_i18n);
+  return (
+    <>
       {r.install_state && r.install_state !== "removed" && (
         <div data-install-state={r.install_state} style={{ fontSize: 13 }}>
           {t("update.install_state", { state: t(`install_state.${r.install_state}`) })}
@@ -313,7 +341,7 @@ function ResultCard({
           ))}
         </FileNote>
       )}
-    </li>
+    </>
   );
 }
 

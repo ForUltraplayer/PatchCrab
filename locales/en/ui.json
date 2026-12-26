@@ -539,7 +539,6 @@
   "update.winget_target": "{id} (source: {source})",
   "update.tool_command": "Command",
   "update.tool_location": "Install location",
-  "update.tool_verified": "{manager} checks it against the registry checksum",
   "update.tool_scripts": "This package's install scripts may run during installation.",
   "update.tool_rollback": "Yes (reinstalls the previous version)",
   "update.system_rollback": "Yes (switches back to the previous version)",
@@ -691,7 +690,6 @@
     "other": "{count} apps need you to choose a file to download."
   },
   "update.pick_file_placeholder": "Choose a file",
-  "update.after_pick": "Shown after you choose a file.",
   "update.protected": "This app is set to \"Don't overwrite\".",
   "update.admin_rest": {
     "one": "You can continue with the other {count} app after that.",

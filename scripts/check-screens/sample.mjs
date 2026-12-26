@@ -627,6 +627,15 @@ export const SAMPLES = {
     qaProgress: progress({ item_index: 50, stage: "wait_finish", waiting_for: "leftover_process", message_i18n: message("progress_wait_leftover") }),
     qaRun: run(results),
   },
+  // 되돌릴 수 있는 무설치 프로그램의 결과
+  undoable: {
+    ...base,
+    qaPlan: plan(risky),
+    qaRun: run([
+      result("notes", "Sample Notes", "succeeded", message("result_version_confirmed"), { method: "github_portable", verified_version: "1.5.0", backup_id: "bk-1", can_rollback: true }),
+      result("editor", "Sample Editor", "succeeded", message("result_version_confirmed"), { verified_version: "1.5.0" }),
+    ]),
+  },
   // 저장소를 공개한 뒤의 결과 화면
   reportable: { ...base, qaPlan: plan(risky), qaRun: run(results), reports_open: true },
   // 멈춘 뒤 목록을 다시 읽는 단계. 네 개 중 두 개만 실행했다.

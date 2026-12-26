@@ -128,7 +128,7 @@ enum Commands {
         id: Option<String>,
         #[arg(long)]
         all: bool,
-        #[arg(long, conflicts_with = "all")]
+        #[arg(long, conflicts_with = "all", hide = cfg!(not(windows)))]
         winget: bool,
         #[arg(long, requires = "all")]
         limit: Option<usize>,
@@ -144,7 +144,7 @@ enum Commands {
         repo: Option<String>,
         #[arg(long)]
         package: Option<String>,
-        #[arg(long, conflicts_with_all = ["repo", "package"])]
+        #[arg(long, conflicts_with_all = ["repo", "package"], hide = cfg!(not(windows)))]
         winget: Option<String>,
         #[arg(long)]
         dry_run: bool,
@@ -152,7 +152,7 @@ enum Commands {
 
     Unlink {
         id: String,
-        #[arg(long)]
+        #[arg(long, hide = cfg!(not(windows)))]
         winget: bool,
         #[arg(long, conflicts_with = "winget")]
         package: bool,
@@ -1620,7 +1620,8 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     if created.fullscreen_active {
                         println!("{}", tr!(lang, "update.fullscreen_notice"));
                     }
-                    let attention = created.items.iter().filter(|i| i.needs_attention).count();
+                    // 막힌 항목은 실행하지 않으므로 화면과 같이 먼저 실행하는 수에 넣지 않는다.
+                    let attention = created.items.iter().filter(|i| i.needs_attention && i.blocked_reason.is_none()).count();
                     if attention > 0 {
                         println!("{}", tr!(lang, "update.attention_first", count = attention));
                     }
@@ -1668,11 +1669,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                             it.from_version.as_deref().unwrap_or("-"),
                             it.to_version.as_deref().unwrap_or("-"),
                             asset_text,
-                            tr!(
-                                lang,
-                                "update.plan_verification",
-                                kind = label(lang, "verification", &it.verification.kind)
-                            ),
+                            tr!(lang, "update.plan_verification", kind = text::verification(lang, it)),
                             if it.can_rollback {
                                 tr!(lang, "update.plan_rollback_yes")
                             } else {

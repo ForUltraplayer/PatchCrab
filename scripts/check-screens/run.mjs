@@ -20,6 +20,7 @@ const DIST = path.resolve(process.env.SCREENS_DIST ?? path.join(import.meta.dirn
 const LAYOUT = fs.readFileSync(path.join(import.meta.dirname, "layout.js"), "utf8");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 const TEXTS = Object.fromEntries(["ko", "en", "ja"].map((lang) => [lang, JSON.parse(fs.readFileSync(path.join(import.meta.dirname, `../../locales/${lang}/ui.json`), "utf8"))]));
+const SHARED = Object.fromEntries(["ko", "en", "ja"].map((lang) => [lang, JSON.parse(fs.readFileSync(path.join(import.meta.dirname, `../../locales/${lang}/shared.json`), "utf8"))]));
 const SIZES = [
   [1280, 860],
   [900, 860],
@@ -126,6 +127,14 @@ const call = (method, params = {}, seconds = 20) =>
     });
     socket.send(JSON.stringify({ id, method, params }));
   });
+// 다른 탭이 앞에 열리면 이 탭은 숨은 것으로 처리되어 다음 그림을 그리지 않고, 그리기를 기다리는 점검이 끝나지 않는다.
+// 초점이 있는 것처럼 두면 숨지 않는다.
+await call("Emulation.setFocusEmulationEnabled", { enabled: true });
+/** 창이 최소화되면 위의 설정이 있어도 캡처가 끝나지 않으므로 창을 되돌린다. */
+const restoreWindow = async () => {
+  const { windowId } = await call("Browser.getWindowForTarget");
+  await call("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
+};
 const evaluate = async (expression) => {
   const reply = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? expression);
@@ -249,7 +258,8 @@ async function capture(name) {
   if (!outDir) return;
   // 캡처는 가끔 답이 오지 않는다. 화면의 상태는 바뀌지 않으므로 다시 찍는다.
   const shoot = () => call("Page.captureScreenshot", { format: "png" }, 5);
-  const { data } = await shoot().catch(shoot).catch(shoot);
+  const again = () => restoreWindow().then(shoot);
+  const { data } = await shoot().catch(again).catch(again);
   fs.writeFileSync(path.join(outDir, `${name}.png`), Buffer.from(data, "base64"));
 }
 
@@ -532,6 +542,20 @@ async function checkRest(lang, theme, size) {
   await go("reboot", "&qaUpdate=result");
   await capture(name("result-reboot"));
   expect(name("result-reboot"), (await text("[data-testid=reboot-banner]")).includes("Sample Notes"), "다시 시작해야 한다는 안내가 없음");
+
+  // 되돌리는 동안과 되돌린 뒤의 상태를 결과 창 안에 보여 준다.
+  await go("undoable", "&qaUpdate=result");
+  await capture(name("result-undoable"));
+  await evaluate(`window.__TAURI_INTERNALS__ = {
+    invoke: (command) => command === "rollback_app" ? new Promise((resolve) => (window.finishRollback = resolve)) : Promise.resolve({ entries: [], backups_by_app: {} }),
+  }`);
+  await click("#update-result-notes .ak-btn");
+  expect(name("result-rollback"), (await text("#update-result-notes [data-testid=result-label]")) === SHARED[lang]["outcome.rolling_back"] && (await count("#update-result-notes .ak-btn")) === 0, "되돌리는 중이라는 표시가 결과 창에 없음");
+  await evaluate(`fetch("/sample-undoable.json").then((r) => r.json()).then(({ snapshot, summary }) => window.finishRollback({ snapshot, summary, backup: {} }))`);
+  await sleep(300);
+  await capture(name("result-rollback"));
+  expect(name("result-rollback"), (await text("#update-result-notes")).includes(SHARED[lang]["outcome.rolled_back"]) && !(await text("#update-result-notes")).includes("1.5.0"), "되돌린 결과가 결과 창에 없거나 업데이트의 결과가 남음");
+  expect(name("result-rollback"), (await count("[data-testid=result-summary] [data-kind=rolled_back]")) === 1, "되돌린 항목을 요약에서 따로 세지 않음");
 
   // 저장소를 공개하기 전에는 제보하기 단추가 없어야 한다.
   const problemButtons = "document.querySelector('[data-testid=problem-actions]')?.querySelectorAll('button').length";

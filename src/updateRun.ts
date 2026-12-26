@@ -219,9 +219,19 @@ export function stoppedServices(r: Pick<UpdateItemResult, "services">): NonNulla
   return (r.services ?? []).filter((s) => s.restore === "not_started" || s.warning_i18n?.code === "service_missing");
 }
 
-/** 결과 창의 요약에 적는 개수. 완료와 실패는 0이어도 보여 주고 나머지는 있을 때만 보여 준다. */
-export function resultCounts(run: Pick<UpdateRunSummary, "results" | "not_run">): [ResultKind, number][] {
-  const count = (matches: (r: UpdateItemResult) => boolean) => run.results.filter(matches).length;
+export type RollbackState = "running" | "done";
+
+/** 백업 ID마다 되돌리기의 진행 상태. 실패하면 지운다. */
+export type Rollbacks = Record<string, RollbackState | undefined>;
+
+export function rollbackOf(r: Pick<UpdateItemResult, "backup_id">, rollbacks: Rollbacks): RollbackState | undefined {
+  return r.backup_id ? rollbacks[r.backup_id] : undefined;
+}
+
+/** 결과 창의 요약에 적는 개수. 완료와 실패는 0이어도 보여 주고 나머지는 있을 때만 보여 준다. 되돌린 항목은 따로 센다. */
+export function resultCounts(run: Pick<UpdateRunSummary, "results" | "not_run">, rollbacks: Rollbacks = {}): [ResultKind, number][] {
+  const undone = (r: UpdateItemResult) => rollbackOf(r, rollbacks) === "done";
+  const count = (matches: (r: UpdateItemResult) => boolean) => run.results.filter((r) => !undone(r) && matches(r)).length;
   const all: [ResultKind, number][] = [
     ["succeeded", count((r) => r.outcome === "succeeded")],
     ["failed", count((r) => r.outcome === "failed" && !notStartedForAdmin(r))],
@@ -230,6 +240,7 @@ export function resultCounts(run: Pick<UpdateRunSummary, "results" | "not_run">)
     ["admin_required", count(notStartedForAdmin)],
     ["needs_verification", count((r) => r.outcome === "needs_verification")],
     ["user_cancelled", count((r) => r.outcome === "user_cancelled")],
+    ["rolled_back", run.results.filter(undone).length],
     ["not_run", run.not_run?.length ?? 0],
   ];
   return all.filter(([kind, n]) => kind === "succeeded" || kind === "failed" || n > 0);
@@ -239,6 +250,7 @@ export type ResultKind =
   | keyof Omit<OutcomeCounts, "removed">
   | "service_check"
   | "admin_required"
+  | "rolled_back"
   | "not_run";
 
 /** 다시 할 수 있는 실패 항목. 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하므로 뺀다. */

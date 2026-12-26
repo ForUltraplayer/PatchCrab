@@ -6,9 +6,26 @@ use appkeep_core::model::{
     SecurityInfo, SecurityLevel, SecurityLookup, SignatureInfo, SignatureStatus, StatusCode,
     ToolScanErrorCode,
 };
-use appkeep_core::update::{RunningProcess, UpdateItemResult, UpdateRunSummary, started_by};
+use appkeep_core::update::{RunningProcess, UpdateItemResult, UpdateMethod, UpdatePlanItem, UpdateRunSummary, VerificationKind, started_by};
 use appkeep_core::uninstall::{AutostartEntry, UninstallPlan, UninstallResult};
 use appkeep_i18n::{Lang, label, message_or, tr};
+
+/// 받은 파일을 확인하는 방법. 업데이트 창(`UpdateItemCard.tsx`)과 같은 문장을 쓴다.
+pub fn verification(lang: Lang, item: &UpdatePlanItem) -> String {
+    use UpdateMethod::{Apt, Flatpak, Npm, Snap, Uv};
+    let info = &item.verification;
+    if item.needs_asset_selection {
+        tr!(lang, "update.after_pick")
+    } else if matches!(item.method, Npm | Uv | Apt | Flatpak | Snap) {
+        let manager = serde_json::json!(item.method);
+        tr!(lang, "update.tool_verified", manager = manager.as_str().unwrap_or_default())
+    } else if let (VerificationKind::ChecksumFile, Some(name)) = (info.kind, &info.checksum_asset_name) {
+        let source = message_or(lang, info.checksum_asset_name_i18n.as_ref(), name);
+        tr!(lang, "verification.checksum_file_named", source = source)
+    } else {
+        label(lang, "verification", &info.kind)
+    }
+}
 
 pub fn security_label(lang: Lang, info: &SecurityInfo) -> String {
     match info.level {
@@ -382,6 +399,23 @@ mod tests {
     fn recorded_github_methods_are_shown_in_words() {
         let shown = ["githubinstaller", "githubportable", "githubdeb", "npm"].map(|method| history_method(Lang::Ko, method));
         assert_eq!(shown, ["GitHub 설치 파일 실행", "GitHub 무설치 파일 교체", "GitHub .deb 설치", "npm 업데이트"]);
+    }
+
+    #[test]
+    fn the_check_of_the_download_reads_like_the_update_window() {
+        let item = |extra: serde_json::Value| -> UpdatePlanItem {
+            let mut plan = json!({
+                "app_id": "a", "app_name": "a", "management": "winget", "method": "winget", "fingerprint": "",
+                "asset_candidates": [], "needs_asset_selection": false, "verification": { "kind": "none" }, "requires_admin": false,
+                "can_rollback": false, "running_processes": [], "is_recent": false, "owner_changed": false, "protected": false,
+            });
+            plan.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(plan).unwrap()
+        };
+        let source = json!({ "kind": "checksum_file", "checksum_asset_name": "x", "checksum_asset_name_i18n": { "code": "checksum_winget_manifest" } });
+        assert_eq!(verification(Lang::Ko, &item(json!({ "verification": source }))), "SHA-256 (winget 패키지 정보 해시 검증)");
+        assert_eq!(verification(Lang::Ko, &item(json!({ "method": "npm" }))), "npm에서 저장소의 체크섬과 대조");
+        assert_eq!(verification(Lang::Ko, &item(json!({ "method": "github_installer" }))), "검증 정보 없음");
     }
 
     #[test]

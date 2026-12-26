@@ -128,6 +128,7 @@ import {
   type CheckState,
   type Impact,
 } from "./selection.ts";
+import type { Rollbacks, RollbackState } from "./updateRun.ts";
 import type {
   AppConfig,
   AppEntry,
@@ -347,6 +348,7 @@ export function App() {
   const [historyOpen, setHistoryOpen] = useState(qaHistoryParam);
   const [historyEntries, setHistoryEntries] = useState<HistoryRecord[]>([]);
   const [backupsByApp, setBackupsByApp] = useState<Record<string, BackupRecord[]>>({});
+  const [rollbacks, setRollbacks] = useState<Rollbacks>({});
   const [archivesExpanded, setArchivesExpanded] = useState(qaShowArchivesParam);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1457,8 +1459,12 @@ export function App() {
     changingRef.current = true;
     setBusy(true);
     setErrorMsg(null);
+    // 창이 열려 있으면 상태 줄이 가려지므로 결과 창과 기록 창이 이 값으로 진행과 결과를 보여 준다.
+    const mark = (state?: RollbackState) => backupId && setRollbacks((prev) => ({ ...prev, [backupId]: state }));
+    mark("running");
     try {
       const res = await rollbackApp(appId, backupId);
+      mark("done");
       applyCheckResult(res);
       await refreshHistory();
       if (res.history_warning) {
@@ -1467,6 +1473,7 @@ export function App() {
         flash(t("flash.rolled_back"));
       }
     } catch (err) {
+      mark();
       setErrorMsg(errorText(err));
     } finally {
       changingRef.current = false;
@@ -3071,6 +3078,7 @@ export function App() {
           await cancelUpdateRun();
         }}
         onRollback={handleRollback}
+        rollbacks={rollbacks}
         onResume={(appIds) => handleOpenUpdateConfirm({}, appIds)}
         restIds={updateRestIds}
         linux={linux}
@@ -3103,6 +3111,7 @@ export function App() {
         reportsOpen={reportsOpen}
         onDiagnose={(appId) => setDiagnosticsTarget({ appId })}
         onRollback={handleRollback}
+        rollbacks={rollbacks}
       />
 
       <BatchReviewDialog

@@ -120,10 +120,22 @@ fn describe(cmd: Command, lang: Lang, path: &str) -> Command {
         })
 }
 
+/// Linux에서는 winget 예시를 빼고 경로를 Linux 형식으로 바꾼다.
+fn examples(windows: bool) -> impl Iterator<Item = String> {
+    const PATHS: &[(&str, &str)] = &[
+        ("C:\\Portable\\SampleApp\\SampleApp.exe", "/opt/sample-app/sample-app"),
+        ("C:\\Portable\\SampleApp", "/opt/sample-app"),
+        ("C:\\Temp\\", "/tmp/"),
+        ("C:\\Tools", "/opt/tools"),
+    ];
+    EXAMPLES.iter().filter(move |e| windows || !e.contains("--winget")).map(move |e| {
+        PATHS.iter().filter(|_| !windows).fold(e.to_string(), |text, (from, to)| text.replace(from, to))
+    })
+}
+
 fn after_help(lang: Lang) -> String {
-    let examples = EXAMPLES
-        .iter()
-        .map(|e| format!("  appkeep {}", e.replace("{note}", &tr!(lang, "help.example_note"))));
+    let examples =
+        examples(cfg!(windows)).map(|e| format!("  appkeep {}", e.replace("{note}", &tr!(lang, "help.example_note"))));
     let exits = EXIT_CODES
         .iter()
         .map(|code| format!("  {code:<3} {}", tr!(lang, &format!("help.exit.{code}"))));
@@ -189,7 +201,20 @@ mod tests {
             .into_iter()
             .for_each(|id| assert_eq!(hidden(id), cfg!(not(windows)), "{id}"));
         assert_eq!(hidden("allow_system_changes"), cfg!(windows));
+        ["suggest", "link", "unlink"].into_iter().for_each(|name| {
+            let command = cmd.find_subcommand(name).unwrap();
+            let winget = command.get_arguments().find(|a| a.get_id() == "winget").unwrap();
+            assert_eq!(winget.is_hide_set(), cfg!(not(windows)), "{name}");
+        });
         assert!(!hidden("allow_uninstall_previous") && !hidden("allow_scope_change"));
+    }
+
+    #[test]
+    fn linux_examples_have_no_winget_or_windows_paths() {
+        let linux: Vec<String> = examples(false).collect();
+        assert!(!linux.iter().any(|e| e.contains("winget") || e.contains('\\')), "{linux:?}");
+        assert!(linux.iter().any(|e| e == "register /opt/sample-app/sample-app --dry-run --json"), "{linux:?}");
+        assert_eq!(examples(true).count(), EXAMPLES.len());
     }
 
     #[test]

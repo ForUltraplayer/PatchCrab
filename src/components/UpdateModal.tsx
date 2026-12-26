@@ -21,6 +21,7 @@ import {
   retryable,
   splitForReview,
   startBlock,
+  type Rollbacks,
   type StartCheck,
 } from "../updateRun.ts";
 import type {
@@ -55,6 +56,7 @@ interface UpdateModalProps {
   onExecute: (options: UpdateExecuteOptions) => Promise<void>;
   onCancelRun: () => Promise<void>;
   onRollback: (appId: string, backupId?: string) => Promise<void>;
+  rollbacks: Rollbacks;
   /** 멈춘 뒤 남은 항목을 다시 골라 확인 단계를 연다. */
   onResume: (appIds: string[]) => Promise<void>;
   /** 관리자 권한 항목을 먼저 실행하느라 남겨 둔 항목 */
@@ -120,6 +122,7 @@ export function UpdateModal({
   onExecute,
   onCancelRun,
   onRollback,
+  rollbacks,
   onResume,
   restIds,
   onContinueAsAdmin,
@@ -720,6 +723,7 @@ export function UpdateModal({
             onReopened={(appId) => setReopenable((prev) => prev.filter((id) => id !== appId))}
             adminBanner={adminBanner}
             onRollback={onRollback}
+            rollbacks={rollbacks}
             onResume={(ids) => {
               setOverrides({});
               return onResume(ids);
