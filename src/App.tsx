@@ -1495,6 +1495,10 @@ export function App() {
 
   const interruptedApp = apps.find((a) => a.id === interruption?.app_id);
 
+  // 창이 열려 있으면 뒤의 본문은 가려지므로 오류를 그 창 안에서 보여 준다.
+  const errorInDialog = updateModalOpen || historyOpen || reviewOpen || linkDialogApp !== null || settingsOpen || registerOpen;
+  const dismissError = () => setErrorMsg(null);
+
   const lastCheckedText = formatTimeShort(snapshot?.checked_at ?? snapshot?.scanned_at);
   const outdatedCount = summary?.outdated ?? 0;
   const recentCount = summary?.recent ?? 0;
@@ -1601,6 +1605,7 @@ export function App() {
             type="button"
             disabled={loading}
             onClick={() => {
+              dismissError();
               setRegisterInitialPath("");
               setRegisterOpen(true);
             }}
@@ -1619,6 +1624,7 @@ export function App() {
             type="button"
             disabled={loading}
             onClick={() => {
+              dismissError();
               void refreshHistory();
               setHistoryOpen(true);
             }}
@@ -1638,7 +1644,10 @@ export function App() {
             disabled={loading}
             aria-label={t("header.settings")}
             data-testid="open-settings"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              dismissError();
+              setSettingsOpen(true);
+            }}
             className="ak-transition inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md"
             style={{
               backgroundColor: "var(--a-surface)",
@@ -1798,7 +1807,7 @@ export function App() {
               </span>
             </div>
           )}
-          {errorMsg && !updateModalOpen && (
+          {errorMsg && !errorInDialog && (
             <div
               role="alert"
               className="flex flex-wrap items-center justify-between gap-2 px-4 py-2"
@@ -2905,7 +2914,10 @@ export function App() {
               hasBackup={(backupsByApp[selected.id]?.length ?? 0) > 0}
               focusNoteSignal={focusNoteSignal}
               onBack={() => setMobileDetailOpen(false)}
-              onOpenLinkDialog={() => setLinkDialogApp(selected)}
+              onOpenLinkDialog={() => {
+                dismissError();
+                setLinkDialogApp(selected);
+              }}
               onSuggest={() => void handleSuggest(selected)}
               onConfirmCandidate={(repo) => void handleLinkRepo(selected, repo)}
               onUnlink={() => void handleUnlink(selected)}
@@ -2987,7 +2999,10 @@ export function App() {
             <button
               type="button"
               role="menuitem"
-              onClick={() => setLinkDialogApp(contextMenu.app)}
+              onClick={() => {
+                dismissError();
+                setLinkDialogApp(contextMenu.app);
+              }}
               className="flex h-8 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left"
               style={{ color: "var(--a-ink)" }}
             >
@@ -3037,7 +3052,7 @@ export function App() {
         runResult={updateRunResult}
         busy={busy}
         error={errorMsg}
-        onDismissError={() => setErrorMsg(null)}
+        onDismissError={dismissError}
         onClose={() => {
           setUpdateModalOpen(false);
           setErrorMsg(null);
@@ -3080,11 +3095,13 @@ export function App() {
         backupsByApp={backupsByApp}
         busy={busy}
         error={errorMsg}
-        onDismissError={() => setErrorMsg(null)}
+        onDismissError={dismissError}
         onClose={() => {
           setHistoryOpen(false);
           setErrorMsg(null);
         }}
+        reportsOpen={reportsOpen}
+        onDiagnose={(appId) => setDiagnosticsTarget({ appId })}
         onRollback={handleRollback}
       />
 
@@ -3093,7 +3110,12 @@ export function App() {
         apps={strongReviewApps}
         remainingCount={suggestPendingCount}
         busy={busy}
-        onClose={() => setReviewOpen(false)}
+        error={errorMsg}
+        onDismissError={dismissError}
+        onClose={() => {
+          setReviewOpen(false);
+          dismissError();
+        }}
         onConfirmLinks={handleConfirmBatchLinks}
       />
 
@@ -3106,7 +3128,12 @@ export function App() {
           ""
         }
         busy={busy}
-        onClose={() => setLinkDialogApp(null)}
+        submitError={errorMsg}
+        onDismissError={dismissError}
+        onClose={() => {
+          setLinkDialogApp(null);
+          dismissError();
+        }}
         onSubmit={async (repo) => {
           if (linkDialogApp) await handleLinkRepo(linkDialogApp, repo);
         }}
@@ -3119,12 +3146,18 @@ export function App() {
         theme={theme}
         busy={busy}
         logDir={logDir}
+        hidden={diagnosticsTarget !== null}
+        error={errorMsg}
+        onDismissError={dismissError}
         onDiagnose={() => setDiagnosticsTarget({})}
         onThemeChange={(next) => {
           setTheme(next);
           applyThemePreference(next);
         }}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          dismissError();
+        }}
         onSave={handleSaveSettings}
       />
 
@@ -3134,9 +3167,13 @@ export function App() {
         open={registerOpen}
         initialPath={registerInitialPath}
         busy={busy}
+        linux={linux}
+        submitError={errorMsg}
+        onDismissError={dismissError}
         onClose={() => {
           setRegisterOpen(false);
           setRegisterInitialPath("");
+          dismissError();
         }}
         onSubmit={handleRegisterManual}
       />

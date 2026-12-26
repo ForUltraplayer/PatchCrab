@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { openDiagnosticsFolder, previewDiagnostics, saveDiagnostics } from "../api.ts";
 import { errorText, t } from "../i18n.ts";
 import type { DiagnosticsPreview } from "../types.ts";
+import { ActionButton, CloseButton, PathText } from "./DialogParts.tsx";
 
 interface DiagnosticsDialogProps {
   /** `null`이면 닫혀 있음. `appId`가 없으면 최근에 실패한 프로그램의 자료를 넣는다. */
@@ -13,13 +14,13 @@ interface DiagnosticsDialogProps {
   onClose: () => void;
 }
 
-const BUTTON = "h-8 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50";
-const SECONDARY = {
-  fontSize: 13,
-  backgroundColor: "var(--a-surface)",
-  border: "1px solid var(--a-border-strong)",
-  color: "var(--a-ink)",
-};
+/** `winget/`에는 winget이 남긴 로그가 여러 개 들어갈 수 있다. */
+const FILE_KINDS = ["system", "apps", "plan", "history", "log"] as const;
+
+function describeFile(name: string): string {
+  const kind = FILE_KINDS.find((k) => name.startsWith(`${k}.`));
+  return t(kind ? `diagnostics.file.${kind}` : "diagnostics.file.winget");
+}
 
 export function DiagnosticsDialog({ target, onClose }: DiagnosticsDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -102,8 +103,13 @@ export function DiagnosticsDialog({ target, onClose }: DiagnosticsDialogProps) {
               <tbody>
                 {preview.files.map((file) => (
                   <tr key={file.name} style={{ borderTop: "1px solid var(--a-border)" }}>
-                    <td className="py-1 break-all">{file.name}</td>
-                    <td className="py-1 pl-3 text-right whitespace-nowrap tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
+                    <td className="py-1">
+                      <div>{describeFile(file.name)}</div>
+                      <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+                        <PathText path={file.name} />
+                      </div>
+                    </td>
+                    <td className="py-1 pl-3 text-right align-top whitespace-nowrap tabular-nums" style={{ color: "var(--a-ink-muted)" }}>
                       {(file.bytes / 1024).toFixed(1)} KB
                     </td>
                   </tr>
@@ -118,16 +124,8 @@ export function DiagnosticsDialog({ target, onClose }: DiagnosticsDialogProps) {
         )}
         <div role="status">
           {saved && (
-            <div data-testid="diagnostics-saved" className="flex flex-wrap items-center justify-between gap-2">
-              <span className="min-w-0 flex-1 basis-64 break-all">{t("diagnostics.saved", { path: saved })}</span>
-              <button
-                type="button"
-                onClick={() => openDiagnosticsFolder().catch((err) => setError(errorText(err)))}
-                className={BUTTON}
-                style={SECONDARY}
-              >
-                {t("diagnostics.open_folder")}
-              </button>
+            <div data-testid="diagnostics-saved" className="break-words">
+              <PathText path={t("diagnostics.saved", { path: saved })} />
             </div>
           )}
         </div>
@@ -136,11 +134,20 @@ export function DiagnosticsDialog({ target, onClose }: DiagnosticsDialogProps) {
         className="flex shrink-0 flex-wrap justify-end gap-2 px-5 py-3"
         style={{ backgroundColor: "var(--a-surface-subtle)", borderTop: "1px solid var(--a-border)" }}
       >
-        <button type="button" onClick={() => ref.current?.close()} className={BUTTON} style={SECONDARY}>
-          {t("common.close")}
-        </button>
-        <button type="button" disabled={!preview} onClick={() => void save()} className={`ak-run-btn ${BUTTON}`} style={{ fontSize: 13 }}>
-          {t("diagnostics.save")}
+        <CloseButton onClick={() => ref.current?.close()} />
+        {saved && (
+          <ActionButton data-testid="diagnostics-save-again" onClick={() => void save()}>
+            {t("diagnostics.save_again")}
+          </ActionButton>
+        )}
+        <button
+          type="button"
+          disabled={!preview}
+          onClick={() => (saved ? openDiagnosticsFolder().catch((err) => setError(errorText(err))) : void save())}
+          className="ak-run-btn min-h-8 cursor-pointer rounded-md px-3 font-medium"
+          style={{ fontSize: 13 }}
+        >
+          {saved ? t("common.open_folder") : t("diagnostics.save")}
         </button>
       </div>
     </dialog>

@@ -496,12 +496,13 @@ export async function pickFolder(): Promise<string | null> {
   return typeof result === "string" ? result : null;
 }
 
-export async function pickExecutableFile(): Promise<string | null> {
+/** Linux의 실행 파일에는 정해진 확장자가 없어 모든 파일에서 고르게 한다. */
+export async function pickExecutableFile(linux: boolean): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const result = await open({
     directory: false,
     multiple: false,
-    filters: [{ name: t("picker.executables"), extensions: ["exe"] }],
+    filters: linux ? undefined : [{ name: t("picker.executables"), extensions: ["exe"] }],
   });
   return typeof result === "string" ? result : null;
 }

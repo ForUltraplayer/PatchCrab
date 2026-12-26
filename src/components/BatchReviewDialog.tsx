@@ -8,12 +8,15 @@ import { openExternalUrl } from "../api.ts";
 import { formatDateShort, formatVersionForUi, safeHttpsUrl } from "../format.ts";
 import { currentLanguage, messageText, t, tNodes } from "../i18n.ts";
 import type { AppEntry, BatchLinkInput } from "../types.ts";
+import { CloseButton, DialogError } from "./DialogParts.tsx";
 
 interface BatchReviewDialogProps {
   open: boolean;
   apps: AppEntry[];
   remainingCount: number;
   busy: boolean;
+  error: string | null;
+  onDismissError: () => void;
   onClose: () => void;
   onConfirmLinks: (links: BatchLinkInput[]) => Promise<void>;
 }
@@ -23,6 +26,8 @@ export function BatchReviewDialog({
   apps,
   remainingCount,
   busy,
+  error,
+  onDismissError,
   onClose,
   onConfirmLinks,
 }: BatchReviewDialogProps) {
@@ -120,6 +125,8 @@ export function BatchReviewDialog({
         )}
       </div>
 
+      <DialogError error={error} onDismiss={onDismissError} testId="review-error" />
+
       <div className="app-scroll min-h-0 flex-auto overflow-y-auto">
         {rows.length === 0 ? (
           <div
@@ -171,12 +178,16 @@ export function BatchReviewDialog({
                       }}
                     >
                       <div className="flex items-start pt-0.5">
+                        {/* 한 프로그램에는 저장소 하나만 연결하므로 후보가 여럿이면 하나를 고르는 단추로 둔다. */}
                         <input
                           id={checkboxId}
-                          type="checkbox"
+                          type={strong.length > 1 ? "radio" : "checkbox"}
+                          name={`review-${app.id}`}
                           checked={checked}
                           aria-label={t("review.select_label", { name: app.name, repo: cand.full_name })}
                           onChange={() => toggleSelection(app.id, cand.full_name)}
+                          // 고른 것을 한 번 더 누르면 해제할 수 있게 한다.
+                          onClick={() => strong.length > 1 && checked && toggleSelection(app.id, cand.full_name)}
                           className="h-4 w-4 cursor-pointer"
                         />
                       </div>
@@ -222,7 +233,7 @@ export function BatchReviewDialog({
                             <button
                               type="button"
                               onClick={() => void openExternalUrl(repoHref)}
-                              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded px-1.5"
+                              className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded px-1.5"
                               style={{
                                 fontSize: 12,
                                 backgroundColor: "var(--a-surface-subtle)",
@@ -311,30 +322,13 @@ export function BatchReviewDialog({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 cursor-pointer rounded-md px-3"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-surface)",
-              border: "1px solid var(--a-border)",
-              color: "var(--a-ink)",
-            }}
-          >
-            {t("common.close")}
-          </button>
+          <CloseButton onClick={onClose} />
           <button
             type="button"
             disabled={selectedLinks.length === 0 || busy}
             onClick={() => void onConfirmLinks(selectedLinks)}
-            className="h-8 cursor-pointer rounded-md px-3.5 font-medium disabled:opacity-50"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-accent)",
-              color: "var(--a-accent-text)",
-              border: 0,
-            }}
+            className="ak-run-btn min-h-8 cursor-pointer rounded-md px-3.5 font-medium"
+            style={{ fontSize: 13 }}
           >
             {busy ? t("review.linking") : t("review.submit", { count: selectedLinks.length })}
           </button>

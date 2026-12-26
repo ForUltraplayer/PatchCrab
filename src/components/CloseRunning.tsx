@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { closeRunningApp, forceCloseApp, getQaExtras, listenCloseProgress, stopCloseWait } from "../api.ts";
 import { errorText, t } from "../i18n.ts";
 import type { CloseBlock, CloseOutcome, ClosePhase, RunningProcess } from "../types.ts";
+import { ActionButton } from "./DialogParts.tsx";
 
 /** 닫기 단추를 누른 프로그램의 상태. 닫힌 프로그램은 목록에서 빠진다. */
 export type CloseView =
@@ -122,21 +123,17 @@ function SmallButton({
   children: React.ReactNode;
 }) {
   return (
-    <button
-      type="button"
+    <ActionButton
+      small
       autoFocus={focusFirst}
       disabled={disabled}
       onClick={onClick}
-      className="min-h-7 cursor-pointer rounded px-2.5 py-0.5 font-medium disabled:cursor-not-allowed disabled:opacity-50"
-      style={{
-        fontSize: 12,
-        backgroundColor: danger ? "var(--a-check)" : "var(--a-surface)",
-        border: `1px solid ${danger ? "var(--a-check)" : "var(--a-border-strong)"}`,
-        color: danger ? "var(--a-surface)" : "var(--a-ink)",
-      }}
+      // 마우스로 눌러 온 초점도 테두리로 보여, Enter를 누르면 취소된다는 것을 알 수 있게 한다.
+      className={focusFirst ? "ak-focus-shown" : ""}
+      style={danger ? { backgroundColor: "var(--a-check)", borderColor: "var(--a-check)", color: "var(--a-surface)" } : undefined}
     >
       {children}
-    </button>
+    </ActionButton>
   );
 }
 

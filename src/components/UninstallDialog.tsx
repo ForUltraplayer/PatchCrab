@@ -11,6 +11,7 @@ import { isSystemManager } from "../selection.ts";
 import type { AppEntry, AutostartEntry, UninstallPlan, UninstallResult } from "../types.ts";
 import { CloseControl, useCloser } from "./CloseRunning.tsx";
 import { CopyCommand } from "./CopyCommand.tsx";
+import { ActionButton } from "./DialogParts.tsx";
 import { ProblemActions } from "./ProblemActions.tsx";
 
 function formatSize(bytes: number): string {
@@ -362,47 +363,28 @@ export function UninstallDialog({
 
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         {!result && app && (isOpenNow || error) && (
-          <button
-            type="button"
-            disabled={running}
-            onClick={() => void load(app.id)}
-            className="h-8 cursor-pointer rounded-md px-3 disabled:opacity-50"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-surface)",
-              border: "1px solid var(--a-border)",
-              color: "var(--a-ink)",
-            }}
-          >
-            {t("uninstall.recheck")}
-          </button>
+          <ActionButton disabled={running} onClick={() => void load(app.id)}>
+            {isOpenNow ? t("uninstall.recheck") : t("uninstall.reload")}
+          </ActionButton>
         )}
-        <button
-          type="button"
+        <ActionButton
           autoFocus
           disabled={running && !canStopWaiting}
           onClick={() => (running ? void stopUninstallWait() : ref.current?.close())}
-          className="h-8 cursor-pointer rounded-md px-3 disabled:opacity-50"
-          style={{
-            fontSize: 13,
-            backgroundColor: "var(--a-surface)",
-            border: "1px solid var(--a-border)",
-            color: "var(--a-ink)",
-          }}
         >
           {running ? t("uninstall.stop_waiting") : result || !startLabel ? t("common.close") : t("common.cancel")}
-        </button>
+        </ActionButton>
         {!result && startLabel && (
           <button
             type="button"
             disabled={running || isOpenNow}
             onClick={() => void start()}
-            className="h-8 cursor-pointer rounded-md px-3 font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-8 cursor-pointer rounded-md px-3 font-medium"
             style={{
               fontSize: 13,
               backgroundColor: "var(--a-check)",
               color: "var(--a-surface)",
-              border: 0,
+              border: "1px solid var(--a-check)",
             }}
           >
             {startLabel}

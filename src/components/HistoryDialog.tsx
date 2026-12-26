@@ -7,6 +7,10 @@ import { RotateCcw } from "lucide-react";
 import { formatDateTime, formatDisplayVersionForUi, outcomeLabel } from "../format.ts";
 import { messageText, t } from "../i18n.ts";
 import type { BackupRecord, HistoryRecord } from "../types.ts";
+import { leftoverFolder, recordNotStartedForAdmin } from "../updateRun.ts";
+import { CopyCommand } from "./CopyCommand.tsx";
+import { ActionButton, CloseButton, DialogError, OpenFolderButton, PathText } from "./DialogParts.tsx";
+import { ProblemActions } from "./ProblemActions.tsx";
 
 interface HistoryDialogProps {
   open: boolean;
@@ -17,6 +21,8 @@ interface HistoryDialogProps {
   error: string | null;
   onDismissError: () => void;
   onClose: () => void;
+  reportsOpen: boolean;
+  onDiagnose: (appId: string) => void;
   onRollback: (appId: string, backupId: string) => Promise<void>;
 }
 
@@ -28,6 +34,8 @@ export function HistoryDialog({
   error,
   onDismissError,
   onClose,
+  reportsOpen,
+  onDiagnose,
   onRollback,
 }: HistoryDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -77,28 +85,7 @@ export function HistoryDialog({
         </p>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          data-testid="history-error"
-          className="flex shrink-0 items-start justify-between gap-3 px-5 py-2.5"
-          style={{
-            backgroundColor: "var(--a-error-bg)",
-            borderBottom: "1px solid var(--a-error-border)",
-            fontSize: 13,
-          }}
-        >
-          <span className="min-w-0 break-words">{error}</span>
-          <button
-            type="button"
-            onClick={onDismissError}
-            className="shrink-0 cursor-pointer border-0 bg-transparent underline"
-            style={{ fontSize: 13, color: "var(--a-check)" }}
-          >
-            {t("update.dismiss_error")}
-          </button>
-        </div>
-      )}
+      <DialogError error={error} onDismiss={onDismissError} testId="history-error" />
 
       <div className="app-scroll min-h-0 flex-auto overflow-y-auto px-5 py-3">
         {entries.length === 0 ? (
@@ -111,7 +98,10 @@ export function HistoryDialog({
         ) : (
           <ul className="m-0 list-none p-0">
             {entries.map((entry) => {
-              const meta = outcomeLabel(entry.outcome);
+              const notStarted = recordNotStartedForAdmin(entry);
+              const meta = notStarted ? { label: t("outcome.admin_required"), color: "var(--a-recent)" } : outcomeLabel(entry.outcome);
+              // 문제 정보와 남은 폴더는 그 프로그램의 마지막 기록에서 찾으므로 그 기록에만 단추를 둔다.
+              const isLatest = entries.find((e) => e.app_id === entry.app_id) === entry;
               const latestActiveBackupId = backupsByApp[entry.app_id]?.[0]?.backup_id ?? null;
               const canRollbackThis =
                 Boolean(entry.backup_id) && entry.backup_id === latestActiveBackupId;
@@ -140,12 +130,17 @@ export function HistoryDialog({
                       </span>
                     </div>
                     <div
-                      className="tabular-nums break-all"
+                      className="tabular-nums break-words"
                       style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
                     >
                       {entry.from_version ? formatDisplayVersionForUi(entry.from_version) : "—"} →{" "}
                       {entry.to_version ? formatDisplayVersionForUi(entry.to_version) : "—"}
-                      {entry.artifact_name ? ` · ${entry.artifact_name}` : ""}
+                      {entry.artifact_name && (
+                        <>
+                          {" · "}
+                          <PathText path={entry.artifact_name} />
+                        </>
+                      )}
                     </div>
                     <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
                       {messageText(entry.message_i18n, entry.message)}
@@ -168,32 +163,29 @@ export function HistoryDialog({
                         })}
                       </div>
                     )}
+                    {isLatest && leftoverFolder(entry.next_action_i18n) && <OpenFolderButton appId={entry.app_id} leftover />}
                     {entry.reinstall_command && (
-                      <code
-                        className="block break-all select-all"
-                        style={{ fontFamily: "Consolas, monospace", fontSize: 12 }}
-                      >
-                        {entry.reinstall_command}
-                      </code>
+                      <div style={{ fontSize: 13 }}>
+                        <CopyCommand command={entry.reinstall_command} />
+                      </div>
+                    )}
+                    {isLatest && !notStarted && (entry.outcome === "failed" || entry.outcome === "needs_verification") && (
+                      <div className="pt-1">
+                        <ProblemActions
+                          appId={entry.app_id}
+                          code={entry.message_i18n?.code}
+                          reportsOpen={reportsOpen}
+                          onDiagnose={onDiagnose}
+                        />
+                      </div>
                     )}
                   </div>
 
                   {canRollbackThis && entry.backup_id && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void onRollback(entry.app_id, entry.backup_id!)}
-                      className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2.5 disabled:opacity-50"
-                      style={{
-                        fontSize: 12,
-                        backgroundColor: "var(--a-surface-subtle)",
-                        border: "1px solid var(--a-border-strong)",
-                        color: "var(--a-ink)",
-                      }}
-                    >
+                    <ActionButton small data-testid="history-rollback" disabled={busy} onClick={() => void onRollback(entry.app_id, entry.backup_id!)}>
                       <RotateCcw aria-hidden="true" size={12} />
                       <span>{t("common.roll_back")}</span>
-                    </button>
+                    </ActionButton>
                   )}
                 </li>
               );
@@ -209,19 +201,7 @@ export function HistoryDialog({
           borderTop: "1px solid var(--a-border)",
         }}
       >
-        <button
-          type="button"
-          onClick={onClose}
-          className="h-8 cursor-pointer rounded-md px-3.5"
-          style={{
-            fontSize: 13,
-            backgroundColor: "var(--a-surface)",
-            border: "1px solid var(--a-border)",
-            color: "var(--a-ink)",
-          }}
-        >
-          {t("common.close")}
-        </button>
+        <CloseButton onClick={onClose} />
       </div>
     </dialog>
   );

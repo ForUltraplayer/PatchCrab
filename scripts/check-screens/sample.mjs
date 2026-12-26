@@ -382,6 +382,16 @@ const uninstall = {
   },
 };
 
+const candidate = (full_name, stars) => ({
+  full_name,
+  html_url: `https://github.com/${full_name}`,
+  owner: full_name.split("/")[0],
+  stars,
+  strong_match: true,
+  match_reason: "",
+  latest_release_tag: "v2.1.0",
+  latest_release_date: "2026-12-01T00:00:00Z",
+});
 const statuses = ["outdated", "recent", "needs_check", "up_to_date", "untracked", "ignored"];
 const counted = (apps) => ({ total: apps.length, ...Object.fromEntries(statuses.map((s) => [s, apps.filter((a) => a.status === s).length])) });
 const base = {
@@ -581,6 +591,18 @@ export const SAMPLES = {
     qaPlan: { ...plan([adminItem(), item("assistant", "Sample Assistant", { services: [{ name: "SampleVMService", display_name: "Sample VM Service", process: "sample-svc.exe" }] }),
       item("downloader", "Sample Downloader", { modified_portable: { file: "sample-dl.exe", version: "2026.12.20" } }),
       item("printer", "Sample Printer Finder", { locale_change: { installed: "ko-KR", new: "en-US" } })]), for_admin: true, running_as_admin: true } },
+  // 후보가 둘인 프로그램과 하나인 프로그램
+  review: {
+    ...base,
+    snapshot: {
+      ...base.snapshot,
+      apps: [
+        app("viewer", "Sample Viewer", "1.0", null, { status: "untracked", management: "unmanaged", winget: null, candidates: [candidate("sample-org/viewer", 1200), candidate("sample-fork/viewer", 80)] }),
+        app("board", "Sample Board", "2.0", null, { status: "untracked", management: "unmanaged", winget: null, candidates: [candidate("sample-org/board", 300)] }),
+      ],
+    },
+  },
+  folders: { ...base, config: { ...base.config, portable_dirs: Array.from({ length: 6 }, (_, i) => `D:\\Portable\\Sample Tools ${i + 1}`) } },
   removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
   checks: {

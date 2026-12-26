@@ -9,6 +9,7 @@ import { LANGUAGES, t } from "../i18n.ts";
 import type { AppConfig, Language, LanguageSetting } from "../types.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
+import { ActionButton, CloseButton, DialogError, PathText } from "./DialogParts.tsx";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -17,6 +18,10 @@ interface SettingsDialogProps {
   theme: ThemePreference;
   busy: boolean;
   logDir: string;
+  /** 진단 창을 여는 동안 감춘다. 고친 값은 그대로 둔다. */
+  hidden: boolean;
+  error: string | null;
+  onDismissError: () => void;
   onDiagnose: () => void;
   onThemeChange: (next: ThemePreference) => void;
   onClose: () => void;
@@ -38,12 +43,16 @@ export function SettingsDialog({
   theme,
   busy,
   logDir,
+  hidden,
+  error,
+  onDismissError,
   onDiagnose,
   onThemeChange,
   onClose,
   onSave,
 }: SettingsDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const diagnoseRef = useRef<HTMLButtonElement>(null);
   const [minAge, setMinAge] = useState(config.min_release_age_days);
   const [includePre, setIncludePre] = useState(config.include_prerelease);
   const [dirs, setDirs] = useState<string[]>(config.portable_dirs);
@@ -53,23 +62,32 @@ export function SettingsDialog({
   const [backupMb, setBackupMb] = useState(config.backup_max_mb ?? 1024);
   const [language, setLanguage] = useState<LanguageSetting>(config.language ?? "system");
 
+  // 고친 값은 창을 처음 열 때만 채운다. 진단 창에서 돌아올 때 다시 채우면 저장하지 않은 값이 사라진다.
+  useEffect(() => {
+    if (!open) return;
+    setMinAge(config.min_release_age_days);
+    setIncludePre(config.include_prerelease);
+    setDirs(config.portable_dirs);
+    setNewDir("");
+    setShowArchives(Boolean(config.show_download_archives));
+    setBackupCount(config.backup_max_count ?? 3);
+    setBackupMb(config.backup_max_mb ?? 1024);
+    setLanguage(config.language ?? "system");
+  }, [open, config]);
+
+  const shown = open && !hidden;
+  const wasHiddenRef = useRef(false);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open) {
-      setMinAge(config.min_release_age_days);
-      setIncludePre(config.include_prerelease);
-      setDirs(config.portable_dirs);
-      setNewDir("");
-      setShowArchives(Boolean(config.show_download_archives));
-      setBackupCount(config.backup_max_count ?? 3);
-      setBackupMb(config.backup_max_mb ?? 1024);
-      setLanguage(config.language ?? "system");
+    if (shown) {
       if (!dialog.open) dialog.showModal();
+      if (wasHiddenRef.current) diagnoseRef.current?.focus();
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [open, config]);
+    wasHiddenRef.current = open && hidden;
+  }, [shown, open, hidden]);
 
   const systemScheme =
     typeof window !== "undefined" &&
@@ -96,19 +114,28 @@ export function SettingsDialog({
     <dialog
       ref={ref}
       aria-labelledby="settings-dialog-title"
-      onClose={onClose}
-      className="w-full max-w-lg rounded-lg p-5"
+      // 감추려고 닫은 것은 사용자가 닫은 것이 아니다. close 이벤트는 닫은 뒤에 온다.
+      onClose={() => {
+        if (!wasHiddenRef.current) onClose();
+      }}
+      className="m-auto w-full max-w-lg max-h-[88vh] flex-col rounded-lg p-0"
       style={{
+        display: shown ? "flex" : undefined,
         backgroundColor: "var(--a-surface)",
         border: "1px solid var(--a-border-strong)",
         color: "var(--a-ink)",
       }}
     >
-      <h1 id="settings-dialog-title" className="m-0 mb-4 font-semibold" style={{ fontSize: 16 }}>
+      <h1
+        id="settings-dialog-title"
+        className="m-0 shrink-0 px-5 py-4 font-semibold"
+        style={{ fontSize: 16, borderBottom: "1px solid var(--a-border)" }}
+      >
         {t("settings.title")}
       </h1>
+      <DialogError error={error} onDismiss={onDismissError} testId="settings-error" />
 
-      <div className="space-y-4" style={{ fontSize: 13 }}>
+      <div data-testid="settings-body" className="app-scroll min-h-0 flex-auto space-y-4 overflow-y-auto px-5 py-4" style={{ fontSize: 13 }}>
         {/* 표시 언어(저장한 뒤 적용) */}
         <div className="flex items-center justify-between gap-4">
           <label htmlFor="language-select" className="font-medium">
@@ -118,13 +145,7 @@ export function SettingsDialog({
             id="language-select"
             value={language}
             onChange={(e) => setLanguage(e.target.value as LanguageSetting)}
-            className="h-8 rounded-md px-2"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-bg)",
-              border: "1px solid var(--a-border-strong)",
-              color: "var(--a-ink)",
-            }}
+            className="ak-select"
           >
             <option value="system">
               {t("settings.language_system", { language: t(`language.${systemLanguage}`) })}
@@ -174,7 +195,7 @@ export function SettingsDialog({
           <label htmlFor="min-age-input" className="font-medium">
             {t("settings.min_age")}
           </label>
-          <div className="flex items-center gap-2">
+          <div className="ak-number">
             <input
               id="min-age-input"
               type="number"
@@ -182,7 +203,7 @@ export function SettingsDialog({
               max={90}
               value={minAge}
               onChange={(e) => setMinAge(Math.max(0, Math.min(90, Number(e.target.value) || 0)))}
-              className="tabular-nums h-8 w-20 rounded-md px-2 text-right"
+              className="tabular-nums h-8 w-full rounded-md px-2 text-right"
               style={{
                 backgroundColor: "var(--a-bg)",
                 border: "1px solid var(--a-border-strong)",
@@ -219,7 +240,7 @@ export function SettingsDialog({
             <label htmlFor="backup-count-input" className="font-medium">
               {t("settings.backup_count")}
             </label>
-            <div className="flex items-center gap-2">
+            <div className="ak-number">
               <input
                 id="backup-count-input"
                 type="number"
@@ -229,7 +250,7 @@ export function SettingsDialog({
                 onChange={(e) =>
                   setBackupCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
                 }
-                className="tabular-nums h-8 w-20 rounded-md px-2 text-right"
+                className="tabular-nums h-8 w-full rounded-md px-2 text-right"
                 style={{
                   backgroundColor: "var(--a-bg)",
                   border: "1px solid var(--a-border-strong)",
@@ -243,7 +264,7 @@ export function SettingsDialog({
             <label htmlFor="backup-mb-input" className="font-medium">
               {t("settings.backup_size")}
             </label>
-            <div className="flex items-center gap-2">
+            <div className="ak-number">
               <input
                 id="backup-mb-input"
                 type="number"
@@ -253,7 +274,7 @@ export function SettingsDialog({
                 onChange={(e) =>
                   setBackupMb(Math.max(64, Math.min(51200, Number(e.target.value) || 64)))
                 }
-                className="tabular-nums h-8 w-24 rounded-md px-2 text-right"
+                className="tabular-nums h-8 w-full rounded-md px-2 text-right"
                 style={{
                   backgroundColor: "var(--a-bg)",
                   border: "1px solid var(--a-border-strong)",
@@ -315,12 +336,12 @@ export function SettingsDialog({
                   className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5"
                   style={{ backgroundColor: "var(--a-bg)" }}
                 >
-                  <span className="min-w-0 break-words">{d}</span>
+                  <PathText path={d} />
                   <button
                     type="button"
                     aria-label={t("settings.remove_dir", { path: d })}
                     onClick={() => setDirs((prev) => prev.filter((item) => item !== d))}
-                    className="cursor-pointer border-0 bg-transparent p-1"
+                    className="cursor-pointer border-0 bg-transparent p-1.5"
                     style={{ color: "var(--a-ink-subtle)" }}
                   >
                     <Trash2 aria-hidden="true" size={14} />
@@ -338,50 +359,22 @@ export function SettingsDialog({
           <p className="m-0 mt-1 mb-2 break-words" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
             {t("settings.trouble_hint", { path: logDir })}
           </p>
-          <button
-            type="button"
-            data-testid="open-diagnostics"
-            onClick={onDiagnose}
-            className="h-8 cursor-pointer rounded-md px-3"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-surface)",
-              border: "1px solid var(--a-border-strong)",
-              color: "var(--a-ink)",
-            }}
-          >
+          <ActionButton ref={diagnoseRef} data-testid="open-diagnostics" onClick={onDiagnose}>
             {t("diagnostics.title")}
-          </button>
+          </ActionButton>
         </div>
       </div>
 
-      <div className="mt-5 flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={onClose}
-          className="h-8 cursor-pointer rounded-md px-3"
-          style={{
-            fontSize: 13,
-            backgroundColor: "var(--a-surface)",
-            border: "1px solid var(--a-border)",
-            color: "var(--a-ink)",
-          }}
-        >
-          {t("common.close")}
-        </button>
+      <div className="ak-dialog-foot justify-end">
+        <CloseButton onClick={onClose} />
         <button
           type="button"
           disabled={busy}
           onClick={() =>
             void onSave(minAge, includePre, dirs, showArchives, backupCount, backupMb, language)
           }
-          className="h-8 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
-          style={{
-            fontSize: 13,
-            backgroundColor: "var(--a-accent)",
-            color: "var(--a-accent-text)",
-            border: 0,
-          }}
+          className="ak-run-btn min-h-8 cursor-pointer rounded-md px-3 font-medium"
+          style={{ fontSize: 13 }}
         >
           {t("common.save")}
         </button>

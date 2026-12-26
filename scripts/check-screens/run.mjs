@@ -110,11 +110,11 @@ socket.onmessage = (event) => {
   waiting.get(reply.id)?.(reply);
   waiting.delete(reply.id);
 };
-const call = (method, params = {}) =>
+const call = (method, params = {}, seconds = 20) =>
   new Promise((resolve, reject) => {
     const id = ++lastId;
     // 브라우저가 답하지 않을 때가 있어, 끝없이 기다리지 않고 실패로 알린다.
-    const timer = setTimeout(() => reject(new Error(`${method}: 브라우저가 20초 동안 답하지 않음`)), 20000);
+    const timer = setTimeout(() => reject(new Error(`${method}: 브라우저가 ${seconds}초 동안 답하지 않음`)), seconds * 1000);
     waiting.set(id, (reply) => {
       clearTimeout(timer);
       if (reply.error) reject(new Error(JSON.stringify(reply.error)));
@@ -152,6 +152,10 @@ const click = async (selector) => {
   await sleep(120);
 };
 const RUN = "dialog[open] .ak-run-btn";
+const type = async (selector, value) => {
+  await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(e, ${JSON.stringify(value)}); e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await sleep(80);
+};
 const press = async (key) => {
   const extra = key === "Enter" ? { text: "\r", windowsVirtualKeyCode: 13 } : {};
   for (const type of ["keyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key, code: key, ...extra });
@@ -207,19 +211,25 @@ const barMoves = async () => {
 
 async function open(sample, lang, theme, [width, height], query = "") {
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  // 새 화면으로 바뀌기 전의 화면을 다 열린 것으로 잘못 보지 않게 표시해 둔다.
+  await evaluate("window.previousPage = true");
   await call("Page.navigate", { url: `${origin}/?qaData=/sample-${sample}.json&lang=${lang}&theme=${theme}${query}` });
-  const ready = query.includes("qaState=loading") ? "main progress" : ".ak-workspace";
-  for (let i = 0; i < 80; i++) {
+  const ready = query.includes("qaState=loading") ? "main progress" : /qaUpdate|qaSettings|qaHistory|qaUninstall|qaRegister|openReview/.test(query) ? "dialog[open] button" : ".ak-workspace";
+  let opened = false;
+  for (let i = 0; i < 300 && !opened; i++) {
     await sleep(50);
-    if (await evaluate(`document.readyState === "complete" && Boolean(document.querySelector("${ready}"))`)) break;
+    opened = await evaluate(`!window.previousPage && document.readyState === "complete" && Boolean(document.querySelector("${ready}"))`);
   }
+  if (!opened) throw new Error(`${sample}${query}: 화면이 15초 안에 열리지 않음`);
   await sleep(250);
 }
 
 async function capture(name) {
   (await evaluate(LAYOUT)).forEach((problem) => failures.push(`${name} ${problem}`));
   if (!outDir) return;
-  const { data } = await call("Page.captureScreenshot", { format: "png" });
+  // 캡처는 가끔 답이 오지 않는다. 화면의 상태는 바뀌지 않으므로 다시 찍는다.
+  const shoot = () => call("Page.captureScreenshot", { format: "png" }, 5);
+  const { data } = await shoot().catch(shoot).catch(shoot);
   fs.writeFileSync(path.join(outDir, `${name}.png`), Buffer.from(data, "base64"));
 }
 
@@ -508,7 +518,8 @@ async function checkRest(lang, theme, size) {
   await click("button[data-testid=open-settings]");
   await click("dialog[open] [data-testid=open-diagnostics]");
   await capture(name("diagnostics"));
-  expect(name("diagnostics"), await evaluate(seen("[data-testid=diagnostics-files] td")), "들어갈 파일이 설정 창 위에 보이지 않음");
+  expect(name("diagnostics"), await evaluate(seen("[data-testid=diagnostics-files] td")), "들어갈 파일이 보이지 않음");
+  expect(name("diagnostics"), (await count("dialog[open]")) === 1, "진단 창 뒤에 설정 창이 남아 있음");
   expect(name("diagnostics"), (await text("[data-testid=diagnostics-redacted]")).includes("37"), "가린 곳의 수가 없음");
   const sentErrors = await evaluate(`(async () => {
     const sent = [];
@@ -525,19 +536,54 @@ async function checkRest(lang, theme, size) {
     ["save_diagnostics", "report_ui_error error TypeError: sample uncaught", 'report_ui_error rejection {"code":"sample_rejected"}'].every((line) => sentErrors.includes(line)),
     `처리되지 않은 오류를 로그로 넘기지 않음: ${sentErrors.join(" / ")}`,
   );
-  expect(name("diagnostics-saved"), await evaluate(seen("[data-testid=diagnostics-saved] button")), "저장한 뒤 폴더 열기 단추가 보이지 않음");
+  expect(name("diagnostics-saved"), await evaluate(seen("[data-testid=diagnostics-save-again]")), "저장한 뒤 다른 위치에 저장하는 단추가 보이지 않음");
   await capture(name("diagnostics-saved"));
-  const saves = await doubleClick("[...document.querySelectorAll('dialog[open]')].at(-1).querySelector('.ak-run-btn')");
+  const opened = await doubleClick(`document.querySelector("${RUN}")`);
+  expect(name("diagnostics-saved"), opened.startsWith("open_diagnostics_folder"), `저장한 뒤의 주 단추가 폴더를 열지 않음: ${opened}`);
+  const saves = await doubleClick("document.querySelector('[data-testid=diagnostics-save-again]')");
   expect(name("diagnostics-saved"), saves === "save_diagnostics", `저장을 연속으로 누르면 저장 창이 여러 번 열림: ${saves}`);
 
+  // 고친 설정은 진단 창을 다녀와도 남아 있고, 오류는 창 안에 나온다.
+  await go("folders", "&qaSettings=1");
+  await capture(name("settings"));
+  expect(name("settings"), await evaluate(seen(RUN)) && (await scrollers()) <= 1, "저장 단추가 창 밖으로 밀림");
+  await type("#min-age-input", "7");
+  await click("dialog[open] [data-testid=open-diagnostics]");
+  await click("dialog[open] .ak-btn");
+  expect(name("settings"), (await evaluate("document.querySelector('dialog[open] #min-age-input')?.value")) === "7" && (await evaluate("document.activeElement.dataset.testid")) === "open-diagnostics", "진단 창을 닫으면 고친 설정이나 초점이 사라짐");
+  await answer({ update_settings: { error: { code: "settings_save_failed_sample" } } });
+  await click(RUN);
+  expect(name("settings"), await evaluate(seen("[data-testid=settings-error] span span")) && (await count("main [role=alert], header ~ div [role=alert]")) === 0, "설정을 저장하지 못한 이유가 창 안에만 나오지 않음");
+  await click("dialog[open] .ak-dialog-foot .ak-btn");
+  expect(name("settings"), (await count("dialog[open]")) === 0 && (await count("header ~ div [role=alert]")) === 0, "창을 닫은 뒤에 오류가 남음");
+
+  await go("list");
+  await evaluate(`[...document.querySelectorAll(".ak-detail-pane button")].find((b) => b.innerText === ${JSON.stringify(TEXTS[lang]["action.link_repo"])}).click()`);
+  await sleep(120);
+  await type("#repo-input", "sample-org/notes");
+  await answer({ link_repo: { error: { code: "link_failed_sample" } } });
+  await click(RUN);
+  await capture(name("link-error"));
+  expect(name("link-error"), await evaluate(seen("[data-testid=link-error] span span")), "연결하지 못한 이유가 창 안에 보이지 않음");
+
+  await go("review", "&openReview=1");
+  await capture(name("review"));
+  expect(name("review"), (await count("dialog[open] input[type=radio]")) === 2 && (await count("dialog[open] input[type=checkbox]")) === 1, "후보가 여럿인 프로그램에서 하나만 고르게 하지 않음");
+  await click("dialog[open] input[type=radio]");
+  expect(name("review"), (await count("dialog[open] input:checked")) === 1, "후보를 고를 수 없음");
+  await click("dialog[open] input[type=radio]");
+  expect(name("review"), (await count("dialog[open] input:checked")) === 0, "고른 후보를 다시 눌러 해제할 수 없음");
+
   await go("list", "&qaHistory=1");
-  await evaluate("[...document.querySelectorAll('dialog[open] li button')].at(-1).click()");
+  await capture(name("history"));
+  expect(name("history"), (await text("dialog[open] code")).startsWith("winget install") && (await count("dialog[open] [data-testid=problem-actions]")) === 1, "기록에 명령 복사나 문제 정보 단추가 없음");
+  await click("[data-testid=history-rollback]");
   await sleep(150);
   await capture(name("history-error"));
   expect(name("history-error"), await evaluate(seen("[data-testid=history-error] span")), "되돌리기 오류가 기록 창 안에 보이지 않음");
 
   await go("list", "&qaHistory=1");
-  const rollbacks = await doubleClick("[...document.querySelectorAll('dialog[open] li button')].at(-1)");
+  const rollbacks = await doubleClick("[...document.querySelectorAll('[data-testid=history-rollback]')].at(-1)");
   expect(name("history"), rollbacks === "rollback_app", `되돌리기를 연속으로 누르면 여러 번 실행됨: ${rollbacks}`);
   await go("removable", "&select=player&qaUninstall=1");
   const uninstalls = await doubleClick("[...document.querySelectorAll('dialog[open] button')].at(-1)");
@@ -591,6 +637,13 @@ async function checkLinux(lang, size) {
   expect(name("uninstall"), (await text("dialog[open]")).includes("sample-editor-plugins, sample-suite"), "함께 지워지는 패키지가 없음");
   await go("&qaSettings=1");
   await shot("settings");
+  await go("&qaRegister=1");
+  await shot("register");
+  await answer({ "plugin:dialog|open": "/home/user/Applications/Sample.AppImage" });
+  await type("#register-name-input", "Sample");
+  await click("dialog[open] form button");
+  await sleep(120);
+  expect(name("register"), (await sent("plugin:dialog|open"))[0]?.options.filters === undefined && (await evaluate("document.querySelector('#register-path-input').value")).endsWith(".AppImage"), "Linux에서 확장자가 exe가 아닌 실행 파일을 고를 수 없음");
   await go("&qaHistory=1");
   await shot("history");
 }

@@ -4,12 +4,16 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n.ts";
+import { ActionButton, DialogError } from "./DialogParts.tsx";
 
 interface LinkRepoDialogProps {
   open: boolean;
   appName: string;
   initialRepo: string;
   busy: boolean;
+  /** 연결하지 못한 이유 */
+  submitError: string | null;
+  onDismissError: () => void;
   onClose: () => void;
   onSubmit: (repo: string) => Promise<void>;
 }
@@ -19,6 +23,8 @@ export function LinkRepoDialog({
   appName,
   initialRepo,
   busy,
+  submitError,
+  onDismissError,
   onClose,
   onSubmit,
 }: LinkRepoDialogProps) {
@@ -57,13 +63,16 @@ export function LinkRepoDialog({
       ref={ref}
       aria-labelledby="link-repo-title"
       onClose={onClose}
-      className="w-full max-w-md rounded-lg p-5"
+      className="w-full max-w-md flex-col rounded-lg p-0"
       style={{
+        display: open ? "flex" : undefined,
         backgroundColor: "var(--a-surface)",
         border: "1px solid var(--a-border-strong)",
         color: "var(--a-ink)",
       }}
     >
+      <DialogError error={submitError} onDismiss={onDismissError} testId="link-error" />
+      <div className="p-5">
       <h1 id="link-repo-title" className="m-0 font-semibold" style={{ fontSize: 16 }}>
         {t("link.title")}
       </h1>
@@ -122,34 +131,18 @@ export function LinkRepoDialog({
         </div>
 
         <div className="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 cursor-pointer rounded-md px-3"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-surface)",
-              border: "1px solid var(--a-border)",
-              color: "var(--a-ink)",
-            }}
-          >
-            {t("common.cancel")}
-          </button>
+          <ActionButton onClick={onClose}>{t("common.cancel")}</ActionButton>
           <button
             type="submit"
             disabled={busy}
-            className="h-8 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-accent)",
-              color: "var(--a-accent-text)",
-              border: 0,
-            }}
+            className="ak-run-btn min-h-8 cursor-pointer rounded-md px-3 font-medium"
+            style={{ fontSize: 13 }}
           >
             {busy ? t("common.checking") : t("link.submit")}
           </button>
         </div>
       </form>
+      </div>
     </dialog>
   );
 }

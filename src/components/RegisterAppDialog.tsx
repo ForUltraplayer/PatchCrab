@@ -6,11 +6,16 @@ import { useEffect, useRef, useState } from "react";
 import { FilePlus2, FolderPlus } from "lucide-react";
 import { isTauriRuntime, pickExecutableFile, pickFolder } from "../api.ts";
 import { t } from "../i18n.ts";
+import { ActionButton, DialogError } from "./DialogParts.tsx";
 
 interface RegisterAppDialogProps {
   open: boolean;
   initialPath?: string;
   busy: boolean;
+  linux: boolean;
+  /** 등록하지 못한 이유 */
+  submitError: string | null;
+  onDismissError: () => void;
   onClose: () => void;
   onSubmit: (path: string, name: string | null, repo: string | null) => Promise<void>;
 }
@@ -19,6 +24,9 @@ export function RegisterAppDialog({
   open,
   initialPath = "",
   busy,
+  linux,
+  submitError,
+  onDismissError,
   onClose,
   onSubmit,
 }: RegisterAppDialogProps) {
@@ -46,7 +54,7 @@ export function RegisterAppDialog({
   }, [open, initialPath]);
 
   const handlePickExe = async () => {
-    const picked = await pickExecutableFile();
+    const picked = await pickExecutableFile(linux);
     if (picked) {
       setPathValue(picked);
       setPathError(null);
@@ -101,13 +109,16 @@ export function RegisterAppDialog({
       ref={ref}
       aria-labelledby="register-app-title"
       onClose={onClose}
-      className="w-full max-w-lg rounded-lg p-5"
+      className="w-full max-w-lg flex-col rounded-lg p-0"
       style={{
+        display: open ? "flex" : undefined,
         backgroundColor: "var(--a-surface)",
         border: "1px solid var(--a-border-strong)",
         color: "var(--a-ink)",
       }}
     >
+      <DialogError error={submitError} onDismiss={onDismissError} testId="register-error" />
+      <div className="app-scroll min-h-0 flex-auto overflow-y-auto p-5">
       <h1 id="register-app-title" className="m-0 font-semibold" style={{ fontSize: 16 }}>
         {t("register.title")}
       </h1>
@@ -261,32 +272,17 @@ export function RegisterAppDialog({
         </div>
 
         <div className="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 cursor-pointer rounded-md px-3"
-            style={{
-              backgroundColor: "var(--a-surface)",
-              border: "1px solid var(--a-border)",
-              color: "var(--a-ink)",
-            }}
-          >
-            {t("common.cancel")}
-          </button>
+          <ActionButton onClick={onClose}>{t("common.cancel")}</ActionButton>
           <button
             type="submit"
             disabled={busy}
-            className="h-8 cursor-pointer rounded-md px-3 font-medium disabled:opacity-50"
-            style={{
-              backgroundColor: "var(--a-accent)",
-              color: "var(--a-accent-text)",
-              border: 0,
-            }}
+            className="ak-run-btn min-h-8 cursor-pointer rounded-md px-3 font-medium"
           >
             {busy ? t("register.submitting") : t("register.submit")}
           </button>
         </div>
       </form>
+      </div>
     </dialog>
   );
 }
