@@ -3,7 +3,7 @@
  * @brief 빌드한 화면을 창 없는 브라우저로 열어 배치와 업데이트 창의 동작을 점검하고 캡처를 저장
  *
  * 외부 패키지와 인터넷을 쓰지 않는다. 먼저 `npm run build`를 실행한다.
- * 언어, 테마, 폭, 화면 묶음마다 브라우저를 따로 띄워 여섯 개씩 동시에 점검한다.
+ * 언어, 테마, 폭, 화면 묶음마다 브라우저를 따로 띄워 두 개씩 동시에 점검한다.
  * 사용: node scripts/check-screens/run.mjs [캡처 폴더] [언어,...] [파일 이름 앞부분]
  * Edge가 기본 위치에 없으면 환경 변수 `BROWSER_PATH`에 Chromium 계열 브라우저의 경로를 넣는다.
  * 다른 빌드를 점검하려면 `SCREENS_DIST`에 그 폴더를, 일부만 점검하려면 `SCREENS_JOB`에 `en-dark-1280-confirm`처럼 넣는다.
@@ -32,6 +32,10 @@ if (!fs.existsSync(path.join(DIST, "index.html"))) {
   process.exit(2);
 }
 if (outDir) fs.mkdirSync(outDir, { recursive: true });
+// 화면을 그리는 하위 프로세스는 브라우저가 스스로 보통으로 올리므로, 동시에 띄우는 수도 둘로 제한한다.
+// 이미 더 낮게 실행했으면 그대로 둔다. 숫자가 클수록 낮다.
+const { PRIORITY_BELOW_NORMAL } = os.constants.priority;
+if (os.getPriority() < PRIORITY_BELOW_NORMAL) os.setPriority(PRIORITY_BELOW_NORMAL);
 
 if (!process.env.SCREENS_JOB) {
   const jobs = langArg.split(",").flatMap((lang) => [
@@ -59,7 +63,7 @@ if (!process.env.SCREENS_JOB) {
       outputs.push(last.output ?? `실패 ${last.stopped}\n`);
     }
   };
-  await Promise.all(Array.from({ length: 6 }, work));
+  await Promise.all(Array.from({ length: 2 }, work));
   const lines = outputs.join("\n").split(/\r?\n/).filter(Boolean);
   const failed = lines.filter((line) => line.startsWith("실패"));
   failed.sort().forEach((line) => console.log(line));
@@ -382,8 +386,16 @@ async function checkConfirm(lang, theme, size) {
 
   await go("mixed", "&qaUpdate=confirm");
   await capture(name("mixed"));
+  const blockedText = await text("[data-testid=blocked-banner]");
   const banners = await evaluate("['continue-as-admin', 'blocked-banner', 'close-all'].map((id) => [...document.querySelectorAll(`[data-testid=${id}] .ak-link`)].map((e) => e.innerText).join()).join(' | ')");
   expect(name("mixed"), banners === "Sample Virtual Display Driver,Sample Subsystem | Sample Shell 7-x64,Sample Studio | ", `막힌 이유마다 이름을 한 번씩 적지 않음: ${banners}`);
+  // 5개 가운데 2개는 관리자 권한이 필요하고 2개는 업데이트할 수 없으므로, 그 뒤에 할 수 있는 것은 1개이다.
+  const rest = (key, n) => (TEXTS[lang][key][n === 1 ? "one" : "other"] ?? TEXTS[lang][key]).replace("{count}", n);
+  expect(
+    name("mixed"),
+    (await text("[data-testid=continue-as-admin]")).includes(rest("update.admin_rest", 1)) && ![1, 3].some((n) => blockedText.includes(rest("update.exclude_rest", n))),
+    "업데이트할 수 없는 항목까지 나머지로 셈",
+  );
 
   await go("asset", "&qaUpdate=confirm");
   await capture(name("asset"));

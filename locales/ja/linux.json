@@ -37,6 +37,7 @@
   "line.version_from_file": "{version} (実行ファイルの値)",
   "version.from_file": "実行ファイルの値",
   "uninstall.in_progress": "アンインストールしています。パスワードの確認画面が表示されたら、応答すると続行します。終了後に実際に削除されたか確認します。",
+  "uninstall.stop_hint": "待機をやめても、進行中のアンインストールは取り消されません。",
   "uninstall.in_progress_cli": "アンインストールしています... パスワードを求められたら入力してください。",
   "help.rollback": "ポータブルアプリはバックアップから、flatpak と snap は以前のバージョンに戻し、npm · uv ツールは以前のバージョンを再インストール",
   "core.result_elevation_declined": "管理者権限の要求が拒否されたか、パスワードが正しくないため、実行しませんでした。",

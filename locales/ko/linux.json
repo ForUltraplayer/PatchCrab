@@ -37,6 +37,7 @@
   "line.version_from_file": "{version} (실행 파일 기준)",
   "version.from_file": "실행 파일 기준",
   "uninstall.in_progress": "삭제하는 중입니다. 비밀번호 확인 창이 뜨면 응답해야 계속됩니다. 끝나면 프로그램이 실제로 삭제되었는지 확인합니다.",
+  "uninstall.stop_hint": "그만 기다려도 진행 중인 삭제는 취소되지 않습니다.",
   "uninstall.in_progress_cli": "삭제하는 중... 비밀번호를 물으면 입력하세요.",
   "help.rollback": "무설치 프로그램은 백업으로, flatpak과 snap은 이전 버전으로 되돌리고, npm · uv 도구는 이전 버전을 다시 설치합니다.",
   "core.result_elevation_declined": "관리자 권한 요청을 거절했거나 비밀번호가 맞지 않아 실행하지 않았습니다.",

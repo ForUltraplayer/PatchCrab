@@ -234,6 +234,9 @@ export function UpdateModal({
 
   const blockedKinds = (["admin", "other", "pick", "close"] as const).filter((kind) => groups[kind].length > 0);
 
+  /** 막히지 않아 지금 업데이트할 수 있는 항목의 수 */
+  const startable = items.filter((i) => !isItemBlocked(i)).length;
+
   const showBlock = () => {
     if (block?.kind !== "blocked_items") {
       const box = checksRef.current?.querySelector<HTMLInputElement>("input:not(:checked)");
@@ -285,7 +288,7 @@ export function UpdateModal({
       }
     >
       {t("update.admin_continue_hint", { count: adminIds.length })}{" "}
-      {stage === "confirm" && items.length > adminIds.length && `${t("update.admin_rest", { count: items.length - adminIds.length })} `}
+      {stage === "confirm" && startable > 0 && `${t("update.admin_rest", { count: startable })} `}
       {stage === "confirm" && <NameLinks apps={groups.admin} onShow={showItem} />}
     </Banner>
   );
@@ -475,9 +478,8 @@ export function UpdateModal({
             {groups.other.length > 0 && (
               <Banner tone="error" role="status" data-testid="blocked-banner" data-block-banner tabIndex={-1} actions={excludeButton(groups.other)}>
                 {t("update.blocked_banner", { count: groups.other.length })}{" "}
-                {items.length > groups.other.length
-                  ? t("update.exclude_rest", { count: items.length - groups.other.length })
-                  : t("update.exclude_none_left")}{" "}
+                {items.length === groups.other.length && `${t("update.exclude_none_left")} `}
+                {blockedKinds.length === 1 && startable > 0 && `${t("update.exclude_rest", { count: startable })} `}
                 <NameLinks apps={groups.other} onShow={showItem} />
               </Banner>
             )}
