@@ -199,8 +199,12 @@ fn is_service_cgroup(cgroup: &str) -> bool {
     })
 }
 
+/// 창 관리자나 원격 터미널이 서비스이면 거기에서 연 프로그램도 모두 그 서비스에 묶인다.
+/// AppKeep과 같은 묶음에 있는 프로세스는 사용자가 같은 곳에서 연 프로그램이므로 서비스로 보지 않는다.
 pub fn service_process_ids() -> Option<HashSet<u32>> {
-    let is_service = |pid: &u32| fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|c| is_service_cgroup(&c));
+    let cgroup = |pid: u32| fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
+    let own = cgroup(std::process::id());
+    let is_service = |pid: &u32| cgroup(*pid).is_some_and(|c| is_service_cgroup(&c) && own.as_ref() != Some(&c));
     Some(process_ids().into_iter().map(|(pid, _)| pid).filter(is_service).collect())
 }
 
