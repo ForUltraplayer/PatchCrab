@@ -447,8 +447,9 @@ dialog::backdrop {
   gap: 8px 12px;
 }
 
+/* 단추가 길면 글이 좁은 기둥이 되지 않게 단추를 아래 줄로 내린다. */
 .ak-banner-text {
-  flex: 1 1 240px;
+  flex: 1 1 320px;
   min-inline-size: 0;
 }
 

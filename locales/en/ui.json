@@ -682,8 +682,8 @@
   "update.show_card": "Show app",
   "update.badge_blocked": "Can't update",
   "update.exclude_rest": {
-    "one": "If you leave them out, {count} app is still updated.",
-    "other": "If you leave them out, the other {count} apps are still updated."
+    "one": "The other {count} app can still be updated.",
+    "other": "The other {count} apps can still be updated."
   },
   "update.exclude_none_left": "No other apps are left to update, so close this window.",
   "update.pick_banner": {

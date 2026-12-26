@@ -389,6 +389,8 @@ async function checkConfirm(lang, theme, size) {
   const blockedText = await text("[data-testid=blocked-banner]");
   const banners = await evaluate("['continue-as-admin', 'blocked-banner', 'close-all'].map((id) => [...document.querySelectorAll(`[data-testid=${id}] .ak-link`)].map((e) => e.innerText).join()).join(' | ')");
   expect(name("mixed"), banners === "Sample Virtual Display Driver,Sample Subsystem | Sample Shell 7-x64,Sample Studio | ", `막힌 이유마다 이름을 한 번씩 적지 않음: ${banners}`);
+  const narrow = await evaluate("[...document.querySelectorAll('dialog[open] .ak-banner-text')].map((e) => Math.round(e.getBoundingClientRect().width)).filter((width) => width < 300).join()");
+  expect(name("mixed"), !narrow, `단추에 밀려 배너의 글이 좁은 기둥이 됨: ${narrow}px`);
   // 5개 가운데 2개는 관리자 권한이 필요하고 2개는 업데이트할 수 없으므로, 그 뒤에 할 수 있는 것은 1개이다.
   const rest = (key, n) => (TEXTS[lang][key][n === 1 ? "one" : "other"] ?? TEXTS[lang][key]).replace("{count}", n);
   expect(
