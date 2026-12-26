@@ -38,8 +38,8 @@ export function AppIcon({ name, dataUri, size = 22 }: AppIconProps) {
         height: size,
         borderRadius: radius,
         fontSize: size >= 32 ? 15 : 12,
-        backgroundColor: "light-dark(#e6eaf0, #282e38)",
-        color: "light-dark(#3b4350, #d4dae3)",
+        backgroundColor: "light-dark(#e7e4dd, #2a3036)",
+        color: "light-dark(#403d37, #d6d3cb)",
       }}
     >
       {first}

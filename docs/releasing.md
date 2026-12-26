@@ -107,7 +107,7 @@
 | 확인 스크립트와 워크플로 | `.github/scripts/verify-windows.ps1` · `.github/scripts/verify-linux.sh`의 창 제목, 실행 파일, 자료 폴더 · `.github/workflows/*.yml` · `scripts/check-screens` | 바꾸지 않으면 창이나 파일을 찾지 못해 실패함 |
 | 문서 | `README*.md` · `docs/*.md` · `CONTRIBUTING*.md` · `SECURITY.md` · `CHANGELOG.md` · 이슈 양식 · 화면 그림 | 조사가 이름의 받침에 맞는지 확인함. PatchCrab은 받침이 있어 `PatchCrab이`, `PatchCrab을`, `PatchCrab으로`로 씀 |
 
-아이콘은 바꾸지 않았음. 바꿀 때는 `src-tauri/icons`의 원본 `icon.svg`, `icon-small.svg`, `icon-24.svg`와 여기에서 만든 `icon.png`, `icon.ico`, `32x32.png`, `128x128.png`를 함께 교체함. README의 로고도 `src-tauri/icons/icon.png`를 씀
+아이콘을 바꿀 때는 `src-tauri/icons`의 원본 `icon.svg`(32px 이상)와 `icon-small.svg`(24px 이하)를 교체하고 `node scripts/icons.mjs`를 실행함. `icon.ico`, `icon.png`, `32x32.png`, `128x128.png`가 다시 만들어지며, 앱, 설치 파일, 제거 프로그램, `deb`, AppImage, README의 로고가 모두 이 파일을 씀
 
 이전 이름은 아래에만 남김
 
