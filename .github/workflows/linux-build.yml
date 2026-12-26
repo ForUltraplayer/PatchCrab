@@ -1,0 +1,103 @@
+# @file linux-build.yml
+# @brief Linux x64 · ARM64 빌드와 시험. 비용을 줄이려고 직접 실행할 때만 돌리고, 앱과 CLI를 나누어 고를 수 있다.
+name: Linux build
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Architecture to build
+        type: choice
+        options: [arm64, x64]
+        default: arm64
+      target:
+        description: Test and build the CLI, or build the desktop packages (AppImage and deb)
+        type: choice
+        options: [cli, app, both]
+        default: cli
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-build-${{ github.ref }}-${{ inputs.arch }}-${{ inputs.target }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Linux ${{ inputs.arch }} ${{ inputs.target }}
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ inputs.arch }}
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tools
+        run: |
+          echo "OS: $(uname -srm), CPU $(nproc), glibc $(getconf GNU_LIBC_VERSION)"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          node -p '"Node: " + process.version + " " + process.arch'
+          [ "$(node -p process.arch)" = "$ARCH" ]
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ inputs.arch }}-${{ inputs.target }}
+          # 시험이 실패해도 의존성 빌드 결과를 남겨 다음 실행 시간을 줄인다.
+          cache-on-failure: true
+          cache-bin: false
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      # 시험과 CLI를 먼저 끝내, 앱 묶음에서 시간이 모자라도 결과가 남게 한다.
+      - name: Type check, build and test frontend
+        if: inputs.target != 'app'
+        run: npm run build && npm test
+
+      - name: Test core and CLI
+        if: ${{ !cancelled() && inputs.target != 'app' }}
+        run: cargo test --workspace --exclude appkeep-desktop --locked --no-fail-fast
+
+      - name: Build CLI
+        if: ${{ !cancelled() && inputs.target != 'app' }}
+        run: cargo build --release --locked -p appkeep-cli
+
+      - name: Verify CLI
+        if: ${{ !cancelled() && inputs.target != 'app' }}
+        run: ./.github/scripts/verify-linux.sh "$ARCH" cli target/release verify
+
+      - name: Install desktop build packages
+        if: ${{ !cancelled() && inputs.target != 'cli' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf xvfb xdotool imagemagick desktop-file-utils
+
+      - name: Build AppImage and deb
+        id: bundle
+        if: ${{ !cancelled() && inputs.target != 'cli' }}
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npx tauri build --bundles deb,appimage -- --locked
+
+      - name: Verify desktop packages
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: ./.github/scripts/verify-linux.sh "$ARCH" app target/release verify
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: appkeep-linux-${{ inputs.arch }}-${{ inputs.target }}
+          path: |
+            target/release/appkeep
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            verify/
+          retention-days: 7
+          if-no-files-found: warn
