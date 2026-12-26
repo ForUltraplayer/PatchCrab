@@ -70,7 +70,7 @@
   "header.settings": "설정 열기",
   "banner.offline": "오프라인 상태입니다. 마지막 확인 결과({time})를 표시합니다.",
   "banner.offline_first": "오프라인 상태입니다. 인터넷에 연결한 뒤 업데이트를 확인하세요.",
-  "banner.rate_limited": "GitHub 요청 한도에 도달해 프로그램 {count}개를 새로 확인하지 못했습니다. {time} 이후에 다시 확인하면 남은 것부터 확인합니다. GitHub에 로그인하지 않았다면 GitHub CLI(gh)를 설치하고 터미널에서 {command} 명령으로 로그인하세요. 시간당 한도가 60번에서 5,000번으로 늘어납니다.",
+  "banner.rate_limited": "GitHub 요청 한도에 도달해 프로그램 {count}개를 확인하지 못했습니다. {time} 이후에 다시 확인하면 남은 것부터 확인합니다. GitHub에 로그인하지 않았다면 GitHub CLI(gh)를 설치하고 터미널에서 {command} 명령으로 로그인하세요. 시간당 한도가 60번에서 5,000번으로 늘어납니다.",
   "banner.running_as_admin": "관리자 권한으로 실행 중입니다. 현재 사용자용 프로그램 중에는 업데이트되지 않는 것이 있으므로, 필요한 때가 아니면 {app} 앱을 닫고 일반 권한으로 다시 여세요.",
   "banner.interrupted": "지난번에 끝나지 않은 작업이 있습니다. {name}: {message}",
   "banner.winget_failed": "winget 패키지를 확인하지 못했습니다. 최신 상태로 처리하지 않습니다. ({reason})",

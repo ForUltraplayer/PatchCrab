@@ -226,7 +226,7 @@ message_codes! {
     RegisterExeOrFolderOnly => "실행 파일(.exe) 또는 폴더만 직접 등록할 수 있습니다.",
     FolderHasNoExe => "폴더에서 실행 파일(.exe)을 찾지 못했습니다: {path}",
     AsyncTaskFailed => "백그라운드 작업 실행에 실패했습니다: {detail}",
-    RateLimitKeptPrevious => "GitHub 요청 한도에 도달해 일부 프로그램을 새로 확인하지 못했습니다. 한 시간 뒤에 다시 확인하면 남은 것부터 확인합니다. GitHub에 로그인하지 않았다면 gh auth login으로 로그인하세요. 시간당 한도가 60번에서 5,000번으로 늘어납니다.",
+    RateLimitKeptPrevious => "GitHub 요청 한도에 도달해 일부 프로그램을 확인하지 못했습니다. 한 시간 뒤에 다시 확인하면 남은 것부터 확인합니다. GitHub에 로그인하지 않았다면 gh auth login으로 로그인하세요. 시간당 한도가 60번에서 5,000번으로 늘어납니다.",
     OriginSaveFailed => "출처 기록을 저장하지 못했습니다: {detail}",
     OriginRecordsBackupFailed => "손상된 출처 기록 파일을 백업하지 못해 덮어쓰지 않았습니다: {detail}",
     OriginRecordsCorrupt => "출처 기록 파일이 손상되어 {backup_name} 파일로 백업한 뒤 새로 시작합니다 ({detail}).",
