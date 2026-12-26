@@ -1327,7 +1327,7 @@ fn cli_reads_files_saved_before_code_fields_existed() {
 
     let (code, text) = run_in(tmp.path(), &["--lang", "en", "show", "sample-notes-11223344"]);
     assert_eq!(code, Some(0));
-    assert!(text.contains("Unknown impact"), "{text}");
+    assert!(text.contains("Unclassified"), "{text}");
     assert!(text.contains("이전 판이 저장한 사유"), "코드가 없으면 저장된 문장을 보여 준다: {text}");
     assert!(text.contains("sample note"), "{text}");
 
@@ -1706,7 +1706,7 @@ fn cli_received_files_and_unknown_impact_filters() {
     assert_eq!(ids(&["list", "--outdated", "--json"]), ["used-1"]);
     assert_eq!(ids(&["list", "--untracked", "--json"]), Vec::<String>::new());
     let (_, text) = run_in(tmp.path(), &["--lang", "ko", "list"]);
-    assert!(!text.contains("old-1") && text.contains("받은 파일 1개"), "{text}");
+    assert!(!text.contains("old-1") && text.contains("다운로드 파일 1개"), "{text}");
 
     assert_eq!(run_in(tmp.path(), &["received-show", "old-1", "--dry-run", "--json"]).0, Some(0));
     assert_eq!(ids(&["list", "--received", "--json"]), ["old-1"]);

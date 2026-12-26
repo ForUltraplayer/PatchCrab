@@ -8,33 +8,33 @@
   "core.progress_winget_run": "Updating {package_id} with winget...",
   "core.progress_replace": "Replacing files...",
   "core.progress_installer_open": "Opening the installer...",
-  "core.service_not_restored": "Couldn't start the service again: {name}. Restart your PC, or run the command below in a terminal opened as administrator. (Windows error {code})",
-  "core.next_select_asset": "Choose the file to download when you review the update.",
-  "core.next_allow_uninstall_previous": "If it fails, the app may be gone, so back up your own environments and settings first. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_driver_update": "Have the driver installer ready in case you need to reinstall it. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_locale_change": "Make sure changing the language is fine. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_overwrite_modified": "Make sure the changed file can be overwritten. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_stop_services": "Finish anything that uses the service. The service is started again even if the update fails. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_scope_change": "If {app} is running as administrator, reopen it without administrator rights. Otherwise choose another file, or make sure a different install scope is fine. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_unverified": "Check the file on the release page. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_version_mismatch": "Check the file name and the release version. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_recent": "Check how long ago it was released. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_owner_change": "Check the new owner. When you run it again, select the check under \"Confirm before you start\".",
-  "core.next_allow_protected": "Turn off \"Don't overwrite\", or allow overwriting this one time under \"Confirm before you start\" when you run it again.",
-  "core.next_allow_system_changes": "Review the packages that will also change or be removed. When you run it again, select the check under \"Confirm before you start\".",
-  "fix_state.fixed_by_update": "Updating to the latest version leaves the vulnerable range",
-  "needs_check.range_unreadable": "The vulnerable version range can't be read reliably",
-  "origin_evidence.user_manual": "Repository linked by you",
+  "core.service_not_restored": "Couldn't restart service: {name}. Restart your PC, or run the command below as admin. (Windows error {code})",
+  "core.next_select_asset": "Choose a file when reviewing the update.",
+  "core.next_allow_uninstall_previous": "Back up your settings and environments first; if it fails, the app may be gone. Retry with the box checked under \"Before you update\".",
+  "core.next_allow_driver_update": "Have the driver installer ready in case you need to reinstall. Retry with the box checked under \"Before you update\".",
+  "core.next_allow_locale_change": "Confirm the language change, then retry with the box checked under \"Before you update\".",
+  "core.next_allow_overwrite_modified": "Confirm overwriting the modified file, then retry with the box checked under \"Before you update\".",
+  "core.next_allow_stop_services": "Finish work using this service (it restarts even if the update fails). Retry with the box checked under \"Before you update\".",
+  "core.next_allow_scope_change": "If {app} is running as admin, reopen it normally. Otherwise pick another file or allow the scope change under \"Before you update\".",
+  "core.next_allow_unverified": "Check the file on the release page, then retry with the box checked under \"Before you update\".",
+  "core.next_allow_version_mismatch": "Check the file name and release version, then retry with the box checked under \"Before you update\".",
+  "core.next_allow_recent": "Check how long ago it was released, then retry with the box checked under \"Before you update\".",
+  "core.next_allow_owner_change": "Check the new repository owner, then retry with the box checked under \"Before you update\".",
+  "core.next_allow_protected": "Turn off \"Don't overwrite\", or allow it once under \"Before you update\".",
+  "core.next_allow_system_changes": "Review the other packages that change or are removed, then retry with the box checked under \"Before you update\".",
+  "fix_state.fixed_by_update": "Fixed by updating",
+  "needs_check.range_unreadable": "Can't read vulnerable version range",
+  "origin_evidence.user_manual": "Linked by you",
   "origin_evidence.registry_url": "Address in the install record",
   "origin_evidence.registry_owner_url": "Publisher address in the install record",
-  "origin_evidence.downloads_zone_identifier": "Source of a downloaded file",
+  "origin_evidence.downloads_zone_identifier": "Downloaded file source",
   "origin_evidence.winget_package": "winget package list",
-  "origin_evidence.site_zone_identifier": "Website recorded in a downloaded file (unconfirmed)",
-  "origin_evidence.site_registry_url": "Website in the install record (unconfirmed)",
-  "origin_evidence.origin_record_candidate": "Match from saved download records (unconfirmed)",
+  "origin_evidence.site_zone_identifier": "Site in downloaded file (unconfirmed)",
+  "origin_evidence.site_registry_url": "Site in install record (unconfirmed)",
+  "origin_evidence.origin_record_candidate": "Download record match (unconfirmed)",
   "origin_match.folder_name_exact": "Install folder ({folder_name}) matches file name ({file_name})",
-  "method.github_installer": "Run the GitHub installer (its window opens)",
-  "method.github_portable": "Replace portable files from GitHub (after a backup)",
+  "method.github_installer": "Run GitHub installer (opens window)",
+  "method.github_portable": "Replace portable files from GitHub (after backup)",
   "version.unknown": "Unknown version",
   "version.latest_unknown": "Unknown",
   "time.unknown": "unknown",
@@ -47,7 +47,7 @@
   "common.save": "Save",
   "common.delete": "Delete",
   "common.checking": "Checking...",
-  "common.repo_format": "Enter it as owner/repo or https://github.com/owner/repo.",
+  "common.repo_format": "Enter owner/repo or https://github.com/owner/repo.",
   "common.repo_placeholder": "Example: owner/repo",
   "common.open_release_page": "Open release page",
   "common.next_action": "Next step: {action}",
@@ -72,25 +72,25 @@
   "header.history": "History",
   "header.settings": "Open settings",
   "banner.offline": "You're offline. Showing the last results ({time}).",
-  "banner.offline_first": "You're offline. Connect to the internet, then check for updates.",
+  "banner.offline_first": "You're offline. Connect to check for updates.",
   "banner.rate_limited": {
-    "one": "The GitHub rate limit was reached, so {count} app wasn't checked. Check again after {time} and it comes first. If you aren't signed in to GitHub, install GitHub CLI (gh) and run {command} in a terminal. The limit goes up from 60 to 5,000 requests an hour.",
-    "other": "The GitHub rate limit was reached, so {count} apps weren't checked. Check again after {time} and those come first. If you aren't signed in to GitHub, install GitHub CLI (gh) and run {command} in a terminal. The limit goes up from 60 to 5,000 requests an hour."
+    "one": "GitHub rate limit reached; {count} app wasn't checked. Retry after {time}, or run {command} with GitHub CLI (gh) for 5,000/hr (up from 60).",
+    "other": "GitHub rate limit reached; {count} apps weren't checked. Retry after {time}, or run {command} with GitHub CLI (gh) for 5,000/hr (up from 60)."
   },
-  "banner.running_as_admin": "{app} is running as administrator. Some apps for the current user can't be updated this way, so unless you need it, close {app} and open it again without administrator rights.",
+  "banner.running_as_admin": "{app} is running as admin. Some current-user apps can't update. Reopen {app} normally unless needed.",
   "banner.interrupted": "The last run didn't finish. {name}: {message}",
   "banner.winget_failed": "Couldn't check winget for new versions: {reason}",
   "banner.earlier_results": {
-    "one": "{count} app is shown with an earlier result (checked: {time}).",
-    "other": "{count} apps are shown with earlier results (oldest check: {time})."
+    "one": "{count} app shows an earlier result ({time}).",
+    "other": "{count} apps show earlier results (oldest: {time})."
   },
   "list.loading_label": "Loading app list",
   "list.loading": "Loading installed apps...",
   "list.never_checked": "See and update your installed apps in one list",
-  "list.never_checked_hint": "Check for updates finds the installed and portable apps on this PC and the tools you installed with npm and uv, then looks up new versions on GitHub, winget, npm and PyPI. Updates run only after you pick and confirm them.",
-  "list.first_privacy": "Your full list of installed apps isn't sent anywhere. Looking up a new version or a vulnerability sends the name and version of that repository or package.",
+  "list.never_checked_hint": "Finds installed and portable apps plus npm and uv tools, then checks GitHub, winget, npm and PyPI.",
+  "list.first_privacy": "Your full app list stays local. Only the checked repo or package name and version are sent.",
   "list.first_checking": "Finding installed apps and looking up new versions",
-  "list.first_checking_hint": "This can take about a minute, depending on how many apps you have and your connection. The list appears when it finishes.",
+  "list.first_checking_hint": "This may take about a minute.",
   "list.label": "App list",
   "list.source_filter": "Source filter",
   "impact.group": "Filter by update impact",
@@ -98,7 +98,7 @@
   "impact.low": "Low",
   "impact.medium": "Medium",
   "impact.high": "High",
-  "impact.unknown": "Unknown",
+  "impact.unknown": "Unclassified",
   "impact.toggle": {
     "one": "{impact}, {count} app",
     "other": "{impact}, {count} apps"
@@ -107,8 +107,8 @@
   "impact.empty_query": "No apps in this tab match the {impacts} filter and \"{query}\".",
   "impact.clear": "Clear impact filter",
   "received.title": "Downloaded files",
-  "received.hint": "Installers and older files left in the Downloads folder. They aren't counted as updates.",
-  "received.notice": "This is a file left in the Downloads folder, not the app you use ({reason}).",
+  "received.hint": "Files left in Downloads. Not counted as updates.",
+  "received.notice": "Left in Downloads, not the app you use ({reason}).",
   "received.open_program": "Show the app in use",
   "received.show": "Show in app list",
   "received.put_back": "Move back to downloaded files",
@@ -124,10 +124,10 @@
     "other": "{count} more apps to search for"
   },
   "suggest.pending": {
-    "one": "{count} app without a repository",
-    "other": "{count} apps without a repository"
+    "one": "Repository not searched yet ({count} app)",
+    "other": "Repository not searched yet ({count} apps)"
   },
-  "suggest.privacy": "Searches only when you select the button. App names are sent to GitHub search. Nothing is linked automatically.",
+  "suggest.privacy": "Sends app names to GitHub search only when you run it. Nothing is linked automatically.",
   "suggest.review_count": {
     "one": "Review {count} match",
     "other": "Review {count} matches"
@@ -142,33 +142,33 @@
   "suggest.again": "Search again",
   "suggest.review": "Review",
   "unknown_origin.heading": "Unknown source: {count}",
-  "unknown_origin.counts": "Not signed {unsigned} · Couldn't check {unchecked} · Signed {signed} (apps with a valid signature are listed last, not left out)",
+  "unknown_origin.counts": "Unsigned {unsigned} · Unchecked {unchecked} · Signed {signed}",
   "unknown_origin.has_candidates": "Has matches",
   "unknown_origin.publisher_unknown": "Unknown publisher",
   "unknown_origin.note": "Note: {note}",
   "unknown_origin.link": "Link",
   "unknown_origin.note_button": "Note",
-  "unknown_origin.hide": "Don't look for source",
+  "unknown_origin.hide": "Hide from this list",
   "unknown_origin.empty": "No apps with an unknown source.",
   "unknown_origin.excluded": "Left out: {count} (games {game} · drivers {driver} · system components {system_component})",
-  "unknown_origin.hidden": "Not looking for source: {count}",
+  "unknown_origin.hidden": "Hidden: {count}",
   "unknown_origin.show_again": "Show again",
   "group.expand": "Show",
   "group.high_excluded": "{count} high impact: select manually",
-  "group.high_reason": "High impact updates aren't included in Select all so you can review each one. Turn on only High in the impact filter to select them together.",
+  "group.high_reason": "Excluded from Select all so you can review each one. Filter by High to select them together.",
   "group.removes_first_excluded": {
     "one": "{count} uninstalls first: select manually",
     "other": "{count} uninstall first: select manually"
   },
-  "group.removes_first_reason": "These updates remove the current version before installing the new one. If one fails, the app may be gone, so Select all leaves them out.",
+  "group.removes_first_reason": "Removes the old version first. If it fails, the app may be gone, so it's excluded from Select all.",
   "group.select_all": "Select all ({count})",
   "row.select": "Select {name} for update",
-  "row.block.protected": "It's set to \"Don't overwrite\", so it isn't updated. To update it, select \"Allow overwriting\" in the details.",
-  "row.block.tool": "{app} can't update this tool. Update it with the command you used to install it.",
-  "row.block.itself": "{app} can't install its own new version. Download it from the release page, close this app, then install it.",
-  "row.block.no_file": "No release file fits this PC, so {app} can't update it. Download and install it from the release page.",
-  "row.block.upgrade_denied": "The package is marked as not upgradable through winget. Update from within the app or with its official installer.",
-  "row.block.not_found": "winget's upgrade command can't find this app. Update from within the app or with its official installer.",
+  "row.block.protected": "\"Don't overwrite\" is on. Select \"Allow overwriting\" in details to update.",
+  "row.block.tool": "Update this tool with the command you used to install it.",
+  "row.block.itself": "{app} can't update itself. Download the new version from the release page, close {app}, and install it.",
+  "row.block.no_file": "No matching release file for this PC. Download it from the release page.",
+  "row.block.upgrade_denied": "Blocked from winget updates. Update inside the app or with its installer.",
+  "row.block.not_found": "winget can't find this app to upgrade. Update inside the app or with its installer.",
   "row.security_fix": "Security fix",
   "row.set_by_user": "· You",
   "row.owner_changed": "Owner changed",
@@ -183,24 +183,24 @@
     "other": "{count} apps selected"
   },
   "selection.hidden": {
-    "one": "{count} selected but hidden",
-    "other": "{count} selected but hidden"
+    "one": "{count} hidden by filter",
+    "other": "{count} hidden by filter"
   },
   "selection.clear": "Clear selection",
   "selection.review": "Review updates",
   "common.copy": "Copy",
   "banner.show_app": "Show app",
-  "banner.previous_values": "Apps from that list are shown with the values from the last successful check.",
+  "banner.previous_values": "Showing values from the last check.",
   "row.badge.manual": "Update it yourself",
   "row.badge.removes_first": "Uninstalls first",
   "row.badge.may_remove_first": "May uninstall first",
-  "selection.hint.pick": "Select the checkbox next to the apps you want to update.",
-  "selection.hint.hidden": "No apps you can update are in the list shown now.",
-  "selection.hint.blocked": "None of these can be updated from here. Select an app to see how to update it.",
+  "selection.hint.pick": "Select apps to update.",
+  "selection.hint.hidden": "No updatable apps in the current filter.",
+  "selection.hint.blocked": "Select an app to see how to update it.",
   "selection.hint.nothing": "There are no apps to update.",
   "detail.back_short": "List",
   "detail.update_this": "Update this app",
-  "detail.previous_value": "Couldn't read the {manager} list, so these are the values from the last successful check.",
+  "detail.previous_value": "Couldn't read {manager} list; showing last check.",
   "detail.runtimes": "Included runtimes",
   "footer.keys": "↑↓ Move · / Search · Enter Open · Right-click Menu",
   "list.pick_app": "Select an app from the list.",
@@ -226,12 +226,12 @@
   },
   "flash.candidates_none": "No matches found.",
   "flash.suggest_cancelled": {
-    "one": "Search stopped. Results were saved and {count} app is left.",
-    "other": "Search stopped. Results were saved and {count} apps are left."
+    "one": "Search stopped. {count} app left.",
+    "other": "Search stopped. {count} apps left."
   },
   "flash.suggest_limited": {
-    "one": "GitHub search limit reached. Results for {count} app were saved. You can continue later.",
-    "other": "GitHub search limit reached. Results for {count} apps were saved. You can continue later."
+    "one": "Search limit reached. Saved {count} app; continue later.",
+    "other": "Search limit reached. Saved {count} apps; continue later."
   },
   "flash.strong_found": {
     "one": "Found {count} likely repository.",
@@ -269,7 +269,7 @@
   "flash.unprotected": "Overwriting is allowed again.",
   "flash.protected": "Set to \"Don't overwrite\".",
   "flash.rolled_back": "Rolled back to the previous version.",
-  "desktop_only.check": "Checking for updates works only in the desktop app.",
+  "desktop_only.check": "Available only in the desktop app.",
   "desktop_only.suggest": "Repository search works only in the desktop app.",
   "desktop_only.batch_suggest": "Finding all repositories works only in the desktop app.",
   "desktop_only.batch_link": "Linking the selected repositories works only in the desktop app.",
@@ -286,26 +286,29 @@
   "desktop_only.execute": "Updates run only in the desktop app.",
   "desktop_only.diagnostics": "Diagnostics files can be created in the desktop app.",
   "desktop_only.folder": "Use the desktop app to open folders.",
-  "diagnostics.title": "Create diagnostics file",
-  "diagnostics.intro": "Creates a ZIP file you can attach to a problem report. It isn't sent anywhere.",
-  "diagnostics.loading": "Collecting the contents...",
-  "diagnostics.apps": "Apps included: {names}",
-  "diagnostics.no_apps": "No recent failures, so only PC and app information and recent logs are included.",
+  "diagnostics.title": "Save diagnostics",
+  "diagnostics.intro": "Review the file, then attach it to a bug report. Nothing is sent automatically.",
+  "diagnostics.loading": "Collecting contents...",
+  "diagnostics.apps": "{names}",
+  "diagnostics.no_apps": "No recent failures. Includes only system info and recent logs.",
   "diagnostics.files": "Files",
-  "diagnostics.redacted": "Hidden details such as user name, PC name and secrets: {count}",
+  "diagnostics.redacted": {
+    "one": "{count} personal detail hidden. Notes and other apps aren't included.",
+    "other": "{count} personal details hidden. Notes and other apps aren't included."
+  },
   "diagnostics.excluded": "Notes, where downloaded files came from and the names of other apps aren't included. You can open the file and check it before sharing.",
-  "diagnostics.save": "Choose where to save",
-  "diagnostics.saved": "Saved the diagnostics file: {path}",
+  "diagnostics.save": "Save",
+  "diagnostics.saved": "Saved: {path}",
   "diagnostics.save_again": "Save somewhere else",
-  "diagnostics.file.system": "PC and app information",
-  "diagnostics.file.apps": "Install information for the apps",
+  "diagnostics.file.system": "System info",
+  "diagnostics.file.apps": "App details",
   "diagnostics.file.plan": "Update plan",
-  "diagnostics.file.history": "Update and uninstall history",
-  "diagnostics.file.log": "Step-by-step log",
-  "diagnostics.file.winget": "Installer tool log",
+  "diagnostics.file.history": "History",
+  "diagnostics.file.log": "Logs",
+  "diagnostics.file.winget": "winget logs",
   "problem.copy": "Copy problem details",
   "problem.copied": "Problem details copied.",
-  "problem.copy_failed": "Couldn't copy. Create a diagnostics file instead.",
+  "problem.copy_failed": "Couldn't copy. Save diagnostics instead.",
   "problem.report": "Report on GitHub",
   "desktop_only.rollback": "Rollback works only in the desktop app.",
   "desktop_only.protect": "\"Don't overwrite\" can be changed only in the desktop app.",
@@ -319,15 +322,15 @@
   "picker.executables": "Program files",
   "security.no_information_title": "No security information",
   "security.no_information.not_covered": "Security data isn't looked up for this app.",
-  "security.no_information.no_data": "The data checked has nothing about this version. This doesn't mean it has no vulnerabilities.",
+  "security.no_information.no_data": "No data for this version. This doesn't mean it has no vulnerabilities.",
   "security.no_information.failed": "Couldn't look up security data.",
-  "security.no_information.pending": "Some data hasn't been checked yet. It will be looked up in the next check.",
-  "security.maker_statement": "The publisher calls {version} a security fix in its release notes. This is separate from confirmed vulnerabilities.",
-  "security.maker_statement_ids": "The publisher calls {version} a security fix in its release notes ({ids}). This is separate from confirmed vulnerabilities.",
+  "security.no_information.pending": "Will check remaining data next time.",
+  "security.maker_statement": "Publisher notes {version} as a security fix (unconfirmed).",
+  "security.maker_statement_ids": "Publisher notes {version} as a security fix ({ids}, unconfirmed).",
   "security.title_fix_available": "Update to fix a vulnerability",
-  "security.title_not_fixed": "The installed version is vulnerable, and updating doesn't fix it",
+  "security.title_not_fixed": "Vulnerable (not fixed by updating)",
   "security.title_vulnerable": "The installed version is vulnerable",
-  "security.title_maker": "The publisher says the new version has a security fix",
+  "security.title_maker": "Publisher mentions a security fix",
   "security.title_advisory": "Security advisory",
   "security.affected": {
     "one": "{count} vulnerability affects the installed version. Its severity is {severity}.",
@@ -335,16 +338,16 @@
   },
   "security.exploited_included": "This includes one used in real attacks.",
   "security.unsolved": {
-    "one": "{count} of them isn't fixed by updating, or it's unknown whether updating fixes it.",
-    "other": "{count} of them aren't fixed by updating, or it's unknown whether updating fixes them."
+    "one": "{count} isn't fixed by updating or is unknown.",
+    "other": "{count} aren't fixed by updating or are unknown."
   },
-  "security.advisory_reason": "It's not confirmed whether the installed version is affected. Check the original advisory in the evidence.",
+  "security.advisory_reason": "Not confirmed for this version. Check the advisory below.",
   "security.section": "Security information",
-  "security.high_impact": "The update impact is {tier} ({reason}). It isn't selected automatically, so select it yourself to update.",
+  "security.high_impact": "Impact: {tier} ({reason}). Select manually to update.",
   "security.evidence_count": "Evidence ({count})",
   "security.lookups": "Data checked",
-  "security.finding_title": "Title (original text)",
-  "security.finding_range": "Vulnerable versions (original text)",
+  "security.finding_title": "Title",
+  "security.finding_range": "Vulnerable versions",
   "security.finding_fixed": "Fixed in",
   "security.finding_update": "Update",
   "security.finding_reason": "Why it needs review",
@@ -362,14 +365,14 @@
   "command.hint": "Select it in the list to update, or copy the command and run it in a terminal.",
   "command.copy": "Copy command",
   "command.copied": "Copied",
-  "command.copy_failed": "Couldn't copy. Select the command and copy it yourself.",
+  "command.copy_failed": "Couldn't copy. Select and copy manually.",
   "signature.explanation": "A signature only shows who made the file.",
   "signature_reason.no_executable": "no program file to check",
   "signature_reason.file_missing": "program file not found",
   "signature_reason.signature_not_valid": "couldn't confirm the signature",
   "signature_reason.verify_error": "the check failed",
   "signature_reason.unsupported_platform": "not supported here",
-  "description_source.other": "Original text",
+  "description_source.other": "Description",
   "archived.yes": "archived",
   "archived.no": "not archived",
   "notes.none": "No release notes.",
@@ -417,8 +420,8 @@
   "detail.release_date": "Release date",
   "detail.release_date_unknown": "Unknown date",
   "detail.release_date_reason": {
-    "one": "There is no release date, so the minimum release age ({count} day) couldn't be checked.",
-    "other": "There is no release date, so the minimum release age ({count} days) couldn't be checked."
+    "one": "No release date, so the {count}-day wait period couldn't be checked.",
+    "other": "No release date, so the {count}-day wait period couldn't be checked."
   },
   "detail.package_published": "Latest published",
   "detail.checked_at": "Checked at",
@@ -428,20 +431,20 @@
   "detail.origin_candidates_label": "Possible sources from download records",
   "detail.origin_candidates": "Possible sources from downloads",
   "detail.origin_candidate_badge": "Unconfirmed",
-  "detail.origin_candidates_hint": "Matched by file name, inner program file name and version, not by hash. Not used for updates until you confirm.",
+  "detail.origin_candidates_hint": "Matched by file name and version, not hash. Ignored until you confirm.",
   "detail.record_file": "Recorded file: {file}",
   "detail.found_at": "found {date}",
   "detail.open_to_check": "Open",
   "detail.note": "Note",
-  "detail.note_placeholder": "Why you got this app (included in search)",
+  "detail.note_placeholder": "Optional note (searchable)",
   "detail.note_hint": "Search also looks in notes.",
   "detail.note_too_long": "Notes can be up to {max} characters.",
   "detail.repo_candidates": "Possible GitHub repositories",
   "detail.tag_package": "Package to compare",
   "detail.tag_package_pick": "Choose a package",
-  "detail.tag_package_hint": "This repository publishes releases for several packages. Choose the one you installed to compare versions.",
+  "detail.tag_package_hint": "Multiple packages share this repository. Choose the one you installed.",
   "winget.title": "winget link",
-  "winget.hint": "winget may list this app under another name. {app} finds matches, compares them with the installed app, and only checks the ID you confirm.",
+  "winget.hint": "Find a matching winget ID if the name differs. Only the ID you confirm is checked.",
   "winget.find": "Find winget ID",
   "winget.finding": "Searching...",
   "winget.none": "No winget package has this name.",
@@ -475,19 +478,19 @@
     "other": "and {count} more"
   },
   "uninstall.admin": "Windows may ask for administrator rights.",
-  "uninstall.other_programs": "The folder also has executables of other products: {files}. Check that they can be moved too.",
+  "uninstall.other_programs": "Other executables in this folder: {files}. Make sure they can be moved too.",
   "uninstall.also_removed": {
     "one": "1 package that needs this app will also be removed: {names}",
     "other": "{count} packages that need this app will also be removed: {names}"
   },
   "uninstall.leftovers": "Settings and saved files may remain. {app} doesn't look for leftover folders.",
   "uninstall.autostart": {
-    "one": "This app has {count} startup entry. {app} tells you if it remains and doesn't remove it automatically.",
-    "other": "This app has {count} startup entries. {app} tells you if any remain and doesn't remove them automatically."
+    "one": "{count} startup entry remains (not removed automatically).",
+    "other": "{count} startup entries remain (not removed automatically)."
   },
   "uninstall.autostart_left": {
-    "one": "{count} startup entry is still there. Remove it yourself if you don't need it.",
-    "other": "{count} startup entries are still there. Remove them yourself if you don't need them."
+    "one": "{count} startup entry remains. Remove it manually if unused.",
+    "other": "{count} startup entries remain. Remove them manually if unused."
   },
   "uninstall.running": "It's running ({processes}). Close it and check again.",
   "uninstall.recheck": "Check if it's closed",
@@ -499,10 +502,10 @@
   "uninstall.start.apt": "Uninstall with apt",
   "uninstall.start.flatpak": "Uninstall with flatpak",
   "uninstall.start.snap": "Uninstall with snap",
-  "uninstall.in_progress": "Uninstalling. If an uninstaller opens, follow its steps. {app} then checks whether the app is really gone.",
+  "uninstall.in_progress": "Uninstalling. Follow the uninstaller if it opens. {app} will verify removal.",
   "uninstall.stop_waiting": "Stop waiting",
   "uninstall.stop_hint": "Stopping doesn't close the uninstaller window.",
-  "uninstall.tool_hint": "{app} doesn't uninstall this tool. Copy the command and run it in a terminal.",
+  "uninstall.tool_hint": "Run this command in a terminal to uninstall.",
   "detail.searching": "Searching...",
   "detail.find_candidates": "Find",
   "detail.find_hint": "Select Find to search for a repository, or link one yourself.",
@@ -523,17 +526,17 @@
   "update.title_running": "Updating",
   "update.title_result": "Update results",
   "update.confirm_hint": "Before you start, check how each app is updated, which file is downloaded, how it's verified and whether you can roll back.",
-  "update.admin_banner": "{app} is running as administrator. winget may refuse some apps installed only for this user, so close {app} and reopen it without administrator rights.",
-  "update.admin_plan_banner": "Only the items you confirm here run as administrator. {app} itself keeps regular permissions, and administrator rights end when this run finishes.",
+  "update.admin_banner": "{app} is running as admin. Reopen it without admin rights, or winget may refuse apps installed for your account.",
+  "update.admin_plan_banner": "Only these updates run as admin.",
   "update.admin_continue_hint": {
-    "one": "{count} app needs administrator rights to update. You review just that app again before it runs as administrator.",
-    "other": "{count} apps need administrator rights to update. You review just those apps again before they run as administrator."
+    "one": "{count} app needs admin rights. You'll review it once more.",
+    "other": "{count} apps need admin rights. You'll review them once more."
   },
   "update.admin_continue": {
-    "one": "Continue with {count} app as administrator",
-    "other": "Continue with {count} apps as administrator"
+    "one": "Continue as admin ({count})",
+    "other": "Continue as admin ({count})"
   },
-  "update.other_account_banner": "{app} is running as a different account from the signed-in user. Apps for the current user aren't updated. Close {app} and open it again as the signed-in user.",
+  "update.other_account_banner": "{app} is running under another account, so apps for the signed-in user aren't updated. Reopen {app} as the signed-in user.",
   "update.fullscreen_banner": "A full-screen app (such as a game) is open. The installer may appear on top of it.",
   "update.blocked_banner": {
     "one": "{count} app can't be updated right now.",
@@ -562,8 +565,8 @@
   "update.new_package": "new",
   "update.package_removed": "{name} {version} will be removed",
   "update.high_impact": {
-    "one": "This includes {count} high impact app. Review it before you start.",
-    "other": "This includes {count} high impact apps. Review each one before you start."
+    "one": "{count} high-impact app. Review before updating.",
+    "other": "{count} high-impact apps. Review before updating."
   },
   "update.no_file": "No suitable file",
   "update.verification": "Verification",
@@ -583,23 +586,23 @@
   "update.other_file": "Choose another release file",
   "update.owner_changed": "Repository owner changed: {detail}",
   "update.recent": {
-    "one": "This was just released ({count} day ago).",
-    "other": "This was just released ({count} days ago)."
+    "one": "Just released ({count} day ago).",
+    "other": "Just released ({count} days ago)."
   },
-  "update.extra_checks": "Confirm before you start",
+  "update.extra_checks": "Before you update",
   "update.check.allow_recent": "I understand these versions just came out and haven't reached the minimum release age.",
-  "update.check.allow_owner_change": "I understand the repository owner has changed.",
-  "update.check.allow_version_mismatch": "I understand the version in the file name differs from the release version.",
-  "update.check.allow_scope_change": "I understand that the install scope may change or a second copy may be installed.",
-  "update.check.allow_unverified": "I understand there's no checksum (SHA-256) to verify that the downloaded files match the originals, and I want to continue.",
-  "update.check.allow_protected": "Allow overwriting \"Don't overwrite\" apps this one time.",
-  "update.check.allow_uninstall_previous": "I understand the current version is removed first, and the app may be gone if the update fails.",
-  "update.check.allow_driver_update": "I understand this replaces a driver, and the driver may be gone if the update fails.",
-  "update.check.allow_overwrite_modified": "I understand that files changed by me or by the app updating itself will be overwritten with the new version.",
+  "update.check.allow_owner_change": "Update even though the repository owner changed (different publisher risk)",
+  "update.check.allow_version_mismatch": "Update even though the file name version differs from the release",
+  "update.check.allow_scope_change": "Update even though the install scope may change or add a second copy",
+  "update.check.allow_unverified": "Update with a file that can't be verified (no SHA-256)",
+  "update.check.allow_protected": "Overwrite \"Don't overwrite\" apps this time",
+  "update.check.allow_uninstall_previous": "Remove current version first and update (app and settings may be lost if it fails; back up first)",
+  "update.check.allow_driver_update": "Replace driver (device may stop working if it fails; keep installer ready)",
+  "update.check.allow_overwrite_modified": "Overwrite files changed by you or the app's own updater",
   "update.check.allow_locale_change": "I understand the app's language will change.",
   "update.check.allow_stop_services": "I understand the service stops during the update, and features that use it won't work until it starts again.",
-  "update.check.allow_system_changes": "I understand that packages I didn't select will also change or be removed.",
-  "update.excluded_title": "Left out this time ({count} · not saved)",
+  "update.check.allow_system_changes": "Also change or remove packages you didn't select",
+  "update.excluded_title": "Left out this time ({count})",
   "update.excluded_running": "Running ({processes})",
   "update.excluded_pick_file": "Needs a release file selection",
   "update.include": "Add back",
@@ -620,36 +623,36 @@
   "update.preparing_button": "Preparing...",
   "update.dismiss_error": "Dismiss error",
   "update.admin_count": {
-    "one": "{count} of {total} app may need administrator rights.",
-    "other": "{count} of {total} apps may need administrator rights.",
+    "one": "{count} of {total} may need admin rights.",
+    "other": "{count} of {total} may need admin rights.",
     "by": "total"
   },
-  "update.download_known": "{app} will download {size} in total.",
+  "update.download_known": "Download size: {size}",
   "update.download_unknown": {
-    "one": "The download size of {count} app isn't known in advance. winget, npm and uv download their own files.",
-    "other": "The download size of {count} apps isn't known in advance. winget, npm and uv download their own files."
+    "one": "{count} app size unknown (downloaded by winget, npm or uv).",
+    "other": "{count} app sizes unknown (downloaded by winget, npm or uv)."
   },
   "update.disk_short": "Drive {drive} will run out of space when {name} is updated. About {needed} is needed and {free} is free. Free up space or leave this app out.",
   "update.start_block.busy": "Checking the update plan...",
   "update.start_block.empty": "There are no apps to update.",
   "update.start_block.blocked_items": {
-    "one": "To start, resolve {count} app that can't be updated yet.",
-    "other": "To start, resolve {count} apps that can't be updated yet."
+    "one": "Resolve {count} app that can't be updated.",
+    "other": "Resolve {count} apps that can't be updated."
   },
   "update.start_block.unchecked": {
-    "one": "Select {count} remaining check to start.",
-    "other": "Select {count} remaining checks to start."
+    "one": "Select {count} remaining check.",
+    "other": "Select {count} remaining checks."
   },
   "update.position": "App {current} of {total}",
-  "update.run_bytes": "{app} has downloaded {done} of {total} · {left} left (files that other tools download aren't counted)",
+  "update.run_bytes": "Downloaded {done} of {total} ({left} left; excludes other tools)",
   "update.item_bytes": "{done} of {total} · {left} left",
   "update.finished_count": "{outcome}: {count}",
-  "update.waiting.installer_window": "Waiting for the installer window to close... A permission prompt may appear first. If you don't see a window, check the taskbar.",
-  "update.waiting.admin_approval": "Waiting for winget to finish installing... If a permission prompt appears, you need to respond to it to continue. If you don't see it, check the taskbar.",
-  "update.waiting.leftover_process": "The update command finished, but an uninstaller or installer is still running. If a window is open, finish it. The install state is checked once it ends.",
+  "update.waiting.installer_window": "Waiting for the installer to close... Check the taskbar if you don't see a window or permission prompt.",
+  "update.waiting.admin_approval": "Waiting for winget... Respond to any permission prompt (check the taskbar if hidden).",
+  "update.waiting.leftover_process": "Waiting for a leftover installer or uninstaller window to finish...",
   "update.attention_first": {
-    "one": "{count} of {total} apps may need clicks in an installer or administrator approval, so it runs first. The rest run after it without windows.",
-    "other": "{count} of {total} apps may need clicks in an installer or administrator approval, so they run first. The rest run after them without windows."
+    "one": "{count} of {total} runs first (may need clicks or admin approval). The rest run silently.",
+    "other": "{count} of {total} run first (may need clicks or admin approval). The rest run silently."
   },
   "update.behavior": "Current version",
   "update.removes_previous": "This removes the current version before installing the new one. If the new install fails, the app may be gone, and environments and settings you created may be deleted too. Back up what you need first.",
@@ -669,12 +672,12 @@
     "other": "{count} apps were removed from this PC: {names}"
   },
   "update.removed_hint": "This happened when the update failed. Reinstall with the command below or the official installer.",
-  "update.not_run_title": "{count} not started · not failures",
+  "update.not_run_title": "Not started ({count})",
   "update.not_run_network": "The network was lost, so the rest weren't started. Reconnect to the internet, then continue.",
   "update.resume": "Continue with the remaining {count}",
   "update.rest_title": {
-    "one": "{count} app is left because the administrator items ran first.",
-    "other": "{count} apps are left because the administrator items ran first."
+    "one": "{count} app left.",
+    "other": "{count} apps left."
   },
   "update.failed_title": {
     "one": "You can retry only the {count} app that failed.",
@@ -709,24 +712,24 @@
     "other": "You can continue with the other {count} apps after that."
   },
   "update.attention_all": {
-    "one": "This app may need clicks in an installer or administrator approval ({count} app).",
-    "other": "All {count} apps may need clicks in an installer or administrator approval."
+    "one": "{count} app may need clicks or admin approval.",
+    "other": "All {count} apps may need clicks or admin approval."
   },
   "update.start_block.admin": {
-    "one": "To start, continue {count} app as administrator or leave it out.",
-    "other": "To start, continue {count} apps as administrator or leave them out."
+    "one": "Run {count} app as admin or leave it out.",
+    "other": "Run {count} apps as admin or leave them out."
   },
   "update.start_block.other": {
-    "one": "To start, leave out {count} app that can't be updated.",
-    "other": "To start, leave out {count} apps that can't be updated."
+    "one": "Leave out {count} app that can't be updated.",
+    "other": "Leave out {count} apps that can't be updated."
   },
   "update.start_block.pick": {
-    "one": "To start, choose the file for {count} app.",
-    "other": "To start, choose the files for {count} apps."
+    "one": "Choose a file for {count} app.",
+    "other": "Choose files for {count} apps."
   },
   "update.start_block.close": {
-    "one": "To start, close {count} running app or leave it out.",
-    "other": "To start, close {count} running apps or leave them out."
+    "one": "Close or leave out {count} running app.",
+    "other": "Close or leave out {count} running apps."
   },
   "update.position_done": "Ran {count} of {total}.",
   "update.finishing": "Finishing up",
@@ -754,8 +757,8 @@
   "close.with_update": "Close and include in update",
   "close.before_uninstall": "Close app",
   "close.running_list": {
-    "one": "{count} app is running. Save your work first. Nothing closes until you choose to.",
-    "other": "{count} apps are running. Save your work first. Nothing closes until you choose to."
+    "one": "{count} app is running. Save your work before closing.",
+    "other": "{count} apps are running. Save your work before closing."
   },
   "close.all": "Close all {count} and include",
   "close.stop_waiting": "Stop waiting",
@@ -773,8 +776,8 @@
     "other": "Update {count} apps"
   },
   "update.start_as_admin": {
-    "one": "Update {count} app as administrator",
-    "other": "Update {count} apps as administrator"
+    "one": "Update {count} app as admin",
+    "other": "Update {count} apps as admin"
   },
   "history.title": "Update and uninstall history",
   "history.hint": "Portable apps can be rolled back from a backup, and npm and uv tools by reinstalling the previous version. Rolling back isn't guaranteed for installed apps and winget.",
@@ -831,7 +834,7 @@
   "settings.scheme_light": "light",
   "settings.theme_light": "Light",
   "settings.theme_dark": "Dark",
-  "settings.min_age": "Minimum release age",
+  "settings.min_age": "Wait before updating",
   "settings.min_age_unit": "days (newer: just released)",
   "settings.prerelease": "Include prereleases (beta, preview)",
   "settings.archives": "Show downloaded archives (install location unknown)",
@@ -843,9 +846,9 @@
   "settings.add_dir": "Add folder",
   "settings.dir_label": "Folder path",
   "settings.dir_placeholder": "Enter a folder path",
-  "settings.no_dirs": "No folders added (the default user programs folder is searched automatically).",
+  "settings.no_dirs": "No extra folders. The default user programs folder is still searched.",
   "settings.trouble": "Troubleshooting",
-  "settings.trouble_hint": "Step-by-step logs of updates and uninstalls are kept only on this PC (up to 5 MB). Location: {path}",
+  "settings.trouble_hint": "Update logs stay on this PC (up to 5 MB): {path}",
   "settings.remove_dir": "Remove {path} from the search list",
   "language.ko": "한국어",
   "language.en": "English",
