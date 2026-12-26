@@ -514,6 +514,9 @@ fn system_target(package: &SystemPackage, runner: &SystemRunner, plan: &mut Unin
     });
     plan.command = system::remove_command_text(package);
     plan.requires_admin = !sys::is_process_elevated() && !package.user_install;
+    if package.is_runtimes() {
+        return Err((UninstallBlock::EssentialPackage, msg!(UninstallRuntimes)));
+    }
     if package.essential {
         return Err((UninstallBlock::EssentialPackage, msg!(UninstallEssential)));
     }
@@ -847,25 +850,49 @@ fn classify_registered(run: ShellExecOutcome, gone: bool) -> Outcome {
 
 /// 배포판의 관리자로 지우고, 목록에서 없어졌는지 다시 읽어 확인한다.
 async fn run_system(app: &AppEntry, package: &SystemPackage, runner: &SystemRunner, rec: &Recorder) -> Outcome {
+    let read = || detect::system::read_installed(&runner.tools, package.manager);
+    let before = read().await.unwrap_or_default();
     let done = match runner.remove(package, &app.id, rec).await {
         Ok(done) => done,
         Err(e) => return (HistoryOutcome::Failed, e, Some(msg!(NextUninstallAgain))),
     };
-    let remaining = detect::system::read_installed(&runner.tools, package.manager).await;
-    match remaining.map(|list| !list.iter().any(|i| i.is(package))) {
-        Ok(true) if package.manager == SystemManager::Apt => (HistoryOutcome::Uninstalled, msg!(UninstallDoneAptConfig), None),
-        Ok(true) => (HistoryOutcome::Uninstalled, msg!(UninstallDone), None),
-        _ if done.no_root == Some(NoRoot::Declined) => (HistoryOutcome::UserCancelled, msg!(UninstallCancelled), None),
-        Err(_) => (
-            HistoryOutcome::NeedsVerification,
-            msg!(SystemListFailed, manager = package.manager.name()),
-            Some(msg!(NextRefreshList)),
-        ),
-        Ok(false) => {
-            let problem = system::explain(package.manager, &done);
-            (HistoryOutcome::Failed, problem.reason, Some(problem.next))
+    let after = match read().await {
+        Ok(after) => after,
+        _ if done.no_root == Some(NoRoot::Declined) => return (HistoryOutcome::UserCancelled, msg!(UninstallCancelled), None),
+        Err(_) => {
+            let reason = msg!(SystemListFailed, manager = package.manager.name());
+            return (HistoryOutcome::NeedsVerification, reason, Some(msg!(NextRefreshList)));
         }
-    }
+    };
+    let problem = system::explain(package.manager, &done);
+    let (outcome, reason, next) = match after.iter().find(|i| i.is(package)) {
+        None if !done.succeeded() => {
+            // 이 프로그램은 지워졌지만 함께 처리한 다른 패키지에서 멈췄을 수 있다.
+            let stopped = after.iter().any(|i| i.unfinished);
+            let reason = msg!(
+                UninstallDoneWithError,
+                manager = package.manager.name(),
+                exit_code = system::exit_text(&done),
+                detail = done.detail()
+            );
+            (HistoryOutcome::Uninstalled, reason, Some(if stopped { msg!(NextDpkgConfigure) } else { problem.next }))
+        }
+        None if package.manager == SystemManager::Apt => (HistoryOutcome::Uninstalled, msg!(UninstallDoneAptConfig), None),
+        None => (HistoryOutcome::Uninstalled, msg!(UninstallDone), None),
+        Some(_) if done.no_root == Some(NoRoot::Declined) => (HistoryOutcome::UserCancelled, msg!(UninstallCancelled), None),
+        Some(left) if left.unfinished => {
+            let reason = msg!(UninstallUnfinished, detail = done.detail());
+            (HistoryOutcome::NeedsVerification, reason, Some(msg!(NextDpkgConfigure)))
+        }
+        Some(_) => (HistoryOutcome::Failed, problem.reason, Some(problem.next)),
+    };
+    let others: Vec<&str> = before
+        .iter()
+        .filter(|b| package.manager == SystemManager::Apt && b.name != package.name && !after.iter().any(|a| a.name == b.name))
+        .map(|b| b.name.as_str())
+        .collect();
+    let reason = if others.is_empty() { reason } else { msg!(SystemAlsoRemoved, summary = reason, names = others.join(", ")) };
+    (outcome, reason, next)
 }
 
 async fn run_winget(app: &AppEntry, package_id: &str, rec: &Recorder) -> Outcome {

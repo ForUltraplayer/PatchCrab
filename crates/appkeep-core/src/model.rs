@@ -401,7 +401,30 @@ pub struct SystemPackage {
     pub checked_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lookup_error: Option<ToolScanErrorCode>,
+    /// 설치나 삭제가 중간에 멈춰 dpkg가 마무리해야 하는 패키지
+    #[serde(default)]
+    pub unfinished: bool,
+    /// flatpak 런타임을 묶은 항목에서 새 버전이 있는 런타임
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtimes: Vec<FlatpakRuntime>,
 }
+
+/// flatpak 런타임 하나와 그 커밋의 앞 12자리
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlatpakRuntime {
+    /// `이름/CPU/가지`
+    pub reference: String,
+    pub commit: String,
+}
+
+impl std::fmt::Display for FlatpakRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.reference, self.commit)
+    }
+}
+
+/// 런타임을 묶은 항목의 이름. 점이 없어 flatpak 앱 ID와 겹치지 않는다.
+pub const FLATPAK_RUNTIMES: &str = "runtimes";
 
 impl SystemManager {
     pub fn name(self) -> &'static str {
@@ -414,6 +437,25 @@ impl SystemManager {
 }
 
 impl SystemPackage {
+    /// 다른 CPU용 apt 패키지의 이름에서 `:CPU`를 뗀다.
+    pub fn bare_name(&self) -> &str {
+        self.name.split(':').next().unwrap_or(&self.name)
+    }
+
+    /// 앱 하나가 아니라 앱이 함께 쓰는 flatpak 런타임을 묶은 항목
+    pub fn is_runtimes(&self) -> bool {
+        self.manager == SystemManager::Flatpak && self.name == FLATPAK_RUNTIMES
+    }
+
+    /// 설치본으로 돌아올 때 쓸 값을 모두 앎. flatpak은 커밋 64자리가 모두 있어야 한다.
+    pub fn can_revert(&self) -> bool {
+        self.revision.as_deref().is_some_and(|revision| match self.manager {
+            SystemManager::Apt => false,
+            SystemManager::Flatpak => revision.len() == 64 && revision.chars().all(|c| c.is_ascii_hexdigit()),
+            SystemManager::Snap => true,
+        })
+    }
+
     /// 저장소에 설치본과 다른 새 버전이 있음. 버전이 같아도 리비전이나 커밋이 다르면 새 버전이다.
     pub fn has_update(&self) -> bool {
         self.available_version.is_some() || self.available_revision.is_some()
@@ -421,6 +463,9 @@ impl SystemPackage {
 
     /// 업데이트하면 설치될 버전. 버전이 같거나 저장소가 알려 주지 않으면 리비전이나 커밋을 함께 적는다.
     pub fn target(&self, installed: Option<&str>) -> Option<String> {
+        if self.is_runtimes() {
+            return self.available_revision.clone();
+        }
         let revision = self.available_revision.as_deref().map(|r| r.chars().take(12).collect::<String>());
         match (self.available_version.as_deref(), revision) {
             (Some(version), Some(revision)) if Some(version) == installed => Some(format!("{version} ({revision})")),
@@ -431,6 +476,10 @@ impl SystemPackage {
 
     /// 새 버전이 설치되었는지 대조한다. flatpak은 커밋의 앞부분만 알려 줄 때가 있다.
     pub fn is_installed(&self, version: Option<&str>, revision: Option<&str>) -> bool {
+        if self.is_runtimes() {
+            let installed: Vec<&str> = revision.unwrap_or_default().split(", ").collect();
+            return self.runtimes.iter().all(|runtime| installed.contains(&runtime.to_string().as_str()));
+        }
         match (self.available_revision.as_deref(), revision) {
             (Some(wanted), Some(now)) => now.starts_with(wanted) || wanted.starts_with(now),
             _ => self.available_version.is_some() && self.available_version.as_deref() == version,

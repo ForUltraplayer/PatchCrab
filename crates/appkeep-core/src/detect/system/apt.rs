@@ -25,6 +25,8 @@ struct Row {
     priority: String,
     essential: bool,
     held: bool,
+    /// 설치나 삭제가 중간에 멈춤
+    unfinished: bool,
     homepage: String,
     maintainer: String,
     summary: String,
@@ -38,7 +40,9 @@ fn parse_rows(text: &str) -> Vec<Row> {
             let [_, package, arch, version, section, priority, essential, status, homepage, maintainer, summary, needs] =
                 line.split('\u{1f}').map(str::trim).collect::<Vec<_>>().try_into().ok()?;
             // 두 번째 글자가 실제 상태이다. 설정만 남은 패키지(`rc`)는 설치된 것이 아니다.
-            (status.chars().nth(1) == Some('i')).then(|| Row {
+            // `i`(설치됨)도 아니면 중간에 멈춘 것이다(H 일부만 설치됨, U 풀기만 함, F 설정 실패, W와 t 뒤처리 대기).
+            let state = status.chars().nth(1).filter(|c| !matches!(c, 'n' | 'c'))?;
+            Some(Row {
                 name: package.to_string(),
                 package: package.to_string(),
                 arch: arch.to_string(),
@@ -47,6 +51,7 @@ fn parse_rows(text: &str) -> Vec<Row> {
                 priority: priority.to_string(),
                 essential: essential == "yes",
                 held: status.starts_with('h'),
+                unfinished: state != 'i',
                 homepage: homepage.to_string(),
                 maintainer: maintainer.to_string(),
                 summary: summary.to_string(),
@@ -63,21 +68,27 @@ fn parse_rows(text: &str) -> Vec<Row> {
     rows
 }
 
+/// 배포판이 설치하고 새 버전으로 바꾸는 커널. `linux-generic` 같은 묶음은 `linux-image`를 가리킨다.
+fn is_kernel(row: &Row) -> bool {
+    ["linux-image", "linux-headers", "linux-modules"].iter().any(|kernel| row.package.starts_with(kernel))
+        || row.section == "kernel" && row.needs.split(',').any(|need| need.trim_start().starts_with("linux-image"))
+}
+
 /// 사용자가 고른 프로그램이 아니라 배포판이나 다른 패키지를 이루는 것을 뺀다.
 /// `libdevel`과 `oldlibs`에는 사용자가 이름을 적어 설치하는 개발 도구가 있어 빼지 않는다.
 fn is_base(row: &Row, from_installer: &HashSet<String>, from_meta: &HashSet<&str>) -> bool {
     row.essential
-        || matches!(row.priority.as_str(), "required" | "important")
+        || matches!(row.priority.as_str(), "required" | "important" | "standard")
         || matches!(row.section.as_str(), "metapackages" | "libs")
-        || row.package.starts_with("ubuntu-")
+        || is_kernel(row)
         || from_installer.contains(&row.package)
         || from_meta.contains(row.package.as_str())
 }
 
-/// `ubuntu-desktop`, `ubuntu-minimal` 같은 묶음 패키지가 직접 가리키는 패키지
+/// `ubuntu-desktop`, `kde-standard` 같은 묶음 패키지가 직접 가리키는 패키지
 fn meta_members(rows: &[Row]) -> HashSet<&str> {
     rows.iter()
-        .filter(|r| r.package.starts_with("ubuntu-") && r.section == "metapackages")
+        .filter(|r| r.section == "metapackages")
         .flat_map(|r| r.needs.split([',', '|']))
         .filter_map(|need| need.split_whitespace().next())
         .map(|need| need.split(':').next().unwrap_or(need))
@@ -172,8 +183,9 @@ pub async fn scan(tools: &Tools) -> Result<Vec<SystemRawEntry>, ToolScanErrorCod
     }
     let manual: HashSet<&str> = manual.lines().map(str::trim).collect();
     let (from_installer, from_meta) = (installer_packages(tools), meta_members(&rows));
-    let chosen: Vec<&Row> =
-        rows.iter().filter(|r| manual.contains(r.name.as_str()) && !is_base(r, &from_installer, &from_meta)).collect();
+    // 삭제하다 멈춘 패키지는 apt가 직접 설치한 것으로 알려 주지 않는다.
+    let is_chosen = |r: &&Row| (manual.contains(r.name.as_str()) || r.unfinished) && !is_base(r, &from_installer, &from_meta);
+    let chosen: Vec<&Row> = rows.iter().filter(is_chosen).collect();
     if chosen.is_empty() {
         return Ok(Vec::new());
     }
@@ -202,6 +214,7 @@ pub async fn scan(tools: &Tools) -> Result<Vec<SystemRawEntry>, ToolScanErrorCod
                     available_version: is_newer(row).then(|| policy.candidate.clone()),
                     origin: policy.origin,
                     held: row.held,
+                    unfinished: row.unfinished,
                     phased: deferred.contains(&row.name),
                     local: policy.local,
                     index_time: index_time.clone(),
@@ -224,7 +237,7 @@ pub async fn scan(tools: &Tools) -> Result<Vec<SystemRawEntry>, ToolScanErrorCod
 pub async fn installed_versions(tools: &Tools) -> Result<Vec<Installed>, ToolScanErrorCode> {
     Ok(parse_rows(&tools.read("dpkg-query", &["-W", "-f", FIELDS]).await?)
         .into_iter()
-        .map(|r| Installed { name: r.name, branch: None, user_install: false, version: Some(r.version), revision: None })
+        .map(|r| Installed { name: r.name, branch: None, user_install: false, version: Some(r.version), revision: None, unfinished: r.unfinished })
         .collect())
 }
 
@@ -428,7 +441,8 @@ private:i386:
     #[test]
     fn rows_skip_removed_packages_and_name_other_architectures() {
         let row = |package: &str, arch: &str, status: &str, section: &str, needs: &str| {
-            [package, package, arch, "1.0", section, "optional", "no", status, "", "A <a@example.test>", "s", needs].join("\u{1f}")
+            let priority = if package == "file" { "standard" } else { "optional" };
+            [package, package, arch, "1.0", section, priority, "no", status, "", "A <a@example.test>", "s", needs].join("\u{1f}")
         };
         let text = [
             row("dpkg", "amd64", "ii ", "admin", ""),
@@ -436,13 +450,24 @@ private:i386:
             row("gone", "amd64", "rc ", "utils", ""),
             row("held", "all", "hi ", "universe/utils", ""),
             row("ubuntu-desktop", "amd64", "ii ", "metapackages", "gedit (>= 1), vim | emacs:any, "),
+            row("kde-standard", "all", "ii ", "universe/metapackages", "kate"),
+            row("ubuntu-dev-tools", "all", "ii ", "universe/devel", "python3"),
+            row("linux-generic", "amd64", "ii ", "kernel", "linux-image-generic (= 6.8), linux-headers-generic (= 6.8)"),
+            row("linux-headers-generic", "amd64", "ii ", "devel", ""),
+            row("squashfs-tools", "amd64", "ii ", "kernel", "libc6"),
+            row("file", "amd64", "ii ", "utils", ""),
+            row("broken", "amd64", "iF ", "utils", ""),
+            row("leaving", "amd64", "rH ", "utils", ""),
         ]
         .join("\n");
         let rows = parse_rows(&text);
-        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["dpkg", "wine:i386", "held", "ubuntu-desktop"]);
+        assert!(!rows.iter().any(|r| r.name == "gone") && rows[1].name == "wine:i386");
         assert!(rows[2].held && rows[2].section == "utils");
         let meta = meta_members(&rows);
-        assert!(["gedit", "vim", "emacs"].iter().all(|n| meta.contains(n)));
-        assert!(is_base(&rows[3], &HashSet::new(), &meta) && !is_base(&rows[1], &HashSet::new(), &meta));
+        assert!(["gedit", "vim", "emacs", "kate"].iter().all(|n| meta.contains(n)));
+        let shown: Vec<&str> =
+            rows.iter().filter(|r| !is_base(r, &HashSet::new(), &meta)).map(|r| r.name.as_str()).collect();
+        assert_eq!(shown, ["dpkg", "wine:i386", "held", "ubuntu-dev-tools", "squashfs-tools", "broken", "leaving"]);
+        assert_eq!(rows.iter().filter(|r| r.unfinished).map(|r| r.name.as_str()).collect::<Vec<_>>(), ["broken", "leaving"]);
     }
 }

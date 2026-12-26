@@ -33,7 +33,7 @@ use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::space::{self, DownloadEstimate};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
-use crate::update::system::{self, NoRoot, Simulation, SystemRevert, SystemRunner};
+use crate::update::system::{self, NoRoot, SystemRevert, SystemRunner};
 use crate::update::winget_code;
 use crate::update::tool;
 use crate::update::verify::{self, SignerComparison, ZipLimits};
@@ -644,6 +644,9 @@ impl PlanStore {
 
 pub fn choose_update_method(app: &AppEntry) -> Result<UpdateMethod> {
     if let Some(package) = &app.system_package {
+        if package.unfinished {
+            return Err(AppKeepError::InvalidInput(msg!(SystemUnfinishedFor, name = &app.name)));
+        }
         if package.local {
             return match &app.github {
                 Some(_) => Ok(UpdateMethod::GithubDeb),
@@ -1099,7 +1102,8 @@ pub async fn prepare_update_plan_with_client(
             close_block: running.close_block(),
             running: running.processes,
             can_rollback: method.is_tool()
-                || matches!(method, UpdateMethod::GithubPortable | UpdateMethod::Flatpak | UpdateMethod::Snap),
+                || method == UpdateMethod::GithubPortable
+                || app.system_package.as_ref().is_some_and(SystemPackage::can_revert),
             owner_changed,
             owner_change_detail,
             owner_change_detail_i18n,
@@ -1355,7 +1359,14 @@ pub async fn execute_update_plan_with_runtime(
                         _ if stage == "wait_finish" => Some(ProgressWait::LeftoverProcess),
                         _ if stage != "apply" => None,
                         UpdateMethod::GithubInstaller => Some(ProgressWait::InstallerWindow),
-                        _ if item.method != UpdateMethod::GithubPortable && item.requires_admin && !running_as_admin => {
+                        // npm과 uv는 권한을 요청하지 않고, 권한이 필요하면 계획에서 막는다.
+                        UpdateMethod::Winget
+                        | UpdateMethod::Apt
+                        | UpdateMethod::Flatpak
+                        | UpdateMethod::Snap
+                        | UpdateMethod::GithubDeb
+                            if item.requires_admin && !running_as_admin =>
+                        {
                             Some(ProgressWait::AdminApproval)
                         }
                         _ => None,
@@ -1526,8 +1537,14 @@ pub async fn execute_update_plan_with_runtime(
                 // 방법마다 상태가 커서 힙에 둔다. 한데 두면 Windows의 주 스레드 스택(1MB)을 넘긴다.
                 let mut done =
                     Box::pin(run_system_update(paths, &rec, &config, &plan, &batch, &snapshot.apps, options, runtime, &emit)).await;
-                system_results.extend(done.drain(1..).map(|res| (res.app_id.clone(), res)));
-                done.remove(0)
+                let first = done.remove(0);
+                for res in done {
+                    if let Some(other) = snapshot.apps.iter_mut().find(|a| a.id == res.app_id) {
+                        inventory_dirty |= apply_verified_version(other, &res, paths, &config);
+                    }
+                    system_results.insert(res.app_id.clone(), res);
+                }
+                first
             }
             UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable | UpdateMethod::GithubDeb => {
                 Box::pin(run_github_update(paths, &rec, item, &scope, &known_entries, cancel.clone(), options, runtime, &emit)).await
@@ -1535,50 +1552,7 @@ pub async fn execute_update_plan_with_runtime(
         };
 
         let res = with_install_state(res, &app, &known_entries, runtime).await;
-        for done in system_results.values() {
-            if let Some(target) = snapshot.apps.iter_mut().find(|a| a.id == done.app_id)
-                && done.verified_version.is_some()
-            {
-                target.installed_version_raw = done.verified_version.clone();
-                inventory_dirty = true;
-            }
-        }
-
-        // npm · uv는 실패해도 다시 읽은 버전이 실제 상태이다.
-        if (item.method.is_tool()
-            || matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired))
-            && let Some(new_ver) = &res.verified_version
-        {
-            let target_app = &mut snapshot.apps[app_idx];
-            target_app.installed_version_raw = Some(new_ver.clone());
-            if target_app.sources.contains(&SourceKind::Portable) {
-                let folder_name = target_app
-                    .install_location
-                    .as_deref()
-                    .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
-                let exe_stem = target_app
-                    .executable_path
-                    .as_deref()
-                    .and_then(|p| Path::new(p).file_stem().and_then(|n| n.to_str()));
-                let matches_source_name = folder_name
-                    .is_some_and(|f| target_app.name.eq_ignore_ascii_case(f))
-                    || exe_stem.is_some_and(|s| target_app.name.eq_ignore_ascii_case(s));
-                if matches_source_name {
-                    let cleaned = crate::detect::pe_version::strip_version_from_name(&target_app.name);
-                    if cleaned != target_app.name {
-                        target_app.name = cleaned;
-                    }
-                }
-            }
-            // 새 버전으로 보안 정보도 다시 판정해 이전 취약 표시가 남지 않게 한다.
-            security::refresh_app(
-                target_app,
-                &SecurityCacheStore::new(paths.security_cache_path()).load(),
-                config.min_release_age_days,
-                Utc::now(),
-            );
-            inventory_dirty = true;
-        }
+        inventory_dirty |= apply_verified_version(&mut snapshot.apps[app_idx], &res, paths, &config);
         record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
         results.push(res);
     }
@@ -1710,6 +1684,38 @@ fn is_user_portable_winget(app: &AppEntry) -> bool {
                 .as_deref()
                 .is_some_and(|c| c.trim().eq_ignore_ascii_case("portable"))
     })
+}
+
+/// 다시 읽은 버전을 목록에 적고 보안 정보도 그 버전으로 다시 판정한다. 목록이 바뀌었으면 `true`이다.
+fn apply_verified_version(app: &mut AppEntry, res: &UpdateItemResult, paths: &AppPaths, config: &AppConfig) -> bool {
+    // npm · uv와 배포판 패키지는 실패해도 다시 읽은 버전이 실제 상태이다.
+    let reread = res.method.is_tool() || app.system_package.is_some();
+    let Some(new_ver) = res
+        .verified_version
+        .as_ref()
+        .filter(|_| reread || matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired))
+    else {
+        return false;
+    };
+    app.installed_version_raw = Some(new_ver.clone());
+    if app.sources.contains(&SourceKind::Portable) {
+        let folder_name =
+            app.install_location.as_deref().and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
+        let exe_stem = app.executable_path.as_deref().and_then(|p| Path::new(p).file_stem().and_then(|n| n.to_str()));
+        let matches_source_name = folder_name.is_some_and(|f| app.name.eq_ignore_ascii_case(f))
+            || exe_stem.is_some_and(|s| app.name.eq_ignore_ascii_case(s));
+        if matches_source_name {
+            app.name = crate::detect::pe_version::strip_version_from_name(&app.name);
+        }
+    }
+    // 새 버전으로 보안 정보도 다시 판정해 이전 취약 표시가 남지 않게 한다.
+    security::refresh_app(
+        app,
+        &SecurityCacheStore::new(paths.security_cache_path()).load(),
+        config.min_release_age_days,
+        Utc::now(),
+    );
+    true
 }
 
 /// 코드가 없는 이전 형식의 문장은 원문으로 쓴다.
@@ -1908,43 +1914,88 @@ fn user_install(app: &AppEntry) -> bool {
     app.system_package.as_ref().is_some_and(|p| p.user_install)
 }
 
-/// 고른 apt 패키지를 한꺼번에 업데이트하는 모의 실행으로 함께 바뀌는 패키지를 찾는다. 실행할 수 없으면 그 항목들을 막는다.
+/// 고른 apt 패키지를 한꺼번에 업데이트하는 모의 실행으로 함께 바뀌는 패키지를 찾는다. 실패하면 하나씩 더해 보며 원인인 항목만 막는다.
 fn plan_apt_changes(items: &mut [UpdatePlanItem], apps: &[AppEntry], runner: &SystemRunner) -> Vec<Simulated> {
-    let packages: Vec<&SystemPackage> = items
-        .iter()
-        .filter(|i| i.method == UpdateMethod::Apt)
-        .filter_map(|i| apps.iter().find(|a| a.id == i.app_id)?.system_package.as_ref())
-        .collect();
-    if packages.is_empty() {
+    let targets = items.iter().enumerate().filter(|(_, i)| i.method == UpdateMethod::Apt && i.block_code.is_none());
+    // 따로 허용해야 실행하는 항목을 함께 넣으면, 허용하지 않고 실행할 때 바뀌는 패키지가 달라진다.
+    let (gated, open): (Vec<_>, Vec<_>) = targets
+        .filter_map(|(index, i)| {
+            let package = apps.iter().find(|a| a.id == i.app_id)?.system_package.as_ref()?;
+            Some((index, i.is_recent || i.protected, package))
+        })
+        .partition(|(_, needs_consent, _)| *needs_consent);
+    if gated.is_empty() && open.is_empty() {
         return Vec::new();
     }
-    match simulate_apt(runner, &packages) {
+    let mut blocked = Vec::new();
+    let mut accepted: Vec<&SystemPackage> = open.iter().map(|(.., package)| *package).collect();
+    let mut changed = match simulate_apt(runner, &accepted) {
         Ok(others) => others,
-        Err(reason) => {
-            for item in items.iter_mut().filter(|i| i.method == UpdateMethod::Apt) {
-                item.block_code = Some(BlockCode::SystemConflict);
-                (item.blocked_reason, item.blocked_reason_i18n) = sentence(Some(reason.clone()));
-            }
+        Err(reason) if open.len() == 1 => {
+            accepted.clear();
+            blocked.push((open[0].0, reason));
             Vec::new()
         }
+        Err(_) => {
+            accepted.clear();
+            let mut changed = Vec::new();
+            for (index, _, package) in &open {
+                match simulate_apt(runner, &[accepted.as_slice(), &[package]].concat()) {
+                    Ok(others) => {
+                        accepted.push(package);
+                        changed = others;
+                    }
+                    Err(reason) => blocked.push((*index, reason)),
+                }
+            }
+            changed
+        }
+    };
+    for (index, _, package) in &gated {
+        match simulate_apt(runner, &[accepted.as_slice(), &[package]].concat()) {
+            Ok(others) => {
+                let new: Vec<Simulated> = others.into_iter().filter(|c| !changed.contains(c)).collect();
+                changed.extend(new);
+            }
+            Err(reason) => blocked.push((*index, reason)),
+        }
     }
+    for (index, reason) in blocked {
+        items[index].block_code = Some(BlockCode::SystemConflict);
+        (items[index].blocked_reason, items[index].blocked_reason_i18n) = sentence(Some(reason));
+    }
+    changed
 }
 
 /// 고르지 않았는데 함께 바뀌는 패키지. 업데이트할 수 없으면 그 이유를 돌려준다.
 fn simulate_apt(runner: &SystemRunner, packages: &[&SystemPackage]) -> std::result::Result<Vec<Simulated>, Message> {
-    let simulation = runner.simulate(&system::apt_update_action(packages)?);
+    if packages.is_empty() {
+        return Ok(Vec::new());
+    }
     let chosen: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
-    accept_simulation(simulation, &chosen)
+    accept_simulation(runner, &system::apt_update_action(packages)?, &chosen)
 }
 
-fn accept_simulation(simulation: Simulation, chosen: &[&str]) -> std::result::Result<Vec<Simulated>, Message> {
-    if simulation.removes_essential {
+/// 고른 패키지나 배포판이 동작하는 데 필요한 패키지가 지워지면 사용자가 허용해도 실행하지 않는다.
+fn accept_simulation(runner: &SystemRunner, action: &[String], chosen: &[&str]) -> std::result::Result<Vec<Simulated>, Message> {
+    let simulation = runner.simulate(action);
+    let removed: Vec<&str> = simulation.changes.iter().filter(|c| c.to.is_none()).map(|c| c.name.as_str()).collect();
+    let essential = if removed.is_empty() {
+        HashSet::new()
+    } else {
+        detect::system::apt::essential_packages(&runner.tools).ok_or_else(|| msg!(SystemListFailed, manager = "apt"))?
+    };
+    if simulation.removes_essential || removed.iter().any(|name| essential.contains(*name)) {
         return Err(msg!(SystemRemovesEssential));
     }
-    match &simulation.error {
-        Some(detail) => Err(msg!(SystemSimulationFailed, detail = detail)),
-        None => Ok(simulation.others(chosen)),
+    if let Some(detail) = &simulation.error {
+        return Err(msg!(SystemSimulationFailed, detail = detail));
     }
+    let lost: Vec<&str> = removed.into_iter().filter(|name| chosen.contains(name)).collect();
+    if !lost.is_empty() {
+        return Err(msg!(SystemRemovesChosen, names = lost.join(", ")));
+    }
+    Ok(simulation.others(chosen))
 }
 
 /// `이름 이전 버전 → 새 버전`. 지워지는 패키지는 그 사실을 적는다.
@@ -2026,7 +2077,7 @@ where
             many => msg!(ProgressSystemRunMany, manager = manager.name(), count = many.len()),
         },
     );
-    let reboot_before = system::reboot_packages(&runner.tools);
+    let reboot_before = system::reboot_mark(&runner.tools);
     let no_remove = others.iter().all(|c| c.to.is_some());
     let done = match runner.update(&packages, no_remove, &first.app_id, rec).await {
         Ok(done) => done,
@@ -2034,100 +2085,158 @@ where
     };
     emit("post_verify", false, 0, None, msg!(ProgressPostVerify));
     let after = detect::system::read_installed(&runner.tools, manager).await;
-    let problem = system::explain(manager, &done);
-    let reboot = system::reboot_packages(&runner.tools).filter(|now| Some(now) != reboot_before.as_ref());
+    let run = SystemRun::new(manager, &done, &before, after, reboot_before, &runner);
     let mut kept_files = system::kept_config_files(&done.stdout);
 
     batch
         .iter()
         .zip(&packages)
         .map(|((item, app), package)| {
-            let Ok(after) = &after else {
-                let reason = msg!(SystemListFailed, manager = manager.name());
-                let res = finish(item, HistoryOutcome::NeedsVerification, None, None, reason, Some(msg!(NextRefreshList)), None, Vec::new());
-                return UpdateItemResult {
-                    install_state: Some(InstallState::Unknown),
-                    state_basis: Some(StateBasis::SystemPackageList),
-                    exit_code: done.exit_code,
-                    ..res
-                };
-            };
-            let Some(now) = find(after, package) else {
-                let reason = msg!(ResultSystemGone, manager = manager.name(), detail = done.detail());
-                let next = Some(msg!(NextUpdateInTerminal));
-                let res = finish(item, HistoryOutcome::Failed, None, None, reason, next, None, Vec::new());
-                return UpdateItemResult {
-                    install_state: Some(InstallState::Removed),
-                    state_basis: Some(StateBasis::SystemPackageList),
-                    exit_code: done.exit_code,
-                    ..res
-                };
-            };
-            let changed = now.version != item.from_version || now.revision != package.revision;
-            let backup_id = package.revision.clone().zip(now.revision.clone()).filter(|_| changed).and_then(|(revision, updated_to)| {
-                let revert =
-                    SystemRevert { package: (*package).clone(), version: item.from_version.clone(), revision, updated_to };
-                let record = backup::create_system_record(&paths.backups_dir(), app, revert).ok()?;
-                let _ = backup::prune_backups(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
-                Some(record.backup_id)
-            });
+            let now = run.find(package);
+            let changed = now.is_some_and(|now| now.version != item.from_version || now.revision != package.revision);
+            let backup_id = now
+                .filter(|now| changed && !now.unfinished && package.can_revert())
+                .and_then(|now| package.revision.clone().zip(now.revision.clone()))
+                .and_then(|(revision, updated_to)| {
+                    let revert =
+                        SystemRevert { package: (*package).clone(), version: item.from_version.clone(), revision, updated_to };
+                    let record = backup::create_system_record(&paths.backups_dir(), app, revert).ok()?;
+                    let _ = backup::prune_backups(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
+                    Some(record.backup_id)
+                });
             // 함께 바뀐 패키지의 설정 파일은 첫 항목에 적는다.
+            let is_first = item.app_id == first.app_id;
             let (kept, rest): (Vec<_>, Vec<_>) = kept_files.drain(..).partition(|path| {
                 system::owns_config(&runner.tools, package, path)
-                    || (item.app_id == first.app_id && !packages.iter().any(|p| system::owns_config(&runner.tools, p, path)))
+                    || (is_first && !packages.iter().any(|p| system::owns_config(&runner.tools, p, path)))
             });
             kept_files = rest;
-            let kept: Vec<PreservedConfigFile> = kept
-                .into_iter()
-                .map(|path| PreservedConfigFile { new_default_path: format!("{path}.dpkg-dist"), relative_path: path })
-                .collect();
-            let installed = package.is_installed(now.version.as_deref(), now.revision.as_deref());
-            if installed && done.succeeded() {
-                let needs_reboot = reboot.as_ref().is_some_and(|names| {
-                    names.contains(&package.name) || !packages.iter().any(|p| names.contains(&p.name))
-                });
-                let restart = || {
-                    let running = RunningScope { app, apps, config }.check_any();
-                    (!running.processes.is_empty()).then(|| msg!(NextRestartProgram))
-                };
-                let mut reason = msg!(ResultVersionConfirmed);
-                if !kept.is_empty() {
-                    reason = msg!(ResultConfigKept, summary = reason, count = kept.len());
-                }
-                let (outcome, reason, next) = if needs_reboot {
-                    (HistoryOutcome::RebootRequired, msg!(ResultSystemReboot), Some(msg!(NextRestartPc)))
-                } else {
-                    (HistoryOutcome::Succeeded, reason, restart())
-                };
-                let version = now.version.clone().or_else(|| item.to_version.clone());
-                return UpdateItemResult {
-                    exit_code: done.exit_code,
-                    ..finish(item, outcome, version, None, reason, next, backup_id, kept)
-                };
+            let is_new = |now: &Installed| package.is_installed(now.version.as_deref(), now.revision.as_deref());
+            let mut end = run.conclude(package, &packages, changed, is_new, kept.len());
+            if is_first {
+                end.reason = run.with_removed(end.reason, &packages);
             }
-            // 명령이 실패했더라도 이 패키지는 바뀌었을 수 있어 다시 읽은 버전으로 알린다.
-            let (outcome, state) = match (done.no_root, changed) {
-                (Some(NoRoot::Declined), _) => (HistoryOutcome::UserCancelled, InstallState::Kept),
-                (_, true) => (HistoryOutcome::NeedsVerification, InstallState::Changed),
-                (_, false) => (HistoryOutcome::Failed, InstallState::Kept),
-            };
-            let (reason, next, code) = if done.succeeded() {
-                (msg!(ResultSystemUnchanged, manager = manager.name()), msg!(NextRefreshList), None)
-            } else {
-                (problem.reason.clone(), problem.next.clone(), problem.code)
-            };
+            if end.outcome == HistoryOutcome::Succeeded {
+                let running = RunningScope { app, apps, config }.check_any();
+                end.next = (!running.processes.is_empty()).then(|| msg!(NextRestartProgram));
+            }
+            let version = now.and_then(|now| now.version.clone());
+            let version = if end.state.is_none() { version.or_else(|| item.to_version.clone()) } else { version };
+            let res = finish(item, end.outcome, version, end.code, end.reason, end.next, backup_id, preserved(kept));
             UpdateItemResult {
-                install_state: Some(state),
-                state_basis: Some(StateBasis::SystemPackageList),
+                install_state: end.state,
+                state_basis: end.state.map(|_| StateBasis::SystemPackageList),
                 exit_code: done.exit_code,
-                network_failed: problem.network && !done.succeeded(),
-                ..finish(item, outcome, now.version, code, reason, Some(next), backup_id, kept)
+                network_failed: end.network,
+                ..res
             }
         })
         .collect()
 }
 
-/// 받아서 확인한 `.deb`를 apt로 설치한다. 패키지 이름이 설치된 것과 다르면 설치하지 않는다.
+fn preserved(paths: Vec<String>) -> Vec<PreservedConfigFile> {
+    let default_file = |path: String| PreservedConfigFile { new_default_path: format!("{path}.dpkg-dist"), relative_path: path };
+    paths.into_iter().map(default_file).collect()
+}
+
+/// 배포판의 관리자를 실행한 뒤 다시 읽은 상태
+struct SystemRun<'a> {
+    manager: SystemManager,
+    done: &'a system::Done,
+    after: std::result::Result<Vec<Installed>, crate::model::ToolScanErrorCode>,
+    /// 실행하는 동안 새로 남은 다시 시작 표시
+    reboot: Option<system::RebootMark>,
+    /// 실행하는 동안 지워진 패키지
+    removed: Vec<String>,
+}
+
+/// 패키지 하나의 결과. 새 버전을 확인했으면 `state`가 없다.
+struct SystemEnd {
+    outcome: HistoryOutcome,
+    state: Option<InstallState>,
+    code: Option<BlockCode>,
+    reason: Message,
+    next: Option<Message>,
+    network: bool,
+}
+
+impl<'a> SystemRun<'a> {
+    fn new(
+        manager: SystemManager,
+        done: &'a system::Done,
+        before: &[Installed],
+        after: std::result::Result<Vec<Installed>, crate::model::ToolScanErrorCode>,
+        reboot_before: Option<system::RebootMark>,
+        runner: &SystemRunner,
+    ) -> Self {
+        let removed = after.as_ref().map_or_else(
+            |_| Vec::new(),
+            |after| before.iter().filter(|b| !after.iter().any(|a| a.name == b.name)).map(|b| b.name.clone()).collect(),
+        );
+        let reboot = system::reboot_mark(&runner.tools).filter(|now| Some(now) != reboot_before.as_ref());
+        Self { manager, done, after, reboot, removed: if manager == SystemManager::Apt { removed } else { Vec::new() } }
+    }
+
+    fn find(&self, package: &SystemPackage) -> Option<&Installed> {
+        self.after.as_ref().ok()?.iter().find(|i| i.is(package))
+    }
+
+    /// 실제로 함께 지워진 패키지를 결과에 덧붙인다.
+    fn with_removed(&self, reason: Message, updated: &[&SystemPackage]) -> Message {
+        let names: Vec<&str> =
+            self.removed.iter().map(String::as_str).filter(|name| !updated.iter().any(|p| p.name == *name)).collect();
+        if names.is_empty() { reason } else { msg!(SystemAlsoRemoved, summary = reason, names = names.join(", ")) }
+    }
+
+    /// 명령이 실패했더라도 이 패키지는 바뀌었을 수 있고, 성공했더라도 그대로일 수 있어 다시 읽은 것으로 정한다.
+    fn conclude(
+        &self,
+        package: &SystemPackage,
+        updated: &[&SystemPackage],
+        changed: bool,
+        is_new: impl Fn(&Installed) -> bool,
+        kept: usize,
+    ) -> SystemEnd {
+        let manager = self.manager.name();
+        let end = |outcome, state, reason, next| SystemEnd { outcome, state, code: None, reason, next: Some(next), network: false };
+        if self.after.is_err() {
+            let reason = msg!(SystemListFailed, manager = manager);
+            return end(HistoryOutcome::NeedsVerification, Some(InstallState::Unknown), reason, msg!(NextRefreshList));
+        }
+        let detail = self.done.detail();
+        let Some(now) = self.find(package) else {
+            let reason = msg!(ResultSystemGone, manager = manager, detail = detail);
+            return end(HistoryOutcome::Failed, Some(InstallState::Removed), reason, msg!(NextUpdateInTerminal));
+        };
+        let state = Some(if changed { InstallState::Changed } else { InstallState::Kept });
+        if now.unfinished {
+            let reason = msg!(ResultSystemUnfinished, manager = manager, detail = detail);
+            return end(HistoryOutcome::NeedsVerification, state, reason, msg!(NextDpkgConfigure));
+        }
+        if self.done.succeeded() && is_new(now) {
+            if self.reboot.as_ref().is_some_and(|mark| mark.is_for(package, updated)) {
+                return end(HistoryOutcome::RebootRequired, None, msg!(ResultSystemReboot), msg!(NextRestartPc));
+            }
+            let mut reason = msg!(ResultVersionConfirmed);
+            if kept > 0 {
+                reason = msg!(ResultConfigKept, summary = reason, count = kept);
+            }
+            return SystemEnd { outcome: HistoryOutcome::Succeeded, state: None, code: None, reason, next: None, network: false };
+        }
+        let outcome = match (self.done.no_root, changed) {
+            (Some(NoRoot::Declined), _) => HistoryOutcome::UserCancelled,
+            (_, true) => HistoryOutcome::NeedsVerification,
+            (_, false) => HistoryOutcome::Failed,
+        };
+        if self.done.succeeded() {
+            return end(outcome, state, msg!(ResultSystemUnchanged, manager = manager), msg!(NextRefreshList));
+        }
+        let problem = system::explain(self.manager, self.done);
+        SystemEnd { outcome, state, code: problem.code, reason: problem.reason, next: Some(problem.next), network: problem.network }
+    }
+}
+
+/// 받아서 확인한 `.deb`를 apt로 설치한다. 설치된 패키지의 새 버전이 아니면 설치하지 않는다.
 #[allow(clippy::too_many_arguments)]
 async fn run_deb_update<F>(
     rec: &Recorder,
@@ -2151,16 +2260,26 @@ where
     let Some(package) = &app.system_package else {
         return failed(None, msg!(ResultAppMissing), msg!(NextRefreshList));
     };
-    let bare_name = package.name.split(':').next().unwrap_or_default();
-    let Some((name, version)) = system::read_deb(&runner.tools, file).await else {
+    let Ok(before) = detect::system::read_installed(&runner.tools, SystemManager::Apt).await else {
+        return failed(None, msg!(SystemListFailed, manager = "apt"), msg!(NextRefreshList));
+    };
+    let Some(installed) = before.iter().find(|i| i.is(package)).filter(|i| i.version == item.from_version) else {
+        return failed(Some(BlockCode::PlanDrifted), msg!(ResultPlanDrifted), msg!(NextRefreshList));
+    };
+    // apt는 다른 폴더에서 실행되고, 경로가 아니면 저장소의 패키지 이름으로 읽는다.
+    let deb = match std::path::absolute(file) {
+        Ok(file) => system::read_deb(&runner.tools, &file).await.map(|deb| (file, deb)),
+        Err(_) => None,
+    };
+    let native = runner.tools.read("dpkg", &["--print-architecture"]).await;
+    let (Some((file, deb)), Ok(native)) = (deb, native) else {
         return failed(None, msg!(ResultDebUnreadable), msg!(NextOpenReleasePage));
     };
-    if name != bare_name {
-        let reason = msg!(ResultDebOtherPackage, found = name, installed = bare_name);
+    if let Some(reason) = system::deb_mismatch(&deb, package, installed.version.as_deref().unwrap_or_default(), native.trim()) {
         return failed(Some(BlockCode::UnsupportedAssetFormat), reason, msg!(NextOpenReleasePage));
     }
-    let action = system::apt_file_action(file);
-    let others = match accept_simulation(runner.simulate(&action), &[&package.name]) {
+    let action = system::apt_file_action(&file);
+    let others = match accept_simulation(&runner, &action, &[&package.name]) {
         Ok(others) => others,
         Err(reason) => return failed(Some(BlockCode::SystemConflict), reason, msg!(NextUpdateInTerminal)),
     };
@@ -2168,48 +2287,30 @@ where
         let reason = msg!(ResultSystemChanges, packages = describe_changes(&others));
         return failed(Some(BlockCode::SystemChanges), reason, msg!(NextAllowSystemChanges));
     }
+    // 인증을 기다리는 동안 바뀌는 것까지는 막지 못한다. 그러려면 관리자 권한으로 파일을 옮기는 인증이 한 번 더 필요하다.
+    if verify::compute_file_sha256(&file).ok().as_deref() != Some(sha256) {
+        return failed(None, msg!(ResultDebChanged), msg!(NextRecreatePlan));
+    }
     emit("apply", false, 0, None, msg!(ProgressSystemRun, manager = "apt", name = &package.name));
+    let reboot_before = system::reboot_mark(&runner.tools);
     let args = system::apt_command(others.iter().all(|c| c.to.is_some()), &action);
     let done = match runner.run("apt-get", &args, true, &item.app_id, rec).await {
         Ok(done) => done,
         Err(e) => return failed(None, e, msg!(NextSystemRetry, manager = "apt")),
     };
     emit("post_verify", false, 0, None, msg!(ProgressPostVerify));
-    let now = detect::system::read_installed(&runner.tools, SystemManager::Apt)
-        .await
-        .map(|list| list.into_iter().find(|i| i.is(package)).and_then(|i| i.version));
-    let kept: Vec<PreservedConfigFile> = system::kept_config_files(&done.stdout)
-        .into_iter()
-        .map(|path| PreservedConfigFile { new_default_path: format!("{path}.dpkg-dist"), relative_path: path })
-        .collect();
-    let problem = system::explain(SystemManager::Apt, &done);
-    let (state, installed) = match now {
-        Err(_) => (InstallState::Unknown, None),
-        Ok(None) => (InstallState::Removed, None),
-        Ok(now) if now == item.from_version => (InstallState::Kept, now),
-        Ok(now) => (InstallState::Changed, now),
-    };
-    if done.succeeded() && installed.as_deref() == Some(version.as_str()) {
-        let mut reason = msg!(ResultVersionConfirmed);
-        if !kept.is_empty() {
-            reason = msg!(ResultConfigKept, summary = reason, count = kept.len());
-        }
-        return UpdateItemResult {
-            exit_code: done.exit_code,
-            ..finish(HistoryOutcome::Succeeded, installed, None, reason, None, kept)
-        };
-    }
-    let outcome = match (done.no_root, state) {
-        (Some(NoRoot::Declined), _) => HistoryOutcome::UserCancelled,
-        (_, InstallState::Changed | InstallState::Unknown) => HistoryOutcome::NeedsVerification,
-        _ => HistoryOutcome::Failed,
-    };
+    let after = detect::system::read_installed(&runner.tools, SystemManager::Apt).await;
+    let run = SystemRun::new(SystemManager::Apt, &done, &before, after, reboot_before, &runner);
+    let version = run.find(package).and_then(|now| now.version.clone());
+    let kept = system::kept_config_files(&done.stdout);
+    let is_new = |now: &Installed| now.version.as_deref() == Some(deb.version.as_str());
+    let end = run.conclude(package, &[package], version != item.from_version, is_new, kept.len());
     UpdateItemResult {
-        install_state: Some(state),
-        state_basis: Some(StateBasis::SystemPackageList),
+        install_state: end.state,
+        state_basis: end.state.map(|_| StateBasis::SystemPackageList),
         exit_code: done.exit_code,
-        network_failed: problem.network,
-        ..finish(outcome, installed, problem.code, problem.reason, Some(problem.next), kept)
+        network_failed: end.network,
+        ..finish(end.outcome, version, end.code, run.with_removed(end.reason, &[package]), end.next, preserved(kept))
     }
 }
 

@@ -13,18 +13,19 @@ use crate::update::runner::BlockCode;
 use crate::update::sys;
 use crate::AppKeepError;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 use tokio::process::Command;
 
 /// 결과 안내에 붙이는 오류 원문의 최대 글자 수
 const ERROR_TAIL_CHARS: usize = 400;
 /// 다른 프로그램이 apt를 쓰고 있을 때 기다리는 시간(초)
-const APT_LOCK_WAIT_SECS: u32 = 60;
+const APT_LOCK_WAIT_SECS: u64 = 60;
 
 /// 관리자 권한이 필요한 명령 하나를 실행하는 방법. AppKeep 자신은 계속 일반 권한으로 실행한다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,14 +129,15 @@ impl SystemRunner {
     ) -> Result<Done, Message> {
         let path = self.tools.path(tool);
         let launch_failed = |e: std::io::Error| msg!(SystemLaunchFailed, command = tool, detail = e);
-        // `sudo`와 `pkexec`는 환경 변수를 지우므로 apt가 화면으로 질문하지 않게 하는 값은 명령에 적는다.
+        let elevation = if root { self.elevation } else { Elevation::AlreadyRoot };
+        // `sudo`와 `pkexec`는 `LC_ALL`을 남기고 `DEBIAN_FRONTEND`는 지운다. 그 값이 없으면 apt가 보이지 않는 화면에 질문을 띄우고 기다린다.
+        // `pkexec`는 인증 창에 첫 명령을 보여 주므로 `env` 대신 `apt-get`이 보이게 하고, 질문할 화면을 아래에서 없앤다.
         let mut line: Vec<OsString> = Vec::new();
-        if tool == "apt-get" {
-            line.extend(["/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C.UTF-8"].map(OsString::from));
+        if tool == "apt-get" && elevation != Elevation::Pkexec {
+            line.extend(["/usr/bin/env", "DEBIAN_FRONTEND=noninteractive"].map(OsString::from));
         }
         line.push(path.into_os_string());
         line.extend(args.iter().map(OsString::from));
-        let elevation = if root { self.elevation } else { Elevation::AlreadyRoot };
         match elevation {
             Elevation::Pkexec => line.insert(0, "/usr/bin/pkexec".into()),
             Elevation::Sudo => {
@@ -152,6 +154,9 @@ impl SystemRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if elevation == Elevation::Pkexec {
+            sys::without_terminal(command.as_std_mut());
+        }
         sys::outside_app_image(command.as_std_mut());
         let child = command.spawn().map_err(launch_failed)?;
         if let Some(pid) = child.id() {
@@ -205,7 +210,7 @@ impl SystemRunner {
         let (tool, args) = match first.manager {
             SystemManager::Apt => ("apt-get", apt_command(no_remove, &apt_update_action(packages)?)),
             SystemManager::Flatpak => {
-                let refs = packages.iter().map(|p| checked(p).map(flatpak::reference)).collect::<Result<Vec<_>, _>>()?;
+                let refs = packages.iter().map(|p| flatpak_update_refs(p)).collect::<Result<Vec<_>, _>>()?.concat();
                 ("flatpak", [flatpak_args("update", first), refs].concat())
             }
             SystemManager::Snap => {
@@ -264,6 +269,25 @@ fn checked(package: &SystemPackage) -> Result<&SystemPackage, Message> {
     if valid { Ok(package) } else { Err(msg!(SystemNameInvalid, name = &package.name)) }
 }
 
+/// 앱은 그 앱 하나를, 런타임을 묶은 항목은 새 버전이 있는 런타임을 모두 가리킨다.
+fn flatpak_update_refs(package: &SystemPackage) -> Result<Vec<String>, Message> {
+    if !package.is_runtimes() {
+        return Ok(vec![flatpak::reference(checked(package)?)]);
+    }
+    let valid = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_alphanumeric()) && part.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    package
+        .runtimes
+        .iter()
+        .map(|runtime| {
+            let parts: Vec<&str> = runtime.reference.split('/').collect();
+            let reference = (parts.len() == 3 && parts.iter().all(|p| valid(p))).then(|| format!("runtime/{}", runtime.reference));
+            reference.ok_or_else(|| msg!(SystemNameInvalid, name = &runtime.reference))
+        })
+        .collect()
+}
+
 fn needs_root(package: &SystemPackage) -> bool {
     !(package.manager == SystemManager::Flatpak && package.user_install)
 }
@@ -293,10 +317,15 @@ pub fn apt_file_action(file: &Path) -> Vec<String> {
 }
 
 /// 사용자가 고친 설정 파일은 묻지 않고 그대로 둔다. 새 기본 파일은 `.dpkg-dist`로 남는다.
+/// 인증 창은 긴 명령의 가운데를 줄이므로, 할 일을 맨 앞에 두고 패키지를 맨 뒤에 둔다.
 pub fn apt_command(no_remove: bool, action: &[String]) -> Vec<String> {
     let lock = format!("DPkg::Lock::Timeout={APT_LOCK_WAIT_SECS}");
-    let options = ["-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", &lock];
-    options.iter().copied().chain(no_remove.then_some("--no-remove")).map(String::from).chain(action.iter().cloned()).collect()
+    let options = [
+        "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Dpkg::Use-Pty=0", "-o", &lock,
+    ];
+    let (verb, targets) = action.split_at(1.min(action.len()));
+    let options = options.iter().copied().chain(no_remove.then_some("--no-remove")).map(String::from);
+    verb.iter().cloned().chain(options).chain(targets.iter().cloned()).collect()
 }
 
 fn flatpak_args(action: &str, package: &SystemPackage) -> Vec<String> {
@@ -325,7 +354,8 @@ pub fn update_command_text(package: &SystemPackage) -> Option<String> {
     Some(match package.manager {
         SystemManager::Apt => format!("apt-get {}", apt_update_action(&[package]).ok()?.join(" ")),
         SystemManager::Flatpak => {
-            format!("flatpak update {} {}", if package.user_install { "--user" } else { "--system" }, flatpak::reference(checked(package).ok()?))
+            let scope = if package.user_install { "--user" } else { "--system" };
+            format!("flatpak update {scope} {}", flatpak_update_refs(package).ok()?.join(" "))
         }
         SystemManager::Snap => format!("snap refresh {}", checked(package).ok()?.name),
     })
@@ -417,7 +447,7 @@ pub fn explain(manager: SystemManager, done: &Done) -> Problem {
     }
 }
 
-fn exit_text(done: &Done) -> String {
+pub fn exit_text(done: &Done) -> String {
     done.exit_code.map_or("-".into(), |c| c.to_string())
 }
 
@@ -439,6 +469,8 @@ pub fn kept_config_files(output: &str) -> Vec<String> {
             current = path.split('\'').next().map(str::to_string);
         } else if line.contains("Keeping old config file") || line.contains("keeping your currently-installed version") {
             kept.extend(current.take());
+        } else if line.contains("Installing new version of config file") {
+            current = None;
         }
     }
     kept
@@ -446,7 +478,7 @@ pub fn kept_config_files(output: &str) -> Vec<String> {
 
 /// 그 패키지에 속한 설정 파일인지 확인한다.
 pub fn owns_config(tools: &Tools, package: &SystemPackage, path: &str) -> bool {
-    let (name, arch) = (package.name.split(':').next().unwrap_or_default(), package.arch.as_deref().unwrap_or_default());
+    let (name, arch) = (package.bare_name(), package.arch.as_deref().unwrap_or_default());
     let info = tools.file("/var/lib/dpkg/info");
     [format!("{name}.conffiles"), format!("{name}:{arch}.conffiles")]
         .iter()
@@ -454,23 +486,75 @@ pub fn owns_config(tools: &Tools, package: &SystemPackage, path: &str) -> bool {
         .any(|text| text.lines().any(|line| line.split_whitespace().next() == Some(path)))
 }
 
-/// 다시 시작해야 업데이트가 끝나는 패키지. 다시 시작할 필요가 없으면 `None`이다.
-pub fn reboot_packages(tools: &Tools) -> Option<Vec<String>> {
-    tools.file("/var/run/reboot-required").exists().then(|| {
-        fs::read_to_string(tools.file("/var/run/reboot-required.pkgs"))
-            .unwrap_or_default()
-            .lines()
-            .map(|l| l.trim().to_string())
-            .collect()
-    })
+/// 다시 시작해야 업데이트가 끝난다는 배포판의 표시
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebootMark {
+    /// 표시를 남긴 패키지. 다른 CPU용도 `:CPU` 없이 적힌다.
+    pub packages: Vec<String>,
+    /// 이미 표시가 있을 때 다시 업데이트하면 내용은 그대로이고 시각만 바뀐다.
+    pub changed_at: Option<SystemTime>,
 }
 
-/// `.deb` 파일에 적힌 패키지 이름과 버전. 설치된 것과 다른 패키지를 설치하지 않도록 먼저 읽는다.
-pub async fn read_deb(tools: &Tools, file: &Path) -> Option<(String, String)> {
-    let args = ["--show".as_ref(), "--showformat=${Package}\\n${Version}\\n".as_ref(), file.as_os_str()];
-    let text = tools.read("dpkg-deb", &args).await.ok()?;
+impl RebootMark {
+    /// 이 패키지 때문에 남은 표시인지 확인한다. 함께 업데이트한 패키지 중에 없으면 모두에 알린다.
+    pub fn is_for(&self, package: &SystemPackage, updated: &[&SystemPackage]) -> bool {
+        let listed = |package: &SystemPackage| self.packages.iter().any(|name| name == package.bare_name());
+        listed(package) || !updated.iter().any(|p| listed(p))
+    }
+}
+
+/// 다시 시작할 필요가 없으면 `None`이다.
+pub fn reboot_mark(tools: &Tools) -> Option<RebootMark> {
+    let changed_at = fs::metadata(tools.file("/var/run/reboot-required")).ok()?.modified().ok();
+    let packages = fs::read_to_string(tools.file("/var/run/reboot-required.pkgs")).unwrap_or_default();
+    Some(RebootMark { packages: packages.lines().map(|l| l.trim().to_string()).collect(), changed_at })
+}
+
+/// `.deb` 파일에 적힌 정보
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebFile {
+    pub name: String,
+    pub version: String,
+    pub arch: String,
+}
+
+pub async fn read_deb(tools: &Tools, file: &Path) -> Option<DebFile> {
+    let format = "--showformat=${Package}\\n${Version}\\n${Architecture}\\n";
+    let text = tools.read("dpkg-deb", &["--show".as_ref(), format.as_ref(), file.as_os_str()]).await.ok()?;
     let mut lines = text.lines().map(str::to_string);
-    Some((lines.next()?, lines.next()?))
+    Some(DebFile { name: lines.next()?, version: lines.next()?, arch: lines.next()? })
+}
+
+/// 받은 `.deb`가 설치된 패키지의 새 버전이 아니면 그 이유를 돌려준다. `native`는 이 PC의 CPU이다.
+pub fn deb_mismatch(deb: &DebFile, package: &SystemPackage, installed: &str, native: &str) -> Option<Message> {
+    let arch = package.arch.as_deref().unwrap_or(native);
+    if deb.name != package.bare_name() {
+        Some(msg!(ResultDebOtherPackage, found = &deb.name, installed = package.bare_name()))
+    } else if deb.arch != "all" && deb.arch != if arch == "all" { native } else { arch } {
+        Some(msg!(ResultDebOtherArch, found = &deb.arch, installed = arch))
+    } else if apt::compare_versions(installed, &deb.version) != Ordering::Less {
+        Some(msg!(ResultDebNotNewer, found = &deb.version, installed = installed))
+    } else {
+        None
+    }
+}
+
+/// 다른 프로그램이 패키지 목록을 받는 동안 기다린다. 이 잠금에는 apt의 대기 시간이 적용되지 않는다.
+/// 끝까지 풀리지 않으면 그대로 실행하여 apt가 그 사실을 알리게 한다.
+#[cfg(not(windows))]
+async fn wait_for_index_lock(tools: &Tools) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(lock) = fs::metadata(tools.file("/var/lib/apt/lists/lock")) else { return };
+    // `1: POSIX ADVISORY WRITE 프로세스 장치:장치:파일 번호 0 EOF`
+    let inode = format!(":{}", lock.ino());
+    let is_held = || {
+        let locks = fs::read_to_string(tools.file("/proc/locks")).unwrap_or_default();
+        locks.lines().any(|line| line.split_whitespace().nth(5).is_some_and(|file| file.ends_with(&inode)))
+    };
+    let started = Instant::now();
+    while is_held() && started.elapsed() < Duration::from_secs(APT_LOCK_WAIT_SECS) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 /// apt가 저장소의 패키지 목록을 새로 받게 한다. 관리자 권한이 필요하므로 사용자가 요청했을 때만 실행한다.
@@ -482,6 +566,8 @@ pub async fn refresh_package_index(paths: &AppPaths) -> crate::Result<()> {
         return Err(AppKeepError::Command(msg!(AptMissing)));
     }
     let rec = Recorder::start(paths, RunKind::Update, 0, None);
+    #[cfg(not(windows))]
+    wait_for_index_lock(&runner.tools).await;
     // 한 저장소라도 받지 못하면 실패로 알린다. 기본값은 경고만 하고 0으로 끝난다.
     let args = ["-o", "APT::Update::Error-Mode=any", "update"].map(String::from);
     let done = runner.run("apt-get", &args, true, "apt", &rec).await;
@@ -554,14 +640,34 @@ mod tests {
 
     #[test]
     fn kept_config_files_are_read_from_dpkg_output() {
-        let text = "Setting up akdemo (2.0) ...\n\nConfiguration file '/etc/akdemo.conf'\n ==> Modified (by you or by a script) since installation.\n ==> Package distributor has shipped an updated version.\n ==> Keeping old config file as default.\nConfiguration file '/etc/other.conf'\n ==> Using new config file as default.\n";
+        let text = "Setting up akdemo (2.0) ...\n\nConfiguration file '/etc/akdemo.conf'\n ==> Modified (by you or by a script) since installation.\n ==> Package distributor has shipped an updated version.\n ==> Keeping old config file as default.\nConfiguration file '/etc/other.conf'\n ==> Using new config file as default.\nInstalling new version of config file /etc/third.conf ...\nKeeping old config file as default.\n";
         assert_eq!(kept_config_files(text), ["/etc/akdemo.conf"]);
+    }
+
+    #[test]
+    fn a_deb_must_be_a_newer_version_of_the_same_package() {
+        let deb = |name: &str, version: &str, arch: &str| DebFile { name: name.into(), version: version.into(), arch: arch.into() };
+        let of = |arch: &str| SystemPackage { arch: Some(arch.into()), ..package(SystemManager::Apt, "demo") };
+        let accepted = |deb: DebFile, arch: &str| deb_mismatch(&deb, &of(arch), "1.0-1", "amd64").is_none();
+        assert!(accepted(deb("demo", "1.0-2", "amd64"), "amd64") && accepted(deb("demo", "1.1", "all"), "amd64"));
+        assert!(accepted(deb("demo", "1.1", "amd64"), "all"), "all이던 패키지가 이 PC의 CPU용으로 바뀜");
+        assert!(!accepted(deb("demo", "1.0-1", "amd64"), "amd64") && !accepted(deb("demo", "1.0~rc1", "amd64"), "amd64"));
+        assert!(!accepted(deb("demo", "1.1", "amd64"), "i386") && !accepted(deb("demo", "1.1", "arm64"), "all"));
+        assert!(!accepted(deb("demo-cli", "1.1", "amd64"), "amd64"));
+    }
+
+    #[test]
+    fn a_restart_mark_names_packages_without_the_cpu() {
+        let mark = RebootMark { packages: vec!["libdemo".into()], changed_at: None };
+        let (mine, other) = (package(SystemManager::Apt, "libdemo:i386"), package(SystemManager::Apt, "tool"));
+        assert!(mark.is_for(&mine, &[&mine, &other]) && !mark.is_for(&other, &[&mine, &other]));
+        assert!(mark.is_for(&other, &[&other]), "고르지 않은 패키지 때문이면 모두에 알린다");
     }
 
     #[test]
     fn apt_never_removes_or_purges_beyond_the_request() {
         let removing = remove_command(&package(SystemManager::Apt, "demo")).unwrap().1;
-        assert!(removing.ends_with(&["remove".to_string(), "demo".to_string()]));
+        assert_eq!((removing[0].as_str(), removing.last().unwrap().as_str()), ("remove", "demo"));
         for args in [removing, apt_command(true, &apt_update_action(&[&package(SystemManager::Apt, "demo")]).unwrap())] {
             for word in ["--purge", "purge", "autoremove", "--auto-remove", "--allow-remove-essential", "--allow-change-held-packages", "--force-yes"] {
                 assert!(!args.iter().any(|a| a == word), "{word}");

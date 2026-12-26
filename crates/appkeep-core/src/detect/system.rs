@@ -109,6 +109,8 @@ fn new_package(manager: SystemManager, name: &str) -> SystemPackage {
         index_time: None,
         checked_at: None,
         lookup_error: None,
+        unfinished: false,
+        runtimes: Vec::new(),
     }
 }
 
@@ -142,6 +144,8 @@ pub struct Installed {
     pub user_install: bool,
     pub version: Option<String>,
     pub revision: Option<String>,
+    /// 설치나 삭제가 중간에 멈춤(apt)
+    pub unfinished: bool,
 }
 
 impl Installed {
@@ -152,8 +156,8 @@ impl Installed {
 
 impl From<SystemRawEntry> for Installed {
     fn from(entry: SystemRawEntry) -> Self {
-        let SystemPackage { name, branch, user_install, revision, .. } = entry.info;
-        Self { name, branch, user_install, version: entry.version, revision }
+        let SystemPackage { name, branch, user_install, revision, unfinished, .. } = entry.info;
+        Self { name, branch, user_install, version: entry.version, revision, unfinished }
     }
 }
 
@@ -178,6 +182,12 @@ pub async fn check_updates(tools: &Tools, apps: &mut [AppEntry], only_ids: Optio
             (_, false) => &system,
         };
         match found {
+            Ok(updates) if package.is_runtimes() => {
+                package.runtimes = flatpak::runtime_updates(updates);
+                package.available_revision = flatpak::describe_runtimes(&package.runtimes);
+                package.checked_at = Some(now.to_rfc3339());
+                package.lookup_error = None;
+            }
             Ok(updates) => {
                 let update = updates.iter().find(|u| u.name == package.name && u.branch == package.branch);
                 package.available_version = update.and_then(|u| u.version.clone());
@@ -197,6 +207,8 @@ pub struct Update {
     pub branch: Option<String>,
     pub version: Option<String>,
     pub revision: Option<String>,
+    /// 런타임의 새 버전이면 `이름/CPU/가지`
+    pub runtime: Option<String>,
 }
 
 /// 배포판 패키지가 설치한 파일. 무설치 프로그램이나 npm 도구로 한 번 더 보이지 않게 하는 데 쓴다.

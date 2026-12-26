@@ -29,7 +29,10 @@ struct Snap {
     hold: Option<String>,
     /// 실행 중이라 미룬 업데이트가 있을 때만 있다.
     #[serde(default)]
-    refresh_inhibit: Option<serde_json::Value>,
+    refresh_inhibit: Option<serde_json::Map<String, serde_json::Value>>,
+    /// 실행할 수 있는 명령. 다른 snap에 파일만 주는 snap에는 없다.
+    #[serde(default)]
+    apps: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     website: Option<String>,
 }
@@ -47,7 +50,7 @@ struct Reply {
     result: serde_json::Value,
 }
 
-/// 사용자가 쓰는 snap. `core22` 같은 기반과 snapd 자신은 뺀다.
+/// 사용자가 쓰는 snap. `core22` 같은 기반, 테마처럼 파일만 주는 snap, snapd 자신은 뺀다.
 pub async fn scan(tools: &Tools) -> Result<Vec<SystemRawEntry>, ToolScanErrorCode> {
     Ok(scan_all(tools).await?.into_iter().filter(|e| !e.info.essential).collect())
 }
@@ -64,7 +67,7 @@ pub async fn updates(tools: &Tools) -> Result<Vec<Update>, ToolScanErrorCode> {
     match ask(tools, "/v2/find?select=refresh").await? {
         Some(body) => Ok(parse_snaps(&body)?
             .into_iter()
-            .map(|s| Update { name: s.name, branch: None, version: Some(s.version), revision: Some(s.revision) })
+            .map(|s| Update { name: s.name, branch: None, version: Some(s.version), revision: Some(s.revision), runtime: None })
             .collect()),
         None => Err(ToolScanErrorCode::CommandFailed),
     }
@@ -89,8 +92,8 @@ fn parse_installed(body: &str) -> Result<Vec<SystemRawEntry>, ToolScanErrorCode>
                 revision: Some(s.revision),
                 held: s.hold.is_some(),
                 auto_update: true,
-                waiting_for_close: s.refresh_inhibit.is_some(),
-                essential: s.kind != "app",
+                waiting_for_close: s.refresh_inhibit.is_some_and(|inhibit| !inhibit.is_empty()),
+                essential: s.kind != "app" || s.apps.is_none_or(|apps| apps.is_empty()),
                 ..new_package(SystemManager::Snap, &s.name)
             },
             version: some(s.version),
@@ -147,7 +150,7 @@ mod tests {
         let snap = |name: &str, kind: &str, extra: serde_json::Value| {
             let mut snap = serde_json::json!({
                 "name": name, "title": name, "summary": "s", "version": "1", "revision": "7", "status": "active", "type": kind,
-                "tracking-channel": "latest/stable", "publisher": {"display-name": "Acme"}
+                "tracking-channel": "latest/stable", "publisher": {"display-name": "Acme"}, "apps": [{"name": name}]
             });
             snap.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             snap
@@ -155,12 +158,14 @@ mod tests {
         let body = serde_json::json!({"type": "sync", "status-code": 200, "result": [
             snap("demo", "app", serde_json::json!({"hold": "2026-12-28T14:19:38+09:00"})),
             snap("busy", "app", serde_json::json!({"refresh-inhibit": {"proceed-time": "2027-01-01T00:00:00Z"}})),
-            snap("core22", "base", serde_json::json!({})),
+            snap("core22", "base", serde_json::json!({"apps": null})),
+            snap("gtk-common-themes", "app", serde_json::json!({"apps": [], "refresh-inhibit": {}})),
         ]});
         let found = parse_installed(&body.to_string()).unwrap();
         assert!(found[0].info.held && !found[0].info.waiting_for_close);
         assert!(found[1].info.waiting_for_close && !found[1].info.held);
-        assert_eq!(found.iter().map(|e| e.info.essential).collect::<Vec<_>>(), [false, false, true]);
+        assert_eq!(found.iter().map(|e| e.info.essential).collect::<Vec<_>>(), [false, false, true, true]);
+        assert!(!found[3].info.waiting_for_close);
         let error = r#"{"type":"error","status-code":500,"result":{"message":"cannot connect"}}"#;
         assert_eq!(parse_snaps(error).unwrap_err(), ToolScanErrorCode::CommandFailed);
     }

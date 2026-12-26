@@ -24,6 +24,19 @@ pub fn is_other_account() -> bool {
     ["SUDO_UID", "PKEXEC_UID"].iter().filter_map(|name| std::env::var(name).ok()?.parse::<u32>().ok()).any(|uid| uid != own)
 }
 
+/// 명령이 터미널로 질문하고 기다리지 못하게 한다. 터미널에서 앱을 실행했으면 그 터미널을 물려받기 때문이다.
+pub fn without_terminal(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    command.env_remove("TERM");
+    // SAFETY: fork와 exec 사이에는 비동기 신호에 안전한 `setsid`만 호출한다.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+}
+
 /// AppImage로 실행하면 앱에 든 라이브러리와 자료의 위치가 환경 변수로 들어온다.
 /// 배포판의 명령이나 브라우저가 그것을 읽으면 버전이 맞지 않아 실패할 수 있어 빼고 실행한다.
 pub fn outside_app_image(command: &mut std::process::Command) {

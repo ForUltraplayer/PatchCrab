@@ -323,6 +323,7 @@ fn carry_system_package(app: &mut AppEntry, old: &AppEntry) {
     if same_version && now.revision == before.revision {
         now.available_version = before.available_version.clone();
         now.available_revision = before.available_revision.clone();
+        now.runtimes = before.runtimes.clone();
     }
 }
 

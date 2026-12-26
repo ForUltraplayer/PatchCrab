@@ -388,6 +388,7 @@ async fn probe(
         let now = list.into_iter().find(|i| i.is(package));
         let state = match &now {
             None => InstallState::Removed,
+            Some(i) if i.unfinished => InstallState::Unknown,
             Some(i) if i.version == marked.from_version && i.revision == package.revision => InstallState::Kept,
             Some(_) => InstallState::Changed,
         };

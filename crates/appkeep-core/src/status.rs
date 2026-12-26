@@ -357,7 +357,7 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         return;
     }
 
-    if app.system_package.as_ref().is_some_and(|p| !p.local) {
+    if app.system_package.as_ref().is_some_and(|p| !p.local || p.unfinished) {
         evaluate_system_package(app);
         return;
     }
@@ -571,7 +571,9 @@ fn evaluate_system_package(app: &mut AppEntry) {
     let target = package.target(app.installed_version_raw.as_deref());
     app.latest_version_raw = target.clone();
     app.latest_version_display = target.clone();
-    let (status, reason) = if let Some(target) = target {
+    let (status, reason) = if package.unfinished {
+        (AppStatus::NeedsCheck, msg!(SystemPackageUnfinished))
+    } else if let Some(target) = target {
         if is_skipped(app, &target, &target) {
             (AppStatus::Ignored, msg!(VersionSkipped, version = target))
         } else if package.held {
