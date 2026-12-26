@@ -7,7 +7,7 @@ mod text;
 use appkeep_core::diagnostics::{bundle, log::install_panic_hook, run::{Interruption, recover}};
 use appkeep_core::model::{
     AppEntry, AppStatus, InstallScope, LookupStatus, ManagementChannel, NoInformationReason, OriginEvidenceCode,
-    RegisterOutcome, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, ToolScanError,
+    RegisterOutcome, RiskSource, SCHEMA_VERSION, ScanSummary, SecurityLevel, SystemScanError, ToolScanError,
     UnknownOriginSummary, UpdateRiskInfo, UpdateRiskTier, VersionEvidence, WingetMatch,
 };
 use appkeep_core::message::{Message, MessageCode};
@@ -17,6 +17,7 @@ use appkeep_core::update::{
     BlockCode, HistoryOutcome, HistoryStore, InstallState, PlanStore, RunControl, RunLock, UpdateExecuteOptions, UpdateProgressEvent,
     backup as update_backup, close_app_or_force, execute_update_plan, prepare_update_plan, rollback_any,
 };
+use appkeep_core::update::system::SystemRunner;
 use appkeep_core::uninstall::{execute_uninstall, prepare_uninstall};
 use appkeep_core::{
     AppKeepError, BatchSuggestOptions, check_updates, find_winget_candidates, hydrate_snapshot_for_view, load_config,
@@ -63,6 +64,10 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     Scan,
+
+    /// apt의 패키지 목록을 새로 받는다.
+    #[command(hide = cfg!(windows))]
+    RefreshIndex,
 
     Diagnose {
         id: Option<String>,
@@ -195,6 +200,8 @@ enum Commands {
         allow_scope_change: bool,
         #[arg(long)]
         allow_uninstall_previous: bool,
+        #[arg(long, hide = cfg!(windows))]
+        allow_system_changes: bool,
         #[arg(long, requires = "yes")]
         close_running: bool,
         #[arg(long, requires = "close_running")]
@@ -390,6 +397,12 @@ enum SourceArg {
     Unmanaged,
     Npm,
     Uv,
+    #[value(hide = cfg!(windows))]
+    Apt,
+    #[value(hide = cfg!(windows))]
+    Flatpak,
+    #[value(hide = cfg!(windows))]
+    Snap,
 }
 
 impl From<SourceArg> for ManagementChannel {
@@ -401,6 +414,9 @@ impl From<SourceArg> for ManagementChannel {
             SourceArg::Unmanaged => ManagementChannel::Unmanaged,
             SourceArg::Npm => ManagementChannel::Npm,
             SourceArg::Uv => ManagementChannel::Uv,
+            SourceArg::Apt => ManagementChannel::Apt,
+            SourceArg::Flatpak => ManagementChannel::Flatpak,
+            SourceArg::Snap => ManagementChannel::Snap,
         }
     }
 }
@@ -415,6 +431,8 @@ struct ScanOutput {
     winget_error_i18n: Option<Message>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tool_scan_errors: Vec<ToolScanError>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    system_scan_errors: Vec<SystemScanError>,
     summary: ScanSummary,
     warnings: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -539,6 +557,7 @@ struct ErrorOutput {
 #[tokio::main]
 async fn main() -> ExitCode {
     install_panic_hook(AppPaths::resolve());
+    appkeep_core::update::system::use_sudo();
     let args = std::env::args_os().collect::<Vec<_>>();
     let words = args.iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
     // 설정 파일을 읽지 못하는 경우의 오류는 run에서 알린다.
@@ -551,7 +570,7 @@ async fn main() -> ExitCode {
         .and_then(|matches| Cli::from_arg_matches(&matches))
         .unwrap_or_else(|e| e.exit());
     let json = cli.json;
-    match run(cli, lang).await {
+    match Box::pin(run(cli, lang)).await {
         Ok(code) => ExitCode::from(code),
         Err(err) => {
             let code = match err {
@@ -582,6 +601,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
     let changes = matches!(
         cli.command,
         Commands::Scan
+            | Commands::RefreshIndex
             | Commands::Check { .. }
             | Commands::Update { yes: true, .. }
             | Commands::Uninstall { yes: true, .. }
@@ -611,12 +631,15 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 print_warning(lang, message(lang, w));
             }
             for e in &snapshot.tool_scan_errors {
-                print_warning(lang, text::tool_scan_error_text(lang, e));
+                print_warning(lang, text::tool_scan_error_text(lang, e.manager, e.code));
+            }
+            for e in &snapshot.system_scan_errors {
+                print_warning(lang, text::tool_scan_error_text(lang, e.manager, e.code));
             }
             inv_store.save(&snapshot)?;
             let mut summary = status::summarize(&snapshot.apps);
             let list_failed =
-                snapshot.winget_error.is_some() || !snapshot.tool_scan_errors.is_empty();
+                snapshot.winget_error.is_some() || !snapshot.tool_scan_errors.is_empty() || !snapshot.system_scan_errors.is_empty();
             if list_failed && summary.partial_failures == 0 {
                 summary.partial_failures = 1;
             }
@@ -628,6 +651,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     winget_error: snapshot.winget_error,
                     winget_error_i18n: snapshot.winget_error_i18n,
                     tool_scan_errors: snapshot.tool_scan_errors,
+                    system_scan_errors: snapshot.system_scan_errors,
                     summary: summary.clone(),
                     warnings: warnings.iter().map(ToString::to_string).collect(),
                     warnings_i18n: warnings,
@@ -657,6 +681,17 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             })
         }
 
+        Commands::RefreshIndex => {
+            eprintln!("{}", tr!(lang, "refresh_index.started"));
+            appkeep_core::update::refresh_package_index(&paths).await?;
+            if cli.json {
+                print_json(&serde_json::json!({ "schema_version": SCHEMA_VERSION, "refreshed": true }))?;
+            } else {
+                println!("{}", tr!(lang, "refresh_index.done"));
+            }
+            Ok(EXIT_OK)
+        }
+
         Commands::Check {
             id,
             force,
@@ -678,7 +713,10 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                 print_warning(lang, message_or(lang, snapshot.warnings_i18n.get(i), w));
             }
             for e in &snapshot.tool_scan_errors {
-                print_warning(lang, text::tool_scan_error_text(lang, e));
+                print_warning(lang, text::tool_scan_error_text(lang, e.manager, e.code));
+            }
+            for e in &snapshot.system_scan_errors {
+                print_warning(lang, text::tool_scan_error_text(lang, e.manager, e.code));
             }
             warn_security_lookups(lang, &snapshot.apps);
             let apps = if let Some(target_id) = &id {
@@ -698,6 +736,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     winget_error: snapshot.winget_error,
                     winget_error_i18n: snapshot.winget_error_i18n,
                     tool_scan_errors: snapshot.tool_scan_errors,
+                    system_scan_errors: snapshot.system_scan_errors,
                     summary: summary.clone(),
                     warnings: snapshot.warnings,
                     warnings_i18n: snapshot.warnings_i18n,
@@ -1537,6 +1576,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             allow_version_mismatch,
             allow_scope_change,
             allow_uninstall_previous,
+            allow_system_changes,
             close_running,
             force_close,
             progress_json,
@@ -1590,6 +1630,16 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                                 free_mb = short.free_bytes as usize / (1024 * 1024)
                             )
                         );
+                    }
+                    if !created.also_changed.is_empty() {
+                        println!("{}", tr!(lang, "update.also_changed", count = created.also_changed.len()));
+                        for package in &created.also_changed {
+                            let old = package.from.as_deref().unwrap_or("-");
+                            match &package.to {
+                                Some(new) => println!("  {} {old} -> {new}", package.name),
+                                None => println!("  {} {old} -> {}", package.name, tr!(lang, "update.package_removed")),
+                            }
+                        }
                     }
                     for it in &created.items {
                         let asset_text = it
@@ -1751,6 +1801,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     allow_version_mismatch,
                     allow_scope_change,
                     allow_uninstall_previous,
+                    allow_system_changes,
                     close_running,
                     force_close,
                 },
@@ -1968,7 +2019,7 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
 
             let (lock, interrupted) = RunLock::acquire(&paths).await?;
             tell_interrupted(interrupted);
-            let outcome = rollback_any(&lock, &paths, &id, backup.as_deref()).await?;
+            let outcome = rollback_any(&lock, &paths, &id, backup.as_deref(), &SystemRunner::default()).await?;
             if cli.json {
                 print_json(&RollbackOutput {
                     schema_version: SCHEMA_VERSION,

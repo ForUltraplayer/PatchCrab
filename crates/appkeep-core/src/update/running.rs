@@ -2,7 +2,7 @@
 //! @brief 프로그램 폴더 판정 · 그 폴더에서 실행 중인 프로세스와 AppKeep이 닫지 않는 이유
 
 use crate::detect::{msi, pe_version, portable, registry, zone};
-use crate::model::{AppConfig, AppEntry, InstallerKind, PackageManager};
+use crate::model::{AppConfig, AppEntry, InstallerKind, PackageManager, SystemManager};
 use crate::risk;
 use crate::paths::folder_key;
 use crate::state::normalize_exe_path_key;
@@ -135,7 +135,22 @@ pub struct RunningScope<'a> {
 }
 
 impl RunningScope<'_> {
+    /// apt와 flatpak은 실행 중에도 바꿀 수 있어 닫지 않는다. snap은 서비스만 스스로 다시 시작하고 나머지는 닫아야 바꾼다.
     pub fn check(&self) -> RunningCheck {
+        match self.app.system_package.as_ref().map(|p| p.manager) {
+            None => self.check_any(),
+            Some(SystemManager::Apt | SystemManager::Flatpak) => RunningCheck::default(),
+            Some(SystemManager::Snap) => {
+                let services = sys::service_process_ids().unwrap_or_default();
+                let mut check = self.check_any();
+                check.processes.retain(|p| !services.contains(&p.pid));
+                check
+            }
+        }
+    }
+
+    /// 업데이트를 막지 않는 프로그램까지, 지금 실행 중인 프로세스를 찾는다.
+    pub fn check_any(&self) -> RunningCheck {
         self.check_with(registered_uninstaller(self.app).as_deref())
     }
 

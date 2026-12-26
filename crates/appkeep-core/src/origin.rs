@@ -8,7 +8,7 @@ use crate::message::Message;
 use crate::model::{
     AppEntry, LinkEvidence, ManagementChannel, OriginCandidate, OriginEvidenceCode, OriginKind, OriginMatchReason,
     OriginSummary, PackageManager, SCHEMA_VERSION, SignatureInfo, SignatureStatus, SiteOriginEvidence,
-    UnknownOriginExcludedItem, UnknownOriginExclusion, UnknownOriginSummary,
+    SystemManager, UnknownOriginExcludedItem, UnknownOriginExclusion, UnknownOriginSummary,
 };
 use crate::state::write_json_atomic;
 use crate::status;
@@ -761,6 +761,21 @@ pub fn compute_origin_summary(app: &AppEntry) -> OriginSummary {
             site: wg.source.clone().or_else(|| Some("winget".to_string())),
             url: None,
             evidence_code: OriginEvidenceCode::WingetPackage,
+        };
+    }
+
+    if let Some(package) = app.system_package.as_ref().filter(|p| !p.local) {
+        return OriginSummary {
+            kind: match package.manager {
+                SystemManager::Apt => OriginKind::Apt,
+                SystemManager::Flatpak => OriginKind::Flatpak,
+                SystemManager::Snap => OriginKind::Snap,
+            },
+            confirmed: package.origin.is_some(),
+            repo: None,
+            site: package.origin.clone(),
+            url: None,
+            evidence_code: OriginEvidenceCode::SystemPackage,
         };
     }
 

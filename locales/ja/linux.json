@@ -35,5 +35,9 @@
   "help.link": "アプリに GitHub リポジトリを手動でリンク",
   "line.version_from_file": "{version} (実行ファイルの値)",
   "version.from_file": "実行ファイルの値",
-  "uninstall.in_progress": "アンインストールしています。パスワードの確認画面が表示されたら、応答すると続行します。終了後に実際に削除されたか確認します。"
+  "uninstall.in_progress": "アンインストールしています。パスワードの確認画面が表示されたら、応答すると続行します。終了後に実際に削除されたか確認します。",
+  "core.result_elevation_declined": "管理者権限の要求が拒否されたか、パスワードが正しくないため、実行しませんでした。",
+  "core.next_approve_admin": "もう一度実行し、パスワードを入力して許可してください。",
+  "update.attention_first": "最初の {count} 件は管理者権限の確認が必要になることがあります。残りは確認なしで続けて実行します。",
+  "verification.checksum_file": "SHA-256 チェックサム"
 }

@@ -3,14 +3,15 @@
 
 use crate::detect::portable::PortableRawEntry;
 use crate::detect::registry::RegistryRawEntry;
+use crate::detect::system::SystemRawEntry;
 use crate::detect::tool_command::ToolRawEntry;
 use crate::detect::winget::{self, WingetRawEntry};
-use crate::detect::zone::{self, DownloadsOrigin};
+use crate::detect::zone::{self, DownloadsOrigin, GitHubUrlMatch};
 use crate::message::Message;
 use crate::model::{
     AppConfig, AppEntry, AppStatus, CheckMeta, InstallerKind, LinkEvidence, ManagementChannel,
-    OriginSummary, OwnerUrlHint, PackageManager, RepoLink, SourceKind, VersionEvidence, WingetInfo, sentence,
-    stable_app_id,
+    OriginSummary, OwnerUrlHint, PackageManager, RepoLink, SourceKind, SystemManager,
+    UntrustedText, VersionEvidence, WingetInfo, sentence, stable_app_id,
 };
 use crate::origin;
 use crate::paths::{HOST, PathStyle, folder_key, key as normalize_path_key};
@@ -484,63 +485,122 @@ pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, con
             tool.info.name.to_ascii_lowercase()
         );
         let mut app = AppEntry {
-            id: stable_app_id(&tool.info.name, &canonical_key),
-            canonical_key,
-            name: tool.info.name.clone(),
-            publisher: None,
             installed_version_display: tool.version.clone(),
             installed_version_raw: tool.version,
-            latest_version_raw: None,
-            latest_version_display: None,
-            status: AppStatus::NeedsCheck,
-            status_reason: String::new(),
-            status_reason_i18n: None,
-            management: ManagementChannel::Unmanaged,
-            sources: vec![source],
             install_location: Some(path),
-            executable_path: None,
-            display_icon: None,
-            registry_arp_id: None,
-            installer_kind: InstallerKind::Unknown,
-            owner_url_hint: None,
-            winget: None,
-            github: None,
-            release: None,
-            candidates: Vec::new(),
-            ignored: false,
-            skipped_version: None,
-            suggest_checked_at: None,
-            suggest_eligible: false,
-            disambiguator: None,
-            disambiguator_i18n: None,
-            protected: false,
-            modified_warning: None,
-            modified_warning_i18n: None,
-            update_risk: crate::model::UpdateRiskInfo::default(),
-            installed_at: None,
-            first_seen_at: None,
-            signature: None,
-            origin: OriginSummary::default(),
-            origin_site: None,
-            origin_candidates: Vec::new(),
-            note: None,
-            descriptions: Vec::new(),
-            origin_hidden: false,
-            unknown_origin_exclusion: None,
-            manual_registered: false,
-            package: Some(tool.info),
-            security: Default::default(),
-            status_code: None,
-            version_evidence: None,
-            downloads_file: None,
-            received_file: None,
-            received_copies: Vec::new(),
-            system_package: None,
-            no_update_file: false,
-            executable_version: None,
-            install_scope: Default::default(),
-            check_meta: CheckMeta::default(),
+            package: Some(tool.info.clone()),
+            ..new_entry(&tool.info.name, canonical_key, source)
         };
+        apply_config_overrides(&mut app, config);
+        apps.push(app);
+    }
+    assign_disambiguators(apps);
+}
+
+/// 관리 도구의 목록에서 얻은 프로그램의 빈 항목. 아는 값은 부르는 쪽에서 채운다.
+fn new_entry(name: &str, canonical_key: String, source: SourceKind) -> AppEntry {
+    AppEntry {
+        id: stable_app_id(name, &canonical_key),
+        canonical_key,
+        name: name.to_string(),
+        publisher: None,
+        installed_version_display: None,
+        installed_version_raw: None,
+        latest_version_raw: None,
+        latest_version_display: None,
+        status: AppStatus::NeedsCheck,
+        status_reason: String::new(),
+        status_reason_i18n: None,
+        management: ManagementChannel::Unmanaged,
+        sources: vec![source],
+        install_location: None,
+        executable_path: None,
+        display_icon: None,
+        registry_arp_id: None,
+        installer_kind: InstallerKind::Unknown,
+        owner_url_hint: None,
+        winget: None,
+        github: None,
+        release: None,
+        candidates: Vec::new(),
+        ignored: false,
+        skipped_version: None,
+        suggest_checked_at: None,
+        suggest_eligible: false,
+        disambiguator: None,
+        disambiguator_i18n: None,
+        protected: false,
+        modified_warning: None,
+        modified_warning_i18n: None,
+        update_risk: crate::model::UpdateRiskInfo::default(),
+        installed_at: None,
+        first_seen_at: None,
+        signature: None,
+        origin: OriginSummary::default(),
+        origin_site: None,
+        origin_candidates: Vec::new(),
+        note: None,
+        descriptions: Vec::new(),
+        origin_hidden: false,
+        unknown_origin_exclusion: None,
+        manual_registered: false,
+        package: None,
+        security: Default::default(),
+        status_code: None,
+        version_evidence: None,
+        downloads_file: None,
+        received_file: None,
+        received_copies: Vec::new(),
+        system_package: None,
+        no_update_file: false,
+        executable_version: None,
+        install_scope: Default::default(),
+        check_meta: CheckMeta::default(),
+    }
+}
+
+/// 배포판 패키지를 목록에 더한다. `.deb`로 받아 설치한 프로그램은 제작자가 적은 홈페이지가 GitHub이면 그 저장소에 연결한다.
+pub fn add_system_packages(apps: &mut Vec<AppEntry>, packages: Vec<SystemRawEntry>, config: &AppConfig) {
+    for entry in packages {
+        let info = entry.info;
+        let source = match info.manager {
+            SystemManager::Apt => SourceKind::Apt,
+            SystemManager::Flatpak => SourceKind::Flatpak,
+            SystemManager::Snap => SourceKind::Snap,
+        };
+        let scope = match (info.manager, info.user_install) {
+            (SystemManager::Flatpak, true) => "user:",
+            (SystemManager::Flatpak, false) => "system:",
+            _ => "",
+        };
+        let branch = info.branch.as_deref().filter(|b| *b != "stable").map(|b| format!("//{b}")).unwrap_or_default();
+        let canonical_key = format!("{}:{scope}{}{branch}", info.manager.name(), info.name);
+        let github = entry
+            .homepage
+            .as_deref()
+            .filter(|_| info.local)
+            .and_then(zone::extract_github_url)
+            .and_then(|found| match found {
+                GitHubUrlMatch::Repo { owner, repo, original_url: url } => {
+                    Some(make_link(&owner, &repo, LinkEvidence::RegistryUrl { field: "Homepage".into(), url }))
+                }
+                _ => None,
+            });
+        let mut app = AppEntry {
+            installed_version_display: entry.version.clone(),
+            installed_version_raw: entry.version,
+            publisher: entry.publisher,
+            install_location: entry.install_location,
+            executable_path: entry.executable_path,
+            descriptions: entry.description.map(UntrustedText::system_package_description).into_iter().collect(),
+            github,
+            // ID는 화면에 보일 이름이 바뀌어도 그대로여야 하므로 패키지 이름으로 정한다.
+            ..new_entry(&info.name, canonical_key, source)
+        };
+        if let Some(title) = entry.title {
+            app.name = title;
+        }
+        app.system_package = Some(info);
         apply_config_overrides(&mut app, config);
         apps.push(app);
     }
@@ -663,6 +723,14 @@ fn build_disambiguator_base(app: &AppEntry) -> Message {
         return match app.install_location.as_deref() {
             Some(path) => Message::external(format_args!("{label} · {path}")),
             None => Message::external(label),
+        };
+    }
+    if let Some(package) = &app.system_package {
+        let manager = package.manager.name();
+        return match (package.user_install, package.branch.as_deref().filter(|b| *b != "stable")) {
+            (true, _) => msg!(InstallWithExtra, base = manager, extra = msg!(InstallUser)),
+            (false, Some(branch)) => msg!(InstallWithExtra, base = manager, extra = branch),
+            (false, None) => Message::external(manager),
         };
     }
     if let Some(arp) = app.registry_arp_id.as_deref() {

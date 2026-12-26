@@ -51,6 +51,8 @@ const WINGET_DESC_BATCH_LIMIT: usize = 15;
 const GITHUB_CONCURRENCY: usize = 6;
 /// 한 번 확인할 때 파일 해시로 릴리스를 찾는 프로그램 수 상한. 프로그램 하나에 호출은 최대 1회이다.
 const DIGEST_LOOKUP_LIMIT: usize = 10;
+/// 이보다 오래된 apt 패키지 목록이면 새 버전이 빠져 있을 수 있다고 알린다.
+const APT_INDEX_OLD_DAYS: i64 = 7;
 
 /// `Display`는 기존 JSON `error` 필드와 같은 한국어 문장이다. 화면과 CLI는 [`AppKeepError::message`]의 코드로 문장을 만든다.
 #[derive(Debug, Error)]
@@ -129,11 +131,13 @@ async fn scan_inventory_with(
         .cloned()
         .collect();
     // npm · uv 명령은 winget 조회(약 1초)와 동시에 실행해 검색 시간을 늘리지 않는다.
-    let ((winget_apps, winget_error), confirmed_winget, npm_tools, uv_tools) = tokio::join!(
+    let system_tools = detect::system::Tools::default();
+    let ((winget_apps, winget_error), confirmed_winget, mut npm_tools, uv_tools, system_packages) = tokio::join!(
         detect::winget::scan_winget(),
         winget_link::query_installed_ids(confirmed_ids),
         detect::npm::scan_npm(),
         detect::uv::scan_uv(),
+        detect::system::scan(&system_tools),
     );
     if let Some(err) = &winget_error {
         warnings.push(err.clone());
@@ -178,6 +182,15 @@ async fn scan_inventory_with(
         &downloads_map,
         &applied_versions,
     );
+    // 배포판 패키지가 설치한 파일은 그 패키지의 항목으로만 보여 준다.
+    let files: Vec<&Path> = portable_apps
+        .iter()
+        .map(|p| Path::new(&p.executable_path))
+        .chain(npm_tools.entries.iter().map(|t| t.install_path.as_path()))
+        .collect();
+    let owned = detect::system::owned_files(&system_tools, &files).await;
+    portable_apps.retain(|p| !owned.contains(Path::new(&p.executable_path)));
+    npm_tools.entries.retain(|t| !owned.contains(&t.install_path));
     for manual in &config.manual_apps {
         portable_apps.push(detect::portable::build_manual_portable_entry(
             manual,
@@ -205,6 +218,13 @@ async fn scan_inventory_with(
         npm_tools.entries.into_iter().chain(uv_tools.entries).collect(),
         config,
     );
+    detect::merge::add_system_packages(&mut apps, system_packages.entries, config);
+    // 배포판은 보통 매일 목록을 새로 받는다. 자동 업데이트를 껐거나 오래 켜지 않은 PC에서만 알린다.
+    if let Some(received) = detect::system::apt::index_time(&system_tools).filter(|t| now - *t > chrono::Duration::days(APT_INDEX_OLD_DAYS))
+        && apps.iter().any(|a| a.system_package.as_ref().is_some_and(|p| p.manager == model::SystemManager::Apt))
+    {
+        warnings.push(msg!(AptIndexOld, date = received.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()));
+    }
     for app in &mut apps {
         if let Some(package_id) = config.winget_ids.get(&app.canonical_key)
             && winget_link::is_linkable(app)
@@ -272,6 +292,7 @@ async fn scan_inventory_with(
         winget_error: winget_error.as_ref().map(Message::to_string),
         winget_error_i18n: winget_error,
         tool_scan_errors,
+        system_scan_errors: system_packages.errors,
         warnings: warnings.iter().map(Message::to_string).collect(),
         warnings_i18n: warnings.clone(),
         apps,
@@ -523,6 +544,8 @@ async fn run_check(
         }
     }
 
+    detect::system::check_updates(&detect::system::Tools::default(), &mut snapshot.apps, only_ids, now).await;
+
     if rate_limited_seen {
         extra_warnings.push(
             msg!(RateLimitKeptPrevious),
@@ -676,7 +699,7 @@ async fn run_check(
     InventoryStore::new(paths.inventory_path()).save(&snapshot)?;
 
     let mut summary = status::summarize(&snapshot.apps);
-    if (snapshot.winget_error.is_some() || !snapshot.tool_scan_errors.is_empty())
+    if (snapshot.winget_error.is_some() || !snapshot.tool_scan_errors.is_empty() || !snapshot.system_scan_errors.is_empty())
         && summary.partial_failures == 0
     {
         summary.partial_failures = 1;
@@ -1682,6 +1705,7 @@ pub fn register_manual_app(
         winget_error: None,
         winget_error_i18n: None,
         tool_scan_errors: Vec::new(),
+        system_scan_errors: Vec::new(),
         warnings: Vec::new(),
         warnings_i18n: Vec::new(),
         apps: Vec::new(),
@@ -2079,6 +2103,7 @@ mod tests {
             winget_error: None,
             winget_error_i18n: None,
             tool_scan_errors: Vec::new(),
+        system_scan_errors: Vec::new(),
             warnings: vec![],
             warnings_i18n: Vec::new(),
             apps: vec![
@@ -2204,6 +2229,7 @@ mod tests {
                 winget_error: None,
                 winget_error_i18n: None,
                 tool_scan_errors: Vec::new(),
+        system_scan_errors: Vec::new(),
                 warnings: vec![],
                 warnings_i18n: Vec::new(),
                 apps: vec![app_a.clone(), app_b.clone()],

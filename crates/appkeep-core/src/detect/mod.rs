@@ -12,6 +12,7 @@ pub mod program;
 pub mod received;
 pub mod registry;
 pub mod scope;
+pub mod system;
 pub mod tool_command;
 pub mod uv;
 pub mod winget;

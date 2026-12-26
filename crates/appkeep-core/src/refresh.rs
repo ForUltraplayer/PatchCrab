@@ -7,7 +7,7 @@
 use crate::detect::merge::apply_config_overrides;
 use crate::detect::registry::{self, RegistryRawEntry};
 use crate::message::Message;
-use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, PackageOrigin, WingetInfo, WingetMatch};
+use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, PackageOrigin, SystemManager, WingetInfo, WingetMatch};
 use crate::origin::{self, OriginRecordStore};
 use crate::security::cache::SecurityCacheStore;
 use crate::state::{AppPaths, ConfigStore, InventoryStore};
@@ -191,6 +191,7 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
         .collect();
     let winget_failed = snapshot.winget_error.is_some();
     let failed_tools: Vec<PackageManager> = snapshot.tool_scan_errors.iter().map(|e| e.manager).collect();
+    let failed_systems: Vec<SystemManager> = snapshot.system_scan_errors.iter().map(|e| e.manager).collect();
     let mut used_ids: HashSet<String> = snapshot.apps.iter().map(|a| a.id.clone()).collect();
     for app in &mut snapshot.apps {
         let Some(old) = old_apps.remove(&app.canonical_key) else {
@@ -207,6 +208,7 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
             app.signature = old.signature.clone();
         }
         carry_package(app, &old);
+        carry_system_package(app, &old);
         if app.descriptions.is_empty() {
             for desc in &old.descriptions {
                 let same_gh = desc.source == "github_repo_description" && same_repo(&app.github, &old.github);
@@ -280,7 +282,9 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
         if winget_failed && winget_only {
             old.check_meta.set_error(snapshot.winget_error_i18n.clone());
             snapshot.apps.push(old);
-        } else if old.package.as_ref().is_some_and(|p| failed_tools.contains(&p.manager)) {
+        } else if old.package.as_ref().is_some_and(|p| failed_tools.contains(&p.manager))
+            || old.system_package.as_ref().is_some_and(|p| failed_systems.contains(&p.manager))
+        {
             // 목록 조회만 실패했으므로 마지막으로 확인한 도구를 유지한다.
             snapshot.apps.push(old);
         }
@@ -302,6 +306,23 @@ fn carry_package(app: &mut AppEntry, old: &AppEntry) {
         now.age_days = before.age_days;
         now.checked_at = before.checked_at.clone();
         now.lookup_error = before.lookup_error;
+    }
+}
+
+/// flatpak과 snap의 새 버전은 저장소에 물어봐야 알 수 있어, 설치본이 그대로이면 마지막으로 확인한 결과를 유지한다.
+fn carry_system_package(app: &mut AppEntry, old: &AppEntry) {
+    let same_version = app.installed_version_raw == old.installed_version_raw;
+    let (Some(now), Some(before)) = (&mut app.system_package, &old.system_package) else {
+        return;
+    };
+    if now.manager == SystemManager::Apt || before.checked_at.is_none() && before.lookup_error.is_none() {
+        return;
+    }
+    now.checked_at = before.checked_at.clone();
+    now.lookup_error = before.lookup_error;
+    if same_version && now.revision == before.revision {
+        now.available_version = before.available_version.clone();
+        now.available_revision = before.available_revision.clone();
     }
 }
 

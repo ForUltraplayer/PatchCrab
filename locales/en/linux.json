@@ -41,5 +41,9 @@
   "help.link": "Link a GitHub repository to an app",
   "line.version_from_file": "{version} (from the program file)",
   "version.from_file": "From the program file",
-  "uninstall.in_progress": "Uninstalling. If a password prompt appears, you need to respond to it to continue. When it finishes, {app} checks that the app is really gone."
+  "uninstall.in_progress": "Uninstalling. If a password prompt appears, you need to respond to it to continue. When it finishes, {app} checks that the app is really gone.",
+  "core.result_elevation_declined": "Nothing was run because administrator permission was declined or the password was wrong.",
+  "core.next_approve_admin": "Run it again and enter your password to allow it.",
+  "update.attention_first": "The first {count} may need administrator approval. The rest run after them without asking.",
+  "verification.checksum_file": "SHA-256 checksum"
 }

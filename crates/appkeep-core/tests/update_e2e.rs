@@ -206,6 +206,7 @@ fn save_snap(paths: &AppPaths, apps: Vec<AppEntry>) {
             winget_error: None,
             winget_error_i18n: None,
             tool_scan_errors: Vec::new(),
+            system_scan_errors: Vec::new(),
             warnings: vec![],
             warnings_i18n: Vec::new(),
             apps,

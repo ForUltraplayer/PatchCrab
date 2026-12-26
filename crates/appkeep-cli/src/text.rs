@@ -4,7 +4,7 @@
 use appkeep_core::model::{
     AppEntry, Applicability, NoInformationReason, PackageManager, PackageOrigin, SecurityFinding,
     SecurityInfo, SecurityLevel, SecurityLookup, SignatureInfo, SignatureStatus, StatusCode,
-    ToolScanError,
+    ToolScanErrorCode,
 };
 use appkeep_core::update::{RunningProcess, started_by};
 use appkeep_core::uninstall::{AutostartEntry, UninstallPlan, UninstallResult};
@@ -165,6 +165,18 @@ pub fn package_origin_label(lang: Lang, manager: PackageManager, origin: Package
 }
 
 pub fn print_package(lang: Lang, app: &AppEntry) {
+    if let Some(package) = &app.system_package {
+        println!("{}", tr!(lang, "system_package.name", manager = package.manager.name(), name = &package.name));
+        if let Some(origin) = &package.origin {
+            println!("{}", tr!(lang, "system_package.origin", origin = origin));
+        }
+        if let Some(time) = &package.index_time {
+            println!("{}", tr!(lang, "system_package.index_time", time = time));
+        }
+        if let Some(revision) = &package.revision {
+            println!("{}", tr!(lang, "system_package.revision", revision = revision));
+        }
+    }
     let Some(pkg) = &app.package else { return };
     println!(
         "{}",
@@ -189,12 +201,12 @@ pub fn print_package(lang: Lang, app: &AppEntry) {
     }
 }
 
-pub fn tool_scan_error_text(lang: Lang, e: &ToolScanError) -> String {
+pub fn tool_scan_error_text(lang: Lang, manager: impl serde::Serialize, code: ToolScanErrorCode) -> String {
     tr!(
         lang,
         "tool_scan_failed",
-        manager = label(lang, "management", &e.manager),
-        reason = label(lang, "tool_scan_error", &e.code)
+        manager = label(lang, "management", &manager),
+        reason = label(lang, "tool_scan_error", &code)
     )
 }
 
@@ -250,6 +262,9 @@ pub fn print_uninstall_plan(lang: Lang, plan: &UninstallPlan) {
     }
     if !plan.other_programs.is_empty() {
         println!("  {}", tr!(lang, "uninstall.other_programs", files = plan.other_programs.join(", ")));
+    }
+    if !plan.also_removed.is_empty() {
+        println!("  {}", tr!(lang, "uninstall.also_removed", count = plan.also_removed.len(), names = plan.also_removed.join(", ")));
     }
     let restore = if plan.can_restore { "uninstall.can_restore" } else { "uninstall.cannot_restore" };
     println!("  {}", tr!(lang, restore));

@@ -53,6 +53,8 @@ pub enum StateBasis {
     FileUnreachable,
     /// npm · uv가 알려 준 설치 목록
     ToolList,
+    /// apt · flatpak · snap이 알려 준 설치 목록
+    SystemPackageList,
     /// 제거 · 설치 프로그램이 아직 실행 중임
     StillRunning,
 }

@@ -3,7 +3,7 @@
 //!
 //! AppImage(형식 2)는 실행 파일(ELF) 뒤에 squashfs를 이어 붙인 파일이다. `--appimage-extract`도 받은 파일을 실행하는 것이므로 쓰지 않는다.
 
-use crate::detect::program::{self, Binary};
+use crate::detect::program::{self, Binary, desktop_value};
 use crate::version;
 use backhand::{FilesystemReader, InnerNode, SquashfsFileReader, kind::Kind, kind::LE_V4_0};
 use std::fs::File;
@@ -158,27 +158,9 @@ fn join_inside(dir: &Path, link: &Path) -> PathBuf {
     })
 }
 
-/// `[Desktop Entry]`의 값. 언어별 이름(`Name[ko]`)은 화면 언어와 다를 수 있어 쓰지 않는다.
-pub fn desktop_value(text: &str, key: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .skip_while(|line| *line != "[Desktop Entry]")
-        .skip(1)
-        .take_while(|line| !line.starts_with('['))
-        .find_map(|line| line.split_once('=').filter(|(name, _)| name.trim() == key).map(|(_, value)| value.trim().to_string()))
-        .filter(|value| !value.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_values_of_the_main_entry_only() {
-        let text = "# x\n[Desktop Entry]\nName[ko]=표본\nName = Sample App\nExec=AppRun\n\n[Desktop Action new]\nName=New\nIcon=other\n";
-        assert_eq!(desktop_value(text, "Name").as_deref(), Some("Sample App"));
-        assert_eq!(desktop_value(text, "Icon"), None);
-    }
 
     #[test]
     fn reads_only_github_update_information() {

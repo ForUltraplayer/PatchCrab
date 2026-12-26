@@ -80,6 +80,11 @@ fn startup_dirs() -> Vec<(PathBuf, AutostartKind)> {
     .collect()
 }
 
+/// snap은 설치 폴더를 연결하는 `.mount` 유닛을 앱마다 만든다. 프로그램을 시작하지 않으므로 보여 주지 않는다.
+fn starts_programs(path: &Path) -> bool {
+    path.extension().is_some_and(|e| ["desktop", "service", "timer", "socket", "path"].iter().any(|kind| e == *kind))
+}
+
 /// 바로 가기(.lnk)와 예약 작업 파일에는 대상 경로가 ANSI 또는 UTF-16으로 그대로 들어 있다.
 fn matching_files(root: &Path, needles: &[String], kind: AutostartKind) -> Vec<AutostartEntry> {
     let mut found = Vec::new();
@@ -92,7 +97,7 @@ fn matching_files(root: &Path, needles: &[String], kind: AutostartKind) -> Vec<A
                 pending.push(path);
                 continue;
             }
-            if meta.len() > 1024 * 1024 || (cfg!(not(windows)) && meta.is_symlink()) {
+            if meta.len() > 1024 * 1024 || (cfg!(not(windows)) && (meta.is_symlink() || !starts_programs(&path))) {
                 continue;
             }
             let Ok(bytes) = fs::read(&path) else { continue };
@@ -174,6 +179,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("sample.desktop"), "[Desktop Entry]\nExec=\"/opt/Sample/sample\" --hidden\n").unwrap();
         fs::write(dir.path().join("other.desktop"), "[Desktop Entry]\nExec=/opt/sample/sample\n").unwrap();
+        fs::write(dir.path().join("snap-sample-1.mount"), "[Mount]\nWhere=/opt/Sample/1\n").unwrap();
         // 켜 둔 유닛은 `*.wants` 폴더의 링크로도 보인다. 같은 유닛을 두 번 보여 주지 않는다.
         fs::create_dir(dir.path().join("default.target.wants")).unwrap();
         std::os::unix::fs::symlink("../sample.desktop", dir.path().join("default.target.wants/sample.desktop")).unwrap();

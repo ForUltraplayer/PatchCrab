@@ -4,7 +4,7 @@
 use crate::detect::tool_command;
 use crate::model::{
     AppEntry, AppStatus, CommandUnavailable, ManagementChannel, PackageManager, RepoCandidate,
-    ReceivedReason, ScanSummary, SecurityLevel, StatusCode, WingetMatch,
+    ReceivedReason, ScanSummary, SecurityLevel, StatusCode, SystemManager, WingetMatch,
 };
 use crate::security::range::{self, VersionScheme};
 use crate::update::{UpdateMethod, asset, runner};
@@ -239,7 +239,7 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
     app.no_update_file = matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
         && matches!(
             runner::choose_update_method(app),
-            Ok(UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable)
+            Ok(UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable | UpdateMethod::GithubDeb)
         )
         && app.release.as_ref().is_some_and(|r| {
             asset::select_for_host(app, &r.assets).1.is_empty()
@@ -354,6 +354,11 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
 
     if matches!(app.management, ManagementChannel::Npm | ManagementChannel::Uv) {
         evaluate_package(app, min_release_age_days, now);
+        return;
+    }
+
+    if app.system_package.as_ref().is_some_and(|p| !p.local) {
+        evaluate_system_package(app);
         return;
     }
 
@@ -553,8 +558,46 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         }
     } else {
         app.status = AppStatus::Untracked;
-        app.set_status_reason(msg!(NoUpdateSource));
+        app.set_status_reason(if app.system_package.is_some() { msg!(LocalDebNoSource) } else { msg!(NoUpdateSource) });
     }
+}
+
+/// 배포판의 저장소는 새 버전이 나온 날을 알려 주지 않으므로 출시 대기를 적용하지 않는다.
+fn evaluate_system_package(app: &mut AppEntry) {
+    let Some(package) = app.system_package.clone() else {
+        return;
+    };
+    let manager = package.manager.name();
+    let target = package.target(app.installed_version_raw.as_deref());
+    app.latest_version_raw = target.clone();
+    app.latest_version_display = target.clone();
+    let (status, reason) = if let Some(target) = target {
+        if is_skipped(app, &target, &target) {
+            (AppStatus::Ignored, msg!(VersionSkipped, version = target))
+        } else if package.held {
+            (AppStatus::Ignored, msg!(SystemPackageHeld, manager = manager))
+        } else if package.phased {
+            (AppStatus::Recent, msg!(SystemPackagePhased))
+        } else if package.waiting_for_close {
+            (AppStatus::Outdated, msg!(SnapWaitingForClose))
+        } else if package.auto_update {
+            (AppStatus::Outdated, msg!(SnapUpdateAvailable))
+        } else {
+            (AppStatus::Outdated, msg!(SystemUpdateAvailable, manager = manager))
+        }
+    } else if package.lookup_error.is_some() {
+        (AppStatus::NeedsCheck, msg!(SystemCheckFailed, manager = manager))
+    } else if package.manager == SystemManager::Apt && package.index_time.is_none() {
+        (AppStatus::NeedsCheck, msg!(AptIndexMissing))
+    } else if package.manager != SystemManager::Apt && package.checked_at.is_none() {
+        (AppStatus::NeedsCheck, msg!(SystemNotChecked, manager = manager))
+    } else if package.held {
+        (AppStatus::UpToDate, msg!(SystemUpToDateHeld, manager = manager))
+    } else {
+        (AppStatus::UpToDate, msg!(SystemUpToDate, manager = manager))
+    };
+    app.status = status;
+    app.set_status_reason(reason);
 }
 
 /// 확인된 취약점(실제 공격 또는 심각도 높음 이상)의 수정 버전이면 출시 대기를 적용하지 않는다.
@@ -633,6 +676,9 @@ fn populate_latest_from_sources(app: &mut AppEntry) {
     } else if let Some(avail) = app.winget.as_ref().and_then(|w| w.available_version.clone()) {
         app.latest_version_display = Some(version::display_version(&avail));
         app.latest_version_raw = Some(avail);
+    } else if let Some(target) = app.system_package.as_ref().and_then(|p| p.target(app.installed_version_raw.as_deref())) {
+        app.latest_version_display = Some(target.clone());
+        app.latest_version_raw = Some(target);
     } else if let Some(latest) = app.package.as_ref().and_then(|p| p.latest_version.clone()) {
         app.latest_version_display = Some(latest.clone());
         app.latest_version_raw = Some(latest);

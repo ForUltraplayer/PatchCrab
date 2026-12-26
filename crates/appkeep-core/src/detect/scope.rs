@@ -103,7 +103,12 @@ pub fn judge(app: &AppEntry, folders: &KnownFolders) -> InstallScopeInfo {
             _ => None,
         }
     });
+    let package = app
+        .system_package
+        .as_ref()
+        .map(|p| if p.user_install { InstallScope::User } else { InstallScope::Machine });
     let evidence: Vec<ScopeEvidence> = [
+        (ScopeSource::SystemPackage, package),
         (ScopeSource::UninstallEntry, app.registry_arp_id.as_deref().and_then(of_entry)),
         (ScopeSource::Winget, winget),
         // 제거 목록의 실행 파일은 다운로드 폴더에 남은 설치 파일일 때가 있어, 설치 폴더를 모를 때만 쓰고 다운로드 폴더는 뺀다.

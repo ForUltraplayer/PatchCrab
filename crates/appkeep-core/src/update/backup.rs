@@ -5,6 +5,7 @@ use crate::message::Message;
 use crate::model::SCHEMA_VERSION;
 use crate::update::host;
 use crate::update::install_state::{InstallState, StateBasis};
+use crate::update::system::SystemRevert;
 use crate::update::tool::ToolReinstall;
 use crate::{AppKeepError, Result};
 use chrono::Utc;
@@ -49,6 +50,9 @@ pub struct BackupRecord {
     /// npm · uv 도구는 파일을 복사하지 않고 이전 버전을 다시 설치해 되돌린다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reinstall: Option<ToolReinstall>,
+    /// flatpak · snap은 저장소에 남아 있는 이전 커밋이나 리비전으로 되돌린다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_revert: Option<SystemRevert>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,6 +395,7 @@ pub fn create_portable_backup_with_space_check(
         executable_path: None,
         previous_applied_version: None,
         reinstall: None,
+        system_revert: None,
     };
     save_backup_meta(&record)?;
     Ok(record)
@@ -402,6 +407,25 @@ pub fn create_reinstall_record(
     app: &crate::model::AppEntry,
     reinstall: ToolReinstall,
 ) -> Result<BackupRecord> {
+    create_version_record(backups_dir, app, Some(reinstall.version.clone()), Some(reinstall), None)
+}
+
+/// flatpak · snap을 되돌릴 커밋이나 리비전을 기록한다.
+pub fn create_system_record(
+    backups_dir: &Path,
+    app: &crate::model::AppEntry,
+    revert: SystemRevert,
+) -> Result<BackupRecord> {
+    create_version_record(backups_dir, app, revert.version.clone(), None, Some(revert))
+}
+
+fn create_version_record(
+    backups_dir: &Path,
+    app: &crate::model::AppEntry,
+    from_version: Option<String>,
+    reinstall: Option<ToolReinstall>,
+    system_revert: Option<SystemRevert>,
+) -> Result<BackupRecord> {
     let now = Utc::now();
     let backup_id = format!("bk-{}-{}", now.format("%Y%m%d%H%M%S"), now.timestamp_subsec_millis());
     let backup_dir = backups_dir.join(sanitize_path_segment(&app.id)).join(&backup_id);
@@ -410,7 +434,7 @@ pub fn create_reinstall_record(
         backup_id,
         app_id: app.id.clone(),
         app_name: app.name.clone(),
-        from_version: Some(reinstall.version.clone()),
+        from_version,
         created_at: now.to_rfc3339(),
         target_path: app.install_location.clone().unwrap_or_default(),
         is_single_file: false,
@@ -424,7 +448,8 @@ pub fn create_reinstall_record(
         rolled_back_at: None,
         executable_path: None,
         previous_applied_version: None,
-        reinstall: Some(reinstall),
+        reinstall,
+        system_revert,
     };
     save_backup_meta(&record)?;
     Ok(record)
@@ -966,6 +991,7 @@ pub fn snapshot_pre_rollback_state(backup: &BackupRecord, guard_dir: &Path) -> R
         executable_path: None,
         previous_applied_version: None,
         reinstall: None,
+        system_revert: None,
     })
 }
 

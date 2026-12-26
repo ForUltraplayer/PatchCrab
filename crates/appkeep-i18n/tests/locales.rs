@@ -255,7 +255,7 @@ fn every_core_code_has_text_in_every_language() {
     let shared = [
         ("status", all!(AppStatus { Outdated, Recent, NeedsCheck, UpToDate, Untracked, Ignored })),
         ("status_code", status_code),
-        ("management", all!(ManagementChannel { Github, Winget, Both, Unmanaged, Npm, Uv })),
+        ("management", all!(ManagementChannel { Github, Winget, Both, Unmanaged, Npm, Uv, Apt, Flatpak, Snap })),
         ("management", package_manager.clone()),
         ("registry", package_manager),
         ("severity", severity),
@@ -326,12 +326,13 @@ fn every_core_code_has_text_in_every_language() {
                 OriginRecordCandidate,
                 NpmGlobalFolder,
                 UvToolReceipt,
+                SystemPackage,
                 None,
             }),
         ),
         ("origin_evidence", link_evidence),
         ("origin_match", origin_match),
-        ("method", all!(UpdateMethod { Winget, GithubInstaller, GithubPortable, Npm, Uv })),
+        ("method", all!(UpdateMethod { Winget, GithubInstaller, GithubPortable, Npm, Uv, Apt, Flatpak, Snap, GithubDeb })),
         (
             "outcome",
             all!(HistoryOutcome {
@@ -347,11 +348,11 @@ fn every_core_code_has_text_in_every_language() {
         ("verification", all!(VerificationKind { GithubDigest, ChecksumFile, None })),
         ("not_run", all!(NotRunReason { Stopped, Cancelled, NetworkLost })),
         ("install_scope", all!(InstallScope { Machine, User, Unknown })),
-        ("scope_source", all!(ScopeSource { UninstallEntry, Winget, FileLocation })),
+        ("scope_source", all!(ScopeSource { UninstallEntry, Winget, FileLocation, SystemPackage })),
         ("winget_match", all!(WingetMatch { Matched, NotMatched, CheckFailed })),
         ("version_evidence", vec!["release_digest".to_string()]),
         ("received_reason", all!(ReceivedReason { Installer, SameRepo, SameProduct, SameReleaseFile })),
-        ("uninstall_method", all!(UninstallMethod { Registered, Msi, Winget, RecycleBin, ToolCommand })),
+        ("uninstall_method", all!(UninstallMethod { Registered, Msi, Winget, RecycleBin, ToolCommand, Apt, Flatpak, Snap })),
         ("autostart", all!(AutostartKind { RunKey, StartupFolder, ScheduledTask, Service })),
         ("core", codes(MessageCode::ALL)),
     ];

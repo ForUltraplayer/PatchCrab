@@ -261,6 +261,12 @@ fn summary(app: &AppEntry, is_public: &dyn Fn(&str) -> bool) -> Value {
             "manager": p.manager, "name": p.name, "origin": p.origin, "latest_version": p.latest_version,
             "command_unavailable": p.command_unavailable,
         })),
+        // 저장소 주소에는 회사 안에서만 쓰는 서버 이름이 있을 수 있어 넣지 않는다.
+        "system_package": app.system_package.as_ref().map(|p| json!({
+            "manager": p.manager, "name": p.name, "available_version": p.available_version, "revision": p.revision,
+            "available_revision": p.available_revision, "user_install": p.user_install, "held": p.held, "phased": p.phased,
+            "local": p.local, "index_time": p.index_time, "lookup_error": p.lookup_error,
+        })),
         "check": {
             "checked_at": app.check_meta.checked_at,
             "stale_due_to_rate_limit": app.check_meta.stale_due_to_rate_limit,
@@ -287,7 +293,7 @@ fn last_plan_item(paths: &AppPaths, app: &AppEntry) -> Option<Value> {
         let mut value = serde_json::to_value(item).ok()?;
         // 실행 중인 프로세스는 이름(`running_processes`)만 남기고, 실행한 다른 프로그램과 경로는 뺀다.
         value.as_object_mut()?.remove("running");
-        Some(json!({ "plan_id": plan.plan_id, "created_at": plan.created_at, "item": value }))
+        Some(json!({ "plan_id": plan.plan_id, "created_at": plan.created_at, "also_changed": plan.also_changed, "item": value }))
     })
 }
 

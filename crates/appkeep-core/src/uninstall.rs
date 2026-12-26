@@ -5,11 +5,14 @@ use crate::diagnostics::log::{Event, ItemFinished, RunKind};
 use crate::diagnostics::run::Recorder;
 use crate::detect::{pe_version, portable, registry, tool_command, winget};
 use crate::message::Message;
-use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, SCHEMA_VERSION, SourceKind, sentence};
+use crate::model::{
+    AppConfig, AppEntry, InventorySnapshot, PackageManager, SCHEMA_VERSION, SourceKind, SystemManager, SystemPackage, sentence,
+};
 use crate::paths::folder_key;
 use crate::state::{AppPaths, ConfigStore, InventoryStore, normalize_exe_path_key, write_json_atomic};
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::sys::{self, ShellExecOutcome};
+use crate::update::system::{self, NoRoot, SystemRunner};
 use crate::update::{HistoryOutcome, HistoryRecord, HistoryStore, RunLock};
 use crate::{AppKeepError, Result, detect, load_config, status};
 use chrono::Utc;
@@ -54,6 +57,9 @@ pub enum UninstallMethod {
     RecycleBin,
     /// AppKeep이 실행하지 않고 명령만 보여 주는 npm · uv 도구
     ToolCommand,
+    Apt,
+    Flatpak,
+    Snap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +78,10 @@ pub enum UninstallBlock {
     SharedFolder,
     RecycleUnavailable,
     FileMissing,
+    /// 지우면 배포판이 동작하지 않을 수 있는 패키지
+    EssentialPackage,
+    /// 배포판의 관리자가 지울 수 없다고 판단함
+    SystemConflict,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +108,9 @@ pub struct UninstallPlan {
     /// 옮길 폴더 바로 아래에 있는, 제품 이름이 다른 실행 파일. 함께 쓰는 프로그램일 수 있어 알려 준다.
     #[serde(default)]
     pub other_programs: Vec<String>,
+    /// 이 프로그램이 있어야 동작하여 함께 지워지는 배포판 패키지
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_removed: Vec<String>,
     /// 휴지통에서 되돌릴 수 있음
     pub can_restore: bool,
     pub requires_admin: bool,
@@ -144,6 +157,7 @@ enum Target {
     Program { exe: PathBuf, params: String },
     Winget { package_id: String },
     Recycle { path: PathBuf },
+    System { package: SystemPackage },
 }
 
 type ReadUninstallInfo = Arc<dyn Fn(&str) -> Option<registry::UninstallInfo> + Send + Sync>;
@@ -158,6 +172,7 @@ pub struct UninstallRuntime {
     pub child_wait_limit: Duration,
     /// 사용자가 기다리기를 멈춤. 실행 중인 제거 프로그램은 끝내지 않는다.
     pub stop_waiting: Arc<AtomicBool>,
+    pub system: SystemRunner,
 }
 
 impl Default for UninstallRuntime {
@@ -168,6 +183,7 @@ impl Default for UninstallRuntime {
             hide_window: false,
             child_wait_limit: CHILD_WAIT_LIMIT,
             stop_waiting: Arc::default(),
+            system: SystemRunner::default(),
         }
     }
 }
@@ -240,6 +256,7 @@ pub async fn execute_uninstall_with(
     rec.item(&app, method_name(method), None);
     rec.stage(&app.id, "apply");
     let (outcome, reason, next) = match target {
+        Target::System { package } => Box::pin(run_system(&app, &package, &runtime.system, &rec)).await,
         Target::Program { exe, params } => run_registered(&app, exe, params, runtime, &rec).await?,
         Target::Winget { package_id } => run_winget(&app, &package_id, &rec).await,
         Target::Recycle { path } => {
@@ -335,6 +352,7 @@ fn build_plan(
         file_count: 0,
         total_bytes: 0,
         other_programs: Vec::new(),
+        also_removed: Vec::new(),
         can_restore: false,
         requires_admin: false,
         running_processes: running.names(),
@@ -372,6 +390,9 @@ fn build_plan(
         plan.total_bytes,
         plan.files
     ));
+    if !plan.also_removed.is_empty() {
+        hasher.update(format!("|{:?}", plan.also_removed));
+    }
     plan.fingerprint = hex::encode(hasher.finalize());
     plan.plan_id = format!("uninstall-{}-{}", now.format("%Y%m%d%H%M%S"), &plan.fingerprint[..12]);
     (plan, target)
@@ -402,6 +423,9 @@ fn protected_kind(app: &AppEntry) -> Option<Blocked> {
     } else if app.package.is_some() && app.sources.iter().all(|s| matches!(s, SourceKind::Npm | SourceKind::Uv)) {
         // 명령은 find_target에서 채운다.
         None
+    } else if app.system_package.is_some() {
+        // 필요한 패키지인지는 이름이 아니라 배포판이 정한 등급으로 find_target에서 확인한다.
+        None
     } else if status::is_driver_entry(app) {
         Some((UninstallBlock::Driver, msg!(UninstallBlockedDriver)))
     } else if status::is_runtime_entry(app) {
@@ -428,6 +452,9 @@ fn find_target(
     runtime: &UninstallRuntime,
     plan: &mut UninstallPlan,
 ) -> std::result::Result<Target, Blocked> {
+    if let Some(package) = &app.system_package {
+        return system_target(package, &runtime.system, plan);
+    }
     if app.sources.contains(&SourceKind::Registry) {
         let missing = || (UninstallBlock::NoUninstaller, msg!(UninstallNoUninstaller));
         let arp_id = app.registry_arp_id.as_deref().ok_or_else(missing)?;
@@ -476,6 +503,33 @@ fn find_target(
         return Ok(Target::Recycle { path });
     }
     winget_target(app, plan)
+}
+
+fn system_target(package: &SystemPackage, runner: &SystemRunner, plan: &mut UninstallPlan) -> std::result::Result<Target, Blocked> {
+    let conflict = |reason| (UninstallBlock::SystemConflict, reason);
+    plan.method = Some(match package.manager {
+        SystemManager::Apt => UninstallMethod::Apt,
+        SystemManager::Flatpak => UninstallMethod::Flatpak,
+        SystemManager::Snap => UninstallMethod::Snap,
+    });
+    plan.command = system::remove_command_text(package);
+    plan.requires_admin = !sys::is_process_elevated() && !package.user_install;
+    if package.essential {
+        return Err((UninstallBlock::EssentialPackage, msg!(UninstallEssential)));
+    }
+    if package.manager == SystemManager::Apt {
+        let simulation = runner.simulate(&system::apt_remove_action(package).map_err(conflict)?);
+        if let Some(detail) = simulation.error {
+            return Err(conflict(msg!(UninstallSimulationFailed, detail = detail)));
+        }
+        let essential = detect::system::apt::essential_packages(&runner.tools)
+            .ok_or_else(|| conflict(msg!(SystemListFailed, manager = "apt")))?;
+        plan.also_removed = simulation.others(&[&package.name]).into_iter().filter(|c| c.to.is_none()).map(|c| c.name).collect();
+        if simulation.removes_essential || simulation.changes.iter().any(|c| c.to.is_none() && essential.contains(&c.name)) {
+            return Err((UninstallBlock::EssentialPackage, msg!(UninstallEssential)));
+        }
+    }
+    Ok(Target::System { package: package.clone() })
 }
 
 fn winget_target(app: &AppEntry, plan: &mut UninstallPlan) -> std::result::Result<Target, Blocked> {
@@ -791,6 +845,29 @@ fn classify_registered(run: ShellExecOutcome, gone: bool) -> Outcome {
     }
 }
 
+/// 배포판의 관리자로 지우고, 목록에서 없어졌는지 다시 읽어 확인한다.
+async fn run_system(app: &AppEntry, package: &SystemPackage, runner: &SystemRunner, rec: &Recorder) -> Outcome {
+    let done = match runner.remove(package, &app.id, rec).await {
+        Ok(done) => done,
+        Err(e) => return (HistoryOutcome::Failed, e, Some(msg!(NextUninstallAgain))),
+    };
+    let remaining = detect::system::read_installed(&runner.tools, package.manager).await;
+    match remaining.map(|list| !list.iter().any(|i| i.is(package))) {
+        Ok(true) if package.manager == SystemManager::Apt => (HistoryOutcome::Uninstalled, msg!(UninstallDoneAptConfig), None),
+        Ok(true) => (HistoryOutcome::Uninstalled, msg!(UninstallDone), None),
+        _ if done.no_root == Some(NoRoot::Declined) => (HistoryOutcome::UserCancelled, msg!(UninstallCancelled), None),
+        Err(_) => (
+            HistoryOutcome::NeedsVerification,
+            msg!(SystemListFailed, manager = package.manager.name()),
+            Some(msg!(NextRefreshList)),
+        ),
+        Ok(false) => {
+            let problem = system::explain(package.manager, &done);
+            (HistoryOutcome::Failed, problem.reason, Some(problem.next))
+        }
+    }
+}
+
 async fn run_winget(app: &AppEntry, package_id: &str, rec: &Recorder) -> Outcome {
     let started = Instant::now();
     let code = match winget::uninstall_id(package_id).await {
@@ -872,6 +949,9 @@ fn method_name(method: UninstallMethod) -> &'static str {
         UninstallMethod::Registered => "uninstall_registered",
         UninstallMethod::Msi => "uninstall_msi",
         UninstallMethod::Winget => "uninstall_winget",
+        UninstallMethod::Apt => "uninstall_apt",
+        UninstallMethod::Flatpak => "uninstall_flatpak",
+        UninstallMethod::Snap => "uninstall_snap",
         UninstallMethod::RecycleBin | UninstallMethod::ToolCommand => "uninstall_recycle_bin",
     }
 }

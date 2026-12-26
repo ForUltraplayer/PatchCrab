@@ -381,6 +381,18 @@ async fn probe(
         };
         return (state, Some(StateBasis::ToolList), version);
     }
+    if let Some(package) = &app.system_package {
+        let Ok(list) = crate::detect::system::read_installed(&runtime.system().tools, package.manager).await else {
+            return (InstallState::Unknown, None, None);
+        };
+        let now = list.into_iter().find(|i| i.is(package));
+        let state = match &now {
+            None => InstallState::Removed,
+            Some(i) if i.version == marked.from_version && i.revision == package.revision => InstallState::Kept,
+            Some(_) => InstallState::Changed,
+        };
+        return (state, Some(StateBasis::SystemPackageList), now.and_then(|i| i.version));
+    }
     let found_before = app.winget.as_ref().and_then(|w| w.found_by_id);
     let (probe, basis) =
         install_state::probe(app, &known, found_before, || runtime.registry(), &runtime.winget_exe()).await;
