@@ -54,6 +54,9 @@ pub struct BackupRecord {
     /// flatpak · snap은 저장소에 남아 있는 이전 커밋이나 리비전으로 되돌린다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_revert: Option<SystemRevert>,
+    /// 백업을 보관하지 않는 설정에서 만든 백업. 이 버전이 설치된 것을 확인하면 지운다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -444,6 +447,7 @@ pub fn create_portable_backup_with_space_check(
         previous_applied_version: None,
         reinstall: None,
         system_revert: None,
+        delete_after: None,
     };
     save_backup_meta(&record)?;
     Ok(record)
@@ -498,6 +502,7 @@ fn create_version_record(
         previous_applied_version: None,
         reinstall,
         system_revert,
+        delete_after: None,
     };
     save_backup_meta(&record)?;
     Ok(record)
@@ -1039,6 +1044,7 @@ pub fn snapshot_pre_rollback_state(backup: &BackupRecord, guard_dir: &Path) -> R
         previous_applied_version: None,
         reinstall: None,
         system_revert: None,
+        delete_after: None,
     })
 }
 
@@ -1059,6 +1065,18 @@ pub fn delete_backup_dir(backups_dir: &Path, backup: &BackupRecord) -> Result<bo
     remove_dir_inside_root(Path::new(&backup.backup_dir), &canon_root)
 }
 
+/// 백업 폴더의 기록. 복사하다가 멈춘 폴더에는 없다.
+pub(crate) fn read_backup_meta(dir: &Path) -> Option<BackupRecord> {
+    let mut record: BackupRecord = serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).ok()?).ok()?;
+    // meta.json에 적힌 경로 문자열 대신 실제로 읽은 폴더 경로를 신뢰한다.
+    record.backup_dir = dir.to_string_lossy().to_string();
+    record.payload_dir = dir.join("payload").to_string_lossy().to_string();
+    for file in &mut record.preserved_config_files {
+        file.new_default_path = dir.join("new-defaults").join(&file.relative_path).to_string_lossy().to_string();
+    }
+    Some(record)
+}
+
 pub fn list_backups_for_app(backups_dir: &Path, app_id: &str) -> Vec<BackupRecord> {
     let app_dir = backups_dir.join(sanitize_path_segment(app_id));
     let Ok(entries) = fs::read_dir(app_dir) else {
@@ -1070,20 +1088,8 @@ pub fn list_backups_for_app(backups_dir: &Path, app_id: &str) -> Vec<BackupRecor
             continue;
         };
         let actual_dir = entry.path();
-        if !actual_dir.is_dir() {
-            continue;
-        }
-        let meta = actual_dir.join("meta.json");
-        if let Ok(text) = fs::read_to_string(meta)
-            && let Ok(mut record) = serde_json::from_str::<BackupRecord>(&text)
-        {
-            // meta.json에 적힌 경로 문자열 대신 실제로 읽은 폴더 경로를 신뢰한다.
-            record.backup_dir = actual_dir.to_string_lossy().to_string();
-            record.payload_dir = actual_dir.join("payload").to_string_lossy().to_string();
-            for file in &mut record.preserved_config_files {
-                file.new_default_path = actual_dir.join("new-defaults").join(&file.relative_path).to_string_lossy().to_string();
-            }
-            out.push(record);
+        if is_real_dir(&actual_dir) {
+            out.extend(read_backup_meta(&actual_dir));
         }
     }
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -1102,48 +1108,36 @@ pub fn find_backup(
     }
 }
 
-/// 앱별 최대 보관 개수와 전체 최대 용량(MB)을 넘는 오래된 백업을 정리한다.
-/// 앱별 최신 백업 1개는 용량 상한을 넘더라도 삭제하지 않으며, 백업 루트 내부의 실제 폴더만 삭제한다.
-pub fn prune_backups(
-    backups_dir: &Path,
-    max_count_per_app: usize,
-    max_total_mb: u64,
-) -> Result<usize> {
+/// 한도에 맞추려고 지울 백업과, 지운 뒤에 남는 용량
+#[derive(Debug, Default)]
+pub(crate) struct PrunePlan {
+    pub remove: Vec<(PathBuf, BackupRecord)>,
+    pub remaining_bytes: u64,
+}
+
+/// 앱별 최대 보관 개수와 전체 최대 용량(MB)을 넘는 오래된 백업을 고른다.
+/// 앱별 최신 백업 1개는 용량 상한을 넘더라도 고르지 않는다.
+pub(crate) fn plan_prune(backups_dir: &Path, max_count_per_app: usize, max_total_mb: u64) -> Result<PrunePlan> {
     if !backups_dir.is_dir() {
-        return Ok(0);
+        return Ok(PrunePlan::default());
     }
-    let canon_root = fs::canonicalize(backups_dir)?;
     let keep_per_app = max_count_per_app.max(1);
-    let mut removed = 0usize;
+    let mut plan = PrunePlan::default();
     let mut removable_candidates: Vec<(PathBuf, BackupRecord)> = Vec::new();
-    let mut protected_total: u64 = 0;
 
     for app_entry_res in fs::read_dir(backups_dir)? {
         let app_entry = app_entry_res?;
         let app_path = app_entry.path();
-        if !app_path.is_dir() {
-            continue;
-        }
-        if app_entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with('_'))
-        {
+        let internal = app_entry.file_name().to_str().is_some_and(|n| n.starts_with('_'));
+        if internal || !is_real_dir(&app_path) {
             continue;
         }
         let mut records: Vec<(PathBuf, BackupRecord)> = Vec::new();
         for bk_res in fs::read_dir(&app_path)? {
-            let bk = bk_res?;
-            let actual_dir = bk.path();
-            if !actual_dir.is_dir() {
-                continue;
-            }
-            let meta = actual_dir.join("meta.json");
-            if let Ok(text) = fs::read_to_string(&meta)
-                && let Ok(mut rec) = serde_json::from_str::<BackupRecord>(&text)
+            let actual_dir = bk_res?.path();
+            if is_real_dir(&actual_dir)
+                && let Some(rec) = read_backup_meta(&actual_dir)
             {
-                rec.backup_dir = actual_dir.to_string_lossy().to_string();
-                rec.payload_dir = actual_dir.join("payload").to_string_lossy().to_string();
                 records.push((actual_dir, rec));
             }
         }
@@ -1157,11 +1151,9 @@ pub fn prune_backups(
             }
             if active_seen == 0 {
                 // 앱별 최신 활성 백업은 어떤 상한 조건에서도 보존한다.
-                protected_total = protected_total.saturating_add(rec.size_bytes);
+                plan.remaining_bytes = plan.remaining_bytes.saturating_add(rec.size_bytes);
             } else if active_seen >= keep_per_app {
-                if remove_dir_inside_root(&actual_dir, &canon_root)? {
-                    removed += 1;
-                }
+                plan.remove.push((actual_dir, rec));
             } else {
                 removable_candidates.push((actual_dir, rec));
             }
@@ -1170,29 +1162,61 @@ pub fn prune_backups(
     }
 
     let limit_bytes = max_total_mb.saturating_mul(1024 * 1024);
-    let mut total = protected_total
+    plan.remaining_bytes = plan
+        .remaining_bytes
         .saturating_add(removable_candidates.iter().map(|(_, r)| r.size_bytes).sum::<u64>());
     removable_candidates.sort_by(|a, b| a.1.created_at.cmp(&b.1.created_at));
     for (actual_dir, rec) in removable_candidates {
-        if total <= limit_bytes {
+        if plan.remaining_bytes <= limit_bytes {
             break;
         }
-        if remove_dir_inside_root(&actual_dir, &canon_root)? {
-            total = total.saturating_sub(rec.size_bytes);
+        plan.remaining_bytes = plan.remaining_bytes.saturating_sub(rec.size_bytes);
+        plan.remove.push((actual_dir, rec));
+    }
+    Ok(plan)
+}
+
+/// [`plan_prune`]이 고른 백업을 지운다. 백업 루트 내부의 실제 폴더만 삭제한다.
+pub fn prune_backups(
+    backups_dir: &Path,
+    max_count_per_app: usize,
+    max_total_mb: u64,
+) -> Result<usize> {
+    let plan = plan_prune(backups_dir, max_count_per_app, max_total_mb)?;
+    if plan.remove.is_empty() {
+        return Ok(0);
+    }
+    let canon_root = fs::canonicalize(backups_dir)?;
+    let mut removed = 0usize;
+    for (dir, _) in plan.remove {
+        if remove_dir_inside_root(&dir, &canon_root)? {
             removed += 1;
         }
     }
-
     Ok(removed)
 }
 
-fn remove_dir_inside_root(dir: &Path, canon_root: &Path) -> Result<bool> {
+/// 링크나 정션이 아닌 폴더
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// 백업 폴더 안의 실제 폴더인지 확인하고 정규화한 경로를 돌려준다. 폴더가 없으면 `None`이다.
+/// 다른 백업을 가리키는 링크를 따라가지 않도록, 링크는 백업 폴더 안을 가리켜도 거절한다.
+pub(crate) fn check_inside_root(dir: &Path, canon_root: &Path) -> Result<Option<PathBuf>> {
     let Ok(canon_dir) = fs::canonicalize(dir) else {
-        return Ok(false);
+        return Ok(None);
     };
-    if !canon_dir.starts_with(canon_root) || canon_dir == *canon_root {
+    if !is_real_dir(dir) || !canon_dir.starts_with(canon_root) || canon_dir == *canon_root {
         return Err(PatchCrabError::InvalidInput(msg!(BackupDeleteOutsideRoot, path = dir.display())));
     }
+    Ok(Some(canon_dir))
+}
+
+pub(crate) fn remove_dir_inside_root(dir: &Path, canon_root: &Path) -> Result<bool> {
+    let Some(canon_dir) = check_inside_root(dir, canon_root)? else {
+        return Ok(false);
+    };
     fs::remove_dir_all(&canon_dir)?;
     Ok(true)
 }
@@ -1225,6 +1249,11 @@ fn validate_relative_entry(raw: &str) -> Result<PathBuf> {
         return Err(PatchCrabError::InvalidInput(msg!(BackupPathEmpty, path = raw)));
     }
     Ok(out)
+}
+
+/// 폴더 안 파일의 크기를 더한다. 링크가 가리키는 파일은 세지 않는다.
+pub(crate) fn folder_size(dir: &Path) -> Result<u64> {
+    measure_dir_size_strict(dir, dir, &mut Vec::new())
 }
 
 fn measure_dir_size_strict(root: &Path, dir: &Path, skipped: &mut Vec<String>) -> Result<u64> {
@@ -1309,7 +1338,7 @@ pub(crate) fn collect_relative_files_strict(
     Ok(())
 }
 
-fn sanitize_path_segment(raw: &str) -> String {
+pub(crate) fn sanitize_path_segment(raw: &str) -> String {
     raw.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {

@@ -454,6 +454,8 @@ export interface AppEntry {
   publisher: string | null;
   installed_version_raw: string | null;
   installed_version_display: string | null;
+  /** 설치한 릴리스의 버전을 설치 버전으로 쓸 때, 프로그램이 등록한 버전 */
+  own_version?: string;
   latest_version_raw: string | null;
   latest_version_display: string | null;
   status: AppStatus;
@@ -553,6 +555,7 @@ export interface AppConfig {
   show_download_archives?: boolean;
   backup_max_count?: number;
   backup_max_mb?: number;
+  keep_backups?: boolean;
   risk_overrides?: Record<string, UpdateRiskTier>;
   notes?: Record<string, string>;
   origin_hidden?: string[];
@@ -888,7 +891,7 @@ export interface UpdateProgressEvent {
   item_index: number;
   item_total: number;
   completed: OutcomeCounts;
-  waiting_for: "installer_window" | "admin_approval" | "leftover_process" | null;
+  waiting_for: "installer_window" | "admin_approval" | "leftover_process" | "windows_prompt" | null;
   stage: string;
   cancellable: boolean;
   downloaded_bytes: number;
@@ -989,6 +992,33 @@ export interface BackupRecord {
   reinstall?: { manager: PackageManager; name: string; version: string; updated_to: string } | null;
 }
 
+/** 설정에 보여 주는 백업 하나 */
+export interface StoredBackup {
+  backup_id: string;
+  app_id?: string;
+  app_name: string;
+  version: string | null;
+  created_at: string | null;
+  size_bytes: number;
+  restorable: boolean;
+  leftover: boolean;
+}
+
+export interface BackupList {
+  total_bytes: number;
+  keep_backups: boolean;
+  max_count: number;
+  max_mb: number;
+  over_limit: boolean;
+  /** 큰 것부터 */
+  backups: StoredBackup[];
+}
+
+export interface RemovedBackups {
+  removed: StoredBackup[];
+  failed: { backup_id: string; app_name: string; message: string; message_i18n: Message }[];
+}
+
 export interface HistoryRecord {
   history_id: string;
   app_id: string;
@@ -1044,4 +1074,6 @@ export interface QaPayload
   qaClose?: Record<string, CloseView>;
   qaInterrupted?: Interruption;
   qaDiagnostics?: DiagnosticsPreview;
+  qaBackups?: BackupList;
+  qaBackupSizes?: Record<string, number>;
 }

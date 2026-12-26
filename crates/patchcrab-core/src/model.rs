@@ -1,6 +1,7 @@
 //! @file model.rs
 //! @brief PatchCrab 공용 데이터 모델 · 스키마 버전 · 안정적 프로그램 ID 생성
 
+use crate::installed_release::InstalledRelease;
 use crate::message::Message;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SCHEMA_VERSION: &str = "2.0";
+
+fn default_keep_backups() -> bool {
+    true
+}
 
 fn default_backup_max_count() -> usize {
     3
@@ -1368,6 +1373,12 @@ pub struct AppEntry {
     /// 설치 정보와 별도로 읽은 실행 파일의 버전. 설치 등록이 있는 프로그램만 채운다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executable_version: Option<ExecutableVersion>,
+    /// 설치 파일이 이전 버전을 등록해 따로 기억한 릴리스
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_release: Option<InstalledRelease>,
+    /// 위 릴리스의 버전을 설치 버전으로 쓸 때, 프로그램이 등록한 버전
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_version: Option<String>,
     #[serde(default)]
     pub install_scope: InstallScopeInfo,
     pub check_meta: CheckMeta,
@@ -1381,6 +1392,14 @@ pub struct OwnerUrlHint {
 }
 
 impl AppEntry {
+    /// 비교하고 표시할 설치 버전. 등록된 버전이 맞지 않는 것이 확인된 프로그램은 설치한 릴리스의 버전이다.
+    pub fn current_version(&self) -> Option<&str> {
+        match &self.installed_release {
+            Some(release) if release.is_valid(self) => Some(&release.version),
+            _ => self.installed_version_raw.as_deref(),
+        }
+    }
+
     pub fn set_status_reason(&mut self, reason: Message) {
         self.status_reason = reason.to_string();
         self.status_reason_i18n = Some(reason);
@@ -1485,6 +1504,9 @@ pub struct AppConfig {
     /// 다운로드 보관함(미매칭 압축 파일) 표시 여부
     #[serde(default)]
     pub show_download_archives: bool,
+    /// 무설치 프로그램을 업데이트한 뒤에도 백업을 보관할지. 끄면 업데이트하는 동안에만 둔다.
+    #[serde(default = "default_keep_backups")]
+    pub keep_backups: bool,
     /// 앱별 무설치 백업 최대 보관 개수
     #[serde(default = "default_backup_max_count")]
     pub backup_max_count: usize,
@@ -1542,6 +1564,7 @@ impl Default for AppConfig {
             skipped_versions: BTreeMap::new(),
             protected: BTreeSet::new(),
             show_download_archives: false,
+            keep_backups: default_keep_backups(),
             backup_max_count: default_backup_max_count(),
             backup_max_mb: default_backup_max_mb(),
             risk_overrides: BTreeMap::new(),

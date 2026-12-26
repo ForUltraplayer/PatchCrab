@@ -118,6 +118,8 @@ fn sample_snapshot() -> InventorySnapshot {
             itself: false,
             no_update_file: false,
             executable_version: None,
+            installed_release: None,
+            own_version: None,
             install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         },
@@ -178,6 +180,8 @@ fn sample_snapshot() -> InventorySnapshot {
             itself: false,
             no_update_file: false,
             executable_version: None,
+            installed_release: None,
+            own_version: None,
             install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         }],
@@ -327,6 +331,8 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     });
@@ -1823,6 +1829,69 @@ fn cli_refuses_to_run_while_the_app_holds_the_lock() {
     drop(lock);
     let (code, run) = npm.execute(&[id], plan_id);
     assert_eq!((code, run["succeeded"].as_u64()), (Some(0), Some(1)), "{run}");
+}
+
+#[test]
+fn cli_lists_and_deletes_backups_only_after_confirmation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, id) = (tmp.path().join("data"), "alpha-tool-11223344");
+    let paths = patchcrab_core::state::AppPaths::from_root(dir.clone());
+    InventoryStore::new(paths.inventory_path()).save(&sample_snapshot()).unwrap();
+    let run = |args: &[&str]| {
+        let (code, text) = run_in(&dir, &[&["--json"], args].concat());
+        (code, serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default())
+    };
+    // 백업 폴더가 없어도 오류 없이 빈 목록을 보여 준다.
+    let (code, empty) = run(&["backups"]);
+    assert_eq!((code, &empty["total_bytes"], &empty["backups"]), (Some(0), &0.into(), &serde_json::json!([])), "{empty}");
+    assert_eq!(run(&["rollback", id]).0, Some(3));
+    assert_eq!(run(&["backups", "remove"]).0, Some(2));
+
+    let app = tmp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(app.join("a.bin"), vec![1; 2048]).unwrap();
+    let make = || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        patchcrab_core::update::backup::create_portable_backup(id, "Alpha Tool", Some("1.0.0"), &app, &paths.backups_dir()).unwrap().backup_id
+    };
+    let (first, second) = (make(), make());
+    let (_, list) = run(&["backups", "list"]);
+    assert_eq!((list["backups"].as_array().unwrap().len(), &list["total_bytes"], &list["keep_backups"]), (2, &4096.into(), &true.into()), "{list}");
+
+    let (code, asked) = run(&["backups", "remove", &first, &second]);
+    assert_eq!((code, &asked["executed"], &asked["left_without_backup"]), (Some(11), &false.into(), &serde_json::json!(["Alpha Tool"])), "{asked}");
+    assert_eq!(run(&["backups", "remove", &first, "bk-missing", "--yes"]).0, Some(3));
+    let lock = patchcrab_core::update::RunLock::hold(&paths).unwrap();
+    let (code, refused) = run(&["backups", "remove", &first, "--yes"]);
+    assert_eq!((code, &refused["error_i18n"]["code"]), (Some(1), &"another_run_active".into()), "{refused}");
+    drop(lock);
+    assert_eq!(run(&["backups"]).1["backups"].as_array().unwrap().len(), 2);
+
+    let (code, done) = run(&["backups", "remove", &first, "--yes"]);
+    assert_eq!((code, &done["executed"], &done["freed_bytes"], &done["left_without_backup"]), (Some(0), &true.into(), &2048.into(), &serde_json::json!([])), "{done}");
+    assert_eq!(run(&["backups"]).1["backups"][0]["backup_id"], second.as_str());
+    assert_eq!(run(&["backups", "remove", &second, "--yes"]).0, Some(0));
+
+    // 지운 백업을 가리키는 기록이 남아 있어도 오류가 아니라 되돌릴 백업이 없다고 알린다. 폴더를 통째로 지운 때도 같다.
+    let history = serde_json::json!({ "schema_version": "2.0", "entries": [{
+        "history_id": "h1", "app_id": id, "app_name": "Alpha Tool", "timestamp": "2026-12-01T00:00:00Z", "method": "github_portable",
+        "from_version": "1.0.0", "to_version": "1.2.0", "artifact_name": null, "sha256": null, "outcome": "succeeded", "message": "x",
+        "next_action": null, "backup_id": second, "can_rollback": true,
+    }] });
+    std::fs::write(paths.history_path(), history.to_string()).unwrap();
+    for whole in [false, true] {
+        if whole {
+            std::fs::remove_dir_all(paths.backups_dir()).unwrap();
+        } else {
+            std::fs::create_dir_all(paths.backups_dir().join(id)).unwrap();
+        }
+        let (code, shown) = run(&["history"]);
+        assert_eq!((code, &shown["entries"][0]["can_rollback"]), (Some(0), &false.into()), "{shown}");
+        assert_eq!(run(&["backups"]).1["backups"], serde_json::json!([]));
+        for args in [&["rollback", id][..], &["rollback", id, "--backup", &second]] {
+            assert_eq!(run(args).0, Some(3), "{args:?}");
+        }
+    }
 }
 
 /// 업데이트 도중에 프로세스를 강제로 끝낸 뒤, 다음 명령이 그 사실을 알리고 결과를 확인하는지 본다.

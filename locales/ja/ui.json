@@ -529,6 +529,7 @@
   "update.waiting.installer_window": "インストーラーが閉じるのを待っています... 画面や確認が出ないときはタスクバーを確認してください。",
   "update.waiting.admin_approval": "winget の完了を待っています... 権限の確認が出たら応答してください (見えないときはタスクバー)。",
   "update.waiting.leftover_process": "残っているインストーラーやアンインストーラーの終了を待っています...",
+  "update.waiting.windows_prompt": "インストーラーはまだ起動していません。確認画面が見えないときはタスクバーを確認してください。",
   "update.attention_first": "{total} 件中 {count} 件はクリックや管理者確認が必要な場合があるため先に実行します。残りはそのまま実行します。",
   "update.behavior": "現在のバージョン",
   "update.removes_previous": "現在のバージョンを先に削除してから新しいバージョンをインストールします。インストールに失敗するとアプリがなくなる可能性があり、自分で作成した環境や設定も一緒に削除される可能性があります。必要なファイルは先にバックアップしてください。",
@@ -659,5 +660,16 @@
   "settings.remove_dir": "{path} を検索対象から外す",
   "language.ko": "한국어",
   "language.en": "English",
-  "language.ja": "日本語"
+  "language.ja": "日本語",
+  "backups.keep": "更新後もバックアップを残す",
+  "backups.no_rollback": "更新したアプリを元に戻せなくなります。",
+  "backups.select": "バックアップを選択: {name}",
+  "backups.delete_one": "バックアップを削除: {name}",
+  "backups.delete": "削除",
+  "backups.delete_and_save": "削除して保存",
+  "backups.delete_selected": "選択した {count} 件を削除 · {size}",
+  "backups.delete_confirm": "バックアップ {count} 件 ({size}) を削除しますか?",
+  "backups.limit_confirm": "新しい上限ではバックアップ {count} 件 ({size}) を削除します。",
+  "update.backup_estimate": "バックアップのサイズ: 約 {size}",
+  "update.rollback_off": "不可 (バックアップを残さない設定)"
 }

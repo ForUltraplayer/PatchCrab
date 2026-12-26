@@ -5,16 +5,17 @@
 mod sample;
 
 use patchcrab_core::model::{
-    AppEntry, AppStatus, CheckMeta, InstallerKind, InventorySnapshot, LinkEvidence,
+    AppConfig, AppEntry, AppStatus, CheckMeta, InstallerKind, InventorySnapshot, LinkEvidence,
     ManagementChannel, ReleaseAsset, ReleaseInfo, RepoLink, SCHEMA_VERSION, SourceKind,
 };
 #[cfg(windows)]
 use patchcrab_core::model::WingetInfo;
+use patchcrab_core::message::MessageCode;
 use patchcrab_core::state::{AppPaths, InventoryStore};
 use patchcrab_core::update::{
     BlockCode, HistoryOutcome, UpdateExecuteOptions, UpdateMethod, UpdateProgressEvent,
     UpdateRuntime, execute_update_plan_with_runtime, prepare_update_plan_with_client, rollback_app,
-    rollback_app_with_runtime,
+    rollback_app_with_runtime, stored_backups,
 };
 #[cfg(windows)]
 use patchcrab_core::update::SignerComparison;
@@ -201,6 +202,8 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     }
@@ -521,6 +524,8 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
@@ -950,6 +955,8 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
@@ -1844,6 +1851,8 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
@@ -1994,6 +2003,8 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         itself: false,
         no_update_file: false,
         executable_version: None,
+        installed_release: None,
+        own_version: None,
         install_scope: Default::default(),
         check_meta: CheckMeta::default(),
     };
@@ -2121,6 +2132,9 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
     };
     app.release = Some(rel_v52.clone());
     patchcrab_core::status::evaluate_app(&mut app, 3, Utc::now());
+    // 실행 파일 하나만 백업하므로 폴더 전체의 크기를 표시하지 않는다.
+    fs::write(portable_root.join("unrelated.bin"), vec![0; 4096]).unwrap();
+    let expected_backup = stored_backups::estimate_backup_bytes(&app);
     save_snap(&paths, vec![app]);
 
     let plan = prepare_update_plan_with_client(
@@ -2152,6 +2166,8 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
     .unwrap();
     assert_eq!(run.succeeded, 1, "res={:?}", run.results);
     assert!(run.results[0].reason.contains("SHA-256"));
+    let stored = stored_backups::list_stored(&paths, &patchcrab_core::load_config(&paths).unwrap()).backups;
+    assert_eq!((Some(stored[0].size_bytes), stored[0].size_bytes), (expected_backup, exe_v51.len() as u64));
     let bk_id = run.results[0].backup_id.clone().unwrap();
 
     // 재스캔 시 기록된 v5.2가 반영되고 이름·ID가 유지된다.
@@ -2783,4 +2799,143 @@ async fn names_files_that_the_new_version_no_longer_has() {
     let idle = UpdateRuntime { mock_running_processes: Some(vec![]), ..fixed_runtime() };
     rollback_app_with_runtime(&paths, "fake-left-11111111", second.backup_id.as_deref(), &idle).unwrap();
     assert_eq!(update(2).await.leftover_files, ["kept.dll", "플러그인/gone.dll"]);
+}
+
+/// 백업을 보관하지 않으면 실패할 때 되돌리는 데만 쓰고, 새 버전을 확인하면 바로 지운다.
+#[tokio::test]
+async fn without_kept_backups_an_update_still_restores_on_failure_and_leaves_nothing_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let app_dir = tmp.path().join("app");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::write(app_dir.join("demo.exe"), program(b"v1")).unwrap();
+    fs::write(app_dir.join("user.dat"), b"safe").unwrap();
+    let zip = make_zip_bytes(&[("demo.exe", &program(b"v2")), ("sub.dll", b"dll")]);
+    let digest = format!("sha256:{}", sha256_hex(&zip));
+    let base = spawn_asset_server(HashMap::from([("/pkg.zip".to_string(), zip)])).await;
+    let id = "fake-keep-11111111";
+    save_snap(&paths, vec![portable_app(id, &app_dir.to_string_lossy(), format!("{base}/pkg.zip"), Some(digest), false)]);
+
+    let idle = || UpdateRuntime { allow_insecure_localhost: true, mock_running_processes: Some(vec![]), ..fixed_runtime() };
+    let keep = |on: bool| {
+        let config = AppConfig { keep_backups: on, backup_max_count: 1, ..patchcrab_core::load_config(&paths).unwrap() };
+        fs::write(paths.config_path(), serde_json::to_string(&config).unwrap()).unwrap();
+    };
+    let update = |runtime: UpdateRuntime| {
+        let paths = &paths;
+        async move {
+            let plan = prepare_update_plan_with_client(paths, &[id.into()], &HashMap::new(), None, Some(&runtime)).await.unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let run = execute_update_plan_with_runtime(paths, &plan.plan_id, &UpdateExecuteOptions::default(), stop, &runtime, None).await.unwrap();
+            (plan.items[0].can_rollback, run.results.into_iter().next().unwrap())
+        }
+    };
+    let stored = || stored_backups::list_stored(&paths, &patchcrab_core::load_config(&paths).unwrap()).backups;
+    let v2 = || UpdateRuntime { mock_reprobed_version: Some("2.0.0".into()), ..idle() };
+
+    keep(false);
+    assert!(stored().is_empty());
+    let (offered, failed) = update(UpdateRuntime { fail_portable_on_rel: Some("sub.dll".into()), ..idle() }).await;
+    assert_eq!((offered, failed.outcome, failed.can_rollback), (false, HistoryOutcome::Failed, false));
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v1"));
+    assert!(!app_dir.join("sub.dll").exists() && stored().is_empty());
+
+    // 새 버전을 확인하지 못하면 백업을 남기지만, 되돌리기는 제공하지 않는다.
+    let (_, unsure) = update(UpdateRuntime { mock_reprobed_version: Some("1.0.0".into()), ..idle() }).await;
+    assert_eq!((unsure.outcome, unsure.can_rollback, unsure.backup_id), (HistoryOutcome::NeedsVerification, false, None));
+    assert_eq!(unsure.next_action_i18n.unwrap().code, MessageCode::NextCheckVersionManually);
+    let left = stored();
+    assert_eq!(left.len(), 1);
+    assert!(stored_backups::restorable_by_app(&paths).is_empty());
+    rollback_app_with_runtime(&paths, id, Some(&left[0].backup_id), &idle()).unwrap();
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v1"));
+
+    // 전에 보관한 백업은 개수 한도가 1이어도 그대로 있고, 그 백업으로 되돌리면 이번에 바뀐 파일도 돌아간다.
+    keep(true);
+    let apps = InventoryStore::new(paths.inventory_path()).load().unwrap().unwrap().apps;
+    let expected = stored_backups::estimate_backup_bytes(&apps[0]);
+    let (offered, kept) = update(v2()).await;
+    assert_eq!((offered, kept.can_rollback), (true, true));
+    assert_eq!(stored().iter().find(|b| Some(&b.backup_id) == kept.backup_id.as_ref()).map(|b| b.size_bytes), expected);
+    keep(false);
+    fs::remove_file(app_dir.join("sub.dll")).unwrap();
+    fs::write(app_dir.join("demo.exe"), program(b"v1")).unwrap();
+    let before: Vec<_> = stored().into_iter().map(|b| b.backup_id).collect();
+    let (_, done) = update(v2()).await;
+    assert_eq!((done.outcome, done.can_rollback, done.backup_id), (HistoryOutcome::Succeeded, false, None));
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v2"));
+    assert_eq!(stored().into_iter().map(|b| b.backup_id).collect::<Vec<_>>(), before);
+    rollback_app_with_runtime(&paths, id, kept.backup_id.as_deref(), &idle()).unwrap();
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v1"));
+    assert!(!app_dir.join("sub.dll").exists());
+    assert_eq!(fs::read(app_dir.join("user.dat")).unwrap(), b"safe");
+}
+
+/// 제작자가 설치 파일의 버전을 올리지 않은 릴리스. 받은 파일이 그 릴리스의 파일로 확인됐을 때만 설치한 것으로 끝낸다.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_installer_that_reports_an_old_version_is_recorded_as_the_release() {
+    use patchcrab_core::message::MessageCode;
+    use patchcrab_core::update::HistoryStore;
+    let tmp = tempfile::tempdir().unwrap();
+    // 옮긴 파일은 언어 파일(`.mui`)이 없어 다른 버전 값이 읽히므로 복사본에서 읽는다.
+    let installer = tmp.path().join("setup.exe");
+    fs::copy(std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32").join("lz32.dll"), &installer).unwrap();
+    let own = patchcrab_core::detect::pe_version::read_pe_metadata(&installer).unwrap().best_version().unwrap();
+    let payload = fs::read(&installer).unwrap();
+    let digest = format!("sha256:{}", sha256_hex(&payload));
+    let base = spawn_asset_server(HashMap::from([("/setup.exe".to_string(), payload)])).await;
+    let command = |code: i32| {
+        let path = tmp.path().join(format!("exit{code}.cmd"));
+        fs::write(&path, format!("@echo off\r\nexit /b {code}\r\n")).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    // (설치 전 등록된 버전, 종료 코드, GitHub의 해시, 결과, 문장)
+    let cases = [
+        (own.as_str(), 0, Some(&digest), HistoryOutcome::Succeeded, Some(MessageCode::ResultInstalledOwnVersion)),
+        ("1.0.0", 0, Some(&digest), HistoryOutcome::Succeeded, Some(MessageCode::ResultInstalledOwnVersion)),
+        (own.as_str(), 0, None, HistoryOutcome::NeedsVerification, Some(MessageCode::ResultInstallerSaysOldVersion)),
+        (own.as_str(), 1, Some(&digest), HistoryOutcome::Failed, None),
+        (own.as_str(), 1223, Some(&digest), HistoryOutcome::UserCancelled, None),
+    ];
+    for (i, (before, exit_code, digest, outcome, code)) in cases.into_iter().enumerate() {
+        let paths = AppPaths::from_root(tmp.path().join(format!("data{i}")));
+        let id = "own-version-12345678";
+        let mut app = portable_app(id, &tmp.path().join("app").to_string_lossy(), format!("{base}/setup.exe"), digest.cloned(), false);
+        app.sources = vec![SourceKind::Registry];
+        app.installed_version_raw = Some(before.into());
+        let release = app.release.as_mut().unwrap();
+        release.tag_name = "v99.0".into();
+        release.assets[0].name = "FakeApp-win-x64-setup.exe".into();
+        app.latest_version_raw = Some("v99.0".into());
+        save_snap(&paths, vec![app]);
+        let quiet = || UpdateRuntime { mock_running_processes: Some(vec![]), ..fixed_runtime() };
+        let plan = prepare_update_plan_with_client(&paths, &[id.into()], &HashMap::new(), None, Some(&quiet())).await.unwrap();
+        let run = execute_update_plan_with_runtime(
+            &paths,
+            &plan.plan_id,
+            &UpdateExecuteOptions { allow_unverified: true, ..Default::default() },
+            Arc::new(AtomicBool::new(false)),
+            &UpdateRuntime {
+                allow_insecure_localhost: true,
+                mock_installer_command_override: Some(command(exit_code)),
+                mock_reprobed_version: Some(own.clone()),
+                ..quiet()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let result = &run.results[0];
+        assert_eq!(result.outcome, outcome, "{i}: {}", result.reason);
+        let saved = &HistoryStore::new(paths.history_path()).load().unwrap()[0];
+        assert_eq!(saved.version_after.as_ref(), Some(&own), "{i}");
+        if let Some(code) = code {
+            assert_eq!(result.reason_i18n.as_ref().unwrap().code, code, "{i}");
+        }
+        if outcome == HistoryOutcome::Succeeded {
+            assert_eq!((saved.to_version.as_deref(), saved.target_version.as_deref(), saved.exit_code), (Some("v99.0"), Some("v99.0"), Some(0)));
+            assert_eq!(result.next_action, None);
+        }
+    }
 }

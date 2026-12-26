@@ -398,7 +398,8 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
     app.management = app.management_channel();
     app.status_code = None;
 
-    let installed_raw = app.installed_version_raw.clone();
+    let installed_raw = app.current_version().map(str::to_string);
+    app.own_version = app.installed_version_raw.clone().filter(|own| Some(own) != installed_raw.as_ref());
     app.installed_version_display = installed_raw.as_deref().map(version::display_version);
 
     let unclear_release_version = choose_release_version(app);
@@ -862,12 +863,12 @@ pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::{CheckMeta, LinkEvidence, ManagementChannel, ReleaseInfo, RepoLink, SourceKind};
     use chrono::Duration;
 
-    fn base_app(installed: Option<&str>) -> AppEntry {
+    pub(crate) fn base_app(installed: Option<&str>) -> AppEntry {
         AppEntry {
             id: "demo-12345678".into(),
             canonical_key: "reg:demo".into(),
@@ -937,6 +938,8 @@ mod tests {
             itself: false,
             no_update_file: false,
             executable_version: None,
+            installed_release: None,
+            own_version: None,
             install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         }

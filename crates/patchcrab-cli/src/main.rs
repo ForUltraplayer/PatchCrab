@@ -19,6 +19,7 @@ use patchcrab_core::update::{
     BlockCode, HistoryOutcome, HistoryStore, InstallState, PlanStore, RunControl, RunLock, UpdateExecuteOptions, UpdateProgressEvent,
     backup as update_backup, close_app_or_force, execute_update_plan, prepare_update_plan, rollback_any,
 };
+use patchcrab_core::update::stored_backups::{self, FailedRemoval, StoredBackup};
 use patchcrab_core::update::system::SystemRunner;
 use patchcrab_core::uninstall::{execute_uninstall, prepare_uninstall};
 use patchcrab_core::{
@@ -237,6 +238,11 @@ enum Commands {
         dry_run: bool,
     },
 
+    Backups {
+        #[command(subcommand)]
+        action: Option<BackupsAction>,
+    },
+
     Protect {
         id: String,
         #[arg(long)]
@@ -319,6 +325,17 @@ enum Commands {
         id: String,
         #[arg(long)]
         dry_run: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BackupsAction {
+    List,
+    Remove {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -566,6 +583,18 @@ struct RollbackOutput {
 }
 
 #[derive(Serialize)]
+struct RemoveBackupsOutput {
+    schema_version: &'static str,
+    /// 거짓이면 지우지 않고 대상만 보여 준 것이다.
+    executed: bool,
+    backups: Vec<StoredBackup>,
+    failed: Vec<FailedRemoval>,
+    /// 지우면 더는 되돌릴 수 없는 프로그램
+    left_without_backup: Vec<String>,
+    freed_bytes: u64,
+}
+
+#[derive(Serialize)]
 struct ErrorOutput {
     schema_version: &'static str,
     error: String,
@@ -625,6 +654,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             | Commands::Update { yes: true, .. }
             | Commands::Uninstall { yes: true, .. }
             | Commands::Rollback { dry_run: false, .. }
+            | Commands::Backups { action: Some(BackupsAction::Remove { yes: true, .. }) }
     );
     let tell_interrupted = |found: Option<Interruption>| {
         if let Some(found) = found {
@@ -2112,6 +2142,75 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             Ok(EXIT_OK)
         }
 
+        Commands::Backups { action } => match action.unwrap_or(BackupsAction::List) {
+            BackupsAction::List => {
+                let list = stored_backups::list_stored(&paths, &config);
+                if cli.json {
+                    print_json(&list)?;
+                    return Ok(EXIT_OK);
+                }
+                println!("{}", tr!(lang, "backups.title", size = text::size(list.total_bytes)));
+                if !list.keep_backups {
+                    println!("{}", tr!(lang, "backups.off"));
+                }
+                if list.over_limit {
+                    println!("{}", tr!(lang, "backups.over_limit"));
+                }
+                for b in &list.backups {
+                    print_backup(lang, b);
+                }
+                Ok(EXIT_OK)
+            }
+            BackupsAction::Remove { ids, yes } => {
+                let list = stored_backups::list_stored(&paths, &config).backups;
+                if let Some(unknown) = ids.iter().find(|id| !list.iter().any(|b| b.backup_id == **id)) {
+                    return Err(PatchCrabError::NotFound(msg!(StoredBackupNotFound, backup_id = unknown)));
+                }
+                let left_without_backup = stored_backups::left_without_backup(&list, &ids);
+                let (backups, failed) = if yes {
+                    let (lock, interrupted) = RunLock::acquire(&paths).await?;
+                    tell_interrupted(interrupted);
+                    let done = stored_backups::remove_stored(&lock, &paths, &ids)?;
+                    (done.removed, done.failed)
+                } else {
+                    (list.into_iter().filter(|b| ids.contains(&b.backup_id)).collect(), Vec::new())
+                };
+                let code = match (yes, failed.is_empty()) {
+                    (false, _) => EXIT_CONFIRM_REQUIRED,
+                    (true, false) => EXIT_PARTIAL_FAILURE,
+                    (true, true) => EXIT_OK,
+                };
+                let freed_bytes = backups.iter().map(|b| b.size_bytes).sum();
+                if cli.json {
+                    print_json(&RemoveBackupsOutput {
+                        schema_version: SCHEMA_VERSION,
+                        executed: yes,
+                        backups,
+                        failed,
+                        left_without_backup,
+                        freed_bytes,
+                    })?;
+                    return Ok(code);
+                }
+                for b in &backups {
+                    print_backup(lang, b);
+                }
+                for f in &failed {
+                    print_warning(lang, tr!(lang, "backups.remove_failed", name = &f.app_name, message = message(lang, &f.message_i18n)));
+                }
+                if yes {
+                    println!("{}", tr!(lang, "backups.removed", count = backups.len(), size = text::size(freed_bytes)));
+                } else {
+                    println!("{}", tr!(lang, "backups.to_remove", count = backups.len(), size = text::size(freed_bytes)));
+                    if !left_without_backup.is_empty() {
+                        println!("{}", tr!(lang, "backups.last", names = left_without_backup.join(", ")));
+                    }
+                    println!("{}", tr!(lang, "backups.confirm", command = format!("pcrab backups remove {} --yes", ids.join(" "))));
+                }
+                Ok(code)
+            }
+        },
+
         Commands::Protect { id, undo, dry_run } => {
             let app = find_app_in_inventory(&inv_store, &id)?;
             let before = serde_json::json!({ "protected": app.protected });
@@ -2186,6 +2285,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             if let Some(n) = limit {
                 entries.truncate(n);
             }
+            stored_backups::drop_missing_rollbacks(&paths, &mut entries);
             if cli.json {
                 print_json(&HistoryOutput {
                     schema_version: SCHEMA_VERSION,
@@ -2221,6 +2321,16 @@ fn find_app_in_inventory(inv_store: &InventoryStore, id: &str) -> patchcrab_core
         .into_iter()
         .find(|a| a.id == id)
         .ok_or_else(|| PatchCrabError::NotFound(Message::external(id)))
+}
+
+fn print_backup(lang: Lang, b: &StoredBackup) {
+    let state = match (b.leftover, b.restorable) {
+        (true, _) => format!(" [{}]", tr!(lang, "backups.leftover")),
+        (_, false) => format!(" [{}]", label(lang, "outcome", &HistoryOutcome::RolledBack)),
+        _ => String::new(),
+    };
+    let (version, created_at) = (b.version.as_deref().unwrap_or("-"), b.created_at.as_deref().unwrap_or("-"));
+    println!("{} | {} | {version} | {created_at} | {}{state}", b.backup_id, b.app_name, text::size(b.size_bytes));
 }
 
 fn preview_tag(lang: Lang, dry_run: bool) -> String {
@@ -2412,9 +2522,12 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
             lang,
             "detail.version",
             version =
-                version_change(lang, app, app.installed_version_raw.as_deref(), app.latest_version_raw.as_deref())
+                version_change(lang, app, app.current_version(), app.latest_version_raw.as_deref())
         )
     );
+    if let Some(own) = &app.own_version {
+        println!("  {}", tr!(lang, "version.own", version = version::display_version(own)));
+    }
     let scope_name = |scope| label(lang, "install_scope", scope);
     println!("{}", tr!(lang, "detail.install_scope", scope = scope_name(&app.install_scope.scope)));
     if app.install_scope.scope == InstallScope::Unknown && !app.install_scope.evidence.is_empty() {

@@ -22,6 +22,7 @@ pub mod running;
 pub mod services;
 pub mod space;
 pub mod staging;
+pub mod stored_backups;
 pub mod sys;
 pub mod system;
 pub mod tool;

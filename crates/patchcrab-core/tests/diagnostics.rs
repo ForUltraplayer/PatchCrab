@@ -8,7 +8,9 @@ use patchcrab_core::diagnostics::bundle::{self, Options};
 use patchcrab_core::diagnostics::log::log_dir;
 use patchcrab_core::diagnostics::log::{RunKind, install_panic_hook, log_files};
 use patchcrab_core::diagnostics::run::{Recorder, recover_with};
-use patchcrab_core::update::{HistoryOutcome, HistoryStore, InstallState, RunLock};
+use patchcrab_core::load_config;
+use patchcrab_core::model::AppConfig;
+use patchcrab_core::update::{HistoryOutcome, HistoryStore, InstallState, RunLock, backup, stored_backups};
 #[cfg(windows)]
 use patchcrab_core::update::{UpdateExecuteOptions, UpdateRuntime};
 #[cfg(windows)]
@@ -264,6 +266,34 @@ async fn tells_what_happened_to_a_run_that_was_cut_off() {
     assert_eq!(recover_with(&pc.paths, &runtime).await, None);
     drop(lock);
     assert!(recover_with(&pc.paths, &runtime).await.is_some());
+}
+
+/// 백업을 보관하지 않아도, 파일을 바꾸는 도중에 꺼졌으면 일부만 바뀌었을 수 있으므로 백업을 지우지 않는다.
+#[tokio::test]
+async fn keeps_the_only_backup_when_the_app_closed_while_replacing_files() {
+    for (stage, left) in [("apply", 1), ("post_verify", 0)] {
+        let pc = Pc::new();
+        let mut app = pc.install("Demo");
+        pc.save(vec![app.clone()]);
+        let config = AppConfig { keep_backups: false, ..load_config(&pc.paths).unwrap() };
+        fs::write(pc.paths.config_path(), serde_json::to_string(&config).unwrap()).unwrap();
+        let rec = Recorder::start(&pc.paths, RunKind::Update, 1, None);
+        rec.item(&app, "github_portable", Some("2.0.0"));
+        rec.stage(&app.id, stage);
+        let mut made = backup::create_portable_backup(&app.id, &app.name, Some("1.0.0"), &pc.path("Demo"), &pc.paths.backups_dir()).unwrap();
+        made.delete_after = Some("2.0.0".into());
+        backup::save_backup_meta(&made).unwrap();
+        std::mem::forget(rec);
+        recover_with(&pc.paths, &pc.runtime("exit /b 0")).await.unwrap();
+        let record = &HistoryStore::new(pc.paths.history_path()).load().unwrap()[0];
+        assert!(!record.can_rollback, "{stage}");
+
+        app.installed_version_raw = Some("2.0.0".into());
+        pc.save(vec![app]);
+        // 다음 실행을 시작할 때 지우다 만 백업을 정리한다.
+        drop(RunLock::acquire(&pc.paths).await.unwrap());
+        assert_eq!(stored_backups::list_stored(&pc.paths, &config).backups.len(), left, "{stage}");
+    }
 }
 
 /// 업데이트하다 없어진 프로그램은 목록에 없다. 그때도 진단 파일을 만들 수 있고, 공개된 것인지 알 수 없는 도구의 이름은 가린다.

@@ -13,13 +13,14 @@ use patchcrab_core::model::{
 use patchcrab_core::state::{AppPaths, InventoryStore};
 use patchcrab_core::update::{
     BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
-    UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, backup as update_backup, close_app as core_close_app,
+    UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen::{self, ReopenTarget}, execute_update_plan as core_execute_update_plan,
     handoff::ConfirmedPlan,
     prepare_update_plan as core_prepare_update_plan, refresh_package_index as core_refresh_package_index, rollback_any, sys,
 };
 #[cfg(windows)]
 use patchcrab_core::update::{UpdateRuntime, handoff::{self, Handoff}, prepare_admin_plan as core_prepare_admin_plan};
+use patchcrab_core::update::stored_backups::{self, BackupList, RemovedBackups, StoredBackup};
 use patchcrab_core::update::system::SystemRunner;
 use patchcrab_core::uninstall::{
     UninstallPlan, UninstallResult, execute_uninstall as core_execute_uninstall,
@@ -670,6 +671,7 @@ fn update_settings(
     show_download_archives: Option<bool>,
     backup_max_count: Option<usize>,
     backup_max_mb: Option<u64>,
+    keep_backups: Option<bool>,
     language: Option<LanguageSetting>,
 ) -> Result<InitialPayload, Message> {
     let paths = AppPaths::resolve();
@@ -684,12 +686,9 @@ fn update_settings(
     if let Some(show) = show_download_archives {
         config.show_download_archives = show;
     }
-    if let Some(max_cnt) = backup_max_count {
-        config.backup_max_count = max_cnt.clamp(1, 20);
-    }
-    if let Some(max_mb) = backup_max_mb {
-        config.backup_max_mb = max_mb.clamp(64, 51200);
-    }
+    (config.backup_max_count, config.backup_max_mb) =
+        clamp_limits(backup_max_count.unwrap_or(config.backup_max_count), backup_max_mb.unwrap_or(config.backup_max_mb));
+    config.keep_backups = keep_backups.unwrap_or(config.keep_backups);
     if let Some(language) = language {
         config.language = language;
     }
@@ -1048,19 +1047,44 @@ fn load_update_history(
     if let Some(n) = limit {
         entries.truncate(n);
     }
-    let mut backups_by_app: HashMap<String, Vec<BackupRecord>> = HashMap::new();
-    if let Ok(Some(snap)) = InventoryStore::new(paths.inventory_path()).load() {
-        for app in snap.apps {
-            let bks = update_backup::list_active_backups_for_app(&paths.backups_dir(), &app.id);
-            if !bks.is_empty() {
-                backups_by_app.insert(app.id, bks);
-            }
-        }
-    }
-    Ok(HistoryPayload {
-        entries,
-        backups_by_app,
-    })
+    stored_backups::drop_missing_rollbacks(&paths, &mut entries);
+    Ok(HistoryPayload { entries, backups_by_app: stored_backups::restorable_by_app(&paths) })
+}
+
+/// 백업 폴더의 크기를 읽는 동안 화면이 멈추지 않게 따로 실행한다.
+#[tauri::command(async)]
+fn list_backups() -> Result<BackupList, Message> {
+    let paths = AppPaths::resolve();
+    Ok(stored_backups::list_stored(&paths, &load_config(&paths)?))
+}
+
+#[tauri::command(async)]
+fn preview_backup_limits(max_count: usize, max_mb: u64) -> Vec<StoredBackup> {
+    let (max_count, max_mb) = clamp_limits(max_count, max_mb);
+    stored_backups::preview_limits(&AppPaths::resolve(), max_count, max_mb)
+}
+
+#[tauri::command]
+async fn remove_backups(
+    app_handle: tauri::AppHandle,
+    slot: tauri::State<'_, RunSlot>,
+    backup_ids: Vec<String>,
+) -> Result<RemovedBackups, Message> {
+    let paths = AppPaths::resolve();
+    let running = begin_run(&app_handle, &slot, &paths, RunControl::default()).await?;
+    Ok(stored_backups::remove_stored(running.lock(), &paths, &backup_ids)?)
+}
+
+/// 업데이트 확인 창을 연 뒤에 따로 부른다. 파일이 많으면 오래 걸릴 수 있다.
+#[tauri::command(async)]
+fn estimate_backup_sizes(app_ids: Vec<String>) -> Result<HashMap<String, u64>, Message> {
+    let snapshot = InventoryStore::new(AppPaths::resolve().inventory_path()).load()?;
+    let apps = snapshot.into_iter().flat_map(|s| s.apps).filter(|a| app_ids.contains(&a.id));
+    Ok(apps.filter_map(|a| Some((a.id.clone(), stored_backups::estimate_backup_bytes(&a)?))).collect())
+}
+
+fn clamp_limits(max_count: usize, max_mb: u64) -> (usize, u64) {
+    (max_count.clamp(1, 20), max_mb.clamp(64, 51200))
 }
 
 #[tauri::command]
@@ -1245,6 +1269,10 @@ pub fn run() {
             unregister_manual_app,
             fetch_winget_description,
             load_update_history,
+            list_backups,
+            preview_backup_limits,
+            remove_backups,
+            estimate_backup_sizes,
             open_external_url,
         ])
         .build(tauri::generate_context!())

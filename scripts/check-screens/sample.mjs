@@ -394,6 +394,21 @@ const candidate = (full_name, stars) => ({
 });
 const statuses = ["outdated", "recent", "needs_check", "up_to_date", "untracked", "ignored"];
 const counted = (apps) => ({ total: apps.length, ...Object.fromEntries(statuses.map((s) => [s, apps.filter((a) => a.status === s).length])) });
+const MB = 1024 * 1024;
+const backup = (id, app_id, app_name, version, megabytes, created_at, extra = {}) => ({
+  backup_id: id, app_id, app_name, version, created_at, size_bytes: Math.round(megabytes * MB), restorable: true, leftover: false, ...extra,
+});
+const BACKUPS = [
+  backup("bk-1", "subtitles", "Sample Subtitle Editor", "4.0.10", 2309, "2026-12-20T03:00:00Z"),
+  backup("bk-2", "notes", "Sample Notes", "1.4.0", 64.2, "2026-12-22T03:00:00Z"),
+  backup("bk-3", "notes", "Sample Notes", "1.3.0", 61.5, "2026-11-30T03:00:00Z"),
+  backup("bk-4", "viewer", "Sample Viewer with a rather long product name", "2026.11.1", 30, "2026-11-28T03:00:00Z"),
+  backup("bk-5", "viewer", "Sample Viewer with a rather long product name", "2026.10.2", 24, "2026-10-28T03:00:00Z", { restorable: false }),
+  backup("bk-6", "paint", "Sample Paint", null, 1.8, null, { restorable: false, leftover: true }),
+  backup("bk-7", "clock", "Sample Clock", "0.9", 0.6, "2026-10-01T03:00:00Z"),
+];
+const backupList = (backups, extra = {}) => ({ total_bytes: backups.reduce((sum, b) => sum + b.size_bytes, 0), keep_backups: true, max_count: 3, max_mb: 1024, over_limit: false, backups, ...extra });
+const portable = (id, name, extra = {}) => item(id, name, { method: "github_portable", management: "github", winget_id: null, winget_source: null, can_rollback: true, ...extra });
 const base = {
   config: {
     schema_version: "2.0",
@@ -679,6 +694,31 @@ export const SAMPLES = {
     },
   },
   folders: { ...base, config: { ...base.config, portable_dirs: Array.from({ length: 6 }, (_, i) => `D:\\Portable\\Sample Tools ${i + 1}`) } },
+  backups: {
+    ...base,
+    qaBackups: backupList(BACKUPS, { over_limit: true }),
+    qaBackupSizes: { subtitles: 2309 * MB, notes: 64.2 * MB },
+    qaPlan: plan([portable("subtitles", "Sample Subtitle Editor"), portable("notes", "Sample Notes"), item("player", "Sample Player")]),
+  },
+  unkept: {
+    ...base,
+    config: { ...base.config, keep_backups: false },
+    qaBackups: backupList(BACKUPS.slice(0, 1), { keep_backups: false }),
+    qaBackupSizes: { subtitles: 2309 * MB },
+    qaPlan: plan([portable("subtitles", "Sample Subtitle Editor", { can_rollback: false }), item("player", "Sample Player")]),
+  },
+  // 기록은 남았는데 백업은 모두 지움
+  nobackups: { ...base, qaHistory: { ...history, entries: history.entries.map((e) => ({ ...e, can_rollback: false })), backups_by_app: {} } },
+  // 설치 파일이 이전 버전을 등록한 릴리스
+  ownversion: {
+    ...base,
+    snapshot: {
+      ...base.snapshot,
+      apps: [app("flute", "Sample Flute", "1.2", "1.3", { status: "up_to_date", installed_version_display: "1.3", own_version: "1.2", status_reason_i18n: message("github_up_to_date") })],
+    },
+    qaPlan: plan([item("flute", "Sample Flute")]),
+    qaRun: run([result("flute", "Sample Flute", "succeeded", message("result_installed_own_version", { own_version: "1.2" }), { method: "github_installer", from_version: "1.2", to_version: "1.3", verified_version: "1.3" })]),
+  },
   removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
   checks: {
@@ -702,6 +742,12 @@ export const SAMPLES = {
     qaPlan: plan(risky),
     qaProgress: progress({ item_index: 50, stage: "wait_finish", waiting_for: "leftover_process", message_i18n: message("progress_wait_leftover") }),
     qaRun: run(results),
+  },
+  // 설치 파일을 실행했으나 Windows의 확인 창에 답하지 않음
+  prompt: {
+    ...base,
+    qaPlan: plan(risky),
+    qaProgress: progress({ stage: "wait_prompt", waiting_for: "windows_prompt", message_i18n: message("progress_wait_prompt") }),
   },
   // 되돌릴 수 있는 무설치 프로그램의 결과
   undoable: {

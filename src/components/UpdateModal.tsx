@@ -3,8 +3,8 @@
  * @brief 선택한 프로그램 업데이트 확인·진행·결과 대화상자(취소 가능/불가 단계 구분)
  */
 import { useEffect, useRef, useState } from "react";
-import { Download, Hourglass, RefreshCw, Shield } from "lucide-react";
-import { stopAfterCurrent } from "../api.ts";
+import { Download, FolderSync, Hourglass, RefreshCw, Shield } from "lucide-react";
+import { estimateBackupSizes, stopAfterCurrent } from "../api.ts";
 import { messageText, t } from "../i18n.ts";
 import { impactOf } from "../selection.ts";
 import {
@@ -40,6 +40,7 @@ export type UpdateModalStage = "confirm" | "running" | "result";
 
 interface UpdateModalProps {
   open: boolean;
+  keepBackups: boolean;
   stage: UpdateModalStage;
   plan: UpdatePlan | null;
   excludedItems: UpdatePlanItem[];
@@ -97,6 +98,7 @@ function stageLabel(stage: string): string {
     case "stop_services":
     case "start_services":
     case "wait_finish":
+    case "wait_prompt":
     case "refresh":
       return t(`stage.${stage}`);
     default:
@@ -106,6 +108,7 @@ function stageLabel(stage: string): string {
 
 export function UpdateModal({
   open,
+  keepBackups,
   stage,
   plan,
   excludedItems,
@@ -170,6 +173,19 @@ export function UpdateModal({
   }, [open]);
 
   const items = plan?.items ?? [];
+  // 폴더가 크면 오래 걸리므로 창을 연 뒤에 따로 읽는다.
+  const portableIds = items.filter((i) => i.method === "github_portable" && !i.blocked_reason).map((i) => i.app_id).join("\n");
+  const [backupSizes, setBackupSizes] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (!open || stage !== "confirm" || !portableIds) return;
+    let current = true;
+    estimateBackupSizes(portableIds.split("\n")).then((sizes) => current && setBackupSizes(sizes), () => {});
+    return () => {
+      current = false;
+    };
+  }, [open, stage, portableIds]);
+  const backupBytes = portableIds.split("\n").reduce((sum, id) => sum + (backupSizes[id] ?? 0), 0);
+
   const planSignature = `${plan?.plan_id ?? ""}|${items.map((i) => i.fingerprint).join(",")}`;
 
   useEffect(() => {
@@ -310,6 +326,8 @@ export function UpdateModal({
     <UpdateItemCard
       key={item.app_id}
       item={item}
+      keepBackups={keepBackups}
+      backupBytes={backupSizes[item.app_id]}
       badge={badgeOf(item)}
       fold={
         foldable
@@ -435,6 +453,12 @@ export function UpdateModal({
                     .filter(Boolean)
                     .join(" ")}
                 </span>
+              </p>
+            )}
+            {backupBytes > 0 && (
+              <p data-testid="backup-estimate" className="ak-note">
+                <FolderSync aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
+                <span>{t("update.backup_estimate", { size: formatBytes(backupBytes) })}</span>
               </p>
             )}
             {items.length > 0 &&

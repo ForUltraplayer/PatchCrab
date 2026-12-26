@@ -17,6 +17,9 @@ import { ActionButton, PathText } from "./DialogParts.tsx";
 
 export function formatBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return t("bytes.unknown");
+  if (bytes >= 1024 ** 3) {
+    return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  }
   if (bytes >= 1024 * 1024) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
@@ -127,6 +130,9 @@ export const cardId = (appId: string) => `update-item-${appId}`;
 
 interface UpdateItemCardProps {
   item: UpdatePlanItem;
+  keepBackups: boolean;
+  /** 만들 백업의 예상 크기. 창을 연 뒤에 알게 된다. */
+  backupBytes: number | undefined;
   /** 막힌 이유를 짧게 적은 표시 */
   badge: string | null;
   /** 접을 수 있는 줄이면 펼친 상태와 바꾸는 함수. 없으면 항상 펼친다. */
@@ -138,7 +144,7 @@ interface UpdateItemCardProps {
   onProtect: () => void;
 }
 
-export function UpdateItemCard({ item, badge, fold, busy, closer, onPickAsset, onExclude, onProtect }: UpdateItemCardProps) {
+export function UpdateItemCard({ item, keepBackups, backupBytes, badge, fold, busy, closer, onPickAsset, onExclude, onProtect }: UpdateItemCardProps) {
   const id = cardId(item.app_id);
   const folded = fold !== undefined && !fold.open;
   const exclude = (
@@ -181,7 +187,7 @@ export function UpdateItemCard({ item, badge, fold, busy, closer, onPickAsset, o
       </div>
       {!folded && (
         <div id={`${id}-body`} className="flex flex-col gap-2.5">
-          <ItemFacts item={item} busy={busy} closer={closer} />
+          <ItemFacts item={item} keepBackups={keepBackups} backupBytes={backupBytes} busy={busy} closer={closer} />
           <ItemWarnings item={item} busy={busy} onPickAsset={onPickAsset} onProtect={onProtect} />
         </div>
       )}
@@ -189,7 +195,7 @@ export function UpdateItemCard({ item, badge, fold, busy, closer, onPickAsset, o
   );
 }
 
-function ItemFacts({ item, busy, closer }: { item: UpdatePlanItem; busy: boolean; closer: Closer }) {
+function ItemFacts({ item, keepBackups, backupBytes, busy, closer }: Pick<UpdateItemCardProps, "item" | "keepBackups" | "backupBytes" | "busy" | "closer">) {
   const risk = getAppRisk(item);
   const muted = { color: "var(--a-ink-muted)" };
   const behavior = item.upgrade_behavior && t(`upgrade_behavior.${item.upgrade_behavior}`);
@@ -259,12 +265,12 @@ function ItemFacts({ item, busy, closer }: { item: UpdatePlanItem; busy: boolean
       t("common.roll_back"),
       <span style={muted}>
         {!item.can_rollback
-          ? t("update.rollback_no")
+          ? t(!keepBackups && ["github_portable", "npm", "uv", "flatpak", "snap"].includes(item.method) ? "update.rollback_off" : "update.rollback_no")
           : isToolItem(item)
             ? t("update.tool_rollback")
             : isSystemManager(item.method)
               ? t("update.system_rollback")
-              : t("update.rollback_yes")}
+              : [t("update.rollback_yes"), backupBytes && formatBytes(backupBytes)].filter(Boolean).join(" · ")}
       </span>,
     ],
   ];

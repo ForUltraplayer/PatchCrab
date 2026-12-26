@@ -303,7 +303,7 @@ export function DetailPane({
   const originCandidates = app.origin_candidates ?? [];
   const descriptions = app.descriptions ?? [];
   const hasLatest = Boolean(app.latest_version_raw);
-  const installedRawText = formatVersionForUi(app.installed_version_raw);
+  const installedRawText = formatVersionForUi(app.installed_version_raw, app.own_version ? app.installed_version_display : null);
   const fileVersion = fileBasedVersion(app);
   const latestRawText = hasLatest ? formatVersionForUi(app.latest_version_raw) : t("version.latest_unknown");
   const canSkip = canSkipVersion(app);
@@ -449,6 +449,12 @@ export function DetailPane({
             <div className="break-words">{t(`row.block.${block}`)}</div>
           </div>
         </div>
+      )}
+
+      {app.own_version && (
+        <p data-testid="own-version" className="m-0 mt-2 break-words" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
+          {t("version.own", { version: formatVersionForUi(app.own_version) })}
+        </p>
       )}
 
       {app.version_evidence && (

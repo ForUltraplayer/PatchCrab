@@ -7,6 +7,7 @@ pub mod detect;
 pub mod diagnostics;
 pub mod github;
 pub mod icons;
+pub mod installed_release;
 pub mod model;
 pub mod origin;
 pub mod paths;
@@ -609,7 +610,9 @@ async fn run_check(
     .await?;
     security_store.save(&mut security_cache)?;
 
-    status::mark_unchanged(&mut snapshot.apps, &update::HistoryStore::new(paths.history_path()).load().unwrap_or_default());
+    let history = update::HistoryStore::new(paths.history_path()).load().unwrap_or_default();
+    status::mark_unchanged(&mut snapshot.apps, &history);
+    installed_release::InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now);
     detect::portable_entry::mark_modified(&mut snapshot.apps, &detect::portable_entry::read);
     for app in &mut snapshot.apps {
         security::refresh_app(app, &security_cache, config.min_release_age_days, now);
@@ -2044,6 +2047,8 @@ mod tests {
             itself: false,
             no_update_file: false,
             executable_version: None,
+            installed_release: None,
+            own_version: None,
             install_scope: Default::default(),
             check_meta: CheckMeta::default(),
         }

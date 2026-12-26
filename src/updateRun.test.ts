@@ -13,6 +13,7 @@ import {
   countAttention,
   finishedCounts,
   finishedTotal,
+  lastBackups,
   leftoverFolder,
   needsReview,
   notStartedForAdmin,
@@ -24,6 +25,16 @@ import {
   startBlock,
   stoppedServices,
 } from "./updateRun.ts";
+
+test("deleting backups names only the apps left without one", () => {
+  const backup = (backup_id: string, app_id: string, restorable = true) => ({
+    backup_id, app_id, app_name: app_id.toUpperCase(), version: "1.0", created_at: null, size_bytes: 1, restorable, leftover: false,
+  });
+  const list = [backup("a1", "a"), backup("a2", "a"), backup("b1", "b"), backup("c1", "c", false)];
+  assert.deepEqual(lastBackups(list, ["a1", "b1", "c1"]), ["B"]);
+  assert.deepEqual(lastBackups(list, ["a1", "a2"]), ["A"]);
+  assert.deepEqual(lastBackups(list, []), []);
+});
 
 function item(id: string, extra: Partial<UpdatePlanItem> = {}): UpdatePlanItem {
   return {

@@ -650,6 +650,7 @@
   "update.waiting.installer_window": "Waiting for the installer to close... Check the taskbar if you don't see a window or permission prompt.",
   "update.waiting.admin_approval": "Waiting for winget... Respond to any permission prompt (check the taskbar if hidden).",
   "update.waiting.leftover_process": "Waiting for a leftover installer or uninstaller window to finish...",
+  "update.waiting.windows_prompt": "The installer hasn't started yet. If you don't see the prompt, check the taskbar.",
   "update.attention_first": {
     "one": "{count} of {total} runs first (may need clicks or admin approval). The rest run silently.",
     "other": "{count} of {total} run first (may need clicks or admin approval). The rest run silently."
@@ -852,5 +853,22 @@
   "settings.remove_dir": "Remove {path} from the search list",
   "language.ko": "한국어",
   "language.en": "English",
-  "language.ja": "日本語"
+  "language.ja": "日本語",
+  "backups.keep": "Keep backups after updating",
+  "backups.no_rollback": "You won't be able to roll back updates.",
+  "backups.select": "Select backup: {name}",
+  "backups.delete_one": "Delete backup: {name}",
+  "backups.delete": "Delete",
+  "backups.delete_and_save": "Delete and save",
+  "backups.delete_selected": "Delete {count} selected · {size}",
+  "backups.delete_confirm": {
+    "one": "Delete {count} backup ({size})?",
+    "other": "Delete {count} backups ({size})?"
+  },
+  "backups.limit_confirm": {
+    "one": "The new limit deletes {count} backup ({size}).",
+    "other": "The new limit deletes {count} backups ({size})."
+  },
+  "update.backup_estimate": "Backup size: about {size}",
+  "update.rollback_off": "No (backups aren't kept)"
 }

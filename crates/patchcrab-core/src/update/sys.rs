@@ -225,16 +225,22 @@ pub fn run_installer_via_shell_execute_with_show(
 }
 
 /// 설치 파일이 실행한 하위 프로세스를 추적하면서 끝나기를 기다린다. `hidden`은 시험에서 창을 띄우지 않을 때 쓴다.
+/// Windows의 확인 창에 답하기 전에는 프로세스가 생기지 않는다. 생기면 `launched`로 한 번 알린다.
 #[cfg(windows)]
 pub fn run_installer_watched(
     file_path: &Path,
     parameters: Option<&str>,
     hidden: bool,
     watch: &mut ProcessWatch,
+    launched: tokio::sync::oneshot::Sender<()>,
 ) -> ShellExecOutcome {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
     let show = if hidden { SW_HIDE } else { SW_SHOWNORMAL };
+    let mut launched = Some(launched);
     run_via_shell_execute("open", file_path, parameters, show, |pid| {
+        if let Some(launched) = launched.take() {
+            let _ = launched.send(());
+        }
         watch.add_root(pid);
         watch.refresh();
         true
@@ -248,6 +254,7 @@ pub fn run_installer_watched(
     _parameters: Option<&str>,
     _hidden: bool,
     _watch: &mut ProcessWatch,
+    _launched: tokio::sync::oneshot::Sender<()>,
 ) -> ShellExecOutcome {
     ShellExecOutcome::Failed(msg!(InstallerWindowsOnly))
 }
@@ -256,8 +263,17 @@ pub fn run_installer_watched(
 /// 이 PC의 설정에 따라 Windows가 묻지 않고 바로 실행할 수 있으므로, 사용자가 단추로 확인한 뒤에만 부른다.
 #[cfg(windows)]
 pub fn run_as_admin(file_path: &Path, parameters: &str, on_wait: &mut dyn FnMut()) -> ShellExecOutcome {
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    run_via_shell_execute("runas", file_path, Some(parameters), SW_HIDE, |_| {
+    run_self("runas", file_path, parameters, on_wait)
+}
+
+/// 이 앱을 창 없이 한 번 더 실행하고 기다린다. `run_as_admin`에서 권한 요청만 다르게 할 수 있어 시험에서도 쓴다.
+///
+/// 숨김(`SW_HIDE`)으로 실행하면 안 된다. 그 프로세스가 처음 보이는 창은 이 값을 따르므로, 받은 파일을 실행할 때
+/// Windows가 띄우는 보안 경고가 보이지 않은 채 답을 기다린다. 앱은 이때 스스로 창을 만들지 않는다.
+#[cfg(windows)]
+pub fn run_self(verb: &str, file_path: &Path, parameters: &str, on_wait: &mut dyn FnMut()) -> ShellExecOutcome {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    run_via_shell_execute(verb, file_path, Some(parameters), SW_SHOWNORMAL, |_| {
         on_wait();
         true
     })

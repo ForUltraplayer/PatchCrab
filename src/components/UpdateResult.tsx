@@ -313,7 +313,7 @@ function ResultDetails({ result: r, reportsOpen, onDiagnose }: Pick<UpdateResult
           onDiagnose={onDiagnose}
         />
       )}
-      {r.verified_version && (
+      {r.verified_version && r.reason_i18n?.code !== "result_installed_own_version" && (
         <div className="tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
           {t("update.verified_version", { version: formatDisplayVersionForUi(r.verified_version) })}
         </div>

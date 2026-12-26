@@ -69,7 +69,7 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `2` | 사용법 오류(잘못된 인자/옵션) |
 | `3` | 지정한 프로그램 ID 미존재 |
 | `10` | 업데이트 있음(`check` 또는 `list --outdated`에서 `outdated > 0`) |
-| `11` | 직접 확인 필요(계획 불일치 · 필요한 확인 옵션 없음 · 취소됨 · 멈춰서 실행하지 않은 항목 있음 · `uninstall`에서 삭제할 수 없는 프로그램) |
+| `11` | 직접 확인 필요(계획 불일치 · 필요한 확인 옵션 없음 · 취소됨 · 멈춰서 실행하지 않은 항목 있음 · `uninstall`에서 삭제할 수 없는 프로그램 · `backups remove`에 `--yes` 없음) |
 | `12` | PC 다시 시작 필요(업데이트 · 삭제 마무리) |
 | `13` | 설치된 버전이 취약한 프로그램 존재(`list --security` 전용 · `10` · `20`보다 우선) |
 | `20` | 일부 확인/업데이트/삭제 실패 또는 결과 확인 필요(`10` · `11` · `12`보다 우선 · `list --security` 시 보안 자료 조회 실패) |
@@ -95,6 +95,7 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
 | `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--allow-driver-update`(Windows) · `--stop-services`(Windows) · `--overwrite-modified`(Windows) · `--allow-locale-change`(Windows) · `--allow-system-changes`(Linux) · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
 | `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램은 백업 복원, npm · uv 도구는 이전 버전 재설치(가장 최근 백업부터 순서대로만 가능)<br>Linux: flatpak은 이전 커밋, snap은 이전 리비전으로 되돌림. apt와 `.deb`로 설치한 프로그램은 되돌릴 수 없음 |
+| `backups` | `list`(기본) · `remove <backup_id>... [--yes]` | 무설치 프로그램의 백업 목록과 전체 용량을 큰 것부터 조회<br>`remove`는 기본으로 지울 백업만 표시하고 종료 코드 `11`을 반환함. `--yes`를 넣으면 지움<br>아래 `백업 조회와 지우기` 참조 |
 | `protect` | `<id>` · `--undo` · `--dry-run` | 직접 수정한 프로그램의 `덮어쓰기 방지` 설정 또는 해제(`--undo`) |
 | `risk` | `<id> [<tier> \| --reset]` · `--dry-run` | 업데이트 영향 수동 지정 또는 자동 판정 복원(`--reset`) |
 | `history` | `--id <ID>` · `--limit <N>` | 업데이트 · 되돌리기 · 삭제 기록 조회 |
@@ -235,7 +236,44 @@ pcrab protect sample-app-1a2b3c4d --json
 pcrab rollback sample-app-1a2b3c4d --dry-run --json
 pcrab rollback sample-app-1a2b3c4d --backup bk-20260101120000-123 --dry-run --json
 pcrab history --id sample-app-1a2b3c4d --limit 20 --json
+
+# 백업 목록과 용량 조회 · 지울 백업 확인 · 지우기
+pcrab backups --json
+pcrab backups remove bk-20260101120000-123 --json
+pcrab backups remove bk-20260101120000-123 --yes --json
 ```
+
+## 백업 조회와 지우기
+
+1. `pcrab backups --json`을 실행해 지울 백업의 `backup_id`를 얻음
+2. `pcrab backups remove <backup_id>... --json`을 실행함. 지우지 않고 대상만 돌려주며 종료 코드는 `11`임. `left_without_backup`에 있는 프로그램은 지우고 나면 되돌릴 수 없으므로 사용자에게 알리고 확인받음
+3. 같은 ID에 `--yes`를 더해 실행함
+
+| `backups` 필드 | 설명 |
+|---|---|
+| `total_bytes` | 백업 전체의 크기 |
+| `keep_backups` | `false`이면 업데이트한 뒤 백업을 보관하지 않음. `config.json`의 `keep_backups` 값임 |
+| `max_count` · `max_mb` | 프로그램마다 보관할 개수와 전체 용량(MB) 한도 |
+| `over_limit` | 프로그램마다 최신 백업은 남기므로 정리해도 용량 한도를 넘으면 `true` |
+| `backups` | 큰 것부터 정렬한 백업. `backup_id` · `app_id` · `app_name` · `version`(되돌리면 돌아갈 버전) · `created_at` · `size_bytes` · `restorable` · `leftover` |
+| `restorable` | `false`이면 이미 되돌리는 데 썼거나 남은 파일임 |
+| `leftover` | `true`이면 복사하거나 지우다가 멈춰 남은 파일임. 되돌리는 데 쓸 수 없음 |
+
+| `backups remove` 필드 | 설명 |
+|---|---|
+| `executed` | `--yes`로 실행했으면 `true` |
+| `backups` | 지운 백업. `executed`가 `false`이면 지울 백업 |
+| `failed` | 지우지 못한 백업의 `backup_id` · `app_name` · `message` · `message_i18n` |
+| `left_without_backup` | 지우면 되돌릴 수 없게 되는 프로그램의 이름 |
+| `freed_bytes` | `backups`의 크기를 더한 값 |
+
+| 종료 코드 | 상황 | 다음 동작 |
+|---|---|---|
+| `0` | 모두 지움 | 없음 |
+| `1` | 다른 업데이트나 되돌리기가 실행 중임(`another_run_active`) | 끝난 뒤 다시 실행함 |
+| `3` | 없는 백업 ID가 있음(`stored_backup_not_found`). 하나라도 없으면 아무것도 지우지 않음 | `pcrab backups`로 ID를 다시 확인함 |
+| `11` | `--yes`가 없어 지우지 않음 | 사용자가 확인하면 `--yes`를 더해 실행함 |
+| `20` | 일부를 지우지 못함 | `failed`의 이유를 보고 백업 폴더의 파일을 연 프로그램을 닫은 뒤 다시 실행함 |
 
 ## 업데이트 절차
 
@@ -384,8 +422,8 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 |---|---|
 | `item_index` · `item_total` | 계획에서 이 항목의 순서(1부터) · 계획의 전체 항목 수 |
 | `completed` | 끝난 항목의 결과별 개수: `succeeded` · `reboot_required` · `user_cancelled` · `needs_verification` · `failed` |
-| `stage` | `close`(프로그램 닫기) · `preflight` · `download` · `verify` · `backup` · `stop_services`(서비스 멈추기) · `apply` · `start_services`(서비스 다시 켜기) · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
-| `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치나 apt · flatpak · snap 명령이 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`null`: 기다리는 창 없음 |
+| `stage` | `close`(프로그램 닫기) · `preflight` · `download` · `verify` · `backup` · `stop_services`(서비스 멈추기) · `apply` · `start_services`(서비스 다시 켜기) · `wait_prompt`(Windows 확인 창에 답하기를 기다림) · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
+| `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치나 apt · flatpak · snap 명령이 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`windows_prompt`: 설치 파일을 실행한 뒤 10초 동안 프로세스가 생기지 않음. 보안 경고나 관리자 권한 확인 창에 답하지 않았을 때 나타남<br>`null`: 기다리는 창 없음 |
 | `cancellable` | `true`이면 `Ctrl+C`를 두 번 눌러 바로 취소할 수 있음. 한 번은 지금 항목을 마친 뒤 멈춤 |
 | `downloaded_bytes` · `total_bytes` | 받은 크기 · 전체 크기(모르면 `null`) |
 | `run_downloaded_bytes` · `run_total_bytes` | 이번 실행에서 PatchCrab이 직접 받는 파일 전체의 받은 크기 · 전체 크기. winget, npm, uv, apt, flatpak, snap이 받는 크기는 들어 있지 않음 |
@@ -533,6 +571,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 14차 추가 필드 | 프로그램: `winget.installer`의 `format` · `listed_scope` · `released`, `winget.installer_locales` · `winget.unchanged_by` · `winget.modified_version`<br>계획: `driver` · `services` · `modified_portable`(`file` · `version` · `sha256`) · `locale_change`(`installed` · `new`) · `for_admin` · `admin_command`, 배포 파일 `kind`의 `installer_zip` 값, `block_code`의 `driver_update` · `service_running` · `service_not_stopped` · `portable_modified` · `locale_differs` · `release_unread` 값<br>결과: `services` · `reopen_command` · `leftover_files`<br>기록: `target_version`<br>실행 요약: `admin_command`<br>진행 상황: `stage`의 `stop_services` · `start_services` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 16차 추가 필드 | 프로그램: `itself`(PatchCrab 자신인지 여부)<br>계획 · 결과: `block_code`의 `own_app` | 버전 번호 · 기존 필드 유지 |
 | `2.0` 내 18차 추가 필드 | 프로그램: `earlier_result_at`(이번 조회에 실패해 이전 결과로 `status`를 정했을 때 그 결과를 확인한 시각) · `winget.checked_at`(winget에서 새 버전을 읽은 시각) · `winget.lookup_failed`(마지막 winget 조회 실패) | 값이 없거나 거짓이면 필드 생략 |
+| `2.0` 내 19차 추가 필드 | 프로그램: `installed_release`(이전 버전을 등록하는 설치 파일로 설치한 릴리스: `repo` · `tag` · `version` · `file_name` · `sha256` · `registered_version` · `installed_at`) · `own_version`(그 릴리스의 버전을 설치 버전으로 쓸 때 프로그램이 등록한 버전. 이때 `installed_version_display`는 릴리스 버전)<br>진행 상황: `stage`의 `wait_prompt` 값, `waiting_for`의 `windows_prompt` 값<br>백업: `backups` · `backups remove`의 출력, 백업 폴더의 `meta.json`에 있는 `delete_after`(보관하지 않는 설정에서 만든 백업이며, 이 버전 이상이 설치되면 지움)<br>설정: `keep_backups`(기본값 `true`). `false`이면 `update`의 `can_rollback`이 항상 `false`임<br>기록: 백업이 지워졌거나 이미 쓴 항목은 `history`의 `can_rollback`이 `false`임 | 버전 번호 · 기존 필드 의미 유지 |
 
 ## Linux에서 사용
 
@@ -619,7 +658,7 @@ pcrab list --source apt --outdated --json
 |---|---|---|
 | 설정 (`config.json`) | `~/.config/patchcrab` | `XDG_CONFIG_HOME` · `PATCHCRAB_DATA_DIR` |
 | 다시 만들 수 있는 파일: `cache.json` · `security-cache.json` · `icons/` · `plans/` · `downloads/` | `~/.cache/patchcrab` | `XDG_CACHE_HOME` · `PATCHCRAB_DATA_DIR` |
-| 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `placed-files/` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` | `~/.local/share/patchcrab` | `XDG_DATA_HOME` · `PATCHCRAB_DATA_DIR` |
+| 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `placed-files/` · `installed-releases.json` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` | `~/.local/share/patchcrab` | `XDG_DATA_HOME` · `PATCHCRAB_DATA_DIR` |
 
 - `PATCHCRAB_DATA_DIR`이 있으면 위 파일을 모두 그 폴더 하나에 저장하며 XDG 변수보다 우선함
 - 무설치 프로그램은 `/opt`(3단계 아래까지), `~/Applications`(2단계 아래까지), `~/.local/bin`, `~/bin`, `/usr/local/bin`과 `dirs add`로 추가한 폴더에서 찾음

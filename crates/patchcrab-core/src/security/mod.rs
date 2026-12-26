@@ -293,7 +293,7 @@ fn assess(app: &AppEntry, cache: &SecurityCache, now: DateTime<Utc>) -> Security
 /// 업데이트하면 받게 되는 버전. 이미 최신이면 설치 버전 자체이다.
 fn reachable_latest(app: &AppEntry) -> Option<&str> {
     if app.status == AppStatus::UpToDate {
-        app.installed_version_raw.as_deref()
+        app.current_version()
     } else {
         app.latest_version_raw.as_deref()
     }
@@ -618,8 +618,7 @@ fn clearly_out_of_range(app: &AppEntry, repo: &str, adv: &GithubAdvisory, latest
 
 /// 저장소 공지의 범위와 비교할 설치 버전. 공지는 태그의 버전을 쓰므로 설치 버전의 형식이 태그와 다르면 비교하지 않는다.
 fn advisory_version(app: &AppEntry) -> Option<&str> {
-    app.installed_version_raw
-        .as_deref()
+    app.current_version()
         .filter(|_| app.release.as_ref().is_none_or(|r| r.file_version.is_none()))
 }
 

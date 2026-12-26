@@ -5,6 +5,7 @@ use crate::diagnostics::log::{Event, ItemFinished, RunKind};
 use crate::diagnostics::run::Recorder;
 use crate::diagnostics::winget_log;
 use crate::github::GitHubClient;
+use crate::installed_release::release_file_sha256;
 use crate::message::{Message, MessageCode, Param};
 use crate::detect::portable_entry::{self, EntryDetails, ModifiedPortable, ReadDetails};
 use crate::detect::registry::{self, RegistryRawEntry};
@@ -41,6 +42,7 @@ use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::services::{self, ProgramService, ServiceControl, ServiceOutcome, ServiceRestore, Stopped};
 use crate::update::space::{self, DownloadEstimate};
+use crate::update::stored_backups;
 use crate::update::staging::{self, MakeProtected, Staging};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
 use crate::update::system::{self, NoRoot, SystemRevert, SystemRunner};
@@ -67,6 +69,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WATCH_POLL: Duration = Duration::from_millis(100);
 /// 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다리는 상한. 넘으면 확인하지 못한 것으로 둔다.
 const LEFTOVER_LIMIT: Duration = Duration::from_secs(2 * 60);
+/// 설치 파일의 프로세스가 이만큼 생기지 않으면 Windows의 확인 창을 찾아보라고 안내한다.
+const PROMPT_LIMIT: Duration = Duration::from_secs(10);
 /// 설치가 정상으로 끝난 뒤 등록 정보가 바뀌기를 기다리는 시간
 const SETTLE_GRACE: Duration = Duration::from_secs(5);
 
@@ -512,6 +516,8 @@ pub enum ProgressWait {
     AdminApproval,
     /// 업데이트 명령은 끝났으나 제거 · 설치 프로그램이 아직 실행 중임
     LeftoverProcess,
+    /// 설치 파일을 실행했으나 프로세스가 생기지 않음. Windows의 확인 창에 답하지 않았을 때 그렇다.
+    WindowsPrompt,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -687,6 +693,8 @@ pub struct UpdateRuntime {
     pub manifest_dir: Option<PathBuf>,
     pub leftover_limit: Option<Duration>,
     pub settle_grace: Option<Duration>,
+    /// Windows의 확인 창을 찾아보라고 안내할 때까지의 시간
+    pub prompt_limit: Option<Duration>,
     pub download: DownloadPolicy,
     pub mock_internet_lost: Option<bool>,
     /// 드라이브의 여유 공간 대신 읽을 값
@@ -1257,7 +1265,7 @@ async fn prepare_plan(
         items.push(UpdatePlanItem {
             app_id: app.id.clone(),
             app_name: app.name.clone(),
-            from_version: app.installed_version_raw.clone(),
+            from_version: app.current_version().map(str::to_string),
             to_version,
             management: app.management,
             method,
@@ -1311,9 +1319,10 @@ async fn prepare_plan(
             close_block: running.close_block(),
             services: running.services,
             running: running.processes,
-            can_rollback: method.is_tool()
-                || method == UpdateMethod::GithubPortable
-                || app.system_package.as_ref().is_some_and(SystemPackage::can_revert),
+            can_rollback: config.keep_backups
+                && (method.is_tool()
+                    || method == UpdateMethod::GithubPortable
+                    || app.system_package.as_ref().is_some_and(SystemPackage::can_revert)),
             owner_changed,
             owner_change_detail,
             owner_change_detail_i18n,
@@ -1594,6 +1603,7 @@ pub(crate) async fn run_plan(
                     completed,
                     waiting_for: match item.method {
                         _ if stage == "wait_finish" => Some(ProgressWait::LeftoverProcess),
+                        _ if stage == "wait_prompt" => Some(ProgressWait::WindowsPrompt),
                         _ if stage != "apply" => None,
                         UpdateMethod::GithubInstaller => Some(ProgressWait::InstallerWindow),
                         // npm과 uv는 권한을 요청하지 않고, 권한이 필요하면 계획에서 막는다.
@@ -2084,7 +2094,7 @@ async fn with_install_state(
     let found_before = app.winget.as_ref().and_then(|w| w.found_by_id);
     let (probe, basis) =
         install_state::probe(app, known_entries, found_before, || runtime.registry(), &runtime.winget_exe()).await;
-    let state = match probe.state(res.from_version.as_deref()) {
+    let state = match probe.state(app.installed_version_raw.as_deref()) {
         InstallState::Removed => InstallState::Unknown,
         state => state,
     };
@@ -2540,7 +2550,7 @@ where
             let now = run.find(package);
             let changed = now.is_some_and(|now| now.version != item.from_version || now.revision != package.revision);
             let backup_id = now
-                .filter(|now| changed && !now.unfinished && package.can_revert())
+                .filter(|now| config.keep_backups && changed && !now.unfinished && package.can_revert())
                 .and_then(|now| package.revision.clone().zip(now.revision.clone()))
                 .and_then(|(revision, updated_to)| {
                     let revert =
@@ -2829,7 +2839,7 @@ where
         };
     };
     let changed = &installed != from;
-    let backup_id = changed
+    let backup_id = (changed && config.keep_backups)
         .then(|| {
             let reinstall = tool::ToolReinstall {
                 manager: pkg.manager,
@@ -3626,6 +3636,8 @@ where
                 }
             };
 
+            // 바꾸기 전에 저장되는 값이라, 도중에 꺼져도 보관하지 않을 백업임을 안다.
+            bk.delete_after = item.to_version.clone().filter(|_| !config.keep_backups);
             let portable_store = PortableVersionStore::new(paths.portable_versions_path());
             bk.executable_path = installed_exe_path
                 .as_ref()
@@ -3731,11 +3743,10 @@ where
             } else {
                 PlacedFilesStore::new(paths.placed_files_dir()).replace(&effective_stage, &bk).unwrap_or_default()
             };
-            let _ = backup::prune_backups(
-                &paths.backups_dir(),
-                config.backup_max_count,
-                config.backup_max_mb,
-            );
+            // 곧 지울 백업 때문에 사용자가 보관한 백업을 지우지 않는다.
+            if config.keep_backups {
+                let _ = backup::prune_backups(&paths.backups_dir(), config.backup_max_count, config.backup_max_mb);
+            }
             let _ = fs::remove_dir_all(&staging_root);
 
             emit(
@@ -3767,7 +3778,7 @@ where
                 Some(sel.name.clone()),
                 Some(dl.sha256),
                 signer_cmp,
-                Some(bk.backup_id),
+                Some(bk.backup_id.clone()).filter(|_| config.keep_backups),
                 overlay_outcome.preserved_config_files,
             );
             result.leftover_files = leftover_files;
@@ -3791,6 +3802,13 @@ where
                         Some(prev) => msg!(NextWithWarning, action = prev, warning = warn),
                         None => warn,
                     }));
+            }
+            if !config.keep_backups {
+                if result.outcome == HistoryOutcome::Succeeded {
+                    stored_backups::discard(paths, &bk);
+                } else if result.next_action_i18n.as_ref().is_some_and(|m| m.code == MessageCode::NextCheckFolderRollback) {
+                    (result.next_action, result.next_action_i18n) = sentence(Some(msg!(NextCheckVersionManually)));
+                }
             }
             result
         }
@@ -3825,13 +3843,8 @@ where
                 .unwrap_or(&dl.final_url);
             let _ = verify::write_zone_identifier(&installer, referrer, &dl.final_url);
 
-            emit(
-                "apply",
-                false,
-                dl.bytes,
-                Some(dl.bytes),
-                msg!(ProgressInstallerOpen),
-            );
+            let tell_open = || emit("apply", false, dl.bytes, Some(dl.bytes), msg!(ProgressInstallerOpen));
+            tell_open();
 
             let started = Instant::now();
             let mut watch = RunWatch::start(scope, known_entries, runtime, rec);
@@ -3858,11 +3871,20 @@ where
                 let params_for_exec = is_msi.then(|| format!("/i \"{}\"", installer.display()));
                 let hidden = runtime.mock_shell_exec_show_hidden;
                 let mut processes = std::mem::replace(&mut watch.processes, ProcessWatch::start(None));
+                let (launched, mut on_launched) = tokio::sync::oneshot::channel();
                 let run = tokio::task::spawn_blocking(move || {
-                    let outcome =
-                        sys::run_installer_watched(&file_for_exec, params_for_exec.as_deref(), hidden, &mut processes);
+                    let params = params_for_exec.as_deref();
+                    let outcome = sys::run_installer_watched(&file_for_exec, params, hidden, &mut processes, launched);
                     (outcome, processes)
                 });
+                let limit = runtime.prompt_limit.unwrap_or(PROMPT_LIMIT);
+                if tokio::time::timeout(limit, &mut on_launched).await.is_err() {
+                    emit("wait_prompt", false, dl.bytes, Some(dl.bytes), msg!(ProgressWaitPrompt));
+                    // 확인 창에서 취소하면 보내지 않고 끝난다.
+                    if on_launched.await.is_ok() {
+                        tell_open();
+                    }
+                }
                 match run.await {
                     Ok((outcome, finished)) => {
                         watch.processes = finished;
@@ -3910,6 +3932,11 @@ where
                 winget_log: None,
             });
             let (attempt, ended_well) = match exec_outcome {
+                // 이미 관리자 권한이면 권한을 묻지 않으므로 실행 확인에서 취소한 것이다.
+                ShellExecOutcome::UserCancelled if runtime.running_as_admin() => (
+                    result(HistoryOutcome::UserCancelled, Some(BlockCode::UserCancelled), msg!(ResultPromptCancelled), None),
+                    false,
+                ),
                 ShellExecOutcome::UserCancelled => (
                     result(
                         HistoryOutcome::UserCancelled,
@@ -3973,7 +4000,7 @@ where
             let attempt = UpdateItemResult { exit_code, ..attempt };
             let concluded = conclude(item, app, attempt, settled, watch.program_dir.as_deref());
             let concluded = UpdateItemResult { scope_change: watch.scope_change(app, runtime), ..concluded };
-            explain_unchanged_version(concluded, file_version.as_deref())
+            explain_unchanged_version(concluded, app, file_version.as_deref())
         }
         UpdateMethod::GithubDeb => {
             let res = Box::pin(run_deb_update(rec, item, app, &dl.file_path, &dl.sha256, runtime, options, emit)).await;
@@ -4102,7 +4129,7 @@ where
     if let Some(mock) = runtime.mock_reprobed_version.clone() {
         // 대신 넣은 버전은 "명령이 성공했을 때 읽히는 버전"이다. winget이 실패한 항목은 그대로 있는 것으로 둔다.
         let kept = item.method == UpdateMethod::Winget && !ended_well;
-        let version = if kept { item.from_version.clone() } else { Some(mock) };
+        let version = if kept { app.installed_version_raw.clone() } else { Some(mock) };
         let probe = Probe::Installed { version, exe_missing: false };
         return Settled { probe, basis: StateBasis::RegistryEntry, still_running: false };
     }
@@ -4190,7 +4217,7 @@ fn conclude(
             Some(msg!(NextFinishThenRefresh)),
         );
     }
-    let state = settled.probe.state(item.from_version.as_deref());
+    let state = settled.probe.state(app.installed_version_raw.as_deref());
     if state != InstallState::Removed {
         return UpdateItemResult {
             install_state: Some(state),
@@ -4280,16 +4307,35 @@ fn app_file_name(id: &str) -> String {
     id.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).take(80).collect()
 }
 
-/// 설치는 끝났으나 버전이 그대로일 때, 제작자가 올린 설치 파일 자체에 이전 버전이 적혀 있는지 알려 준다.
-fn explain_unchanged_version(mut result: UpdateItemResult, file_version: Option<&str>) -> UpdateItemResult {
+/// 설치는 끝났으나 목표 버전이 되지 않았을 때, 제작자가 올린 설치 파일 자체에 이전 버전이 적혀 있는지 본다.
+/// 받은 파일이 그 릴리스의 파일임을 GitHub의 해시로 확인했으면 설치한 것으로 끝낸다.
+fn explain_unchanged_version(mut result: UpdateItemResult, app: &AppEntry, file_version: Option<&str>) -> UpdateItemResult {
     let same = |a: &str, b: &str| version::compare_versions(a, b) == version::VersionCompare::Equal;
     if result.outcome == HistoryOutcome::NeedsVerification
-        && result.install_state == Some(InstallState::Kept)
+        && matches!(result.install_state, Some(InstallState::Kept | InstallState::Changed))
         && let (Some(file), Some(installed), Some(target)) =
             (file_version, result.verified_version.as_deref(), result.to_version.as_deref())
         && same(file, installed)
         && !same(file, target)
     {
+        let published = app.release.as_ref().filter(|r| r.version_raw() == target).zip(result.artifact_name.as_deref());
+        let published = published.and_then(|(release, name)| release_file_sha256(release, name));
+        if result.exit_code == Some(0) && published.is_some() && published == result.sha256 {
+            let reason = msg!(ResultInstalledOwnVersion, own_version = version::display_version(installed));
+            return UpdateItemResult {
+                outcome: HistoryOutcome::Succeeded,
+                block_code: None,
+                install_state: None,
+                reason: reason.to_string(),
+                reason_i18n: Some(reason),
+                next_action: None,
+                next_action_i18n: None,
+                ..result
+            };
+        }
+        if result.install_state == Some(InstallState::Changed) {
+            return result;
+        }
         let reason = msg!(ResultInstallerSaysOldVersion, file_version = file, target = version::display_version(target));
         result.reason = reason.to_string();
         result.reason_i18n = Some(reason);
@@ -4552,7 +4598,10 @@ fn record_history_nonfatal(
         timestamp: now.to_rfc3339(),
         method: method_name(res.method),
         from_version: res.from_version.clone(),
-        to_version: res.verified_version.clone().or_else(|| res.to_version.clone()),
+        to_version: match &res.reason_i18n {
+            Some(reason) if reason.code == MessageCode::ResultInstalledOwnVersion => res.to_version.clone(),
+            _ => res.verified_version.clone().or_else(|| res.to_version.clone()),
+        },
         artifact_name: res.artifact_name.clone(),
         sha256: res.sha256.clone(),
         outcome: res.outcome,
