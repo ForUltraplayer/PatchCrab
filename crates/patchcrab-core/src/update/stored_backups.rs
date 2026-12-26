@@ -5,17 +5,15 @@ use crate::message::Message;
 use crate::model::{AppConfig, AppEntry, SCHEMA_VERSION};
 use crate::state::{AppPaths, InventoryStore};
 use crate::update::RunLock;
-use crate::update::backup::{self, BackupRecord, HistoryRecord};
+use crate::update::backup::{self, BackupRecord, HistoryRecord, REMOVING};
 use crate::update::runner::{UpdateMethod, choose_update_method};
 use crate::version::{self, VersionCompare};
-use crate::{PatchCrabError, Result, load_config, paths};
+use crate::{Result, load_config, paths};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// 지우는 동안 백업을 옮겨 두는 폴더. 사용 중인 파일이 있으면 옮기는 단계에서 멈추므로 백업이 반만 지워지지 않는다.
-const REMOVING: &str = "_removing";
 
 /// 화면과 CLI에 보여 주는 백업 하나
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -77,10 +75,26 @@ fn folder_name(dir: &Path) -> String {
     dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// 기록이 없는 폴더는 만든 시각을 쓴다. 파일 시스템이 알려 주지 않으면 마지막으로 바뀐 시각이다.
+fn folder_date(dir: &Path) -> Option<String> {
+    let meta = fs::metadata(dir).ok()?;
+    let made = meta.created().or_else(|_| meta.modified()).ok()?;
+    Some(DateTime::<Utc>::from(made).to_rfc3339())
+}
+
+fn installed_apps(paths: &AppPaths) -> Vec<AppEntry> {
+    InventoryStore::new(paths.inventory_path()).load().ok().flatten().map(|s| s.apps).unwrap_or_default()
+}
+
+/// 화면과 CLI에 보여 줄 백업. npm · uv · flatpak · snap은 버전만 적어 두고 파일을 복사하지 않으므로 넣지 않는다.
 fn find_all(paths: &AppPaths) -> Vec<Found> {
-    let root = paths.backups_dir();
-    let apps = InventoryStore::new(paths.inventory_path()).load().ok().flatten().map(|s| s.apps).unwrap_or_default();
-    folders_in(&root)
+    let copied = |r: &BackupRecord| r.reinstall.is_none() && r.system_revert.is_none();
+    let found = read_all(&paths.backups_dir(), &installed_apps(paths));
+    found.into_iter().filter(|f| f.record.as_ref().is_none_or(copied)).collect()
+}
+
+fn read_all(root: &Path, apps: &[AppEntry]) -> Vec<Found> {
+    folders_in(root)
         .into_iter()
         .flat_map(|app_dir| {
             let owner = folder_name(&app_dir);
@@ -88,12 +102,8 @@ fn find_all(paths: &AppPaths) -> Vec<Found> {
             let app = apps.iter().find(|a| backup::sanitize_path_segment(&a.id) == owner);
             folders_in(&app_dir)
                 .into_iter()
-                .filter_map(|dir| {
+                .map(|dir| {
                     let record = backup::read_backup_meta(&dir).filter(|_| !internal);
-                    // npm · uv · flatpak · snap은 버전만 적어 두고 파일을 복사하지 않는다.
-                    if record.as_ref().is_some_and(|r| r.reinstall.is_some() || r.system_revert.is_some()) {
-                        return None;
-                    }
                     let shown = match &record {
                         Some(r) => StoredBackup {
                             backup_id: r.backup_id.clone(),
@@ -102,21 +112,21 @@ fn find_all(paths: &AppPaths) -> Vec<Found> {
                             version: r.from_version.as_deref().map(version::display_version),
                             created_at: Some(r.created_at.clone()),
                             size_bytes: r.size_bytes,
-                            restorable: r.rolled_back_at.is_none(),
-                            leftover: false,
+                            restorable: r.is_active(),
+                            leftover: !r.is_complete(),
                         },
                         None => StoredBackup {
                             backup_id: folder_name(&dir),
                             app_id: app.map(|a| a.id.clone()),
                             app_name: app.map_or_else(|| folder_name(&dir), |a| a.name.clone()),
                             version: None,
-                            created_at: None,
+                            created_at: folder_date(&dir),
                             size_bytes: backup::folder_size(&dir).unwrap_or(0),
                             restorable: false,
                             leftover: true,
                         },
                     };
-                    Some(Found { dir, record, shown })
+                    Found { dir, record, shown }
                 })
                 .collect::<Vec<_>>()
         })
@@ -160,40 +170,77 @@ pub fn left_without_backup(list: &[StoredBackup], ids: &[String]) -> Vec<String>
     apps.into_values().filter(|(_, all_removed)| *all_removed).map(|(name, _)| name.to_string()).collect()
 }
 
-/// 목록에 있는 백업만 지운다. 하나라도 없는 ID이면 아무것도 지우지 않는다.
+/// 목록에 있는 백업만 지운다. 목록을 읽은 뒤에 이미 지워진 백업은 지운 것으로 보고 넘어간다.
 /// 업데이트나 되돌리기가 백업을 쓰는 중에 지우지 않도록 실행 잠금을 쥔 채로만 부를 수 있다.
-pub fn remove_stored(_lock: &RunLock, paths: &AppPaths, ids: &[String]) -> Result<RemovedBackups> {
-    let found = find_all(paths);
-    if let Some(unknown) = ids.iter().find(|id| !found.iter().any(|f| f.shown.backup_id == **id)) {
-        return Err(PatchCrabError::NotFound(msg!(StoredBackupNotFound, backup_id = unknown)));
-    }
-    Ok(remove_found(paths, found, |f| ids.contains(&f.shown.backup_id)))
+pub fn remove_stored(_lock: &RunLock, paths: &AppPaths, ids: &[String]) -> RemovedBackups {
+    remove_found(&paths.backups_dir(), find_all(paths), |f| ids.contains(&f.shown.backup_id))
 }
 
-fn remove_found(paths: &AppPaths, found: Vec<Found>, remove: impl Fn(&Found) -> bool) -> RemovedBackups {
-    let (chosen, mut kept): (Vec<_>, Vec<_>) = found.into_iter().partition(remove);
+/// 한도를 넘는 오래된 백업을 지운다. 지운 백업의 수를 돌려준다.
+pub fn prune(backups_dir: &Path, max_count_per_app: usize, max_total_mb: u64) -> Result<usize> {
+    let dirs: HashSet<_> = backup::plan_prune(backups_dir, max_count_per_app, max_total_mb)?.remove.into_iter().map(|(dir, _)| dir).collect();
+    if dirs.is_empty() {
+        return Ok(0);
+    }
+    Ok(remove_found(backups_dir, read_all(backups_dir, &[]), |f| dirs.contains(&f.dir)).removed.len())
+}
+
+/// 최신 백업부터 지운다. 바꾼 파일의 목록은 그때 남아 있는 바로 이전 백업이 받는다.
+/// 하나를 지우지 못하면 같은 프로그램의 더 오래된 백업도 남긴다. 어디에서 멈춰도 남은 백업으로 모두 되돌릴 수 있다.
+fn remove_found(root: &Path, mut found: Vec<Found>, remove: impl Fn(&Found) -> bool) -> RemovedBackups {
+    found.sort_by(|a, b| b.shown.created_at.cmp(&a.shown.created_at));
     let mut out = RemovedBackups::default();
-    for found in chosen {
-        match hand_over(&found, &mut kept).and_then(|()| remove_folder(&paths.backups_dir(), &found.dir)) {
-            Ok(()) => out.removed.push(found.shown),
-            Err(e) => out.failed.push(FailedRemoval {
-                backup_id: found.shown.backup_id,
-                app_name: found.shown.app_name,
-                message: e.to_string(),
-                message_i18n: e.message(),
-            }),
+    let mut stopped: HashMap<String, Message> = HashMap::new();
+    while let Some(index) = found.iter().position(&remove) {
+        let target = found.remove(index);
+        let chain = target.record.as_ref().filter(|r| r.is_active()).map(|r| r.app_id.clone());
+        let done = match chain.as_ref().and_then(|app_id| stopped.get(app_id)) {
+            Some(reason) => Err(reason.clone()),
+            None => remove_one(root, &target.dir, target.record.as_ref(), &mut found).map_err(|e| e.message()),
+        };
+        match done {
+            Ok(()) => out.removed.push(target.shown),
+            Err(message_i18n) => {
+                stopped.extend(chain.map(|app_id| (app_id, message_i18n.clone())));
+                out.failed.push(FailedRemoval {
+                    backup_id: target.shown.backup_id,
+                    app_name: target.shown.app_name,
+                    message: message_i18n.to_string(),
+                    message_i18n,
+                });
+            }
         }
     }
     out
 }
 
+/// 옮긴 뒤 목록을 넘기고 지운다. 옮기지 못하면 다른 백업의 기록도 바꾸지 않고, 옮긴 뒤에 꺼지면 [`sweep`]이 이어서 끝낸다.
+fn remove_one(root: &Path, dir: &Path, record: Option<&BackupRecord>, kept: &mut [Found]) -> Result<()> {
+    let moved = backup::move_out(root, dir)?;
+    if let Some(record) = record
+        && let Err(e) = hand_over(record, kept)
+    {
+        let home = root.join(backup::sanitize_path_segment(&record.app_id));
+        fs::create_dir_all(&home)?;
+        fs::rename(&moved, home.join(folder_name(&moved)))?;
+        return Err(e);
+    }
+    if dir != moved {
+        // 다른 백업이 남아 있으면 지워지지 않는다.
+        let _ = dir.parent().map(fs::remove_dir);
+    }
+    backup::delete_moved(root, &moved)
+}
+
 /// 최신 백업만 지우고 이전 백업을 남기면, 그 사이에 바뀐 파일이 되돌린 뒤에도 새 버전으로 남아 섞인다.
 /// 백업에는 폴더 전체가 들어 있으므로, 바꾼 파일의 목록만 바로 이전 백업에 합치면 그 백업 하나로 되돌릴 수 있다.
-fn hand_over(removed: &Found, kept: &mut [Found]) -> Result<()> {
-    let Some(newer) = removed.record.as_ref().filter(|r| r.rolled_back_at.is_none()) else { return Ok(()) };
+fn hand_over(newer: &BackupRecord, kept: &mut [Found]) -> Result<()> {
+    if !newer.is_active() {
+        return Ok(());
+    }
     let older = kept.iter_mut().filter_map(|f| f.record.as_mut()).filter(|r| {
         r.app_id == newer.app_id
-            && r.rolled_back_at.is_none()
+            && r.is_active()
             && r.created_at < newer.created_at
             && r.is_single_file == newer.is_single_file
             && paths::key(&r.target_path) == paths::key(&newer.target_path)
@@ -217,42 +264,25 @@ fn file_key(relative: &str) -> String {
     if cfg!(windows) { relative.to_lowercase() } else { relative.to_string() }
 }
 
-/// 백업 폴더 안에서 먼저 옮긴 뒤 지운다. 옮긴 뒤 다 지우지 못한 파일은 다음에 다시 지운다.
-fn remove_folder(root: &Path, dir: &Path) -> Result<()> {
-    let canon_root = fs::canonicalize(root)?;
-    backup::check_inside_root(dir, &canon_root)?;
-    let holding = root.join(REMOVING);
-    fs::create_dir_all(&holding)?;
-    let moved = holding.join(folder_name(dir));
-    if dir != moved {
-        backup::remove_dir_inside_root(&moved, &canon_root)?;
-        fs::rename(dir, &moved)?;
-        // 다른 백업이 남아 있으면 지워지지 않는다.
-        let _ = dir.parent().map(fs::remove_dir);
-    }
-    let removed = backup::remove_dir_inside_root(&moved, &canon_root);
-    let _ = fs::remove_dir(&holding);
-    removed.map(|_| ())
-}
-
 /// 업데이트를 확인한 뒤 그 실행이 만든 백업을 지운다. 지우지 못하면 다음 실행 때 [`sweep`]이 다시 지운다.
 pub(crate) fn discard(paths: &AppPaths, record: &BackupRecord) {
-    remove_found(paths, find_all(paths), |f| f.shown.backup_id == record.backup_id);
+    remove_found(&paths.backups_dir(), find_all(paths), |f| f.shown.backup_id == record.backup_id);
 }
 
 /// 앞선 실행에서 지우지 못한 백업을 지운다. 새 버전이 설치된 것을 확인하지 못한 백업과 사용자가 보관한 백업은 두고,
 /// 아직 백업을 쓰는 실행이 없을 때만 부른다.
 pub(crate) fn sweep(_lock: &RunLock, paths: &AppPaths) {
     let root = paths.backups_dir();
+    let mut found = find_all(paths);
     for dir in folders_in(&root.join(REMOVING)) {
-        let _ = remove_folder(&root, &dir);
+        // 기록이 남아 있으면 바꾼 파일의 목록을 넘기기 전에 꺼진 것이다.
+        let _ = remove_one(&root, &dir, backup::read_backup_meta(&dir).as_ref(), &mut found);
     }
-    let found = find_all(paths);
     if found.iter().all(|f| f.record.as_ref().is_none_or(|r| r.delete_after.is_none())) {
         return;
     }
-    let apps = InventoryStore::new(paths.inventory_path()).load().ok().flatten().map(|s| s.apps).unwrap_or_default();
-    remove_found(paths, found, |f| {
+    let apps = installed_apps(paths);
+    remove_found(&root, found, |f| {
         let Some((record, target)) = f.record.as_ref().and_then(|r| Some((r, r.delete_after.as_ref()?))) else { return false };
         let installed = apps.iter().find(|a| a.id == record.app_id).and_then(|a| a.installed_version_raw.as_deref());
         installed.is_some_and(|v| matches!(version::compare_versions(v, target), VersionCompare::Equal | VersionCompare::Newer))
@@ -272,8 +302,8 @@ pub fn estimate_backup_bytes(app: &AppEntry) -> Option<u64> {
 /// 되돌릴 수 있는 백업. 백업을 보관하지 않으면 되돌리기도 제공하지 않는다.
 pub fn restorable_by_app(paths: &AppPaths) -> HashMap<String, Vec<BackupRecord>> {
     let keeps = load_config(paths).unwrap_or_default().keep_backups;
-    let apps = InventoryStore::new(paths.inventory_path()).load().ok().flatten().map(|s| s.apps).unwrap_or_default();
-    apps.into_iter()
+    installed_apps(paths)
+        .into_iter()
         .filter(|_| keeps)
         .filter_map(|a| {
             let backups = backup::list_active_backups_for_app(&paths.backups_dir(), &a.id);
@@ -300,6 +330,8 @@ mod tests {
     use crate::model::{InventorySnapshot, SourceKind};
     use crate::state::write_json_atomic;
     use crate::status::tests::base_app;
+    use crate::PatchCrabError;
+    use crate::update::backup::tests::finishes_within;
     use crate::update::rollback_app;
 
     struct Pc {
@@ -364,7 +396,7 @@ mod tests {
             list_stored(&self.paths, &load_config(&self.paths).unwrap())
         }
 
-        fn remove(&self, ids: &[&str]) -> Result<RemovedBackups> {
+        fn remove(&self, ids: &[&str]) -> RemovedBackups {
             let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
             remove_stored(&RunLock::hold(&self.paths).unwrap(), &self.paths, &ids)
         }
@@ -393,7 +425,7 @@ mod tests {
         pc.write(&[("mine.txt", "user")]);
 
         // 가운데와 최신을 지우고 가장 오래된 백업만 남긴다.
-        let done = pc.remove(&[&c, &b]).unwrap();
+        let done = pc.remove(&[&c, &b]);
         assert_eq!((done.removed.len(), done.failed.len()), (2, 0));
         assert_eq!(pc.list().backups.iter().map(|b| &b.backup_id).collect::<Vec<_>>(), [&a]);
         rollback_app(&pc.paths, "demo-12345678", None).unwrap();
@@ -406,7 +438,7 @@ mod tests {
         pc.write(&[("app.dll", "1")]);
         let a = pc.update("1.0", &[("app.dll", "2"), ("two.dll", "2")]);
         pc.update("2.0", &[("app.dll", "3")]);
-        pc.remove(&[&a]).unwrap();
+        pc.remove(&[&a]);
         rollback_app(&pc.paths, "demo-12345678", None).unwrap();
         assert_eq!(pc.files(), texts(&[("app.dll", "2"), ("two.dll", "2")]));
         // 되돌리는 데 쓴 백업은 목록에 남지만 다시 쓸 수 없다.
@@ -439,7 +471,7 @@ mod tests {
         assert_eq!(list.total_bytes, 320 * 1024 * 1024 + 1000);
         assert_eq!(left_without_backup(&list.backups, std::slice::from_ref(&b)), Vec::<String>::new());
         assert_eq!(left_without_backup(&list.backups, &[a, b]), ["Demo"]);
-        pc.remove(&["bk-half"]).unwrap();
+        pc.remove(&["bk-half"]);
         assert_eq!(pc.list().backups.len(), 2);
     }
 
@@ -458,7 +490,7 @@ mod tests {
         let left = |pc: &Pc| names(pc.list().backups);
         let preview = names(preview_limits(&pc.paths, 20, 64));
         let before = left(&pc);
-        backup::prune_backups(&pc.paths.backups_dir(), 20, 64).unwrap();
+        prune(&pc.paths.backups_dir(), 20, 64).unwrap();
         assert_eq!(before.difference(&left(&pc)).cloned().collect::<HashSet<_>>(), preview);
         // 최신 백업 하나가 한도보다 크다.
         let config = AppConfig { backup_max_mb: 64, ..Default::default() };
@@ -470,9 +502,9 @@ mod tests {
     fn unknown_ids_and_paths_delete_nothing() {
         let pc = Pc::new();
         pc.write(&[("app.dll", "1")]);
-        let a = pc.update("1.0", &[("app.dll", "2")]);
+        pc.update("1.0", &[("app.dll", "2")]);
         for id in ["bk-none", "..", "../../app", ".", "demo-12345678", ""] {
-            assert!(matches!(pc.remove(&[&a, id]), Err(PatchCrabError::NotFound(_))), "{id}");
+            assert_eq!(pc.remove(&[id]), RemovedBackups::default(), "{id}");
         }
         assert_eq!((pc.list().backups.len(), pc.files().len()), (1, 1));
     }
@@ -503,17 +535,17 @@ mod tests {
         // 백업 자리에 있는 링크는 밖을 가리키든 다른 백업을 가리키든 목록에 없고 지울 수도 없다.
         for (name, target) in [("bk-outside", outside.clone()), ("bk-other", app_dir.join(&a))] {
             link_folder(&app_dir.join(name), &target);
-            assert!(matches!(pc.remove(&[name]), Err(PatchCrabError::NotFound(_))));
+            assert_eq!(pc.remove(&[name]), RemovedBackups::default());
             assert!(backup::remove_dir_inside_root(&app_dir.join(name), &root).is_err());
         }
         link_folder(&pc.paths.backups_dir().join("linked-app"), &app_dir);
         assert_eq!(pc.list().backups.len(), 1);
-        backup::prune_backups(&pc.paths.backups_dir(), 1, 64).unwrap();
+        prune(&pc.paths.backups_dir(), 1, 64).unwrap();
         assert_eq!(pc.list().backups.len(), 1);
 
         // 백업 안에 있는 링크는 링크만 지운다.
         link_folder(&app_dir.join(&a).join("payload").join("linked"), &outside);
-        assert_eq!(pc.remove(&[&a]).unwrap().removed.len(), 1);
+        assert_eq!(pc.remove(&[&a]).removed.len(), 1);
         assert_eq!(fs::read_to_string(outside.join("keep.txt")).unwrap(), "keep");
         assert_eq!(pc.list().backups, []);
     }
@@ -525,7 +557,7 @@ mod tests {
         pc.write(&[("app.dll", "1"), ("b.dll", "1")]);
         let a = pc.update("1.0", &[("app.dll", "2")]);
         let opened = fs::File::open(pc.paths.backups_dir().join("demo-12345678").join(&a).join("payload").join("b.dll")).unwrap();
-        let done = pc.remove(&[&a]).unwrap();
+        let done = pc.remove(&[&a]);
         assert_eq!((done.removed.len(), done.failed.len()), (0, 1));
         drop(opened);
         rollback_app(&pc.paths, "demo-12345678", Some(&a)).unwrap();
@@ -550,6 +582,174 @@ mod tests {
         assert_eq!(sweep_now(), HashSet::from([kept.clone(), temporary]));
         pc.save_app(base_app(Some("2.0")));
         assert_eq!(sweep_now(), HashSet::from([kept]));
+    }
+
+    /// 옮길 자리에 파일이 있으면 그 백업은 지우지 못한다.
+    fn block(pc: &Pc, id: &str) -> PathBuf {
+        let path = pc.paths.backups_dir().join(REMOVING).join(id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "").unwrap();
+        path
+    }
+
+    /// 1.0 → 2.0 → 3.0 → 4.0으로 업데이트한 PC와 그때의 백업 셋
+    fn updated_three_times() -> (Pc, [String; 3]) {
+        let pc = Pc::new();
+        pc.write(&[("app.dll", "1"), ("old.dll", "1")]);
+        let a = pc.update("1.0", &[("app.dll", "2"), ("two.dll", "2")]);
+        let b = pc.update("2.0", &[("app.dll", "3")]);
+        let c = pc.update("3.0", &[("old.dll", "4"), ("four.dll", "4")]);
+        (pc, [a, b, c])
+    }
+
+    fn records(pc: &Pc) -> Vec<BackupRecord> {
+        backup::list_backups_for_app(&pc.paths.backups_dir(), "demo-12345678")
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_deleted_can_still_restore_everything() {
+        let (pc, [a, b, c]) = updated_three_times();
+        let before = records(&pc);
+        // 최신 백업을 지우지 못하면 아무 백업의 목록도 바뀌지 않는다.
+        let blocked = block(&pc, &c);
+        let done = pc.remove(&[&b, &c]);
+        assert_eq!((done.removed.len(), done.failed.len()), (0, 2));
+        assert_eq!(records(&pc), before);
+        fs::remove_file(blocked).unwrap();
+
+        // 최신 백업만 지웠으면 그 목록은 남은 백업 가운데 가장 최신이 받는다.
+        block(&pc, &b);
+        let done = pc.remove(&[&a, &b, &c]);
+        assert_eq!(done.removed.iter().map(|r| &r.backup_id).collect::<Vec<_>>(), [&c]);
+        assert_eq!(done.failed.iter().map(|r| &r.backup_id).collect::<Vec<_>>(), [&b, &a]);
+        rollback_app(&pc.paths, "demo-12345678", None).unwrap();
+        assert_eq!(pc.files(), texts(&[("app.dll", "2"), ("old.dll", "1"), ("two.dll", "2")]));
+        rollback_app(&pc.paths, "demo-12345678", None).unwrap();
+        assert_eq!(pc.files(), texts(&[("app.dll", "1"), ("old.dll", "1")]));
+    }
+
+    #[test]
+    fn a_backup_without_a_file_list_is_only_a_leftover() {
+        let pc = Pc::new();
+        pc.write(&[("app.dll", "1")]);
+        let good = pc.update("1.0", &[("app.dll", "2")]);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        // 파일을 복사한 직후에 꺼졌다.
+        let cut = backup::create_portable_backup("demo-12345678", "Demo", Some("2.0"), &pc.folder(), &pc.paths.backups_dir()).unwrap().backup_id;
+        let shown: HashMap<_, _> = pc.list().backups.into_iter().map(|b| (b.backup_id, (b.restorable, b.leftover))).collect();
+        assert_eq!(shown, HashMap::from([(good.clone(), (true, false)), (cut.clone(), (false, true))]));
+        assert_eq!(restorable_by_app(&pc.paths)["demo-12345678"].iter().map(|b| &b.backup_id).collect::<Vec<_>>(), [&good]);
+        assert_eq!(preview_limits(&pc.paths, 1, 64), []);
+        prune(&pc.paths.backups_dir(), 1, 64).unwrap();
+        assert!(matches!(rollback_app(&pc.paths, "demo-12345678", Some(&cut)), Err(PatchCrabError::InvalidInput(m)) if m.code == crate::message::MessageCode::BackupListMissing));
+        assert_eq!(pc.files(), texts(&[("app.dll", "2")]));
+        rollback_app(&pc.paths, "demo-12345678", Some(&good)).unwrap();
+        assert_eq!(pc.files(), texts(&[("app.dll", "1")]));
+    }
+
+    #[test]
+    fn a_temporary_backup_never_pushes_out_a_kept_one() {
+        let pc = Pc::new();
+        pc.write(&[("app.dll", "1")]);
+        let kept = pc.update("1.0", &[("app.dll", "2")]);
+        pc.resize(&kept, 40);
+        let temporary = pc.update("2.0", &[("app.dll", "3")]);
+        let mut record = records(&pc).remove(0);
+        (record.delete_after, record.size_bytes) = (Some("3.0".into()), 1024 * 1024 * 1024);
+        backup::save_backup_meta(&record).unwrap();
+        assert_eq!(preview_limits(&pc.paths, 1, 64), []);
+        prune(&pc.paths.backups_dir(), 1, 64).unwrap();
+        assert!(!list_stored(&pc.paths, &AppConfig { backup_max_count: 1, backup_max_mb: 64, ..Default::default() }).over_limit);
+        assert_eq!(pc.list().backups.iter().map(|b| &b.backup_id).collect::<Vec<_>>(), [&temporary, &kept]);
+        pc.save_app(base_app(Some("3.0")));
+        sweep(&RunLock::hold(&pc.paths).unwrap(), &pc.paths);
+        assert_eq!(pc.list().backups.iter().map(|b| &b.backup_id).collect::<Vec<_>>(), [&kept]);
+    }
+
+    #[test]
+    fn a_backup_that_is_already_gone_counts_as_deleted() {
+        let (pc, [a, b, c]) = updated_three_times();
+        let mut record = records(&pc).remove(0);
+        record.delete_after = Some("4.0".into());
+        backup::save_backup_meta(&record).unwrap();
+        pc.save_app(base_app(Some("4.0")));
+        sweep(&RunLock::hold(&pc.paths).unwrap(), &pc.paths);
+        // 화면에는 지우기 전의 목록이 남아 있었다.
+        let done = pc.remove(&[&c, &b]);
+        assert_eq!(done.failed, []);
+        assert_eq!(pc.list().backups.iter().map(|b| &b.backup_id).collect::<Vec<_>>(), [&a]);
+    }
+
+    #[test]
+    fn a_limit_never_leaves_a_half_deleted_backup() {
+        let (pc, [a, b, _]) = updated_three_times();
+        block(&pc, &b);
+        let _ = prune(&pc.paths.backups_dir(), 1, 1024);
+        // 지우지 못한 백업은 파일이 모두 있고, 그보다 오래된 백업도 지우지 않는다.
+        let left: Vec<_> = records(&pc).into_iter().map(|r| r.backup_id).collect();
+        assert!(left.contains(&b) && left.contains(&a), "{left:?}");
+    }
+
+    /// 백업을 보관한 1.0 → 2.0 뒤에 2.0 → 3.0을 업데이트하다가 어느 단계에서 꺼져도, 남은 백업으로 1.0까지 되돌린다.
+    #[test]
+    fn an_update_cut_off_at_any_step_can_still_be_undone() {
+        for keep in [true, false] {
+            let mut steps = 0;
+            loop {
+                let pc = Pc::new();
+                pc.write(&[("app.dll", "1"), ("b.dll", "1")]);
+                pc.update("1.0", &[("app.dll", "2"), ("two.dll", "2")]);
+                let stage = tempfile::tempdir().unwrap();
+                ["app.dll", "b.dll", "three.dll"].iter().for_each(|name| fs::write(stage.path().join(name), "3").unwrap());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                let finished = finishes_within(steps, || {
+                    // 업데이트를 실행할 때와 같은 순서이다.
+                    let root = pc.paths.backups_dir();
+                    let mut made = backup::create_portable_backup("demo-12345678", "Demo", Some("2.0"), &pc.folder(), &root).unwrap();
+                    backup::apply_portable_overlay(stage.path(), &pc.folder(), &mut made, None).unwrap();
+                    if !keep {
+                        made.delete_after = Some("3.0".into());
+                        backup::save_backup_meta(&made).unwrap();
+                        discard(&pc.paths, &made);
+                    }
+                });
+                // 실행 파일만 먼저 바뀌어 목록에는 새 버전으로 읽힌다.
+                pc.save_app(AppEntry { sources: vec![SourceKind::Portable], install_location: Some(pc.folder().to_string_lossy().into_owned()), ..base_app(Some("3.0")) });
+                sweep(&RunLock::hold(&pc.paths).unwrap(), &pc.paths);
+                while !restorable_by_app(&pc.paths).is_empty() {
+                    rollback_app(&pc.paths, "demo-12345678", None).unwrap();
+                }
+                assert_eq!(pc.files(), texts(&[("app.dll", "1"), ("b.dll", "1")]), "keep {keep}, {steps}");
+                if finished {
+                    break;
+                }
+                steps += 1;
+            }
+            assert!(steps >= if keep { 7 } else { 14 }, "keep {keep}, {steps}");
+        }
+    }
+
+    #[test]
+    fn a_deletion_cut_off_at_any_step_can_still_be_undone() {
+        for chosen in [&[2][..], &[1, 2], &[1]] {
+            let mut steps = 0;
+            loop {
+                let (pc, ids) = updated_three_times();
+                let chosen: Vec<_> = chosen.iter().map(|i| ids[*i].as_str()).collect();
+                let finished = finishes_within(steps, || assert_eq!(pc.remove(&chosen).failed, []));
+                sweep(&RunLock::hold(&pc.paths).unwrap(), &pc.paths);
+                assert!(!pc.list().backups.iter().any(|b| b.leftover), "{chosen:?}, {steps}");
+                while !restorable_by_app(&pc.paths).is_empty() {
+                    rollback_app(&pc.paths, "demo-12345678", None).unwrap();
+                }
+                assert_eq!(pc.files(), texts(&[("app.dll", "1"), ("old.dll", "1")]), "{chosen:?}, {steps}");
+                if finished {
+                    break;
+                }
+                steps += 1;
+            }
+            assert!(steps >= 3, "{chosen:?}, {steps}");
+        }
     }
 
     #[test]

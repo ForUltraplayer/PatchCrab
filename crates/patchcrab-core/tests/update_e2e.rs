@@ -2871,12 +2871,73 @@ async fn without_kept_backups_an_update_still_restores_on_failure_and_leaves_not
     assert_eq!(fs::read(app_dir.join("user.dat")).unwrap(), b"safe");
 }
 
-/// 제작자가 설치 파일의 버전을 올리지 않은 릴리스. 받은 파일이 그 릴리스의 파일로 확인됐을 때만 설치한 것으로 끝낸다.
+/// 파일을 바꾸다 실패하고 복원도 하지 못하면, 백업을 보관하지 않는 설정이어도 그 백업이 원래 파일의 하나뿐인 사본이다.
+#[tokio::test]
+async fn the_backup_of_a_failed_restore_is_never_deleted_on_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let app_dir = tmp.path().join("app");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::write(app_dir.join("demo.exe"), program(b"v1")).unwrap();
+    let zip = make_zip_bytes(&[("demo.exe", &program(b"v2")), ("sub.dll", b"dll")]);
+    let digest = format!("sha256:{}", sha256_hex(&zip));
+    let base = spawn_asset_server(HashMap::from([("/pkg.zip".to_string(), zip)])).await;
+    let id = "fake-keep-11111111";
+    let mut app = portable_app(id, &app_dir.to_string_lossy(), format!("{base}/pkg.zip"), Some(digest), false);
+    save_snap(&paths, vec![app.clone()]);
+    let config = AppConfig { keep_backups: false, ..patchcrab_core::load_config(&paths).unwrap() };
+    fs::write(paths.config_path(), serde_json::to_string(&config).unwrap()).unwrap();
+    let idle = || UpdateRuntime { allow_insecure_localhost: true, mock_running_processes: Some(vec![]), ..fixed_runtime() };
+    let runtime = UpdateRuntime { fail_portable_on_rel: Some("sub.dll".into()), fail_rollback_on_rel: Some("demo.exe".into()), ..idle() };
+    let plan = prepare_update_plan_with_client(&paths, &[id.into()], &HashMap::new(), None, Some(&runtime)).await.unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let run = execute_update_plan_with_runtime(&paths, &plan.plan_id, &UpdateExecuteOptions::default(), stop, &runtime, None).await.unwrap();
+    assert_eq!(run.results[0].reason_i18n.as_ref().unwrap().code, MessageCode::ResultReplaceRestoreFailed);
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v2"));
+
+    // 실행 파일은 새 버전이라 목록에는 업데이트된 것으로 나온다. 다음 실행은 시작하면서 남은 백업을 정리한다.
+    app.installed_version_raw = Some("2.0.0".into());
+    save_snap(&paths, vec![app]);
+    drop(patchcrab_core::update::RunLock::acquire(&paths).await.unwrap());
+    let left = stored_backups::list_stored(&paths, &config).backups;
+    assert_eq!(left.iter().map(|b| (Some(&b.backup_id), b.restorable)).collect::<Vec<_>>(), [(run.results[0].backup_id.as_ref(), true)]);
+
+    // 되돌리는 데도 실패하면 일부만 바뀐 것이므로 여전히 남긴다.
+    rollback_app_with_runtime(&paths, id, None, &idle()).unwrap();
+    assert_eq!(fs::read(app_dir.join("demo.exe")).unwrap(), program(b"v1"));
+    assert!(!app_dir.join("sub.dll").exists());
+}
+
+/// 되돌리기를 시작한 임시 백업은 도중에 멈춰도 저절로 지워지지 않는다.
+#[tokio::test]
+async fn a_temporary_backup_is_kept_once_a_rollback_starts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let (app_dir, stage) = (tmp.path().join("app"), tmp.path().join("stage"));
+    for (dir, text) in [(&app_dir, b"v1"), (&stage, b"v2")] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("demo.exe"), program(text)).unwrap();
+    }
+    let id = "fake-keep-11111111";
+    let mut app = portable_app(id, &app_dir.to_string_lossy(), "http://127.0.0.1/pkg.zip".into(), None, false);
+    app.installed_version_raw = Some("2.0.0".into());
+    save_snap(&paths, vec![app]);
+    let mut made = patchcrab_core::update::backup::create_portable_backup(id, "Demo", Some("1.0.0"), &app_dir, &paths.backups_dir()).unwrap();
+    patchcrab_core::update::backup::apply_portable_overlay(&stage, &app_dir, &mut made, None).unwrap();
+    made.delete_after = Some("2.0.0".into());
+    patchcrab_core::update::backup::save_backup_meta(&made).unwrap();
+    let runtime = UpdateRuntime { fail_rollback_on_rel: Some("demo.exe".into()), mock_running_processes: Some(vec![]), ..fixed_runtime() };
+    assert!(rollback_app_with_runtime(&paths, id, None, &runtime).is_err());
+    drop(patchcrab_core::update::RunLock::acquire(&paths).await.unwrap());
+    assert_eq!(patchcrab_core::update::backup::list_active_backups_for_app(&paths.backups_dir(), id).len(), 1);
+}
+
+/// 제작자가 설치 파일의 버전을 올리지 않은 릴리스. 받은 파일이 그 릴리스의 파일이고 실제로 설치된 흔적이 있을 때만 설치한 것으로 끝낸다.
 #[cfg(windows)]
 #[tokio::test]
 async fn an_installer_that_reports_an_old_version_is_recorded_as_the_release() {
-    use patchcrab_core::message::MessageCode;
     use patchcrab_core::update::HistoryStore;
+    use patchcrab_core::update::install_sign::InstallSign;
     let tmp = tempfile::tempdir().unwrap();
     // 옮긴 파일은 언어 파일(`.mui`)이 없어 다른 버전 값이 읽히므로 복사본에서 읽는다.
     let installer = tmp.path().join("setup.exe");
@@ -2885,25 +2946,44 @@ async fn an_installer_that_reports_an_old_version_is_recorded_as_the_release() {
     let payload = fs::read(&installer).unwrap();
     let digest = format!("sha256:{}", sha256_hex(&payload));
     let base = spawn_asset_server(HashMap::from([("/setup.exe".to_string(), payload)])).await;
-    let command = |code: i32| {
-        let path = tmp.path().join(format!("exit{code}.cmd"));
-        fs::write(&path, format!("@echo off\r\nexit /b {code}\r\n")).unwrap();
-        path.to_string_lossy().into_owned()
-    };
-    // (설치 전 등록된 버전, 종료 코드, GitHub의 해시, 결과, 문장)
+    // 제거 목록 대신 `reg` 폴더에 등록을 둔다. 폴더의 `written`은 등록을 마지막으로 쓴 시각이다.
+    let register = "echo 2>\"%~dp0reg\\written\"\r\n";
+    let replace_exe = "echo new program>\"%~dp0app\\demo.exe\"\r\n";
+    let recreate = format!("rmdir /s /q \"%~dp0reg\"\r\nmkdir \"%~dp0reg\"\r\n{register}{replace_exe}");
+    // 설치 창을 띄우는 파일을 따로 실행하고, 그 결과와 관계없이 0으로 끝난다.
+    let bootstrap = "start \"\" /b cmd /c exit 1602\r\nping -n 2 127.0.0.1 >nul\r\n";
+    use InstallSign::{FileChanged, NotFound, RegistryWritten};
+    use MessageCode::{ResultInstalledOwnVersion as Installed, ResultInstallerSaysOldVersion as SaysOld, ResultVersionNotConfirmed as Unsure};
+    // (설치 전 등록된 버전, 설치 파일이 하는 일, 종료 코드, GitHub의 해시, 결과, 문장과 확인한 근거)
     let cases = [
-        (own.as_str(), 0, Some(&digest), HistoryOutcome::Succeeded, Some(MessageCode::ResultInstalledOwnVersion)),
-        ("1.0.0", 0, Some(&digest), HistoryOutcome::Succeeded, Some(MessageCode::ResultInstalledOwnVersion)),
-        (own.as_str(), 0, None, HistoryOutcome::NeedsVerification, Some(MessageCode::ResultInstallerSaysOldVersion)),
-        (own.as_str(), 1, Some(&digest), HistoryOutcome::Failed, None),
-        (own.as_str(), 1223, Some(&digest), HistoryOutcome::UserCancelled, None),
+        // 등록을 지우고 다시 만드는 설치 파일(Inno Setup, Windows Installer)
+        (own.as_str(), recreate.as_str(), 0, Some(&digest), HistoryOutcome::Succeeded, Some((Installed, RegistryWritten))),
+        // 등록에 같은 값만 다시 써서 쓰기 시각이 그대로인 설치 파일(NSIS, Squirrel)
+        (own.as_str(), replace_exe, 0, Some(&digest), HistoryOutcome::Succeeded, Some((Installed, FileChanged))),
+        ("1.0.0", register, 0, Some(&digest), HistoryOutcome::Succeeded, Some((Installed, RegistryWritten))),
+        (own.as_str(), register, 0, None, HistoryOutcome::NeedsVerification, Some((SaysOld, RegistryWritten))),
+        // 취소했는데 0으로 끝남
+        (own.as_str(), "", 0, Some(&digest), HistoryOutcome::NeedsVerification, Some((Unsure, NotFound))),
+        ("1.0.0", "", 0, Some(&digest), HistoryOutcome::NeedsVerification, Some((Unsure, NotFound))),
+        (own.as_str(), bootstrap, 0, Some(&digest), HistoryOutcome::NeedsVerification, Some((Unsure, NotFound))),
+        (own.as_str(), "", 1, Some(&digest), HistoryOutcome::Failed, None),
+        (own.as_str(), "", 1223, Some(&digest), HistoryOutcome::UserCancelled, None),
     ];
-    for (i, (before, exit_code, digest, outcome, code)) in cases.into_iter().enumerate() {
+    for (i, (before, work, exit_code, digest, outcome, expected)) in cases.into_iter().enumerate() {
         let paths = AppPaths::from_root(tmp.path().join(format!("data{i}")));
         let id = "own-version-12345678";
+        for (file, text) in [("app\\demo.exe", "old program"), ("reg\\written", "")] {
+            fs::create_dir_all(tmp.path().join(file).parent().unwrap()).unwrap();
+            fs::write(tmp.path().join(file), text).unwrap();
+        }
+        let command = tmp.path().join("installer.cmd");
+        fs::write(&command, format!("@echo off\r\n{work}exit /b {exit_code}\r\n")).unwrap();
         let mut app = portable_app(id, &tmp.path().join("app").to_string_lossy(), format!("{base}/setup.exe"), digest.cloned(), false);
         app.sources = vec![SourceKind::Registry];
+        app.registry_arp_id = Some(r"ARP\User\X64\Own".into());
+        app.executable_path = Some(tmp.path().join("app").join("demo.exe").to_string_lossy().into_owned());
         app.installed_version_raw = Some(before.into());
+        let written = tmp.path().join("reg").join("written");
         let release = app.release.as_mut().unwrap();
         release.tag_name = "v99.0".into();
         release.assets[0].name = "FakeApp-win-x64-setup.exe".into();
@@ -2918,8 +2998,9 @@ async fn an_installer_that_reports_an_old_version_is_recorded_as_the_release() {
             Arc::new(AtomicBool::new(false)),
             &UpdateRuntime {
                 allow_insecure_localhost: true,
-                mock_installer_command_override: Some(command(exit_code)),
+                mock_installer_command_override: Some(command.to_string_lossy().into_owned()),
                 mock_reprobed_version: Some(own.clone()),
+                read_written_at: Some(Arc::new(move |_| Some(fs::metadata(&written).ok()?.modified().ok()?.into()))),
                 ..quiet()
             },
             None,
@@ -2930,12 +3011,47 @@ async fn an_installer_that_reports_an_old_version_is_recorded_as_the_release() {
         assert_eq!(result.outcome, outcome, "{i}: {}", result.reason);
         let saved = &HistoryStore::new(paths.history_path()).load().unwrap()[0];
         assert_eq!(saved.version_after.as_ref(), Some(&own), "{i}");
-        if let Some(code) = code {
-            assert_eq!(result.reason_i18n.as_ref().unwrap().code, code, "{i}");
+        if let Some((code, sign)) = expected {
+            assert_eq!((result.reason_i18n.as_ref().unwrap().code, result.install_sign, saved.install_sign), (code, Some(sign), Some(sign)), "{i}");
         }
         if outcome == HistoryOutcome::Succeeded {
             assert_eq!((saved.to_version.as_deref(), saved.target_version.as_deref(), saved.exit_code), (Some("v99.0"), Some("v99.0"), Some(0)));
             assert_eq!(result.next_action, None);
         }
+    }
+}
+
+/// Windows의 확인 창에서 취소하면 설치 파일이 시작되지 않는다. 그사이 버전이 바뀌거나 프로그램이 없어졌어도 이 실행의 결과가 아니다.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_cancelled_windows_prompt_always_ends_as_cancelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = spawn_asset_server(HashMap::from([("/setup.exe".to_string(), program(b"setup"))])).await;
+    for (i, (admin, now)) in [(false, "2.0.0"), (false, "1.0.0"), (true, "2.0.0")].into_iter().enumerate() {
+        let paths = AppPaths::from_root(tmp.path().join(format!("data{i}")));
+        let id = "prompt-12345678";
+        let mut app = portable_app(id, &tmp.path().join("app").to_string_lossy(), format!("{base}/setup.exe"), None, false);
+        app.sources = vec![SourceKind::Registry];
+        app.release.as_mut().unwrap().assets[0].name = "FakeApp-win-x64-setup.exe".into();
+        save_snap(&paths, vec![app]);
+        let runtime = UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_processes: Some(vec![]),
+            mock_running_as_admin: Some(admin),
+            mock_prompt_cancelled: true,
+            mock_reprobed_version: Some(now.into()),
+            make_protected: Some(new_folder_in(&paths.cache_dir)),
+            ..fixed_runtime()
+        };
+        let plan = prepare_update_plan_with_client(&paths, &[id.into()], &HashMap::new(), None, Some(&runtime)).await.unwrap();
+        fs::create_dir_all(&paths.cache_dir).unwrap();
+        let options = UpdateExecuteOptions { allow_unverified: true, allow_scope_change: true, ..Default::default() };
+        let stop = Arc::new(AtomicBool::new(false));
+        let run = execute_update_plan_with_runtime(&paths, &plan.plan_id, &options, stop, &runtime, None).await.unwrap();
+        let result = &run.results[0];
+        assert_eq!((result.outcome, result.block_code), (HistoryOutcome::UserCancelled, Some(BlockCode::UserCancelled)), "{i}: {}", result.reason);
+        // 어느 창에서 취소했는지 모르므로 관리자 권한을 거절했다고 하지 않는다.
+        assert_eq!(result.reason_i18n.as_ref().unwrap().code, MessageCode::ResultPromptCancelled, "{i}");
+        assert_eq!((run.user_cancelled, run.failed, run.succeeded), (1, 0, 0));
     }
 }

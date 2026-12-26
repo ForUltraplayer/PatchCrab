@@ -2,7 +2,7 @@
 //! @brief 설치 파일이 이전 버전을 등록하는 프로그램에 실제로 설치한 릴리스를 기억함
 //!
 //! 제작자가 설치 파일의 버전을 올리지 않으면 새 릴리스를 설치해도 등록된 버전이 그대로라 업데이트가 끝나지 않는다.
-//! 업데이트 기록과 릴리스 파일의 해시로 확인된 설치만 저장하고, 확인한 값이 하나라도 달라지면 버린다.
+//! 업데이트 기록, 릴리스 파일의 해시, 실제로 설치된 흔적으로 확인된 설치만 저장하고, 확인한 값이 하나라도 달라지면 버린다.
 
 use crate::Result;
 use crate::message::MessageCode;
@@ -10,8 +10,9 @@ use crate::model::{AppEntry, ReleaseInfo, SCHEMA_VERSION};
 use crate::state::write_json_atomic;
 use crate::update::asset::parse_sha256_digest;
 use crate::update::backup::{HistoryOutcome, HistoryRecord};
+use crate::update::install_sign::InstallSign;
 use crate::update::install_state::InstallState;
-use chrono::{DateTime, Local, NaiveDate, SecondsFormat, Utc};
+use chrono::{DateTime, Local, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,6 +31,9 @@ pub struct InstalledRelease {
     pub registered_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_at: Option<String>,
+    /// 실제로 설치된 것을 확인한 근거. 없으면 종료 코드만 보고 저장하던 때의 값이라 업데이트 기록으로 다시 판단한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_sign: Option<InstallSign>,
 }
 
 /// 저장한 릴리스를 지금도 믿을 수 있는지
@@ -44,7 +48,7 @@ enum Validity {
 impl InstalledRelease {
     fn validity(&self, app: &AppEntry) -> Validity {
         let Some(installed) = &app.installed_version_raw else { return Validity::Unconfirmed };
-        if *installed != self.registered_version || app.installed_at != self.installed_at {
+        if self.install_sign.is_none() || *installed != self.registered_version || app.installed_at != self.installed_at {
             return Validity::Changed;
         }
         let Some(link) = &app.github else { return Validity::Unconfirmed };
@@ -119,18 +123,28 @@ impl InstalledReleaseStore {
     }
 
     /// 설치 상태를 다시 읽은 목록에 반영한다. 설치 날짜는 설치한 뒤에 바뀌므로 업데이트를 실행할 때가 아니라 여기에서 저장한다.
-    pub(crate) fn apply(&self, apps: &mut [AppEntry], history: &[HistoryRecord], now: DateTime<Utc>) {
+    /// `written_at`은 등록을 마지막으로 쓴 시각을 읽는다.
+    pub(crate) fn apply(
+        &self,
+        apps: &mut [AppEntry],
+        history: &[HistoryRecord],
+        now: DateTime<Utc>,
+        written_at: impl Fn(&str) -> Option<DateTime<Utc>>,
+    ) {
         let before = self.load();
         let mut entries = before.clone();
         for app in apps.iter_mut() {
-            let mut entry = entries.remove(&app.canonical_key);
-            if let Some((at, release)) = confirmed_by_history(app, history, entry.as_ref().map(|e| e.at.as_str())) {
+            let unproven = |e: &Entry| e.release.as_ref().is_some_and(|r| r.install_sign.is_none());
+            let mut entry = entries.remove(&app.canonical_key).filter(|e| !unproven(e));
+            if let Some((at, release)) = confirmed_by_history(app, history, entry.as_ref().map(|e| e.at.as_str()), &written_at) {
                 entry = Some(Entry { at, release: Some(release) });
             }
             if let Some(kept) = &mut entry
                 && kept.release.as_ref().is_some_and(|r| r.validity(app) == Validity::Changed || removed_since(app, history, &kept.at))
             {
-                *kept = Entry { at: now.to_rfc3339_opts(SecondsFormat::Nanos, false), release: None };
+                // 시계를 뒤로 돌려도 이미 본 기록에서 되살아나지 않게 한다.
+                let at = DateTime::parse_from_rfc3339(&kept.at).map_or(now, |at| now.max(at.to_utc()));
+                *kept = Entry { at: at.to_rfc3339_opts(SecondsFormat::Nanos, false), release: None };
             }
             app.installed_release = entry.as_ref().and_then(|e| e.release.clone());
             entries.extend(entry.map(|e| (app.canonical_key.clone(), e)));
@@ -148,11 +162,17 @@ fn is_after(record: &HistoryRecord, at: &str) -> bool {
 }
 
 fn removed_since(app: &AppEntry, history: &[HistoryRecord], at: &str) -> bool {
-    history.iter().any(|r| r.app_id == app.id && r.outcome == HistoryOutcome::Uninstalled && is_after(r, at))
+    let removed = |r: &HistoryRecord| r.outcome == HistoryOutcome::Uninstalled || r.install_state == Some(InstallState::Removed);
+    history.iter().any(|r| r.app_id == app.id && removed(r) && is_after(r, at))
 }
 
 /// 이 프로그램을 마지막으로 바꾼 업데이트가 지금 최신 릴리스를 설치한 것이면 그 릴리스를 돌려준다.
-fn confirmed_by_history(app: &AppEntry, history: &[HistoryRecord], after: Option<&str>) -> Option<(String, InstalledRelease)> {
+fn confirmed_by_history(
+    app: &AppEntry,
+    history: &[HistoryRecord],
+    after: Option<&str>,
+    written_at: impl Fn(&str) -> Option<DateTime<Utc>>,
+) -> Option<(String, InstalledRelease)> {
     // 취소했거나 실패해 설치 상태가 그대로인 기록은 앞선 설치를 바꾸지 않는다.
     let left_as_it_was = |r: &&HistoryRecord| {
         matches!(r.outcome, HistoryOutcome::Failed | HistoryOutcome::UserCancelled)
@@ -171,7 +191,16 @@ fn confirmed_by_history(app: &AppEntry, history: &[HistoryRecord], after: Option
         && release_file_sha256(release, file_name).is_some_and(|published| published.eq_ignore_ascii_case(sha256))
         && installed_by(app.installed_at.as_deref(), &record.timestamp)
         && after.is_none_or(|at| is_after(record, at));
-    confirmed.then(|| {
+    if !confirmed {
+        return None;
+    }
+    let sign = match record.install_sign {
+        Some(sign) => sign,
+        // 설치된 흔적을 확인하지 않던 버전의 기록은, 그때 등록을 썼다는 것을 지금도 확인할 수 있을 때만 인정한다.
+        None if written_just_before(record, written_at(app.registry_arp_id.as_deref()?)?) => InstallSign::RegistryWritten,
+        None => InstallSign::NotFound,
+    };
+    (sign != InstallSign::NotFound).then(|| {
         let release = InstalledRelease {
             repo: link.stable_name().to_string(),
             tag: release.tag_name.clone(),
@@ -180,9 +209,16 @@ fn confirmed_by_history(app: &AppEntry, history: &[HistoryRecord], after: Option
             sha256: sha256.to_ascii_lowercase(),
             registered_version: installed.clone(),
             installed_at: app.installed_at.clone(),
+            install_sign: Some(sign),
         };
         (record.timestamp.clone(), release)
     })
+}
+
+/// 설치 파일은 끝나기 직전에 등록을 쓰고, 업데이트 기록은 설치 창을 닫은 뒤에 남긴다. 완료 창을 바로 닫지 않은 시간까지 10분을 둔다.
+fn written_just_before(record: &HistoryRecord, written: DateTime<Utc>) -> bool {
+    DateTime::parse_from_rfc3339(&record.timestamp)
+        .is_ok_and(|recorded| (TimeDelta::zero()..=TimeDelta::minutes(10)).contains(&(recorded.to_utc() - written)))
 }
 
 /// 등록된 설치 날짜가 기록한 날보다 늦으면 그 뒤에 다른 방법으로 설치한 것이다. 설치 날짜는 이 PC의 시간대로 적혀 있다.
@@ -228,7 +264,7 @@ mod tests {
             "from_version": "1.2", "to_version": "1.2", "artifact_name": FILE, "sha256": "d".repeat(64),
             "outcome": "needs_verification", "message": "", "next_action": null, "backup_id": null, "can_rollback": false,
             "message_i18n": { "code": "result_installer_says_old_version", "params": { "file_version": "1.2", "target": "1.3" } },
-            "install_state": "kept", "exit_code": 0, "version_after": "1.2", "target_version": "v1.3"
+            "install_state": "kept", "exit_code": 0, "version_after": "1.2", "target_version": "v1.3", "install_sign": "file_changed"
         });
         edit(&mut value);
         serde_json::from_value(value).unwrap()
@@ -239,6 +275,8 @@ mod tests {
         dir: tempfile::TempDir,
         app: AppEntry,
         history: Vec<HistoryRecord>,
+        /// 등록을 마지막으로 쓴 시각
+        written_at: Option<&'static str>,
     }
 
     impl Pc {
@@ -246,13 +284,15 @@ mod tests {
             let mut app = base_app(Some("1.2"));
             app.release = Some(release("v1.3", "d"));
             app.installed_at = Some("2026-12-20".into());
-            Self { dir: tempfile::tempdir().unwrap(), app, history }
+            app.registry_arp_id = Some(r"ARP\User\X64\Demo".into());
+            Self { dir: tempfile::tempdir().unwrap(), app, history, written_at: None }
         }
 
         /// (상태, 표시하는 설치 버전, 프로그램에 적힌 버전)
         fn check(&mut self) -> (AppStatus, String, Option<String>) {
             let store = InstalledReleaseStore::new(self.dir.path().join("installed-releases.json"));
-            store.apply(std::slice::from_mut(&mut self.app), &self.history, "2026-12-27T00:00:00Z".parse().unwrap());
+            let now = "2026-12-27T00:00:00Z".parse().unwrap();
+            store.apply(std::slice::from_mut(&mut self.app), &self.history, now, |_| self.written_at?.parse().ok());
             self.judge()
         }
 
@@ -272,7 +312,8 @@ mod tests {
 
     #[test]
     fn a_confirmed_install_counts_as_the_release_even_from_an_old_record() {
-        let old = record("2026-12-20T03:00:00Z", |_| {});
+        // 설치된 흔적을 확인하지 않던 버전의 기록이고, 등록은 그 직전에 썼다.
+        let old = record("2026-12-20T03:00:00Z", |r| r["install_sign"] = Value::Null);
         let new = record("2026-12-20T03:00:00Z", |r| {
             r["outcome"] = json!("succeeded");
             r["message_i18n"] = json!({ "code": "result_installed_own_version", "params": { "own_version": "1.2" } });
@@ -280,6 +321,7 @@ mod tests {
         });
         for record in [old, new] {
             let mut pc = Pc::new(vec![record]);
+            pc.written_at = Some("2026-12-20T02:58:00Z");
             assert_eq!(pc.judge(), behind());
             assert_eq!(pc.check(), current());
             // 기록이 없어져도, 여러 번 판정해도 같다.
@@ -364,7 +406,10 @@ mod tests {
 
     #[test]
     fn unconfirmed_records_change_nothing() {
-        let edits: [fn(&mut Value); 9] = [
+        let edits: [fn(&mut Value); 11] = [
+            // 종료 코드가 0이지만 설치된 흔적이 없음
+            |r| r["install_sign"] = json!("not_found"),
+            |r| r["install_sign"] = Value::Null,
             |r| r["exit_code"] = json!(1),
             |r| r["exit_code"] = Value::Null,
             |r| r["method"] = json!("winget"),
@@ -395,6 +440,58 @@ mod tests {
             });
             assert_eq!(Pc::new(vec![later, record("2026-12-20T03:00:00Z", |_| {})]).check(), expected, "{outcome} {state}");
         }
+    }
+
+    /// 종료 코드만 보고 저장하던 버전이 남긴 값은 설치된 흔적을 지금도 확인할 수 있을 때만 이어 쓴다.
+    #[test]
+    fn what_was_stored_without_a_sign_is_judged_again() {
+        for (written_at, expected) in [
+            (Some("2026-12-20T02:55:00Z"), current()),
+            // 기록보다 한참 전이나 뒤에 썼으면 그 실행이 쓴 것이 아니다.
+            (Some("2026-12-20T02:00:00Z"), behind()),
+            (Some("2026-12-20T03:00:01Z"), behind()),
+            (None, behind()),
+        ] {
+            let mut pc = Pc::new(vec![record("2026-12-20T03:00:00Z", |r| r["install_sign"] = Value::Null)]);
+            pc.written_at = Some("2026-12-20T03:00:00Z");
+            assert_eq!(pc.check(), current());
+            let path = pc.dir.path().join("installed-releases.json");
+            let mut stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            stored["entries"].as_object_mut().unwrap().values_mut().for_each(|e| {
+                e["release"].as_object_mut().unwrap().remove("install_sign");
+            });
+            fs::write(&path, stored.to_string()).unwrap();
+            // 목록을 다시 읽기 전에도 최신으로 표시하지 않는다.
+            pc.app.installed_release.as_mut().unwrap().install_sign = None;
+            assert_eq!(pc.judge(), behind());
+            pc.written_at = written_at;
+            assert_eq!((pc.check(), pc.check()), (expected.clone(), expected), "{written_at:?}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_release_stays_dropped_when_the_clock_goes_back() {
+        // 시계가 하루 빠를 때 설치하고 확인한 뒤, 시계를 맞췄다.
+        let mut pc = Pc::new(vec![record("2026-12-28T00:00:00Z", |_| {})]);
+        assert_eq!(pc.check(), current());
+        let before = pc.app.clone();
+        pc.app.installed_version_raw = Some("1.1".into());
+        assert_eq!(pc.check().0, AppStatus::Outdated);
+        pc.app = before;
+        assert_eq!(pc.check(), behind());
+    }
+
+    #[test]
+    fn a_failed_update_that_removed_the_app_drops_it() {
+        let mut pc = Pc::new(vec![record("2026-12-20T03:00:00Z", |_| {})]);
+        assert_eq!(pc.check(), current());
+        // 업데이트하다 프로그램이 없어진 뒤, 같은 날 1.2를 직접 다시 설치했다.
+        pc.history.insert(0, record("2026-12-20T05:00:00Z", |r| {
+            r["outcome"] = json!("failed");
+            r["install_state"] = json!("removed");
+            r["exit_code"] = json!(1);
+        }));
+        assert_eq!(pc.check(), behind());
     }
 
     #[test]

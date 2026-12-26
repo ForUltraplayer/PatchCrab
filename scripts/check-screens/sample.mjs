@@ -557,6 +557,12 @@ const LINUX_PLAN = {
   ],
 };
 
+/** 배포판이 일부 PC부터 나누어 배포하는 패키지와 방금 출시된 프로그램 */
+const PHASED_PLAN = plan([
+  systemItem("sample-agent", "Sample Agent", "apt", { from_version: "1.8.1", to_version: "1.8.2", command: "apt-get install --only-upgrade sample-agent=1.8.2", requires_admin: true, needs_attention: true, is_recent: true, phased: true, release_age_days: null }),
+  item("sample-tool", "Sample Tool", { management: "github", method: "github_portable", winget_id: null, winget_source: null, upgrade_behavior: null, is_recent: true, release_age_days: 1, verification: { kind: "github_digest", expected_sha256: null, checksum_asset_name: null, warning: null } }),
+]);
+
 /** 관리자 권한이 필요하고 영향이 크며 방금 출시된 원격 접속 프로그램 하나 */
 const remote = (extra) =>
   item("remote", "Sample Remote Access", {
@@ -701,6 +707,7 @@ export const SAMPLES = {
       },
     },
   },
+  linux_phased: { ...base, platform: "linux", snapshot: { ...base.snapshot, apps: LINUX_APPS }, summary: { ...base.summary, ...counted(LINUX_APPS), winget_upgrades: 0 }, qaPlan: PHASED_PLAN },
   admin: {
     ...base,
     qaPlan: plan(needsAdmin),
@@ -714,6 +721,17 @@ export const SAMPLES = {
   warnings: {
     ...base,
     qaPlan: { ...plan(mixedWarnings), download: { known_bytes: 1000000, unknown_items: 23, shortages: [{ app_id: "disk", app_name: "Sample disk", drive: "D:", needed_bytes: 90240000, free_bytes: 20000000 }] } },
+  },
+  // Windows의 확인 창에서 취소한 것과, 설치 창에서 취소했지만 종료 코드 0으로 끝난 것
+  cancelled: {
+    ...base,
+    qaRun: {
+      ...run([
+        result("editor", "Sample Editor", "user_cancelled", message("result_prompt_cancelled"), { method: "github_installer" }),
+        result("paint", "Sample Paint", "needs_verification", message("result_version_not_confirmed"), { method: "github_installer", verified_version: "1.4.0", install_state: "kept", ...next("next_check_version_manually") }),
+      ]),
+      user_cancelled: 1,
+    },
   },
   reboot: {
     ...base,

@@ -1209,6 +1209,8 @@ export function App() {
     keepBackups: boolean,
     languageSetting: LanguageSetting,
   ) => {
+    if (changingRef.current) return;
+    changingRef.current = true;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -1233,6 +1235,7 @@ export function App() {
     } catch (err) {
       setErrorMsg(errorText(err));
     } finally {
+      changingRef.current = false;
       setBusy(false);
     }
   };

@@ -7,6 +7,9 @@ use crate::detect::zone::{self, GitHubUrlMatch};
 use crate::model::SiteOriginEvidence;
 use crate::model::{InstallerKind, SiteOrigin};
 #[cfg(windows)]
+use chrono::NaiveDate;
+use chrono::{DateTime, Utc};
+#[cfg(windows)]
 use std::collections::HashSet;
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
@@ -88,6 +91,24 @@ pub(crate) fn open_uninstall_key(arp_id: &str) -> Option<winreg::RegKey> {
 #[cfg(not(windows))]
 pub fn read_uninstall_info(_arp_id: &str) -> Option<UninstallInfo> {
     None
+}
+
+/// 등록을 마지막으로 쓴 시각
+#[cfg(windows)]
+pub fn written_at(arp_id: &str) -> Option<DateTime<Utc>> {
+    key_written_at(&open_uninstall_key(arp_id)?)
+}
+
+#[cfg(not(windows))]
+pub fn written_at(_arp_id: &str) -> Option<DateTime<Utc>> {
+    None
+}
+
+#[cfg(windows)]
+fn key_written_at(key: &winreg::RegKey) -> Option<DateTime<Utc>> {
+    let t = key.query_info().ok()?.get_last_write_time_system();
+    let day = NaiveDate::from_ymd_opt(t.wYear.into(), t.wMonth.into(), t.wDay.into())?;
+    Some(day.and_hms_milli_opt(t.wHour.into(), t.wMinute.into(), t.wSecond.into(), t.wMilliseconds.into())?.and_utc())
 }
 
 /// 레지스트리 `InstallDate` (`YYYYMMDD` 또는 `YYYY-MM-DD`)를 `YYYY-MM-DD`로 정규화한다.
@@ -418,6 +439,28 @@ fn guess_executable(display_icon: Option<&str>, install_location: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 이 PC의 레지스트리가 아니라 시험용 파일에 만든 하이브에서 확인한다.
+    #[cfg(windows)]
+    #[test]
+    fn the_write_time_moves_only_when_something_changes() {
+        use winreg::enums::KEY_ALL_ACCESS;
+        let tmp = tempfile::tempdir().unwrap();
+        let hive = winreg::RegKey::load_app_key_with_flags(tmp.path().join("t.hiv"), KEY_ALL_ACCESS, 0).unwrap();
+        let write = |version: &str| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let (key, _) = hive.create_subkey("app").unwrap();
+            key.set_value("DisplayVersion", &version).unwrap();
+            key_written_at(&key).unwrap()
+        };
+        let first = write("1.2");
+        assert!((Utc::now() - first).num_seconds().abs() < 60);
+        assert_eq!(write("1.2"), first);
+        let changed = write("1.3");
+        assert!(changed > first);
+        hive.delete_subkey("app").unwrap();
+        assert!(write("1.3") > changed);
+    }
 
     #[test]
     fn parses_registry_install_dates() {

@@ -9,6 +9,7 @@ use patchcrab_core::diagnostics::log::log_dir;
 use patchcrab_core::diagnostics::log::{RunKind, install_panic_hook, log_files};
 use patchcrab_core::diagnostics::run::{Recorder, recover_with};
 use patchcrab_core::load_config;
+use patchcrab_core::message::MessageCode;
 use patchcrab_core::model::AppConfig;
 use patchcrab_core::update::{HistoryOutcome, HistoryStore, InstallState, RunLock, backup, stored_backups};
 #[cfg(windows)]
@@ -231,10 +232,14 @@ async fn tells_what_happened_to_a_run_that_was_cut_off() {
     };
     assert_eq!(recover_with(&pc.paths, &runtime).await, None);
 
-    cut_off(RunKind::Update, "download", None);
-    let found = recover_with(&pc.paths, &runtime).await.unwrap();
-    assert_eq!((found.install_state, found.still_running), (Some(InstallState::Kept), false));
-    assert_eq!((history().len(), history()[0].outcome), (1, HistoryOutcome::Failed));
+    // Windows의 확인 창이 열려 있을 때까지는 설치 파일이 시작되지 않았다.
+    for (i, stage) in ["wait_prompt", "download"].into_iter().enumerate() {
+        cut_off(RunKind::Update, stage, None);
+        let found = recover_with(&pc.paths, &runtime).await.unwrap();
+        assert_eq!((found.install_state, found.still_running), (Some(InstallState::Kept), false));
+        assert_eq!((history().len(), history()[0].outcome), (i + 1, HistoryOutcome::Failed), "{stage}");
+        assert_eq!(found.message_i18n.code, MessageCode::InterruptedBeforeApply);
+    }
     // 업데이트하지 못했으면 지금 버전이 아니라 업데이트하려던 버전을 남긴다.
     let record = &history()[0];
     assert_eq!((record.to_version.as_deref(), record.version_after.as_deref()), (Some("2.0.0"), Some("1.0.0")));
@@ -281,6 +286,7 @@ async fn keeps_the_only_backup_when_the_app_closed_while_replacing_files() {
         rec.item(&app, "github_portable", Some("2.0.0"));
         rec.stage(&app.id, stage);
         let mut made = backup::create_portable_backup(&app.id, &app.name, Some("1.0.0"), &pc.path("Demo"), &pc.paths.backups_dir()).unwrap();
+        made.overwritten_files = vec!["Uninstall.exe".into()];
         made.delete_after = Some("2.0.0".into());
         backup::save_backup_meta(&made).unwrap();
         std::mem::forget(rec);

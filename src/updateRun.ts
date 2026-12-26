@@ -20,7 +20,7 @@ import type {
  * 핵심과 CLI는 그대로 각 옵션을 요구한다.
  */
 const STATED_ON_CARD = {
-  allow_recent: (i: UpdatePlanItem) => i.is_recent,
+  allow_recent: (i: UpdatePlanItem) => i.is_recent && !i.phased,
   allow_stop_services: (i: UpdatePlanItem) => !i.blocked_reason && (i.services?.length ?? 0) > 0,
   allow_locale_change: (i: UpdatePlanItem) => !i.blocked_reason && Boolean(i.locale_change),
 };
@@ -45,6 +45,7 @@ const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
     (i) => !i.blocked_reason && i.selected_asset !== null && i.verification.kind === "none",
   ],
   ["allow_protected", (i) => i.protected],
+  ["allow_phased", (i) => !i.blocked_reason && Boolean(i.phased)],
   ["allow_uninstall_previous", (i) => !i.blocked_reason && removesPrevious(i.upgrade_behavior)],
   ["allow_driver_update", (i) => !i.blocked_reason && Boolean(i.driver)],
   ["allow_overwrite_modified", (i) => !i.blocked_reason && Boolean(i.modified_portable)],
@@ -78,6 +79,7 @@ export function executeOptions(items: readonly UpdatePlanItem[], checked: readon
     allow_owner_change: checked.includes("allow_owner_change"),
     allow_protected: checked.includes("allow_protected"),
     allow_recent: items.some(STATED_ON_CARD.allow_recent),
+    allow_phased: checked.includes("allow_phased"),
     allow_version_mismatch: checked.includes("allow_version_mismatch"),
     allow_scope_change: checked.includes("allow_scope_change"),
     allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
@@ -147,7 +149,7 @@ const CARD_WARNINGS: ((item: UpdatePlanItem) => boolean)[] = [
   (i) => (i.services?.length ?? 0) > 0,
   (i) => Boolean(i.driver) || Boolean(i.modified_portable) || Boolean(i.locale_change),
   (i) => Boolean(i.asset_version_warning) || Boolean(i.installer_format_warning) || Boolean(i.scope_warning),
-  (i) => i.owner_changed || i.is_recent || i.protected || Boolean(i.modified_warning),
+  (i) => i.owner_changed || i.is_recent || Boolean(i.phased) || i.protected || Boolean(i.modified_warning),
 ];
 
 /** 실행하기 전에 사용자가 봐야 할 것이 있는 항목. 위에 모아 펼친다. */
