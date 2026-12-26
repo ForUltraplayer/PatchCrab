@@ -105,6 +105,8 @@ async fn spawn_asset_server(files: HashMap<String, Vec<u8>>) -> String {
                         .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                         .await;
                 }
+                // 응답을 보내자마자 닫으면 Windows의 일부 PC에서 연결이 끊겨 응답이 사라진다.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             });
         }
     });

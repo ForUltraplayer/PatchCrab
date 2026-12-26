@@ -2114,6 +2114,8 @@ mod tests {
                     resp.push_str("\r\n");
                     resp.push_str(body);
                     let _ = sock.write_all(resp.as_bytes()).await;
+                    // 응답을 보내자마자 닫으면 Windows의 일부 PC에서 연결이 끊겨 응답이 사라진다.
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 });
             }
         });

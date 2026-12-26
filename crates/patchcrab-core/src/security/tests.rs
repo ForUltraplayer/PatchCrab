@@ -594,6 +594,8 @@ async fn mock(handler: impl Fn(&str, &str) -> (u16, Vec<(&'static str, String)>,
                 let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
                 let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n", reply.len());
                 let _ = sock.write_all(format!("{head}{reply}").as_bytes()).await;
+                // 응답을 보내자마자 닫으면 Windows의 일부 PC에서 연결이 끊겨 응답이 사라진다.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             });
         }
     });
