@@ -647,6 +647,7 @@
   "update.waiting.installer_window": "Waiting for the installer window to close... A permission prompt may appear first. If you don't see a window, check the taskbar.",
   "update.waiting.admin_approval": "Waiting for winget to finish installing... If a permission prompt appears, you need to respond to it to continue. If you don't see it, check the taskbar.",
   "update.waiting.leftover_process": "The update command finished, but an uninstaller or installer is still running. If a window is open, finish it. The install state is checked once it ends.",
+  "update.waiting.windows_prompt": "The installer hasn't started yet. If you don't see the prompt, check the taskbar.",
   "update.attention_first": {
     "one": "{count} of {total} apps may need clicks in an installer or administrator approval, so it runs first. The rest run after it without windows.",
     "other": "{count} of {total} apps may need clicks in an installer or administrator approval, so they run first. The rest run after them without windows."

@@ -703,6 +703,12 @@ export const SAMPLES = {
     qaProgress: progress({ item_index: 50, stage: "wait_finish", waiting_for: "leftover_process", message_i18n: message("progress_wait_leftover") }),
     qaRun: run(results),
   },
+  // 설치 파일을 실행했으나 Windows의 확인 창에 답하지 않음
+  prompt: {
+    ...base,
+    qaPlan: plan(risky),
+    qaProgress: progress({ stage: "wait_prompt", waiting_for: "windows_prompt", message_i18n: message("progress_wait_prompt") }),
+  },
   // 되돌릴 수 있는 무설치 프로그램의 결과
   undoable: {
     ...base,

@@ -472,7 +472,16 @@ async function checkConfirm(lang, theme, size) {
   await answer({
     close_running_app: closed,
     prepare_update_plan: ready(["editor", "paint"]),
-    execute_update_plan: { snapshot: SAMPLES.closable.snapshot, summary: SAMPLES.closable.summary, run: SAMPLES.closable.qaRun },
+    // Windows의 실행 확인에서 취소해도 닫은 프로그램을 다시 열 수 있어야 한다.
+    execute_update_plan: {
+      snapshot: SAMPLES.closable.snapshot,
+      summary: SAMPLES.closable.summary,
+      run: {
+        ...SAMPLES.closable.qaRun,
+        results: SAMPLES.closable.qaRun.results.map((r) =>
+          r.app_id === "editor" ? { ...r, outcome: "user_cancelled", reason_i18n: { code: "result_prompt_cancelled", params: {} } } : r),
+      },
+    },
   });
   await click("[data-testid=close-all] .ak-btn");
   await sleep(150);
@@ -555,6 +564,9 @@ async function checkRest(lang, theme, size) {
   await capture(name("running-admin"));
   expect(name("running-admin"), await barMoves(), "대기 막대가 움직이지 않음");
   expect(name("running-admin"), (await count(FOOT)) === 1, "취소할 수 없는 단계에 다운로드 취소가 있음");
+  await go("prompt", "&qaUpdate=running");
+  await capture(name("running-prompt"));
+  expect(name("running-prompt"), (await text("[data-testid=current-item]")).includes("Windows") && await evaluate(seen("[data-testid=update-waiting]")), "Windows의 확인 창을 찾아보라는 안내가 없음");
   await go("risky", "&qaUpdate=running");
   await capture(name("running-leftover"));
   expect(name("running-leftover"), (await count(stop)) === 0 && Boolean(await text("[data-testid=stop-hint]")), "마지막 항목인데 멈추기를 누를 수 있거나 이유가 없음");

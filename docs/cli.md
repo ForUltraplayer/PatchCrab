@@ -384,8 +384,8 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 |---|---|
 | `item_index` · `item_total` | 계획에서 이 항목의 순서(1부터) · 계획의 전체 항목 수 |
 | `completed` | 끝난 항목의 결과별 개수: `succeeded` · `reboot_required` · `user_cancelled` · `needs_verification` · `failed` |
-| `stage` | `close`(프로그램 닫기) · `preflight` · `download` · `verify` · `backup` · `stop_services`(서비스 멈추기) · `apply` · `start_services`(서비스 다시 켜기) · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
-| `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치나 apt · flatpak · snap 명령이 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`null`: 기다리는 창 없음 |
+| `stage` | `close`(프로그램 닫기) · `preflight` · `download` · `verify` · `backup` · `stop_services`(서비스 멈추기) · `apply` · `start_services`(서비스 다시 켜기) · `wait_prompt`(Windows 확인 창에 답하기를 기다림) · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
+| `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치나 apt · flatpak · snap 명령이 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`windows_prompt`: 설치 파일을 실행한 뒤 10초 동안 프로세스가 생기지 않음. 보안 경고나 관리자 권한 확인 창에 답하지 않았을 때 나타남<br>`null`: 기다리는 창 없음 |
 | `cancellable` | `true`이면 `Ctrl+C`를 두 번 눌러 바로 취소할 수 있음. 한 번은 지금 항목을 마친 뒤 멈춤 |
 | `downloaded_bytes` · `total_bytes` | 받은 크기 · 전체 크기(모르면 `null`) |
 | `run_downloaded_bytes` · `run_total_bytes` | 이번 실행에서 PatchCrab이 직접 받는 파일 전체의 받은 크기 · 전체 크기. winget, npm, uv, apt, flatpak, snap이 받는 크기는 들어 있지 않음 |
@@ -533,6 +533,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 14차 추가 필드 | 프로그램: `winget.installer`의 `format` · `listed_scope` · `released`, `winget.installer_locales` · `winget.unchanged_by` · `winget.modified_version`<br>계획: `driver` · `services` · `modified_portable`(`file` · `version` · `sha256`) · `locale_change`(`installed` · `new`) · `for_admin` · `admin_command`, 배포 파일 `kind`의 `installer_zip` 값, `block_code`의 `driver_update` · `service_running` · `service_not_stopped` · `portable_modified` · `locale_differs` · `release_unread` 값<br>결과: `services` · `reopen_command` · `leftover_files`<br>기록: `target_version`<br>실행 요약: `admin_command`<br>진행 상황: `stage`의 `stop_services` · `start_services` 값 | 버전 번호 · 기존 필드 의미 유지 · 이전 기록에는 없음 |
 | `2.0` 내 16차 추가 필드 | 프로그램: `itself`(PatchCrab 자신인지 여부)<br>계획 · 결과: `block_code`의 `own_app` | 버전 번호 · 기존 필드 유지 |
 | `2.0` 내 18차 추가 필드 | 프로그램: `earlier_result_at`(이번 조회에 실패해 이전 결과로 `status`를 정했을 때 그 결과를 확인한 시각) · `winget.checked_at`(winget에서 새 버전을 읽은 시각) · `winget.lookup_failed`(마지막 winget 조회 실패) | 값이 없거나 거짓이면 필드 생략 |
+| `2.0` 내 19차 추가 필드 | 진행 상황: `stage`의 `wait_prompt` 값, `waiting_for`의 `windows_prompt` 값 | 버전 번호 · 기존 필드 의미 유지 |
 
 ## Linux에서 사용
 

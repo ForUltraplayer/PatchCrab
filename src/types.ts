@@ -888,7 +888,7 @@ export interface UpdateProgressEvent {
   item_index: number;
   item_total: number;
   completed: OutcomeCounts;
-  waiting_for: "installer_window" | "admin_approval" | "leftover_process" | null;
+  waiting_for: "installer_window" | "admin_approval" | "leftover_process" | "windows_prompt" | null;
   stage: string;
   cancellable: boolean;
   downloaded_bytes: number;

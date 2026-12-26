@@ -97,6 +97,7 @@ function stageLabel(stage: string): string {
     case "stop_services":
     case "start_services":
     case "wait_finish":
+    case "wait_prompt":
     case "refresh":
       return t(`stage.${stage}`);
     default:

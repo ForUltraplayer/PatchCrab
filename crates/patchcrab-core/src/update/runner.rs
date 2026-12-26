@@ -67,6 +67,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WATCH_POLL: Duration = Duration::from_millis(100);
 /// 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다리는 상한. 넘으면 확인하지 못한 것으로 둔다.
 const LEFTOVER_LIMIT: Duration = Duration::from_secs(2 * 60);
+/// 설치 파일의 프로세스가 이만큼 생기지 않으면 Windows의 확인 창을 찾아보라고 안내한다.
+const PROMPT_LIMIT: Duration = Duration::from_secs(10);
 /// 설치가 정상으로 끝난 뒤 등록 정보가 바뀌기를 기다리는 시간
 const SETTLE_GRACE: Duration = Duration::from_secs(5);
 
@@ -512,6 +514,8 @@ pub enum ProgressWait {
     AdminApproval,
     /// 업데이트 명령은 끝났으나 제거 · 설치 프로그램이 아직 실행 중임
     LeftoverProcess,
+    /// 설치 파일을 실행했으나 프로세스가 생기지 않음. Windows의 확인 창에 답하지 않았을 때 그렇다.
+    WindowsPrompt,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -687,6 +691,8 @@ pub struct UpdateRuntime {
     pub manifest_dir: Option<PathBuf>,
     pub leftover_limit: Option<Duration>,
     pub settle_grace: Option<Duration>,
+    /// Windows의 확인 창을 찾아보라고 안내할 때까지의 시간
+    pub prompt_limit: Option<Duration>,
     pub download: DownloadPolicy,
     pub mock_internet_lost: Option<bool>,
     /// 드라이브의 여유 공간 대신 읽을 값
@@ -1594,6 +1600,7 @@ pub(crate) async fn run_plan(
                     completed,
                     waiting_for: match item.method {
                         _ if stage == "wait_finish" => Some(ProgressWait::LeftoverProcess),
+                        _ if stage == "wait_prompt" => Some(ProgressWait::WindowsPrompt),
                         _ if stage != "apply" => None,
                         UpdateMethod::GithubInstaller => Some(ProgressWait::InstallerWindow),
                         // npm과 uv는 권한을 요청하지 않고, 권한이 필요하면 계획에서 막는다.
@@ -3825,13 +3832,8 @@ where
                 .unwrap_or(&dl.final_url);
             let _ = verify::write_zone_identifier(&installer, referrer, &dl.final_url);
 
-            emit(
-                "apply",
-                false,
-                dl.bytes,
-                Some(dl.bytes),
-                msg!(ProgressInstallerOpen),
-            );
+            let tell_open = || emit("apply", false, dl.bytes, Some(dl.bytes), msg!(ProgressInstallerOpen));
+            tell_open();
 
             let started = Instant::now();
             let mut watch = RunWatch::start(scope, known_entries, runtime, rec);
@@ -3858,11 +3860,20 @@ where
                 let params_for_exec = is_msi.then(|| format!("/i \"{}\"", installer.display()));
                 let hidden = runtime.mock_shell_exec_show_hidden;
                 let mut processes = std::mem::replace(&mut watch.processes, ProcessWatch::start(None));
+                let (launched, mut on_launched) = tokio::sync::oneshot::channel();
                 let run = tokio::task::spawn_blocking(move || {
-                    let outcome =
-                        sys::run_installer_watched(&file_for_exec, params_for_exec.as_deref(), hidden, &mut processes);
+                    let params = params_for_exec.as_deref();
+                    let outcome = sys::run_installer_watched(&file_for_exec, params, hidden, &mut processes, launched);
                     (outcome, processes)
                 });
+                let limit = runtime.prompt_limit.unwrap_or(PROMPT_LIMIT);
+                if tokio::time::timeout(limit, &mut on_launched).await.is_err() {
+                    emit("wait_prompt", false, dl.bytes, Some(dl.bytes), msg!(ProgressWaitPrompt));
+                    // 확인 창에서 취소하면 보내지 않고 끝난다.
+                    if on_launched.await.is_ok() {
+                        tell_open();
+                    }
+                }
                 match run.await {
                     Ok((outcome, finished)) => {
                         watch.processes = finished;
@@ -3910,6 +3921,11 @@ where
                 winget_log: None,
             });
             let (attempt, ended_well) = match exec_outcome {
+                // 이미 관리자 권한이면 권한을 묻지 않으므로 실행 확인에서 취소한 것이다.
+                ShellExecOutcome::UserCancelled if runtime.running_as_admin() => (
+                    result(HistoryOutcome::UserCancelled, Some(BlockCode::UserCancelled), msg!(ResultPromptCancelled), None),
+                    false,
+                ),
                 ShellExecOutcome::UserCancelled => (
                     result(
                         HistoryOutcome::UserCancelled,
