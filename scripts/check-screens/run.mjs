@@ -240,6 +240,8 @@ async function checkSize(lang, theme, size) {
   await go("elevated", "&qaUpdate=result");
   await capture(name("result-service"));
   expect(name("result-service"), (await text("[data-testid=service-warning]")).includes("SampleVMService"), "다시 켜지 못한 서비스 안내 없음");
+  const leftover = await text("[data-testid=leftover-files]");
+  expect(name("result-service"), leftover.includes("12") && leftover.includes("plugins/old-codec-1.dll"), "새 버전에서 없어진 파일의 개수나 이름이 없음");
 
   await go("closing", "&qaUpdate=confirm");
   await capture(name("closing"));

@@ -99,6 +99,10 @@ impl AppPaths {
         self.data_dir.join("portable-versions.json")
     }
 
+    pub fn placed_files_dir(&self) -> PathBuf {
+        self.data_dir.join("placed-files")
+    }
+
     pub fn security_cache_path(&self) -> PathBuf {
         self.cache_dir.join("security-cache.json")
     }

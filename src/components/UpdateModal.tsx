@@ -1680,6 +1680,31 @@ export function UpdateModal({
                         ))}
                       </div>
                     )}
+                    {(r.leftover_files?.length ?? 0) > 0 && (
+                      <div
+                        data-testid="leftover-files"
+                        className="flex flex-col gap-1 rounded px-2.5 py-2"
+                        style={{
+                          fontSize: 12,
+                          backgroundColor: "var(--a-surface-subtle)",
+                          border: "1px solid var(--a-border)",
+                        }}
+                      >
+                        <div className="font-medium">{t("update.leftover_files", { count: r.leftover_files?.length ?? 0 })}</div>
+                        <ul
+                          tabIndex={0}
+                          aria-label={t("update.leftover_files", { count: r.leftover_files?.length ?? 0 })}
+                          className="app-scroll m-0 max-h-32 list-none overflow-y-auto p-0"
+                          style={{ color: "var(--a-ink-muted)" }}
+                        >
+                          {r.leftover_files?.map((file) => (
+                            <li key={file} className="break-all">
+                              {file}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </li>
                 );
               })}

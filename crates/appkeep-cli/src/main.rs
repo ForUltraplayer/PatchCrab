@@ -1893,6 +1893,9 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     if let Some(command) = &r.reinstall_command {
                         println!("    {}", tr!(lang, "update.reinstall", command = command));
                     }
+                    if !r.leftover_files.is_empty() {
+                        println!("    {}", tr!(lang, "update.leftover_files", count = r.leftover_files.len(), files = r.leftover_files.join(", ")));
+                    }
                     for p in &r.preserved_config_files {
                         println!(
                             "    {}",

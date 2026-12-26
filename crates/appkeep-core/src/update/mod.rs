@@ -10,6 +10,7 @@ pub mod download;
 pub mod drivers;
 pub mod handoff;
 pub mod installer_zip;
+pub mod placed_files;
 pub mod host;
 pub mod install_state;
 pub mod privilege;

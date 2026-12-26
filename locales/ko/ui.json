@@ -470,6 +470,7 @@
   "update.verified_version": "확인된 버전: {version}",
   "update.config_kept": "기존 설정 파일 유지됨",
   "update.config_new_default": "새 기본 설정 파일: {path}",
+  "update.leftover_files": "새 버전에서 없어진 파일이 {count}개 있습니다. 지우지 않았습니다.",
   "update.recheck": "다시 확인",
   "update.preparing_button": "준비 중...",
   "update.dismiss_error": "오류 알림 닫기",

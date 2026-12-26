@@ -941,6 +941,8 @@ export interface UpdateItemResult {
   backup_id: string | null;
   can_rollback: boolean;
   preserved_config_files?: PreservedConfigFile[];
+  /** 이전 업데이트에서 넣었지만 새 버전에는 없는 파일. 지우지 않았다. */
+  leftover_files?: string[];
 }
 
 export interface UpdateRunSummary {

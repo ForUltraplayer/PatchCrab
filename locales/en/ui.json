@@ -560,6 +560,10 @@
   "update.verified_version": "Confirmed version: {version}",
   "update.config_kept": "Existing settings files kept",
   "update.config_new_default": "new default file: {path}",
+  "update.leftover_files": {
+    "one": "{count} file isn't part of the new version. It was left in place.",
+    "other": "{count} files aren't part of the new version. They were left in place."
+  },
   "update.recheck": "Check again",
   "update.preparing_button": "Preparing...",
   "update.dismiss_error": "Dismiss error",

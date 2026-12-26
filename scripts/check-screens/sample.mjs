@@ -509,6 +509,10 @@ export const SAMPLES = {
           },
         ],
       }),
+      result("downloader", "Sample Downloader", "succeeded", message("result_version_confirmed"), {
+        verified_version: "1.5.0",
+        leftover_files: Array.from({ length: 12 }, (_, i) => `plugins/old-codec-${i + 1}.dll`),
+      }),
     ]),
     qaPlan: { ...plan([adminItem(), item("assistant", "Sample Assistant", { services: [{ name: "SampleVMService", display_name: "Sample VM Service", process: "sample-svc.exe" }] }),
       item("downloader", "Sample Downloader", { modified_portable: { file: "sample-dl.exe", version: "2026.12.20" } }),

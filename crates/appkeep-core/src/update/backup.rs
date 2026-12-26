@@ -1164,7 +1164,7 @@ fn remove_dir_inside_root(dir: &Path, canon_root: &Path) -> Result<bool> {
 }
 
 /// 백업 기록에 적는 상대 경로. Linux에서 `\\`는 파일 이름에 쓸 수 있는 글자이다.
-fn entry_name(relative: &Path) -> String {
+pub(crate) fn entry_name(relative: &Path) -> String {
     let text = relative.to_string_lossy();
     if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
 }
@@ -1246,7 +1246,7 @@ fn copy_dir_recursive_strict(
     Ok(bytes)
 }
 
-fn collect_relative_files_strict(
+pub(crate) fn collect_relative_files_strict(
     root: &Path,
     dir: &Path,
     out: &mut Vec<PathBuf>,

@@ -33,6 +33,7 @@ use crate::update::drivers::{self, DriverService, DriverState, ReadDrivers, Read
 use crate::update::host::{self, KeepAwake};
 use crate::update::installer_zip;
 use crate::update::install_state::{self, InstallState, Probe, StateBasis};
+use crate::update::placed_files::PlacedFilesStore;
 use crate::update::privilege::{self, InstallerProfile};
 use crate::update::reopen::ReopenTarget;
 use crate::update::run_lock::RunLock;
@@ -583,6 +584,9 @@ pub struct UpdateItemResult {
     pub can_rollback: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preserved_config_files: Vec<PreservedConfigFile>,
+    /// 이전 업데이트에서 넣었지만 새 버전에는 없는 파일. 지우지 않고 이름만 알린다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leftover_files: Vec<String>,
 }
 
 impl UpdateItemResult {
@@ -3594,6 +3598,12 @@ where
                 }
             };
 
+            // 저장하지 못하면 다음 업데이트에서 없어진 파일을 알리지 못할 뿐이다.
+            let leftover_files = if bk.is_single_file {
+                Vec::new()
+            } else {
+                PlacedFilesStore::new(paths.placed_files_dir()).replace(&effective_stage, &bk).unwrap_or_default()
+            };
             let _ = backup::prune_backups(
                 &paths.backups_dir(),
                 config.backup_max_count,
@@ -3633,6 +3643,7 @@ where
                 Some(bk.backup_id),
                 overlay_outcome.preserved_config_files,
             );
+            result.leftover_files = leftover_files;
             if matches!(
                 result.outcome,
                 HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired
@@ -4388,6 +4399,7 @@ fn make_result(
         can_rollback: backup_id.is_some(),
         backup_id,
         preserved_config_files,
+        leftover_files: Vec::new(),
     }
 }
 
@@ -4723,6 +4735,10 @@ pub fn rollback_app_with_runtime(
     if let Some(exe_path) = exe_for_record {
         PortableVersionStore::new(paths.portable_versions_path())
             .restore_or_remove(exe_path, backup.previous_applied_version.clone())?;
+    }
+    if !backup.is_single_file {
+        // 목록이 맞지 않으면 다음 업데이트에서 알리는 파일만 달라지므로, 되돌리기는 마친 것으로 둔다.
+        let _ = PlacedFilesStore::new(paths.placed_files_dir()).restore(&backup);
     }
 
     let config = load_config(paths).unwrap_or_default();

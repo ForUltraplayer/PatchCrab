@@ -101,6 +101,10 @@
   "update.result": "Update results ({plan_id}): done {succeeded} · restart required {reboot} · canceled {cancelled} · couldn't confirm {unverified} · failed {failed}",
   "update.next_action": "Next step: {action}",
   "update.config_kept": "Settings kept: {path} (new default file: {new_path})",
+  "update.leftover_files": {
+    "one": "{count} file isn't part of the new version (left in place): {files}",
+    "other": "{count} files aren't part of the new version (left in place): {files}"
+  },
   "update.removed_notice": "Warning: {count} of the failed items were removed from this PC. Follow the steps below to reinstall.",
   "update.install_state": "Install state: {state}",
   "update.reinstall": "Reinstall command: {command}",

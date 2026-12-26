@@ -2693,3 +2693,54 @@ async fn runs_the_only_installer_in_a_zip_and_tells_an_unread_release_apart() {
     assert_eq!(result.block_code, Some(BlockCode::ReleaseUnread));
     assert!(result.reason.contains("요청 한도"), "{}", result.reason);
 }
+
+/// 이전 업데이트에서 넣은 파일이 새 버전에 없으면 이름을 알리고 그대로 둔다.
+#[tokio::test]
+async fn names_files_that_the_new_version_no_longer_has() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(tmp.path().join("data"));
+    let dir = tmp.path().join("app");
+    fs::create_dir_all(&dir).unwrap();
+    let main = |version: &[u8]| program(version);
+    fs::write(dir.join("demo.exe"), main(b"v1")).unwrap();
+    fs::write(dir.join("from-user.dll"), "mine").unwrap();
+    fs::write(dir.join("first-install.dll"), "old").unwrap();
+    let old: &[&[(&str, &[u8])]] = &[
+        &[("demo.exe", &main(b"v2")), ("kept.dll", b"a"), ("플러그인/gone.dll", b"b"), ("edited.dll", b"c")],
+        &[("demo.exe", &main(b"v3")), ("KEPT.dll", b"a3")],
+        &[("demo.exe", &main(b"v4"))],
+    ];
+    let zips: Vec<_> = old.iter().map(|files| make_zip_bytes(files)).collect();
+    let base = spawn_asset_server(zips.iter().enumerate().map(|(i, zip)| (format!("/{i}.zip"), zip.clone())).collect()).await;
+    let update = async |index: usize| {
+        let digest = Some(format!("sha256:{}", sha256_hex(&zips[index])));
+        let app = portable_app("fake-left-11111111", &dir.to_string_lossy(), format!("{base}/{index}.zip"), digest, false);
+        save_snap(&paths, vec![app]);
+        let runtime = UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_processes: Some(vec![]),
+            mock_reprobed_version: Some("2.0.0".into()),
+            ..fixed_runtime()
+        };
+        let ids = ["fake-left-11111111".to_string()];
+        let plan = prepare_update_plan_with_client(&paths, &ids, &HashMap::new(), None, Some(&runtime)).await.unwrap();
+        let (options, stop) = (UpdateExecuteOptions::default(), Arc::new(AtomicBool::new(false)));
+        let result = execute_update_plan_with_runtime(&paths, &plan.plan_id, &options, stop, &runtime, None).await.unwrap().results.remove(0);
+        assert_eq!(result.outcome, HistoryOutcome::Succeeded, "{}", result.reason);
+        result
+    };
+
+    // 처음에는 목록이 없으므로 무엇이 남았는지 알 수 없다.
+    assert!(update(0).await.leftover_files.is_empty());
+    fs::write(dir.join("edited.dll"), "changed by the user").unwrap();
+    let second = update(1).await;
+    // Linux에서는 대소문자가 다르면 다른 파일이다.
+    let expected: &[&str] = if cfg!(windows) { &["플러그인/gone.dll"] } else { &["kept.dll", "플러그인/gone.dll"] };
+    assert_eq!(second.leftover_files, expected);
+    assert!(["플러그인/gone.dll", "edited.dll", "from-user.dll", "first-install.dll"].iter().all(|file| dir.join(file).exists()));
+
+    // 되돌리면 목록도 이전 버전의 것으로 돌아간다.
+    let idle = UpdateRuntime { mock_running_processes: Some(vec![]), ..fixed_runtime() };
+    rollback_app_with_runtime(&paths, "fake-left-11111111", second.backup_id.as_deref(), &idle).unwrap();
+    assert_eq!(update(2).await.leftover_files, ["kept.dll", "플러그인/gone.dll"]);
+}

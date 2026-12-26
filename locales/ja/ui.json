@@ -470,6 +470,7 @@
   "update.verified_version": "確認したバージョン: {version}",
   "update.config_kept": "既存の設定ファイルを維持",
   "update.config_new_default": "新しい既定ファイル: {path}",
+  "update.leftover_files": "新しいバージョンにないファイルが {count} 個あります。削除していません。",
   "update.recheck": "再確認",
   "update.preparing_button": "準備中...",
   "update.dismiss_error": "エラー通知を閉じる",
