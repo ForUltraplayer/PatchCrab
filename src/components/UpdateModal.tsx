@@ -994,6 +994,54 @@ export function UpdateModal({
                       </div>
                     )}
 
+                    {!item.blocked_reason && item.modified_portable && (
+                      <div
+                        data-testid="modified-portable"
+                        className="flex items-start gap-2 rounded px-2.5 py-2"
+                        style={{
+                          fontSize: 13,
+                          backgroundColor: "var(--a-error-bg)",
+                          border: "1px solid var(--a-error-border)",
+                        }}
+                      >
+                        <AlertTriangle
+                          aria-hidden="true"
+                          size={14}
+                          className="mt-0.5 shrink-0"
+                          style={{ color: "var(--a-check)" }}
+                        />
+                        <span>
+                          {[
+                            t("update.modified_portable", { file: item.modified_portable.file }),
+                            item.modified_portable.version &&
+                              t("update.modified_portable_version", { version: item.modified_portable.version }),
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                        </span>
+                      </div>
+                    )}
+
+                    {!item.blocked_reason && item.locale_change && (
+                      <div
+                        data-testid="locale-change"
+                        className="flex items-start gap-2 rounded px-2.5 py-2"
+                        style={{
+                          fontSize: 13,
+                          backgroundColor: "var(--a-error-bg)",
+                          border: "1px solid var(--a-error-border)",
+                        }}
+                      >
+                        <AlertTriangle
+                          aria-hidden="true"
+                          size={14}
+                          className="mt-0.5 shrink-0"
+                          style={{ color: "var(--a-check)" }}
+                        />
+                        <span>{t("update.locale_change", { installed: item.locale_change.installed, new: item.locale_change.new })}</span>
+                      </div>
+                    )}
+
                     {!item.blocked_reason && item.asset_version_warning && (
                       <div
                         className="flex items-start gap-2 rounded px-2.5 py-1.5"
@@ -1756,6 +1804,8 @@ export function UpdateModal({
                     allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
                     allow_stop_services: checked.includes("allow_stop_services"),
                     allow_driver_update: checked.includes("allow_driver_update"),
+                    allow_overwrite_modified: checked.includes("allow_overwrite_modified"),
+                    allow_locale_change: checked.includes("allow_locale_change"),
                     allow_system_changes: checked.includes("allow_system_changes"),
                   });
                 }}

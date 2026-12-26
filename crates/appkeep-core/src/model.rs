@@ -2,6 +2,7 @@
 //! @brief AppKeep 공용 데이터 모델 · 스키마 버전 · 안정적 프로그램 ID 생성
 
 use crate::message::Message;
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1125,6 +1126,9 @@ pub struct InstallerFacts {
     /// 스토어 형식(MSIX) 패키지에 Windows 서비스가 들어 있음. 관리자 권한이 없으면 0x80073D28로 실패한다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub packaged_service: bool,
+    /// 새 버전이 나온 날. 번호 체계가 다른 버전을 새 버전으로 잘못 보는지 판단할 때 쓴다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<NaiveDate>,
 }
 
 impl UpgradeBehavior {
@@ -1152,6 +1156,12 @@ pub struct WingetInfo {
     /// `available_version`의 패키지 정보에서 읽은 설치 권한과 범위. 읽지 못했으면 `None`이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer: Option<InstallerFacts>,
+    /// 이 설치본에 쓸 수 있는 설치 파일의 언어. 적히지 않은 것은 빈 문자열이다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installer_locales: Vec<String>,
+    /// 설치가 정상으로 끝났는데도 설치된 버전이 바뀌지 않은 새 버전. 업데이트 기록에서 읽는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unchanged_by: Option<String>,
     /// 업데이트 명령과 같은 `--id --exact` 조회로 설치본을 찾았는지. 조회하지 않았거나 실패했으면 `None`이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found_by_id: Option<bool>,

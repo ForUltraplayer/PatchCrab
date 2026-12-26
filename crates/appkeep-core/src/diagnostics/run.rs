@@ -391,6 +391,7 @@ async fn inspect(lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> O
         reinstall_command,
         run_id: Some(marker.run_id.clone()),
         version_after: version,
+        target_version: marked.to_version.clone(),
         winget_log: None,
     });
     let _ = fs::remove_file(&path);

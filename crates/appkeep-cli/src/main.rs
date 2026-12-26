@@ -203,6 +203,10 @@ enum Commands {
         #[arg(long)]
         allow_driver_update: bool,
         #[arg(long)]
+        overwrite_modified: bool,
+        #[arg(long)]
+        allow_locale_change: bool,
+        #[arg(long)]
         stop_services: bool,
         #[arg(long, hide = cfg!(windows))]
         allow_system_changes: bool,
@@ -1581,6 +1585,8 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
             allow_scope_change,
             allow_uninstall_previous,
             allow_driver_update,
+            overwrite_modified,
+            allow_locale_change,
             stop_services,
             allow_system_changes,
             close_running,
@@ -1716,6 +1722,12 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                         if it.driver {
                             println!("    {}", tr!(lang, "update.driver_warning"));
                         }
+                        if let Some(modified) = &it.modified_portable {
+                            println!("    {}", tr!(lang, "update.modified_portable", file = &modified.file));
+                        }
+                        if let Some(change) = &it.locale_change {
+                            println!("    {}", tr!(lang, "update.locale_change", installed = &change.installed, new = &change.new));
+                        }
                         if !it.services.is_empty() {
                             let names = it.services.iter().map(|s| s.display_name.as_str()).collect::<Vec<_>>().join(", ");
                             println!("    {}", tr!(lang, "update.services", services = names));
@@ -1818,6 +1830,8 @@ async fn run(cli: Cli, lang: Lang) -> appkeep_core::Result<u8> {
                     allow_scope_change,
                     allow_uninstall_previous,
                     allow_driver_update,
+                    allow_overwrite_modified: overwrite_modified,
+                    allow_locale_change,
                     allow_stop_services: stop_services,
                     allow_system_changes,
                     close_running,

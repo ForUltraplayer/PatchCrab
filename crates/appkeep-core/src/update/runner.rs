@@ -6,6 +6,7 @@ use crate::diagnostics::run::Recorder;
 use crate::diagnostics::winget_log;
 use crate::github::GitHubClient;
 use crate::message::{Message, Param};
+use crate::detect::portable_entry::{self, EntryDetails, ModifiedPortable, ReadDetails};
 use crate::detect::registry::{self, RegistryRawEntry};
 use crate::detect::scope::{self, KnownFolders};
 use crate::detect::system::Installed;
@@ -17,6 +18,7 @@ use crate::model::{
     PackageManager, SCHEMA_VERSION, ScopeSupport, SourceKind, SystemManager, SystemPackage, UpgradeBehavior, WingetMatch, sentence,
 };
 use crate::security::{self, cache::SecurityCacheStore};
+use crate::status::is_windows_upgrade_tool;
 use crate::state::{
     AppPaths, AppliedPortableVersion, CacheStore, InventoryStore, PortableVersionStore, write_json_atomic,
 };
@@ -27,7 +29,7 @@ use crate::update::backup::{
 };
 use crate::update::close::{self, ClosePhase, CloseProgress};
 use crate::update::download::{self, DownloadEvent, DownloadPolicy, FailureKind};
-use crate::update::drivers::{self, DriverService, ReadDrivers};
+use crate::update::drivers::{self, DriverService, DriverState, ReadDrivers, ReadPendingFiles};
 use crate::update::host::{self, KeepAwake};
 use crate::update::install_state::{self, InstallState, Probe, StateBasis};
 use crate::update::privilege::{self, InstallerProfile};
@@ -107,6 +109,10 @@ pub enum BlockCode {
     NoExecutableAsset,
     UnsupportedAssetFormat,
     RunningProcess,
+    /// 설치한 뒤 바뀐 무설치 파일을 덮어쓰게 되어 따로 확인해야 함
+    PortableModified,
+    /// 지금 설치된 언어의 설치 파일이 없어 다른 언어로 바뀌므로 따로 확인해야 함
+    LocaleDiffers,
     /// 실행 중인 서비스를 멈춰야 해서 따로 확인해야 함
     ServiceRunning,
     /// 서비스가 멈추지 않거나 스스로 다시 켜져 실행하지 않음
@@ -176,6 +182,8 @@ impl BlockCode {
                 | BlockCode::UnsupportedAssetFormat
                 | BlockCode::RunningProcess
                 | BlockCode::ServiceRunning
+                | BlockCode::PortableModified
+                | BlockCode::LocaleDiffers
                 | BlockCode::UserCancelled
                 | BlockCode::AdminContextProhibited
                 | BlockCode::AdminRequired
@@ -269,6 +277,12 @@ pub struct UpdatePlanItem {
     pub blocked_reason_i18n: Option<Message>,
     pub verification: VerificationInfo,
     pub requires_admin: bool,
+    /// 설치한 뒤 실행 파일이 바뀐 winget 무설치 프로그램
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_portable: Option<ModifiedPortable>,
+    /// 새 버전에 지금 설치된 언어의 설치 파일이 없음
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale_change: Option<LocaleChange>,
     /// 드라이버를 설치하는 프로그램. 실패하면 드라이버가 없어질 수 있어 확인을 거친다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub driver: bool,
@@ -322,6 +336,13 @@ pub struct UpdatePlanItem {
     pub fingerprint: String,
 }
 
+/// 설치된 언어와 새 설치 파일의 언어(`ko-KR`, `en-US`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocaleChange {
+    pub installed: String,
+    pub new: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdatePlan {
     pub schema_version: String,
@@ -365,6 +386,12 @@ pub struct UpdateExecuteOptions {
     /// 업데이트하는 동안 프로그램의 서비스를 멈추는 것을 허용함
     #[serde(default)]
     pub allow_stop_services: bool,
+    /// 설치한 뒤 바뀐 무설치 파일을 덮어쓰는 것을 허용함
+    #[serde(default)]
+    pub allow_overwrite_modified: bool,
+    /// 지금과 다른 언어로 설치하는 것을 허용함
+    #[serde(default)]
+    pub allow_locale_change: bool,
     /// 기존 버전을 먼저 지우는 업데이트를 허용함
     #[serde(default)]
     pub allow_uninstall_previous: bool,
@@ -604,7 +631,7 @@ pub struct RollbackOutcome {
 }
 
 /// 실행 경로 주입 구조체(운영 코드에서는 기본 OS 경로·HTTPS 전용만 사용한다).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct UpdateRuntime {
     pub winget_exe: Option<String>,
     pub allow_insecure_localhost: bool,
@@ -624,6 +651,9 @@ pub struct UpdateRuntime {
     pub read_registry: Option<ReadRegistry>,
     /// 등록된 드라이버 대신 읽을 값
     pub read_drivers: Option<ReadDrivers>,
+    pub read_pending_files: Option<ReadPendingFiles>,
+    /// 무설치 파일의 해시와 설치 언어 대신 읽을 값
+    pub read_details: Option<ReadDetails>,
     /// 이 PC의 서비스 대신 읽고 바꿀 서비스
     pub services: Option<Arc<dyn ServiceControl>>,
     /// winget 패키지 정보를 찾을 폴더
@@ -648,6 +678,16 @@ impl UpdateRuntime {
 
     pub(crate) fn registry(&self) -> Vec<RegistryRawEntry> {
         self.read_registry.as_ref().map_or_else(registry::scan_registry, |read| read())
+    }
+
+    fn driver_state(&self) -> DriverState {
+        let pending_files = self.read_pending_files.as_ref().map_or_else(drivers::pending_files, |read| read());
+        DriverState { services: self.drivers(), pending_files }
+    }
+
+    fn details(&self, app: &AppEntry) -> EntryDetails {
+        let read = |id: &str| self.read_details.as_ref().map_or_else(|| portable_entry::read(id), |read| read(id));
+        app.registry_arp_id.as_deref().map(read).unwrap_or_default()
     }
 
     fn drivers(&self) -> Vec<DriverService> {
@@ -705,6 +745,9 @@ impl PlanStore {
 }
 
 pub fn choose_update_method(app: &AppEntry) -> Result<UpdateMethod> {
+    if is_windows_upgrade_tool(app) {
+        return Err(AppKeepError::InvalidInput(msg!(WindowsUpgradeTool)));
+    }
     if let Some(package) = &app.system_package {
         if package.unfinished {
             return Err(AppKeepError::InvalidInput(msg!(SystemUnfinishedFor, name = &app.name)));
@@ -885,7 +928,7 @@ async fn prepare_plan(
     )
     .await;
     for (app, method) in targets {
-        let winget_check = winget_checks.get(&app.id).copied().unwrap_or_default();
+        let winget_check = winget_checks.get(&app.id).cloned().unwrap_or_default();
         let to_version = match method {
             UpdateMethod::Winget => app
                 .winget
@@ -1065,6 +1108,21 @@ async fn prepare_plan(
             }
         };
 
+        let details = if method == UpdateMethod::Winget {
+            runtime.map_or_else(|| UpdateRuntime::default().details(app), |r| r.details(app))
+        } else {
+            EntryDetails::default()
+        };
+        let locale_change = portable_entry::other_language(details.language.as_deref(), &winget_check.installer_locales)
+            .zip(details.language.clone())
+            .map(|(new, installed)| LocaleChange { installed, new });
+        let pending_drivers = drivers::pending_deletion(app, &driver_services);
+        let driver = drivers::is_driver(app, &driver_services);
+        if block_code.is_none() && driver && !pending_drivers.is_empty() {
+            block_code = Some(BlockCode::RebootRequiredBeforeInstall);
+            blocked_reason = Some(msg!(DriverDeletePending, drivers = pending_drivers.join(", ")));
+        }
+
         // 계정과 권한 때문에 실행할 수 없으면 다른 이유보다 먼저 알린다.
         if let Some((code, reason, _)) =
             privilege_block(app, method, facts, both_scopes, running_as_admin, other_account)
@@ -1179,7 +1237,9 @@ async fn prepare_plan(
             blocked_reason_i18n,
             verification,
             requires_admin,
-            driver: drivers::is_driver(app, &driver_services),
+            modified_portable: details.modified(),
+            locale_change,
+            driver,
             install_scope,
             both_scopes,
             scope_argument: scope_argument.map(Into::into),
@@ -1646,6 +1706,7 @@ pub(crate) async fn run_plan(
             continue;
         }
 
+        let driver_before = item.driver.then(|| runtime.driver_state());
         // 멈춘 서비스는 아래에서 결과와 관계없이 되돌린다. 그 전에 꺼지면 다음에 시작할 때 알 수 있도록 먼저 적어 둔다.
         let own_handling =
             installer_stops_services(&app, item.method, item.installer, item.selected_asset.as_ref(), running_as_admin);
@@ -1688,7 +1749,7 @@ pub(crate) async fn run_plan(
         };
 
         let res = match item.method {
-            UpdateMethod::Winget => run_winget_update(paths, &rec, item, &scope, &known_entries, runtime, &emit).await,
+            UpdateMethod::Winget => run_winget_update(paths, &rec, item, &scope, &known_entries, options, runtime, &emit).await,
             UpdateMethod::Npm | UpdateMethod::Uv => Box::pin(run_tool_update(paths, &rec, &config, item, &app, &emit)).await,
             UpdateMethod::Apt | UpdateMethod::Flatpak | UpdateMethod::Snap => {
                 let mut batch = vec![(item, &app)];
@@ -1721,7 +1782,11 @@ pub(crate) async fn run_plan(
             }
         };
 
-        let mut res = with_install_state(res, &app, &known_entries, runtime).await;
+        let res = with_install_state(res, &app, &known_entries, runtime).await;
+        let mut res = match &driver_before {
+            Some(before) => judge_driver(res, &app, before, &runtime.driver_state()),
+            None => res,
+        };
         res.reopen_command = reopen_command.filter(|_| res.install_state != Some(InstallState::Removed));
         if let Some(stopped) = stopped {
             emit("start_services", false, 0, None, msg!(ProgressStartServices, services = service_names(&services)));
@@ -2117,6 +2182,24 @@ fn check_safety_gates(
             msg!(NextAllowUninstallPrevious),
         ));
     }
+    if item.driver {
+        let pending = drivers::pending_deletion(app, &runtime.drivers());
+        if !pending.is_empty() {
+            let reason = msg!(DriverDeletePending, drivers = pending.join(", "));
+            return Some((BlockCode::RebootRequiredBeforeInstall, reason, msg!(NextRebootAndRetry)));
+        }
+    }
+    if let Some(change) = item.locale_change.as_ref().filter(|_| !options.allow_locale_change) {
+        let reason = msg!(ResultLocaleDiffers, installed = &change.installed, new = &change.new);
+        return Some((BlockCode::LocaleDiffers, reason, msg!(NextAllowLocaleChange)));
+    }
+    // 계획을 만든 뒤에 스스로 업데이트했을 수 있어 다시 확인한다.
+    if item.method == UpdateMethod::Winget
+        && !options.allow_overwrite_modified
+        && let Some(modified) = runtime.details(app).modified()
+    {
+        return Some((BlockCode::PortableModified, modified_reason(&modified), msg!(NextAllowOverwriteModified)));
+    }
     if item.driver && !options.allow_driver_update {
         return Some((BlockCode::DriverUpdate, msg!(ResultDriverUpdate), msg!(NextAllowDriverUpdate)));
     }
@@ -2142,6 +2225,13 @@ fn check_safety_gates(
         ));
     }
     None
+}
+
+fn modified_reason(modified: &ModifiedPortable) -> Message {
+    match &modified.version {
+        Some(version) => msg!(PortableFileModifiedVersion, file = &modified.file, version = version),
+        None => msg!(PortableFileModified, file = &modified.file),
+    }
 }
 
 fn service_names(services: &[ProgramService]) -> String {
@@ -2657,12 +2747,14 @@ where
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_winget_update<F>(
     paths: &AppPaths,
     rec: &Arc<Recorder>,
     item: &UpdatePlanItem,
     scope: &RunningScope<'_>,
     known_entries: &HashSet<String>,
+    options: &UpdateExecuteOptions,
     runtime: &UpdateRuntime,
     emit: &F,
 ) -> UpdateItemResult
@@ -2710,6 +2802,13 @@ where
     }
     if let Some(scope) = item.scope_argument.as_deref() {
         cmd.args(["--scope", scope]);
+    }
+    if let Some(change) = item.locale_change.as_ref().filter(|_| options.allow_locale_change) {
+        cmd.args(["--locale", &change.new]);
+    }
+    // 바뀐 파일이 있을 때만 붙인다. 이 옵션은 winget의 다른 확인도 건너뛴다.
+    if options.allow_overwrite_modified && runtime.details(scope.app).modified().is_some() {
+        cmd.arg("--force");
     }
     cmd.args([
         "--accept-package-agreements",
@@ -2822,6 +2921,12 @@ where
             msg!(NextUpdateManually),
         ),
         WingetExitKind::Other(raw_code) => match winget_code::explain(raw_code) {
+            // 설치된 언어를 미리 알 수 없었던 때이다. 언어가 정해진 설치 파일만 있으면 그것이 원인일 수 있다.
+            Some((reason, _)) if raw_code as u32 == 0x8A15_0010 && item.locale_change.is_none() && only_locales(scope.app).is_some() => {
+                let locales = only_locales(scope.app).unwrap_or_default();
+                let reason = msg!(WingetMaybeOtherLanguage, reason = reason, locales = locales);
+                failed(None, msg!(ResultWingetExplained, reason = reason, code = hex), msg!(NextUseOwnUpdater))
+            }
             Some((reason, next)) => {
                 let reason = match &installer_exit_code {
                     Some(installer) => {
@@ -2857,6 +2962,12 @@ where
     let settled = settle(item, scope.app, known_entries, runtime, &mut watch, ended_well, emit).await;
     let concluded = conclude(item, scope.app, attempt, settled, watch.program_dir.as_deref());
     UpdateItemResult { scope_change: watch.scope_change(scope.app, runtime), ..concluded }
+}
+
+/// 새 버전의 설치 파일에 모두 언어가 정해져 있으면 그 언어들
+fn only_locales(app: &AppEntry) -> Option<String> {
+    let locales = &app.winget.as_ref()?.installer_locales;
+    (!locales.is_empty() && locales.iter().all(|l| !l.is_empty())).then(|| locales.join(", "))
 }
 
 /// 명령을 실행하는 동안 하위 프로세스를 추적하고, 명령이 끝나면 종료 코드와 출력을 돌려준다.
@@ -3939,6 +4050,40 @@ pub(crate) fn winget_reinstall_command(id: &str, app: &AppEntry) -> String {
     format!("winget install --id {id} --exact{scope}")
 }
 
+/// 새 드라이버는 다시 시작해야 적용될 수 있고, 삭제가 예약된 드라이버는 다시 시작하기 전에 다시 설치할 수 없다.
+fn judge_driver(res: UpdateItemResult, app: &AppEntry, before: &DriverState, after: &DriverState) -> UpdateItemResult {
+    let with = |res: UpdateItemResult, reason: Option<Message>, next: Message| {
+        let (next_action, next_action_i18n) = sentence(Some(next));
+        let (reason, reason_i18n) = match reason {
+            Some(reason) => (reason.to_string(), Some(reason)),
+            None => (res.reason.clone(), res.reason_i18n.clone()),
+        };
+        UpdateItemResult { reason, reason_i18n, next_action, next_action_i18n, ..res }
+    };
+    match res.outcome {
+        HistoryOutcome::Succeeded if before.needs_restart(app, after) => {
+            let res = UpdateItemResult { outcome: HistoryOutcome::RebootRequired, ..res };
+            with(res, Some(msg!(ResultDriverNeedsRestart)), msg!(NextRestartPc))
+        }
+        // 다시 시작해야 하는지 확실하지 않아 성공으로 두고 권하기만 한다.
+        HistoryOutcome::Succeeded => with(res, None, msg!(NextRestartAdvised)),
+        HistoryOutcome::Failed if res.was_attempted() => {
+            let pending = drivers::pending_deletion(app, &after.services);
+            if pending.is_empty() {
+                return res;
+            }
+            let reason = res.reason_i18n.clone().unwrap_or_else(|| Message::external(&res.reason));
+            let reason = msg!(ResultDriverDeletePending, reason = reason, drivers = pending.join(", "));
+            let next = match res.install_state {
+                Some(InstallState::Removed) => msg!(NextRestartThenReinstall),
+                _ => msg!(NextRebootAndRetry),
+            };
+            with(res, Some(reason), next)
+        }
+        _ => res,
+    }
+}
+
 /// 기록과 로그에 쓰는 업데이트 방식의 이름
 fn method_name(method: UpdateMethod) -> String {
     format!("{method:?}").to_lowercase()
@@ -4237,6 +4382,7 @@ fn record_history_nonfatal(
         reinstall_command: res.reinstall_command.clone(),
         run_id: Some(rec.run_id.clone()),
         version_after: res.verified_version.clone(),
+        target_version: res.to_version.clone(),
         winget_log: res.winget_log.clone(),
     }) {
         Ok(Some(corrupt_path)) => warnings.push(msg!(HistoryCorruptPreserved, path = corrupt_path)),
@@ -4583,6 +4729,7 @@ fn finish_rollback(paths: &AppPaths, backup: BackupRecord) -> RollbackOutcome {
         reinstall_command: None,
         run_id: None,
         version_after: None,
+        target_version: None,
         winget_log: None,
     }) {
         Ok(Some(corrupt)) => Some(msg!(HistoryCorruptPreserved, path = corrupt)),
@@ -4636,6 +4783,8 @@ mod tests {
                 warning_i18n: None,
             },
             requires_admin: false,
+            modified_portable: None,
+            locale_change: None,
             driver: false,
             services: Vec::new(),
             install_scope: InstallScope::Unknown,

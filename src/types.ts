@@ -681,6 +681,8 @@ export type BlockCode =
   | "admin_required"
   | "uninstalls_previous"
   | "driver_update"
+  | "portable_modified"
+  | "locale_differs"
   | "winget_upgrade_denied"
   | "winget_package_not_found"
   | "system_changes"
@@ -791,6 +793,10 @@ export interface UpdatePlanItem {
   requires_admin: boolean;
   /** 드라이버를 설치하는 프로그램이라 확인을 거친다. */
   driver?: boolean;
+  /** 설치한 뒤 실행 파일이 바뀐 winget 무설치 프로그램 */
+  modified_portable?: { file: string; version?: string } | null;
+  /** 새 버전에 지금 설치된 언어의 설치 파일이 없음 */
+  locale_change?: { installed: string; new: string } | null;
   install_scope?: InstallScope;
   /** 다른 범위로도 설치되어 있어 이 범위만 업데이트함 */
   both_scopes?: boolean;
@@ -858,6 +864,8 @@ export interface UpdateExecuteOptions {
   allow_uninstall_previous: boolean;
   allow_stop_services: boolean;
   allow_driver_update: boolean;
+  allow_overwrite_modified: boolean;
+  allow_locale_change: boolean;
   allow_system_changes: boolean;
 }
 

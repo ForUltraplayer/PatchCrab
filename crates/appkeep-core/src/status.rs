@@ -2,12 +2,13 @@
 //! @brief 화면·CLI 공용 상태 판정 및 요약 집계(단일 진실 원천)
 
 use crate::detect::tool_command;
+use crate::message::Message;
 use crate::model::{
     AppEntry, AppStatus, CommandUnavailable, ManagementChannel, PackageManager, RepoCandidate,
     ReceivedReason, ScanSummary, SecurityLevel, StatusCode, SystemManager, WingetMatch,
 };
 use crate::security::range::{self, VersionScheme};
-use crate::update::{UpdateMethod, asset, runner};
+use crate::update::{HistoryRecord, InstallState, UpdateMethod, asset, runner};
 use crate::version::{self, FileVersionVerdict, ReleaseVersionBasis, VersionCompare};
 use chrono::{DateTime, Utc};
 use std::cmp::Ordering;
@@ -232,6 +233,52 @@ pub fn has_strong_candidate(candidates: &[RepoCandidate]) -> bool {
     candidates.iter().any(|c| c.strong_match)
 }
 
+/// Windows 자체를 업그레이드하는 도구의 winget ID. 새 버전을 설치하면 그 도구가 바로 실행되어 업그레이드를 시작할 수 있다.
+const WINDOWS_UPGRADE_TOOLS: &[&str] = &["Microsoft.WindowsInstallationAssistant", "Microsoft.UpdateAssistant"];
+
+pub fn is_windows_upgrade_tool(app: &AppEntry) -> bool {
+    app.winget.as_ref().is_some_and(|w| WINDOWS_UPGRADE_TOOLS.iter().any(|id| w.package_id.eq_ignore_ascii_case(id)))
+}
+
+/// winget의 새 버전이 설치된 버전보다 높게 보여도 실제로 새 버전인지 의심할 근거. 근거가 없으면 평소처럼 업데이트로 알린다.
+fn doubt_winget_version(app: &AppEntry, installed: &str, available: &str) -> Option<Message> {
+    let winget = app.winget.as_ref()?;
+    if winget.unchanged_by.as_deref() == Some(available) {
+        return Some(msg!(WingetVersionDidNotChange, latest = version::display_version(available)));
+    }
+    let released = winget.installer.and_then(|f| f.released)?;
+    let made = version::calendar_month(installed)?;
+    // 설치된 버전이 새 버전보다 나중에 나왔고 번호도 날짜 방식이 아니면 서로 다른 것의 번호이다.
+    (version::calendar_month(available).is_none() && released < made).then(|| {
+        msg!(
+            WingetNumberingDiffers,
+            latest = version::display_version(available),
+            released = released.to_string(),
+            installed = version::display_version(installed)
+        )
+    })
+}
+
+/// 설치가 정상으로 끝났는데 버전이 바뀌지 않은 업데이트를 기록에서 찾아 표시한다.
+/// 실패한 기록은 다시 해서 될 수 있으므로 쓰지 않는다.
+pub(crate) fn mark_unchanged(apps: &mut [AppEntry], history: &[HistoryRecord]) {
+    for app in apps {
+        let installed = app.installed_version_raw.clone();
+        let Some(winget) = &mut app.winget else { continue };
+        winget.unchanged_by = winget.available_version.clone().filter(|available| {
+            history.iter().any(|record| {
+                record.method == "winget"
+                    && record.exit_code == Some(0)
+                    && record.install_state == Some(InstallState::Kept)
+                    && record.artifact_name.as_ref().is_some_and(|id| id.eq_ignore_ascii_case(&winget.package_id))
+                    && record.target_version.as_ref() == Some(available)
+                    && installed.is_some()
+                    && record.version_after == installed
+            })
+        });
+    }
+}
+
 /// 하나의 프로그램 항목에 대해 상태, 사유, 표시용 최신 버전을 판정한다.
 pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
     evaluate_sources(app, min_release_age_days, now);
@@ -362,6 +409,15 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         return;
     }
 
+    if is_windows_upgrade_tool(app) {
+        app.status = AppStatus::Untracked;
+        app.set_status_reason(msg!(WindowsUpgradeTool));
+        app.suggest_eligible = false;
+        app.latest_version_raw = None;
+        app.latest_version_display = None;
+        return;
+    }
+
     // 1. GitHub 릴리스가 확인된 경우 우선 판정
     if let Some(rel) = &app.release {
         let latest_raw = rel.version_raw().to_string();
@@ -427,6 +483,7 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
                     .as_ref()
                     .and_then(|w| w.available_version.as_deref())
                     && matches!(version::compare_versions(inst, wg_avail), VersionCompare::Older)
+                    && doubt_winget_version(app, inst, wg_avail).is_none()
                 {
                     let wg_disp = version::display_version(wg_avail);
                     app.latest_version_raw = Some(wg_avail.to_string());
@@ -490,6 +547,9 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
                 if is_skipped(app, &wg_disp, &wg_avail) {
                     app.status = AppStatus::Ignored;
                     app.set_status_reason(msg!(VersionSkipped, version = wg_disp));
+                } else if let Some(reason) = doubt_winget_version(app, inst, &wg_avail) {
+                    app.status = AppStatus::NeedsCheck;
+                    app.set_status_reason(reason);
                 } else {
                     app.status = AppStatus::Outdated;
                     app.set_status_reason(msg!(WingetUpgradeAvailable));
@@ -1266,5 +1326,38 @@ mod tests {
         );
         assert_eq!(github(|a| a.ignored = true), AppStatus::Ignored);
         assert_eq!(github(|a| a.skipped_version = Some("1.4.0".into())), AppStatus::Ignored);
+    }
+
+    #[test]
+    fn a_version_that_did_not_change_after_a_clean_install_is_doubted() {
+        let mut app = base_app(Some("1.1.2"));
+        (app.github, app.management) = (None, ManagementChannel::Winget);
+        app.winget = Some(crate::model::WingetInfo {
+            package_id: "Acme.Demo".into(),
+            installed_version: Some("1.1.2".into()),
+            available_version: Some("2.1.4".into()),
+            ..Default::default()
+        });
+        let record = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = serde_json::json!({
+                "history_id": "h", "app_id": "demo-12345678", "app_name": "Demo", "timestamp": "2026-12-26T00:00:00Z", "method": "winget",
+                "from_version": "1.1.2", "to_version": "2.1.4", "artifact_name": "Acme.Demo", "sha256": null,
+                "outcome": "needs_verification", "message": "", "next_action": null, "backup_id": null, "can_rollback": false,
+                "install_state": "kept", "exit_code": 0, "version_after": "1.1.2", "target_version": "2.1.4"
+            });
+            edit(&mut value);
+            serde_json::from_value::<HistoryRecord>(value).unwrap()
+        };
+        let mut status = |history: Vec<HistoryRecord>| {
+            mark_unchanged(std::slice::from_mut(&mut app), &history);
+            evaluate_app(&mut app, 3, Utc::now());
+            app.status
+        };
+        assert_eq!(status(vec![record(&|_| {})]), AppStatus::NeedsCheck);
+        // 실패했거나 다른 버전을 설치한 기록으로는 숨기지 않는다.
+        assert_eq!(status(vec![record(&|r| r["exit_code"] = serde_json::json!(-1978335226))]), AppStatus::Outdated);
+        assert_eq!(status(vec![record(&|r| r["target_version"] = serde_json::json!("2.1.3"))]), AppStatus::Outdated);
+        assert_eq!(status(vec![record(&|r| r["version_after"] = serde_json::json!("1.1.1"))]), AppStatus::Outdated);
+        assert_eq!(status(vec![]), AppStatus::Outdated);
     }
 }

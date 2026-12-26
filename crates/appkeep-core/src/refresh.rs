@@ -11,6 +11,7 @@ use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, Packa
 use crate::origin::{self, OriginRecordStore};
 use crate::security::cache::SecurityCacheStore;
 use crate::state::{AppPaths, ConfigStore, InventoryStore};
+use crate::update::HistoryStore;
 use crate::update::install_state::{Registered, find_registered};
 use crate::{AppKeepError, Result, dedup_warnings, load_config, same_repo, security, sort_apps, upsert_description};
 use chrono::{DateTime, Utc};
@@ -36,6 +37,8 @@ pub async fn refresh_inventory(paths: &AppPaths, attempted: &[String]) -> Result
         let _ = origin_store.save(&loaded.data);
     }
     let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
+    let history = HistoryStore::new(paths.history_path()).load().unwrap_or_default();
+    crate::status::mark_unchanged(&mut snapshot.apps, &history);
     for app in &mut snapshot.apps {
         app.origin = origin::compute_origin_summary(app);
         security::refresh_app(app, &security_cache, config.min_release_age_days, now);
@@ -262,6 +265,9 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
             {
                 curr.upgrade_behavior = curr.upgrade_behavior.or(old_winget.upgrade_behavior);
                 curr.installer = curr.installer.or(old_winget.installer);
+                if curr.installer_locales.is_empty() {
+                    curr.installer_locales = old_winget.installer_locales.clone();
+                }
                 curr.found_by_id = curr.found_by_id.or(old_winget.found_by_id);
             }
         }

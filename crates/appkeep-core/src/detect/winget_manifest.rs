@@ -10,6 +10,7 @@ use crate::model::{
     AppEntry, ElevationRequirement, InstallScope, InstallerFacts, InstallerFormat, ScopeSupport, UpgradeBehavior, WingetInfo,
 };
 use crate::detect::winget;
+use chrono::NaiveDate;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,10 +26,11 @@ const OFFICIAL_SOURCE: &str = "https://raw.githubusercontent.com/microsoft/winge
 const WINGET_CHECK_CONCURRENCY: usize = 3;
 
 /// 업데이트하기 전에 알아야 하는 winget 쪽의 사정.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WingetCheck {
     pub behavior: Option<UpgradeBehavior>,
     pub installer: Option<InstallerFacts>,
+    pub installer_locales: Vec<String>,
     pub found_by_id: Option<bool>,
 }
 
@@ -61,16 +63,16 @@ pub async fn check_updates(
         set.spawn(async move {
             let _permit = limit.acquire_owned().await;
             let known = info.upgrade_behavior.filter(|_| info.installer.is_some_and(|f| f.format.is_some()));
-            let (behavior, installer) = match (known, info.available_version.as_deref()) {
-                (Some(known), _) => (known, info.installer),
+            let (behavior, installer, installer_locales) = match (known, info.available_version.as_deref()) {
+                (Some(known), _) => (known, info.installer, info.installer_locales.clone()),
                 (None, Some(version)) => {
                     match read_manifest(&info, version, client.as_ref(), cache_dir.as_deref()).await {
                         // 이번에 읽지 못해도 같은 버전에서 이미 확인한 방식은 버리지 않는다.
-                        (_, None) => (info.upgrade_behavior.unwrap_or(UpgradeBehavior::Unknown), None),
+                        (_, None, _) => (info.upgrade_behavior.unwrap_or(UpgradeBehavior::Unknown), None, Vec::new()),
                         read => read,
                     }
                 }
-                (None, None) => (UpgradeBehavior::Unknown, None),
+                (None, None) => (UpgradeBehavior::Unknown, None, Vec::new()),
             };
             let found_by_id = match (info.found_by_id, winget_exe) {
                 (None, Some(exe)) if winget::is_catalog_package_id(&info.package_id) => {
@@ -81,7 +83,7 @@ pub async fn check_updates(
                 }
                 (known, _) => known,
             };
-            (app_id, WingetCheck { behavior: Some(behavior), installer, found_by_id })
+            (app_id, WingetCheck { behavior: Some(behavior), installer, installer_locales, found_by_id })
         });
     }
     set.join_all().await.into_iter().collect()
@@ -116,8 +118,8 @@ pub async fn read_manifest(
     version: &str,
     client: Option<&GitHubClient>,
     cache_dir: Option<&Path>,
-) -> (UpgradeBehavior, Option<InstallerFacts>) {
-    let unread = (UpgradeBehavior::Unknown, None);
+) -> Judged {
+    let unread = (UpgradeBehavior::Unknown, None, Vec::new());
     let Some(dir) = manifest_dir(&info.package_id, version) else {
         return unread;
     };
@@ -153,6 +155,9 @@ fn newest_file(dir: &Path) -> Option<String> {
     fs::read_to_string(newest.1).ok()
 }
 
+/// 업데이트 방식, 설치 권한과 범위, 쓸 수 있는 설치 파일의 언어
+type Judged = (UpgradeBehavior, Option<InstallerFacts>, Vec<String>);
+
 struct Installer {
     architecture: String,
     scope: Option<String>,
@@ -161,6 +166,8 @@ struct Installer {
     behavior: UpgradeBehavior,
     elevation: Option<ElevationRequirement>,
     packaged_service: bool,
+    locale: String,
+    released: Option<NaiveDate>,
 }
 
 impl Installer {
@@ -171,12 +178,12 @@ impl Installer {
 }
 
 /// 항목마다 값이 다를 수 있다. 설치된 범위 · 종류 · 구조로 좁히고도 값이 갈리면 정하지 않는다.
-fn judge(manifest: &str, info: &WingetInfo, os_arch: &str) -> (UpgradeBehavior, Option<InstallerFacts>) {
+fn judge(manifest: &str, info: &WingetInfo, os_arch: &str) -> Judged {
     let Ok(docs) = YamlLoader::load_from_str(manifest) else {
-        return (UpgradeBehavior::Unknown, None);
+        return (UpgradeBehavior::Unknown, None, Vec::new());
     };
     let Some(nodes) = docs.first().and_then(|root| root["Installers"].as_vec()) else {
-        return (UpgradeBehavior::Unknown, None);
+        return (UpgradeBehavior::Unknown, None, Vec::new());
     };
     let root = &docs[0];
     let candidates: Vec<Installer> = nodes
@@ -214,8 +221,12 @@ fn judge(manifest: &str, info: &WingetInfo, os_arch: &str) -> (UpgradeBehavior, 
         }),
         scope_support: scope_support(&candidates, &installers, info),
         packaged_service: installers.iter().any(|i| i.packaged_service),
+        released: common(&usable, |i| i.released),
     });
-    (behavior, facts)
+    let mut locales: Vec<String> = usable.iter().map(|i| i.locale.clone()).collect();
+    locales.sort();
+    locales.dedup();
+    (behavior, facts, locales)
 }
 
 /// 맞는 설치 파일의 값이 모두 같을 때만 그 값을 돌려준다.
@@ -306,6 +317,8 @@ fn read_installer(root: &Yaml, node: &Yaml) -> Installer {
             .as_vec()
             .or_else(|| root["RestrictedCapabilities"].as_vec())
             .is_some_and(|list| list.iter().any(|c| matches!(c.as_str(), Some("packagedServices" | "localSystemServices")))),
+        locale: field("InstallerLocale").unwrap_or_default().trim().to_string(),
+        released: field("ReleaseDate").and_then(|date| date.trim().parse().ok()),
     }
 }
 
@@ -412,7 +425,7 @@ Installers:
         let info = installed(Some("Machine"), "exe", None);
         let read = |version: &'static str| read_manifest(&info, version, None, Some(dir.path()));
         assert_eq!(read("1.2.0").await.0, UpgradeBehavior::UninstallPrevious);
-        assert_eq!(read("1.3.0").await, (UpgradeBehavior::Unknown, None));
+        assert_eq!(read("1.3.0").await, (UpgradeBehavior::Unknown, None, Vec::new()));
         for bad in ["", "../1.2.0", "1.2.0/x", "1.2.0?x", "Un known"] {
             assert_eq!(manifest_dir("Acme.Sample", bad), None, "{bad}");
         }

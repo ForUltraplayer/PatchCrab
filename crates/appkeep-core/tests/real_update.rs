@@ -4,12 +4,18 @@
 
 mod common;
 
+use appkeep_core::detect::portable_entry::{EntryDetails, PortableRecord};
+use appkeep_core::detect::winget_manifest::read_manifest;
 use appkeep_core::diagnostics::run::recover_with;
-use appkeep_core::model::AppEntry;
+use appkeep_core::message::MessageCode;
+use appkeep_core::model::{AppEntry, AppStatus};
+use appkeep_core::status::evaluate_app;
 use appkeep_core::update::drivers::DriverService;
 use appkeep_core::update::handoff::{self, Handoff};
 use appkeep_core::update::services::{ServiceControl, ServiceInfo, ServiceRestore, ServiceState};
 use appkeep_core::update::sys::ShellExecOutcome;
+use appkeep_core::update::runner::{LocaleChange, choose_update_method};
+use appkeep_core::update::verify::compute_file_sha256;
 use appkeep_core::update::{
     BlockCode, HistoryOutcome, InstallState, RunControl, RunLock, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary,
     UpdateRuntime, prepare_admin_plan,
@@ -53,6 +59,7 @@ fn watched(pc: &Pc, admin: bool, then: &str) -> Watched {
     let runtime = UpdateRuntime {
         mock_running_as_admin: Some(admin),
         read_drivers: Some(Arc::new(Vec::new)),
+        read_pending_files: Some(Arc::new(Vec::new)),
         ..pc.runtime(&format!("echo %*>>\"{}\"\r\n{then}", ran.display()))
     };
     Watched { ran, runtime }
@@ -377,4 +384,179 @@ async fn starts_a_service_left_stopped_by_an_interrupted_run() {
         assert_eq!(found.stopped_services, if missing { vec!["SampleService".to_string()] } else { vec![] });
         assert_eq!(found.message.contains("SampleService"), missing, "{}", found.message);
     }
+}
+
+/// 패키지 정보에서 읽은 값을 확인 결과로 저장한 목록처럼 채운 뒤 상태를 판정한다.
+async fn judged(pc: &Pc, mut app: AppEntry) -> AppEntry {
+    let winget = app.winget.as_mut().unwrap();
+    let version = winget.available_version.clone().unwrap();
+    let (behavior, installer, locales) = read_manifest(winget, &version, None, Some(&pc.path("manifests-cache"))).await;
+    (winget.upgrade_behavior, winget.installer, winget.installer_locales) = (Some(behavior), installer, locales);
+    evaluate_app(&mut app, 3, "2026-12-26T00:00:00Z".parse().unwrap());
+    app
+}
+
+/// 160.0.8193.0은 설치 파일의 번호라 26.12.154.2보다 높아 보였다. 첫 자리만 크게 다른 정상 업데이트는 숨기지 않는다.
+#[tokio::test]
+async fn play_games_numbering_is_not_taken_for_a_new_version() {
+    let pc = Pc::new();
+    let cases = [
+        ("Google Play Games", "Google.PlayGames", "26.12.154.2", "160.0.8193.0", AppStatus::NeedsCheck),
+        ("Google Play Games", "Google.PlayGames", "26.10.1.0", "160.0.8193.0", AppStatus::Outdated),
+        ("Google Play Games", "Google.PlayGames", "159.0.1.0", "160.0.8193.0", AppStatus::Outdated),
+        ("Windows Subsystem for Linux", "Microsoft.WSL", "2.7.14.0", "3.0.5", AppStatus::Outdated),
+        ("yt-dlp", "yt-dlp.yt-dlp", "2026.11.20", "2026.12.12", AppStatus::Outdated),
+    ];
+    for (name, id, from, to, status) in cases {
+        let app = judged(&pc, real(&pc, name, id, (Some("Machine"), "exe"), (from, to))).await;
+        assert_eq!(app.status, status, "{name} {from}: {}", app.status_reason);
+    }
+}
+
+/// 이 도구의 새 버전을 설치하면 Windows 업그레이드가 시작될 수 있다.
+#[tokio::test]
+async fn the_windows_upgrade_tool_is_not_updated() {
+    let pc = Pc::new();
+    let id = "Microsoft.WindowsInstallationAssistant";
+    let app = real(&pc, "Windows 11 Installation Assistant", id, (Some("Machine"), "exe"), ("1.4.19041.5003", "1.4.19041.7779"));
+    let app = judged(&pc, app).await;
+    assert_eq!((app.status, app.latest_version_raw.as_ref()), (AppStatus::Untracked, None));
+    assert_eq!(app.status_reason_i18n.as_ref().unwrap().code, MessageCode::WindowsUpgradeTool);
+    // 예전 목록이나 CLI로 직접 고른 때도 실행하지 않는다.
+    assert!(choose_update_method(&app).is_err());
+}
+
+/// 스스로 업데이트한 yt-dlp는 등록된 해시와 달라 winget이 0x8A150057로 멈췄다.
+#[tokio::test]
+async fn a_self_updated_portable_file_is_overwritten_only_when_confirmed() {
+    let pc = Pc::new();
+    let app = real(&pc, "yt-dlp", "yt-dlp.yt-dlp", (Some("User"), "portable"), ("2026.11.20", "2026.12.12"));
+    let target = pc.path("yt-dlp.exe");
+    fs::write(&target, "installed").unwrap();
+    let record = PortableRecord { target: target.clone(), sha256: compute_file_sha256(&target).unwrap() };
+    let done = format!(
+        "echo %*| %SystemRoot%\\System32\\find.exe \"--force\" >nul || exit /b -1978335145\r\necho 2026.12.12>\"{}\"\r\nexit /b 0",
+        pc.path("arp").join("user#yt-dlp").display()
+    );
+    let watched = watched(&pc, false, &done);
+    let runtime = UpdateRuntime {
+        read_details: Some(Arc::new(move |_| EntryDetails { portable: Some(record.clone()), language: None })),
+        ..watched.runtime.clone()
+    };
+    let watched = Watched { runtime, ..watched };
+    let force = UpdateExecuteOptions { allow_overwrite_modified: true, ..Default::default() };
+
+    // 그대로이면 묻지 않고, 확인란을 골라도 --force를 붙이지 않는다.
+    let plan = pc.plan(vec![app.clone()], &watched.runtime).await;
+    assert_eq!(plan.items[0].modified_portable, None);
+    pc.run(&plan, &force, &watched.runtime).await;
+    assert!(!watched.commands().is_empty() && !watched.commands().contains("--force"));
+    fs::remove_file(&watched.ran).unwrap();
+
+    // 계획을 만든 뒤에 바뀐 때도 실행하기 전에 다시 묻는다.
+    fs::write(&target, "updated itself").unwrap();
+    let asked = pc.run(&plan, &UpdateExecuteOptions::default(), &watched.runtime).await.results.remove(0);
+    assert_eq!(asked.block_code, Some(BlockCode::PortableModified), "{}", asked.reason);
+    let plan = pc.plan(vec![app], &watched.runtime).await;
+    assert_eq!(plan.items[0].modified_portable.as_ref().unwrap().file, "yt-dlp.exe");
+    assert!(watched.commands().is_empty());
+    let result = pc.run(&plan, &force, &watched.runtime).await.results.remove(0);
+    assert_eq!(result.outcome, HistoryOutcome::Succeeded, "{}", result.reason);
+    assert!(watched.commands().contains("--force"));
+}
+
+/// 설치된 것은 ko-KR이고 새 버전은 en-US만 있어 0x8A150010으로 실패했다.
+#[tokio::test]
+async fn bonjour_changes_its_language_only_when_confirmed() {
+    let pc = Pc::new();
+    let app = real(&pc, "Bonjour", "Apple.Bonjour", (Some("Machine"), "wix"), ("3.0.0.10", "3.1.0.1"));
+    let done = format!(
+        "echo %*| %SystemRoot%\\System32\\find.exe \"--locale en-US\" >nul || exit /b -1978335216\r\necho 3.1.0.1>\"{}\"\r\nexit /b 0",
+        pc.path("arp").join("Bonjour").display()
+    );
+    let watched = watched(&pc, false, &done);
+    let in_language = |language: Option<&'static str>| UpdateRuntime {
+        read_details: Some(Arc::new(move |_| EntryDetails { portable: None, language: language.map(Into::into) })),
+        ..watched.runtime.clone()
+    };
+    let korean = in_language(Some("ko-KR"));
+    let plan = pc.plan(vec![app.clone()], &korean).await;
+    assert_eq!(plan.items[0].locale_change, Some(LocaleChange { installed: "ko-KR".into(), new: "en-US".into() }));
+    let asked = pc.run(&plan, &UpdateExecuteOptions::default(), &korean).await.results.remove(0);
+    assert_eq!(asked.block_code, Some(BlockCode::LocaleDiffers));
+    assert!(watched.commands().is_empty());
+
+    // 영어로 설치되어 있으면 묻지 않는다. 언어를 읽지 못했으면 실패한 뒤에 언어가 원인일 수 있음을 알린다.
+    assert_eq!(pc.plan(vec![app.clone()], &in_language(Some("en-GB"))).await.items[0].locale_change, None);
+    let unread = in_language(None);
+    let plan = pc.plan(vec![judged(&pc, app.clone()).await], &unread).await;
+    let failed = pc.run(&plan, &UpdateExecuteOptions::default(), &unread).await.results.remove(0);
+    assert!(failed.outcome == HistoryOutcome::Failed && failed.reason.contains("en-US"), "{}", failed.reason);
+
+    let plan = pc.plan(vec![app], &korean).await;
+    let allow = UpdateExecuteOptions { allow_locale_change: true, ..Default::default() };
+    let result = pc.run(&plan, &allow, &korean).await.results.remove(0);
+    assert_eq!(result.outcome, HistoryOutcome::Succeeded, "{}", result.reason);
+}
+
+/// PawnIO의 설치 파일은 0으로 끝났지만 새 드라이버는 다시 시작해야 적용되었다.
+#[tokio::test]
+async fn a_replaced_driver_asks_for_a_restart() {
+    let pc = Pc::new();
+    let driver = |delete_pending: bool| DriverService { name: "PawnIO".into(), delete_pending };
+    let renamed = vec![r"\??\C:\Windows\System32\drivers\PawnIO.sys".to_string(), String::new()];
+    let other = vec![r"\??\C:\Users\Sample\AppData\Local\Temp\sample.tmp".to_string(), String::new()];
+    let cases = [
+        (driver(true), vec![], HistoryOutcome::RebootRequired, MessageCode::NextRestartPc),
+        (driver(false), renamed, HistoryOutcome::RebootRequired, MessageCode::NextRestartPc),
+        (driver(false), other, HistoryOutcome::Succeeded, MessageCode::NextRestartAdvised),
+    ];
+    for (service, files, outcome, next) in cases {
+        let app = real(&pc, "PawnIO", "namazso.PawnIO", (Some("Machine"), "exe"), ("2.1.0.0", "2.2.0"));
+        let done = format!("echo 2.2.0>\"{}\"\r\nexit /b 0", pc.path("arp").join("PawnIO").display());
+        let watched = watched(&pc, true, &done);
+        let (ran, also_ran) = (watched.ran.clone(), watched.ran.clone());
+        let runtime = UpdateRuntime {
+            read_drivers: Some(Arc::new(move || vec![if ran.exists() { service.clone() } else { driver(false) }])),
+            read_pending_files: Some(Arc::new(move || if also_ran.exists() { files.clone() } else { vec![] })),
+            ..watched.runtime
+        };
+        let plan = pc.plan(vec![app], &runtime).await;
+        let options = UpdateExecuteOptions { allow_driver_update: true, ..Default::default() };
+        let result = pc.run(&plan, &options, &runtime).await.results.remove(0);
+        assert_eq!((result.outcome, result.next_action_i18n.map(|n| n.code)), (outcome, Some(next)), "{}", result.reason);
+    }
+}
+
+/// 지운 드라이버의 삭제가 예약된 채로 다시 설치하면 종료 코드 13으로 실패했다. 다시 시작하기 전에는 될 수 없다.
+#[tokio::test]
+async fn a_driver_waiting_to_be_deleted_needs_a_restart_first() {
+    let pc = Pc::new();
+    let app = parsec(&pc);
+    let leftovers = || {
+        ["parsecvusba", "parsecvirtualds"].map(|name| DriverService { name: name.into(), delete_pending: true }).to_vec()
+    };
+    let arp = pc.path("arp").join("Parsec Virtual USB Adapter Driver");
+    let removed = format!("del \"{}\"\r\necho Installer failed with exit code: 13\r\nexit /b {FAILED}", arp.display());
+    let watched = watched(&pc, true, &removed);
+    let ran = watched.ran.clone();
+    let during = UpdateRuntime {
+        read_drivers: Some(Arc::new(move || if ran.exists() { leftovers() } else { vec![] })),
+        ..watched.runtime.clone()
+    };
+    let options = UpdateExecuteOptions { allow_driver_update: true, ..Default::default() };
+    let plan = pc.plan(vec![app.clone()], &during).await;
+    let result = pc.run(&plan, &options, &during).await.results.remove(0);
+    assert_eq!((result.outcome, result.install_state), (HistoryOutcome::Failed, Some(InstallState::Removed)));
+    assert!(result.reason.contains("parsecvusba, parsecvirtualds") && result.reason.contains("13"), "{}", result.reason);
+    assert_eq!(result.next_action_i18n.unwrap().code, MessageCode::NextRestartThenReinstall);
+
+    fs::remove_file(&watched.ran).unwrap();
+    fs::write(&arp, "0.2.8.0").unwrap();
+    let before = UpdateRuntime { read_drivers: Some(Arc::new(leftovers)), ..watched.runtime.clone() };
+    let plan = pc.plan(vec![app], &before).await;
+    assert_eq!(plan.items[0].block_code, Some(BlockCode::RebootRequiredBeforeInstall));
+    let result = pc.run(&plan, &options, &before).await.results.remove(0);
+    assert_eq!(result.block_code, Some(BlockCode::RebootRequiredBeforeInstall));
+    assert!(watched.commands().is_empty());
 }

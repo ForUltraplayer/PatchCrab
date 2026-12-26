@@ -2,6 +2,7 @@
 //! @brief 버전 문자열 정규화 · 비교 · 사전 릴리스 및 winget `< X` 형식 처리
 
 use crate::message::Message;
+use chrono::NaiveDate;
 use regex::Regex;
 use std::cmp::Ordering;
 use std::sync::LazyLock;
@@ -441,6 +442,19 @@ pub fn compare_versions(installed: &str, latest: &str) -> VersionCompare {
             }
         }
     }
+}
+
+/// `26.12.154.2`나 `2026.12.3`처럼 연도와 달로 시작하는 버전이 나온 달의 첫날. 그런 번호가 아니면 `None`이다.
+pub fn calendar_month(raw: &str) -> Option<NaiveDate> {
+    let numbers: Vec<u32> =
+        raw.trim().trim_start_matches(['v', 'V']).split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+    let [year, month, _, ..] = numbers.as_slice() else { return None };
+    let year = match year {
+        15..=49 => 2000 + year,
+        2015..=2049 => *year,
+        _ => return None,
+    };
+    NaiveDate::from_ymd_opt(year as i32, *month, 1)
 }
 
 #[cfg(test)]

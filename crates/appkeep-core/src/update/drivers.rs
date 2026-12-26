@@ -45,6 +45,44 @@ pub fn list() -> Vec<DriverService> {
     Vec::new()
 }
 
+/// 다시 시작할 때 Windows가 바꾸거나 지울 파일의 목록. 드라이버를 설치하면 여기에 등록될 때가 있다.
+#[cfg(windows)]
+pub fn pending_files() -> Vec<String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Control\Session Manager", KEY_READ)
+        .and_then(|key| key.get_value::<Vec<String>, _>("PendingFileRenameOperations"))
+        .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+pub fn pending_files() -> Vec<String> {
+    Vec::new()
+}
+
+pub type ReadPendingFiles = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// 설치하기 전후의 상태. 다시 시작해야 새 드라이버가 적용되는지 비교한다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverState {
+    pub services: Vec<DriverService>,
+    pub pending_files: Vec<String>,
+}
+
+impl DriverState {
+    /// 설치하는 동안 드라이버 파일의 교체나 이 프로그램의 드라이버 삭제가 새로 예약되었으면 참이다.
+    pub fn needs_restart(&self, app: &AppEntry, after: &DriverState) -> bool {
+        let is_driver_file = |path: &String| {
+            let path = path.to_lowercase();
+            [".sys", r"\driverstore\", r"\drivers\"].iter().any(|part| path.contains(part))
+        };
+        let scheduled = after.pending_files.iter().filter(|f| is_driver_file(f)).any(|f| !self.pending_files.contains(f));
+        let before = pending_deletion(app, &self.services);
+        scheduled || pending_deletion(app, &after.services).iter().any(|name| !before.contains(name))
+    }
+}
+
 fn normalize(name: &str) -> String {
     name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }

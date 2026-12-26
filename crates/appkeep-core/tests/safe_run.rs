@@ -214,7 +214,7 @@ async fn stops_only_when_the_failure_was_the_network_and_the_pc_is_offline() {
 
 /// 관리자 권한 판정에 막히지 않도록 Windows Installer 형식으로 둔다.
 fn facts(scope_support: ScopeSupport) -> InstallerFacts {
-    InstallerFacts { elevation: None, format: Some(InstallerFormat::WindowsInstaller), listed_scope: None, scope_support, packaged_service: false }
+    InstallerFacts { elevation: None, format: Some(InstallerFormat::WindowsInstaller), listed_scope: None, scope_support, packaged_service: false, released: None }
 }
 
 #[tokio::test]

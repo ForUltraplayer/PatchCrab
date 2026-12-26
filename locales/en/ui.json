@@ -537,6 +537,8 @@
   "update.check.allow_protected": "Allow overwriting \"Don't overwrite\" apps this one time ({apps}).",
   "update.check.allow_uninstall_previous": "I understand the current version is removed first, and the app may be gone if the update fails ({apps}).",
   "update.check.allow_driver_update": "I understand this replaces a driver, and the driver may be gone if the update fails ({apps}).",
+  "update.check.allow_overwrite_modified": "I understand the changed file will be overwritten ({apps}).",
+  "update.check.allow_locale_change": "I understand the app's language will change ({apps}).",
   "update.check.allow_stop_services": "I understand the service stops during the update, and features that use it won't work until it starts again ({apps}).",
   "update.check.allow_system_changes": "I understand that packages I didn't select will also change or be removed ({apps}).",
   "update.affected": {
@@ -590,6 +592,9 @@
   "update.removes_previous": "This removes the current version before installing the new one. If the new install fails, the app may be gone, and environments and settings you created may be deleted too. Back up what you need first.",
   "update.may_remove_previous": "Couldn't tell which method applies to the installed app, and it may remove the current version first. If the new install then fails, the app may be gone, and environments and settings you created may be deleted too. Back up what you need first.",
   "update.driver_warning": "This update replaces a driver. If it fails, the driver may be gone and the device may stop working. Have the installer ready in case you need to reinstall it.",
+  "update.modified_portable": "{file} has changed since it was installed. The app may have updated itself.",
+  "update.modified_portable_version": "The file is now version {version}. If that's newer than the new version here, you don't need this update.",
+  "update.locale_change": "The new version has no installer in the installed language ({installed}), so updating changes the language to {new}.",
   "update.running_unknown": "Couldn't check · its folder is unknown. Make sure it's closed.",
   "update.cancel_download": "Cancel download and stop",
   "update.cancel_pending": "Canceling the download... If the install has already started, this stops after it finishes.",

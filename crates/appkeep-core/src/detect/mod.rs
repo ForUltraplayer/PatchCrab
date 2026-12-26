@@ -8,6 +8,7 @@ pub mod msi;
 pub mod npm;
 pub mod pe_version;
 pub mod portable;
+pub mod portable_entry;
 pub mod program;
 pub mod received;
 pub mod registry;

@@ -151,6 +151,9 @@ pub struct HistoryRecord {
     /// 실행한 뒤 다시 읽은 버전. `to_version`은 읽지 못하면 목표 버전이라 둘을 구분할 수 없다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_after: Option<String>,
+    /// 설치하려던 버전
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<String>,
     /// 보관한 winget 로그 사본의 파일 이름(`logs\winget` 아래)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winget_log: Option<String>,
@@ -1494,6 +1497,7 @@ mod tests {
                 reinstall_command: None,
                 run_id: None,
                 version_after: None,
+                target_version: None,
                 winget_log: None,
             })
             .unwrap();

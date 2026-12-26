@@ -29,6 +29,8 @@ const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
   ["allow_uninstall_previous", (i) => !i.blocked_reason && removesPrevious(i.upgrade_behavior)],
   ["allow_stop_services", (i) => !i.blocked_reason && (i.services?.length ?? 0) > 0],
   ["allow_driver_update", (i) => !i.blocked_reason && Boolean(i.driver)],
+  ["allow_overwrite_modified", (i) => !i.blocked_reason && Boolean(i.modified_portable)],
+  ["allow_locale_change", (i) => !i.blocked_reason && Boolean(i.locale_change)],
 ];
 
 /**

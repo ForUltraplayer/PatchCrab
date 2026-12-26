@@ -540,6 +540,7 @@ async fn run_check(
         if let (Some(winget), Some(check)) = (&mut app.winget, winget_checks.get(&app.id)) {
             winget.upgrade_behavior = check.behavior;
             winget.installer = check.installer;
+            winget.installer_locales = check.installer_locales.clone();
             winget.found_by_id = check.found_by_id;
         }
     }
@@ -597,6 +598,7 @@ async fn run_check(
     .await?;
     security_store.save(&mut security_cache)?;
 
+    status::mark_unchanged(&mut snapshot.apps, &update::HistoryStore::new(paths.history_path()).load().unwrap_or_default());
     for app in &mut snapshot.apps {
         security::refresh_app(app, &security_cache, config.min_release_age_days, now);
     }

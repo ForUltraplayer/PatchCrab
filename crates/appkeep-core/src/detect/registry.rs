@@ -59,25 +59,30 @@ impl UninstallInfo {
 /// `ARP\Machine\X64\키` 형식의 ID가 가리키는 제거 정보를 다시 읽는다. 등록이 없으면 `None`이다.
 #[cfg(windows)]
 pub fn read_uninstall_info(arp_id: &str) -> Option<UninstallInfo> {
+    let key = open_uninstall_key(arp_id)?;
+    let flag = |name: &str| key.get_value::<u32, _>(name).is_ok_and(|v| v == 1);
+    Some(UninstallInfo {
+        subkey: arp_id.splitn(4, '\\').nth(3)?.to_string(),
+        uninstall_string: read_reg_str(&key, "UninstallString"),
+        windows_installer: flag("WindowsInstaller"),
+        no_remove: flag("NoRemove"),
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn open_uninstall_key(arp_id: &str) -> Option<winreg::RegKey> {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
     let mut parts = arp_id.splitn(4, '\\');
     let (_, scope, arch, subkey) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     let root = if scope.eq_ignore_ascii_case("user") { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
     let view = if arch.eq_ignore_ascii_case("x86") { KEY_WOW64_32KEY } else { KEY_WOW64_64KEY };
-    let key = RegKey::predef(root)
+    RegKey::predef(root)
         .open_subkey_with_flags(
             format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{subkey}"),
             KEY_READ | view,
         )
-        .ok()?;
-    let flag = |name: &str| key.get_value::<u32, _>(name).is_ok_and(|v| v == 1);
-    Some(UninstallInfo {
-        subkey: subkey.to_string(),
-        uninstall_string: read_reg_str(&key, "UninstallString"),
-        windows_installer: flag("WindowsInstaller"),
-        no_remove: flag("NoRemove"),
-    })
+        .ok()
 }
 
 #[cfg(not(windows))]
@@ -332,7 +337,7 @@ pub fn scan_registry() -> Vec<RegistryRawEntry> {
 }
 
 #[cfg(windows)]
-fn read_reg_str(key: &winreg::RegKey, name: &str) -> Option<String> {
+pub(crate) fn read_reg_str(key: &winreg::RegKey, name: &str) -> Option<String> {
     let val: String = key.get_value(name).ok()?;
     let cleaned = val.trim().trim_matches('\0').trim().to_string();
     if cleaned.is_empty() {

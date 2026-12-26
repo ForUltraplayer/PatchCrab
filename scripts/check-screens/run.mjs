@@ -229,7 +229,8 @@ async function checkSize(lang, theme, size) {
   expect(name("result-admin"), !(await text("[data-testid=retry-failed]")), "관리자 권한이 필요한 항목을 그대로 다시 하게 함");
   await go("elevated", "&qaUpdate=confirm");
   await capture(name("elevated"));
-  expect(name("elevated"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 2, "드라이버와 서비스 확인란이 없음");
+  expect(name("elevated"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 4, "드라이버, 서비스, 바뀐 파일, 언어 확인란이 없음");
+  expect(name("elevated"), (await text("[data-testid=modified-portable]")).includes("2026.12.20") && (await text("[data-testid=locale-change]")).includes("en-US"), "바뀐 파일의 버전이나 바뀔 언어가 없음");
   expect(name("elevated"), (await text("[data-testid=item-services]")).includes("Sample VM Service"), "멈출 서비스의 이름 없음");
   expect(name("elevated"), await evaluate("document.querySelectorAll('[data-testid=driver-warning]').length === 1 && document.querySelector('[data-testid=continue-as-admin]') === null"), "드라이버 경고가 없거나 관리자 권한 단추가 다시 나옴");
   await evaluate("document.querySelectorAll('[data-testid=start-checks] input').forEach((box) => box.click())");

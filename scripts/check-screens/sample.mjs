@@ -510,7 +510,9 @@ export const SAMPLES = {
         ],
       }),
     ]),
-    qaPlan: { ...plan([adminItem(), item("assistant", "Sample Assistant", { services: [{ name: "SampleVMService", display_name: "Sample VM Service", process: "sample-svc.exe" }] })]), for_admin: true, running_as_admin: true } },
+    qaPlan: { ...plan([adminItem(), item("assistant", "Sample Assistant", { services: [{ name: "SampleVMService", display_name: "Sample VM Service", process: "sample-svc.exe" }] }),
+      item("downloader", "Sample Downloader", { modified_portable: { file: "sample-dl.exe", version: "2026.12.20" } }),
+      item("printer", "Sample Printer Finder", { locale_change: { installed: "ko-KR", new: "en-US" } })]), for_admin: true, running_as_admin: true } },
   removable: { ...base, qaUninstall: { player: { ...uninstall.player, running_processes: [] } } },
   fifty: { ...base, qaPlan: plan(fifty), qaProgress: progress({ waiting_for: "admin_approval" }) },
   checks: {

@@ -1019,6 +1019,7 @@ fn record_history(
         reinstall_command: None,
         run_id: Some(rec.run_id.clone()),
         version_after: None,
+        target_version: None,
         winget_log: None,
     });
     match saved {

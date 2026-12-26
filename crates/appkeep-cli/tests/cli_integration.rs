@@ -1401,7 +1401,7 @@ impl FakeNpm {
 
     fn run(&self, args: &[&str]) -> (Option<i32>, serde_json::Value) {
         let out = self.command(args).output().unwrap();
-        (out.status.code(), serde_json::from_slice(&out.stdout).unwrap())
+        (out.status.code(), serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr))))
     }
 
     /// 계획을 만들고 실행한 뒤 결과를 돌려준다.
