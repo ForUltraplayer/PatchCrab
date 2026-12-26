@@ -1273,6 +1273,7 @@ mod tests {
             downloads_file: None,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),

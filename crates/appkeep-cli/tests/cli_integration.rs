@@ -1,6 +1,9 @@
 //! @file cli_integration.rs
 //! @brief AppKeep CLI JSON 스키마 · 안정적 ID · dry-run · 종료 코드 통합 테스트 (합성 데이터 전용)
 
+#[path = "../../appkeep-core/tests/common/program.rs"]
+mod program;
+
 use appkeep_core::model::{
     AppEntry, AppStatus, CheckMeta, InstallerKind, InventorySnapshot, LinkEvidence,
     ManagementChannel, ReleaseInfo, RepoLink, SCHEMA_VERSION, SourceKind, UntrustedText,
@@ -109,6 +112,7 @@ fn sample_snapshot() -> InventorySnapshot {
             downloads_file: None,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -166,6 +170,7 @@ fn sample_snapshot() -> InventorySnapshot {
             downloads_file: None,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -312,6 +317,7 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         downloads_file: None,
         received_file: None,
         received_copies: Vec::new(),
+        system_package: None,
         no_update_file: false,
         executable_version: None,
         install_scope: Default::default(),
@@ -411,10 +417,10 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     assert!(!tmp.path().join("config.json").exists());
 
     // protect 적용 후 --plan 실행 시 종료 코드 11(확인 필요)로 차단
-    // 실행 가능한 Windows 배포 파일이 있는 경우 protected_app 코드로 차단되는지 확인
+    // 이 운영체제에서 쓸 수 있는 배포 파일이 있는 경우 protected_app 코드로 차단되는지 확인
     snap.apps[0].release.as_mut().unwrap().assets.push(
         appkeep_core::model::ReleaseAsset {
-            name: "AlphaTool-1.2.0-win-x64-setup.exe".into(),
+            name: if cfg!(windows) { "AlphaTool-1.2.0-win-x64-setup.exe".into() } else { format!("AlphaTool-1.2.0-linux-{}", std::env::consts::ARCH) },
             size: 1024,
             download_url: "https://github.com/org/alpha-tool/releases/download/v1.2.0/AlphaTool-1.2.0-win-x64-setup.exe".into(),
             digest: Some(format!("sha256:{}", "a".repeat(64))),
@@ -729,9 +735,7 @@ fn cli_phase4_origin_note_hide_and_manual_register_contract() {
 
     // 5. register / duplicate / unregister preserve original file
     let app_dir = tmp.path().join("PortableDir");
-    std::fs::create_dir_all(&app_dir).unwrap();
-    let exe_path = app_dir.join("SoloTool.exe");
-    std::fs::write(&exe_path, b"MZ-fake").unwrap();
+    let exe_path = program::write_program(&app_dir, "SoloTool", b"MZ-fake");
 
     let reg_dry = command(bin)
         .env("APPKEEP_DATA_DIR", &data_dir)
@@ -1312,12 +1316,10 @@ fn cli_language_option_changes_text_but_not_json_sentences() {
 }
 
 /// 네트워크와 실제 전역 폴더를 쓰지 않도록 PATH 앞에 두는 가짜 npm. `fail.flag`가 있으면 아무것도 바꾸지 않고 실패하고, `slow.flag`가 있으면 1분 동안 끝나지 않는다.
-#[cfg(windows)]
 struct FakeNpm {
     dir: tempfile::TempDir,
 }
 
-#[cfg(windows)]
 impl FakeNpm {
     fn new(packages: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -1330,6 +1332,9 @@ impl FakeNpm {
             format!(r#"{{"prefix":{prefix},"registry":"https://registry.npmjs.org/"}}"#),
         )
         .unwrap();
+        #[cfg(not(windows))]
+        fake_unix_npm(&root.join("bin/npm"));
+        #[cfg(windows)]
         std::fs::write(
             root.join("bin").join("npm.cmd"),
             "@echo off\r\n\
@@ -1375,7 +1380,7 @@ impl FakeNpm {
     }
 
     fn package_dir(&self, name: &str) -> std::path::PathBuf {
-        self.dir.path().join("prefix").join("node_modules").join(name)
+        self.dir.path().join("prefix").join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" }).join(name)
     }
 
     fn install(&self, name: &str, version: &str) {
@@ -1385,10 +1390,11 @@ impl FakeNpm {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let system = std::env::var("SystemRoot").unwrap();
-        let path = format!(r"{};{system}\System32", self.dir.path().join("bin").display());
+        let bin = self.dir.path().join("bin");
+        let system = if cfg!(windows) { format!(r"{}\System32", std::env::var("SystemRoot").unwrap()) } else { "/usr/bin".into() };
+        let path = std::env::join_paths([bin, system.into()]).unwrap();
         let mut cmd = command(env!("CARGO_BIN_EXE_appkeep"));
-        cmd.env("APPKEEP_DATA_DIR", self.dir.path().join("data")).env("PATH", path).args(args).arg("--json");
+        cmd.env("APPKEEP_DATA_DIR", self.dir.path().join("data")).env("HOME", self.dir.path()).env("PATH", path).args(args).arg("--json");
         cmd
     }
 
@@ -1418,7 +1424,22 @@ impl FakeNpm {
     }
 }
 
-#[cfg(windows)]
+/// Windows의 `npm.cmd`와 같은 일을 하는 셸 스크립트
+#[cfg(not(windows))]
+fn fake_unix_npm(path: &std::path::Path) {
+    let script = r#"#!/bin/sh
+here=$(dirname "$0")
+[ "$1" = config ] && exec cat "$here/config.json"
+echo "$@" >> "$here/calls.log"
+[ -e "$here/slow.flag" ] && sleep 60
+[ -e "$here/fail.flag" ] && { echo "npm error network" >&2; exit 7; }
+name=${3%@*}
+echo "{\"name\":\"$name\",\"version\":\"${3##*@}\"}" > "$here/../prefix/lib/node_modules/$name/package.json"
+"#;
+    std::fs::write(path, script).unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
 fn backup_ids(dir: &std::path::Path) -> Vec<String> {
     let mut ids: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -1428,7 +1449,6 @@ fn backup_ids(dir: &std::path::Path) -> Vec<String> {
     ids
 }
 
-#[cfg(windows)]
 #[test]
 fn cli_updates_npm_tools_to_the_shown_version_and_rolls_back() {
     let npm = FakeNpm::new(&[("npm", "1.0.0"), ("demo-cli", "1.0.0")]);
@@ -1455,7 +1475,12 @@ fn cli_updates_npm_tools_to_the_shown_version_and_rolls_back() {
     assert_eq!(npm.update(&["demo-cli-0000"]).0, Some(0));
     npm.install("demo-cli", "2.0.0");
     let backups = npm.dir.path().join("data").join("backups").join("demo-cli-0000");
-    let first = backup_ids(&backups).into_iter().next_back().unwrap();
+    // 두 백업을 같은 초에 만들면 이름 순서가 만든 순서와 다를 수 있어 기록된 시각으로 고른다.
+    let created_at = |id: &String| {
+        let text = std::fs::read_to_string(backups.join(id).join("meta.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["created_at"].as_str().unwrap().to_string()
+    };
+    let first = backup_ids(&backups).into_iter().max_by_key(created_at).unwrap();
     let copy = |from: &str, to: &str| {
         std::fs::create_dir_all(backups.join(to)).unwrap();
         let text = std::fs::read_to_string(backups.join(from).join("meta.json")).unwrap();
@@ -1474,7 +1499,6 @@ fn cli_updates_npm_tools_to_the_shown_version_and_rolls_back() {
     assert_eq!(npm.run(&["rollback", "demo-cli-0000"]).0, Some(3));
 }
 
-#[cfg(windows)]
 #[test]
 fn cli_rereads_the_real_version_when_a_tool_update_fails() {
     let npm = FakeNpm::new(&[("demo-cli", "1.0.0")]);
@@ -1497,13 +1521,15 @@ fn cli_rereads_the_real_version_when_a_tool_update_fails() {
     assert_eq!(npm.calls().len(), calls);
     npm.install("demo-cli", "1.0.0");
 
-    // 이 도구를 실행 중인 node가 있으면 끝내지 않고 제외한다. `cmd.exe`를 `node.exe`로 복사해 대신한다.
-    let node = npm.dir.path().join("bin").join("node.exe");
-    std::fs::copy(r"C:\Windows\System32\cmd.exe", &node).unwrap();
+    // 이 도구를 실행 중인 node가 있으면 끝내지 않고 제외한다. 셸을 `node`라는 이름으로 복사해 대신한다.
+    let node = npm.dir.path().join("bin").join(program::exe_name("node"));
+    std::fs::copy(if cfg!(windows) { r"C:\Windows\System32\cmd.exe" } else { "/bin/sh" }, &node).unwrap();
     let script = npm.package_dir("demo-cli").join("cli.js");
+    std::fs::write(&script, "read line\n").unwrap();
     let mut running = Command::new(&node)
-        .args(["/c", "ping -n 30 127.0.0.1 >nul", "&", "rem"])
+        .args(if cfg!(windows) { &["/c", "ping -n 30 127.0.0.1 >nul", "&", "rem"][..] } else { &[] })
         .arg(&script)
+        .stdin(Stdio::piped())
         .spawn()
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1656,7 +1682,6 @@ fn cli_link_accepts_a_repo_a_package_or_a_winget_id() {
 }
 
 /// 데스크톱 앱이 잠금을 쥔 동안 CLI는 아무것도 바꾸지 않고, 앱이 끝나면 바로 실행된다.
-#[cfg(windows)]
 #[test]
 fn cli_refuses_to_run_while_the_app_holds_the_lock() {
     let npm = FakeNpm::new(&[("npm", "1.0.0"), ("demo-cli", "1.0.0")]);
@@ -1677,7 +1702,6 @@ fn cli_refuses_to_run_while_the_app_holds_the_lock() {
 }
 
 /// 업데이트 도중에 프로세스를 강제로 끝낸 뒤, 다음 명령이 그 사실을 알리고 결과를 확인하는지 본다.
-#[cfg(windows)]
 #[test]
 fn cli_reports_an_update_that_was_killed() {
     let npm = FakeNpm::new(&[("npm", "1.0.0"), ("demo-cli", "1.0.0")]);
@@ -1711,7 +1735,11 @@ fn cli_reports_an_update_that_was_killed() {
     let first = next();
     assert!(first.contains("프로그램이 실행 중입니다"), "{first}");
     assert_eq!(npm.run(&["history"]).1["entries"].as_array().unwrap().len(), 0);
-    let killed = Command::new("taskkill").args(["/T", "/F", "/PID", &child]).output().unwrap();
+    let killed = if cfg!(windows) {
+        Command::new("taskkill").args(["/T", "/F", "/PID", &child]).output().unwrap()
+    } else {
+        Command::new("sh").args(["-c", "kill -KILL $1 $(pgrep -P $1)", "sh", &child]).output().unwrap()
+    };
     assert!(killed.status.success());
     let second = next();
     assert!(second.contains("demo-cli") && second.contains("업데이트 도중에 앱이 꺼져"), "{second}");
@@ -1721,7 +1749,6 @@ fn cli_reports_an_update_that_was_killed() {
     assert!(!next().contains("앱이 꺼"));
 }
 
-#[cfg(windows)]
 #[test]
 fn cli_makes_a_diagnostics_file_only_where_asked() {
     let npm = FakeNpm::new(&[("npm", "1.0.0"), ("demo-cli", "1.0.0")]);

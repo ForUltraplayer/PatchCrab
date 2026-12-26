@@ -1,12 +1,15 @@
 //! @file recycle.rs
 //! @brief 영구 삭제가 되지 않는 조건을 먼저 확인하고 휴지통으로 이동
 
+#[cfg(windows)]
 use crate::message::Message;
 #[cfg(windows)]
 use crate::update::sys::ComStaGuard;
 use std::path::{Path, PathBuf};
 
 pub enum RecycleError {
+    /// Windows의 영구 삭제 확인 창에서 취소함
+    #[cfg_attr(not(windows), allow(dead_code))]
     Cancelled,
     Failed(i32),
 }
@@ -118,11 +121,6 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<(), RecycleError> {
 }
 
 #[cfg(not(windows))]
-pub fn check_available(_path: &Path, _bytes: u64, _longest_path: usize) -> Result<(), Message> {
-    Err(msg!(RecycleNoBin))
-}
-
+mod linux;
 #[cfg(not(windows))]
-pub fn move_to_recycle_bin(_path: &Path) -> Result<(), RecycleError> {
-    Err(RecycleError::Failed(-1))
-}
+pub use linux::{check_available, move_to_recycle_bin};

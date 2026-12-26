@@ -143,7 +143,8 @@ export type LinkEvidence =
   | { kind: "registry_url"; field: string; url: string }
   | { kind: "registry_owner_url"; field: string; url: string }
   | { kind: "zone_identifier"; file_path: string; url: string }
-  | { kind: "downloads_zone_identifier"; archive_path: string; url: string };
+  | { kind: "downloads_zone_identifier"; archive_path: string; url: string }
+  | { kind: "app_image_update"; file_path: string; url: string };
 
 export type SignatureStatus = "valid" | "unsigned" | "unchecked";
 export type SignatureReasonCode =
@@ -194,6 +195,7 @@ export type OriginEvidenceCode =
   | "registry_owner_url"
   | "zone_identifier"
   | "downloads_zone_identifier"
+  | "app_image_update"
   | "winget_package"
   | "npm_global_folder"
   | "uv_tool_receipt"

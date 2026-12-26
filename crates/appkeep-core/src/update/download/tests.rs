@@ -319,12 +319,10 @@ fn cleans_only_day_old_folders_that_appkeep_made() {
         fs::write(folder.join("part.exe"), b"x").unwrap();
         let at = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
         // Windows에서 폴더의 시각을 바꾸려면 FILE_FLAG_BACKUP_SEMANTICS로 열어야 한다.
-        let open = std::os::windows::fs::OpenOptionsExt::custom_flags(
-            File::options().write(true),
-            0x0200_0000,
-        )
-        .open(&folder)
-        .unwrap();
+        #[cfg(windows)]
+        let open = std::os::windows::fs::OpenOptionsExt::custom_flags(File::options().write(true), 0x0200_0000).open(&folder).unwrap();
+        #[cfg(not(windows))]
+        let open = File::open(&folder).unwrap();
         open.set_modified(at).unwrap();
         folder
     };

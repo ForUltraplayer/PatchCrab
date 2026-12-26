@@ -502,22 +502,23 @@ fn package_status_and_exact_version_commands() {
 
 #[test]
 fn same_name_tools_stay_separate_unless_the_folder_matches() {
+    use crate::paths::sample;
     let config = AppConfig::default();
     let mut apps = merge_sources(vec![], vec![], vec![], &HashMap::new(), &config);
     let mut registry = desktop_app("demo-cli", "9.0");
-    registry.install_location = Some(r"C:\Program Files\demo-cli".into());
+    registry.install_location = Some(sample(r"C:\Program Files\demo-cli"));
     let mut same_folder = desktop_app("Demo Suite", "1.0.0");
-    same_folder.install_location = Some(r"c:\Tools\suite\".into());
+    same_folder.install_location = Some(if cfg!(windows) { r"c:\Tools\suite\".into() } else { "/tools/suite/".into() });
     apps.extend([registry, same_folder]);
     let raw = |name: &str, path: &str| ToolRawEntry {
         info: new_info(PackageManager::Npm, name.into(), PackageOrigin::Unconfirmed),
         version: Some("1.0.0".into()),
-        install_path: path.into(),
+        install_path: sample(path).into(),
     };
     add_tool_packages(&mut apps, vec![raw("demo-cli", r"C:\npm\node_modules\demo-cli"), raw("suite", r"C:\tools\suite")], &config);
     assert_eq!(apps.len(), 3);
     let separate = apps.iter().find(|a| a.sources == [SourceKind::Npm]).unwrap();
-    assert_eq!(separate.disambiguator.as_deref(), Some(r"npm · C:\npm\node_modules\demo-cli"));
+    assert_eq!(separate.disambiguator, Some(format!("npm · {}", sample(r"C:\npm\node_modules\demo-cli"))));
     assert_eq!(apps[1].sources, [SourceKind::Registry, SourceKind::Npm]);
 }
 

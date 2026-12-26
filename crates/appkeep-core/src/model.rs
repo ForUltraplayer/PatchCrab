@@ -117,6 +117,8 @@ pub enum LinkEvidence {
     RegistryOwnerUrl { field: String, url: String },
     ZoneIdentifier { file_path: String, url: String },
     DownloadsZoneIdentifier { archive_path: String, url: String },
+    /// AppImage 안에 제작자가 적은 업데이트 위치
+    AppImageUpdate { file_path: String, url: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +226,7 @@ pub enum OriginEvidenceCode {
     RegistryOwnerUrl,
     ZoneIdentifier,
     DownloadsZoneIdentifier,
+    AppImageUpdate,
     WingetPackage,
     SiteZoneIdentifier,
     SiteRegistryUrl,
@@ -327,6 +330,59 @@ pub fn normalize_note(raw: &str) -> crate::Result<Option<String>> {
 pub enum PackageManager {
     Npm,
     Uv,
+}
+
+/// 배포판의 패키지 관리자
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemManager {
+    Apt,
+    Flatpak,
+    Snap,
+}
+
+/// 배포판 패키지 하나의 설치 정보와 업데이트 확인 결과
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemPackage {
+    pub manager: SystemManager,
+    /// 관리자가 아는 이름(apt 패키지 이름, flatpak 앱 ID, snap 이름)
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    /// flatpak을 현재 사용자용으로 설치함. apt와 snap은 늘 모든 사용자용이다.
+    #[serde(default)]
+    pub user_install: bool,
+    /// 받는 곳(apt 저장소, flatpak 원격 저장소, snap 채널)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_version: Option<String>,
+    /// 버전이 같아도 내용이 다를 수 있는 flatpak의 커밋과 snap의 리비전
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_revision: Option<String>,
+    /// 사용자가 업데이트를 보류함(apt hold, flatpak mask, snap hold)
+    #[serde(default)]
+    pub held: bool,
+    /// 배포판이 새 버전을 일부 PC에 먼저 배포하는 중이라 이 PC는 아직 차례가 아님
+    #[serde(default)]
+    pub phased: bool,
+    /// snap이 스스로 업데이트하는 대상
+    #[serde(default)]
+    pub auto_update: bool,
+    /// 새 버전을 받았지만 실행 중이라 snap이 미룬 업데이트가 있음
+    #[serde(default)]
+    pub waiting_for_close: bool,
+    /// 지우면 배포판이 동작하지 않는 필수 패키지
+    #[serde(default)]
+    pub essential: bool,
+    /// 저장소가 아니라 받은 `.deb`로 설치하여 apt가 새 버전을 알지 못함
+    #[serde(default)]
+    pub local: bool,
+    /// 새 버전을 비교한 패키지 목록이 만들어진 시각
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_time: Option<String>,
 }
 
 /// npm · uv 도구의 설치 출처 판정 코드.
@@ -1112,6 +1168,9 @@ pub struct AppEntry {
     /// npm · uv로 설치한 전역 도구 정보
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<PackageInfo>,
+    /// apt, flatpak, snap으로 설치한 프로그램 정보(Linux)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_package: Option<SystemPackage>,
     /// `update_risk`(업데이트 영향)와 별개인 보안 정보
     #[serde(default)]
     pub security: SecurityInfo,
@@ -1331,7 +1390,7 @@ pub fn stable_app_id(display_name: &str, canonical_key: &str) -> String {
     let slug = if slug.is_empty() { "app" } else { slug };
 
     let mut hasher = Sha256::new();
-    hasher.update(canonical_key.to_ascii_lowercase().as_bytes());
+    hasher.update(crate::paths::HOST.id_seed(canonical_key).as_bytes());
     let digest = hex::encode(hasher.finalize());
     format!("{slug}-{}", &digest[..8])
 }

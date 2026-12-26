@@ -1,14 +1,19 @@
 //! @file diagnostics.rs
 //! @brief 진단 파일만으로 실패 원인을 찾을 수 있는지, 개인 정보가 없는지, 도중에 꺼진 실행을 알리는지 확인하는 통합 시험
-#![cfg(windows)]
 
 mod common;
 
 use appkeep_core::diagnostics::bundle::{self, Options};
-use appkeep_core::diagnostics::log::{RunKind, install_panic_hook, log_dir, log_files};
+#[cfg(windows)]
+use appkeep_core::diagnostics::log::log_dir;
+use appkeep_core::diagnostics::log::{RunKind, install_panic_hook, log_files};
 use appkeep_core::diagnostics::run::{Recorder, recover_with};
-use appkeep_core::update::{HistoryOutcome, HistoryStore, InstallState, RunLock, UpdateExecuteOptions, UpdateRuntime};
-use common::{FAILED, Pc};
+use appkeep_core::update::{HistoryOutcome, HistoryStore, InstallState, RunLock};
+#[cfg(windows)]
+use appkeep_core::update::{UpdateExecuteOptions, UpdateRuntime};
+#[cfg(windows)]
+use common::FAILED;
+use common::Pc;
 use serde_json::Value;
 use std::fs;
 use std::io::Read;
@@ -27,6 +32,7 @@ fn unzip(path: &Path) -> Vec<(String, String)> {
 }
 
 /// 기존 버전을 지운 뒤 새 설치 파일이 코드 2로 끝난 실제 사례(Anaconda3)를 이름만 바꿔 옮겼다.
+#[cfg(windows)]
 #[tokio::test]
 async fn a_bundle_alone_shows_what_failed_and_hides_the_rest() {
     let pc = Pc::new();
@@ -117,6 +123,7 @@ async fn a_bundle_alone_shows_what_failed_and_hides_the_rest() {
 
 /// 계정이 `admin`이고 PC가 `MSI`이면 필드 이름, 코드, 패키지 ID에도 같은 낱말이 들어 있다. 가려도 원인을 읽을 수 있어야 한다.
 /// 이름은 환경 변수에서 읽으므로 이 시험만 다른 프로세스로 다시 실행한다.
+#[cfg(windows)]
 #[tokio::test]
 async fn common_words_as_names_do_not_break_the_bundle() {
     const CHILD: &str = "APPKEEP_TEST_COMMON_NAMES";
@@ -188,6 +195,7 @@ async fn common_words_as_names_do_not_break_the_bundle() {
     assert!(text.contains("App: MSI Afterburner") && text.contains("winget ID: MSI.Afterburner"), "{text}");
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn an_update_works_even_when_nothing_can_be_logged() {
     let pc = Pc::new();
@@ -342,8 +350,9 @@ async fn waits_for_an_installer_that_outlived_the_app() {
     let pc = Pc::new();
     let app = pc.install("Slow");
     pc.save(vec![app.clone()]);
-    let mut installer = std::process::Command::new("ping")
-        .args(["-n", "60", "127.0.0.1"])
+    let (program, args): (_, &[&str]) = if cfg!(windows) { ("ping", &["-n", "60", "127.0.0.1"]) } else { ("sleep", &["60"]) };
+    let mut installer = std::process::Command::new(program)
+        .args(args)
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();

@@ -53,7 +53,7 @@ fn has_hangul(text: &str) -> bool {
 
 #[test]
 fn three_languages_have_the_same_keys() {
-    for file in ["shared", "cli", "ui"] {
+    for file in ["shared", "cli", "ui", "linux"] {
         let ko = load("ko", &[file]).into_keys().collect::<BTreeSet<_>>();
         for lang in ["en", "ja"] {
             let other = load(lang, &[file]).into_keys().collect::<BTreeSet<_>>();
@@ -67,7 +67,7 @@ fn three_languages_have_the_same_keys() {
 #[test]
 fn texts_are_filled_and_use_the_same_placeholders() {
     let mut problems = Vec::new();
-    for file in ["shared", "cli", "ui"] {
+    for file in ["shared", "cli", "ui", "linux"] {
         let ko = load("ko", &[file]);
         for lang in LANGS {
             for (key, entry) in load(lang, &[file]) {
@@ -97,6 +97,41 @@ fn texts_are_filled_and_use_the_same_placeholders() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// Linux 화면과 CLI에 나오지 않는 문장의 키. winget으로 관리하는 프로그램이나 Windows 설치 파일이 있을 때만 쓴다.
+const WINDOWS_ONLY_KEYS: &[&str] = &[
+    "winget", "msi", "exe_", "over_", "scope", "admin", "elevation", "installer", "catalog", "pin", "both", "run_key", "generic_windows",
+    "com_init", "windows_asset", "only_archives", "failed_but_installed", "behavior.deny", "badge.not_found", "block.not_found", "upgrade_denied",
+];
+
+/// 덮어쓴 뒤에도 Windows에서만 쓰는 말이 남은 문장이 없어야 한다.
+#[test]
+fn linux_texts_do_not_mention_windows_tools() {
+    for lang in LANGS {
+        for files in [&["shared", "cli"][..], &["shared", "ui"]] {
+            let base = load(lang, files);
+            let linux = load(lang, &["linux"]);
+            let known = load(lang, &["shared", "cli", "ui"]);
+            for (key, entry) in &linux {
+                let (own, original) = (texts(entry), texts(&known[key]));
+                let expected: BTreeSet<_> = original.iter().flat_map(|t| placeholders(t)).collect();
+                assert!(own.iter().flat_map(|t| placeholders(t)).all(|p| expected.contains(p)), "{lang} {key}");
+            }
+            let problems: Vec<_> = base
+                .into_iter()
+                .filter(|(key, _)| !WINDOWS_ONLY_KEYS.iter().any(|part| key.contains(part)))
+                .map(|(key, entry)| (linux.get(&key).cloned().unwrap_or(entry), key))
+                .filter(|(entry, _)| {
+                    // 영어의 `windows`(창)와 섞이지 않게 대소문자를 구분한다.
+                    let words = ["winget", "Windows", "레지스트리", "registry entry", ".exe", "File Explorer"];
+                    texts(entry).iter().any(|text| words.iter().any(|word| text.contains(word)))
+                })
+                .map(|(entry, key)| format!("{lang} {key}: {:?}", texts(&entry)))
+                .collect();
+            assert!(problems.is_empty(), "{}", problems.join("\n"));
+        }
+    }
+}
+
 /// `docs/glossary.md`의 "쓰지 않는 말". 다른 낱말의 일부로 걸리지 않는 형태만 넣는다.
 const RETIRED_TERMS: [&str; 23] = [
     "새로 확인", "업데이트 구분", "새로 나옴", "덮어쓰지 않음", "출처를 찾지 않음", "출처 검색 제외", "설치 버전",
@@ -106,7 +141,7 @@ const RETIRED_TERMS: [&str; 23] = [
 
 #[test]
 fn korean_texts_do_not_use_retired_terms_or_varying_particles() {
-    let in_files = ["shared", "cli", "ui"]
+    let in_files = ["shared", "cli", "ui", "linux"]
         .into_iter()
         .flat_map(|file| load("ko", &[file]).into_iter().map(move |(key, entry)| (format!("{file}: {key}"), entry)))
         .flat_map(|(key, entry)| texts(&entry).into_iter().map(|t| (key.clone(), t.to_string())).collect::<Vec<_>>());
@@ -163,6 +198,7 @@ fn link_evidence_code(evidence: &LinkEvidence) -> &'static str {
         LinkEvidence::RegistryOwnerUrl { .. } => "registry_owner_url",
         LinkEvidence::ZoneIdentifier { .. } => "zone_identifier",
         LinkEvidence::DownloadsZoneIdentifier { .. } => "downloads_zone_identifier",
+        LinkEvidence::AppImageUpdate { .. } => "app_image_update",
     }
 }
 
@@ -188,6 +224,7 @@ fn every_core_code_has_text_in_every_language() {
         LinkEvidence::RegistryOwnerUrl { field: s(), url: s() },
         LinkEvidence::ZoneIdentifier { file_path: s(), url: s() },
         LinkEvidence::DownloadsZoneIdentifier { archive_path: s(), url: s() },
+        LinkEvidence::AppImageUpdate { file_path: s(), url: s() },
     ]
     .iter()
     .map(|e| {
@@ -282,6 +319,7 @@ fn every_core_code_has_text_in_every_language() {
                 RegistryOwnerUrl,
                 ZoneIdentifier,
                 DownloadsZoneIdentifier,
+                AppImageUpdate,
                 WingetPackage,
                 SiteZoneIdentifier,
                 SiteRegistryUrl,

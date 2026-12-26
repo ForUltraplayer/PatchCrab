@@ -10,7 +10,7 @@ use super::run::{PRIVATE, is_private_tool};
 use super::winget_log::excerpt_dir;
 use crate::detect::{tool_command, winget_manifest};
 use crate::github::GitHubClient;
-use crate::model::{AppConfig, AppEntry, InventorySnapshot, SCHEMA_VERSION};
+use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, SCHEMA_VERSION};
 use crate::state::{ApiCache, AppPaths, CacheStore, InventoryStore};
 use crate::update::backup::{HistoryOutcome, HistoryRecord, HistoryStore};
 use crate::update::runner::UpdatePlan;
@@ -321,15 +321,15 @@ fn record_value(record: &HistoryRecord, private: bool) -> Value {
 }
 
 async fn system(language: &str, config: &AppConfig, snapshot: Option<&InventorySnapshot>, has_token: bool) -> Value {
-    let tool = |name: &'static str| async move {
-        match tool_command::find_on_path(name) {
+    let tool = |manager| async move {
+        match tool_command::managers(manager).into_iter().next() {
             Some(exe) => command_version(&exe).await,
             None => None,
         }
     };
     let winget = sys::resolve_winget_exe();
     let (winget, npm, uv) =
-        tokio::join!(command_version(Path::new(&winget)), tool(if cfg!(windows) { "npm.cmd" } else { "npm" }), tool(if cfg!(windows) { "uv.exe" } else { "uv" }));
+        tokio::join!(command_version(Path::new(&winget)), tool(PackageManager::Npm), tool(PackageManager::Uv));
     let limited = snapshot.map(|s| {
         s.apps.iter().filter(|a| a.check_meta.stale_due_to_rate_limit).map(|a| a.check_meta.rate_limit_reset_at.clone()).collect::<Vec<_>>()
     });

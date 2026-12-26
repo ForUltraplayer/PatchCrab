@@ -72,6 +72,17 @@ impl Drop for Running {
     }
 }
 
+/// 기다리기만 하는 프로그램을 원하는 이름으로 실행한다. 셸은 입력이 닫힐 때까지 기다린다.
+#[cfg(not(windows))]
+fn start(exe: &Path) -> Running {
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::copy("/bin/sh", exe).unwrap();
+    // 다른 시험이 같은 순간에 프로세스를 만들면 방금 쓴 파일이 잠시 열려 있어 실행하지 못한다.
+    let run = || Command::new(exe).args(["-c", "read line"]).stdin(Stdio::piped()).spawn();
+    let child = std::iter::repeat_with(run).take(50).find_map(|c| c.map_err(|_| std::thread::sleep(std::time::Duration::from_millis(20))).ok());
+    Running(child.unwrap())
+}
+
 /// 창 없이 기다리기만 하는 프로그램을 원하는 이름으로 실행한다.
 #[cfg(windows)]
 fn start(exe: &Path) -> Running {
@@ -95,7 +106,6 @@ fn blocks(app: &AppEntry, others: &[AppEntry]) -> Vec<(String, Option<CloseBlock
 }
 
 /// 설치 위치가 비어 있고 실행 파일 자리에 제거 프로그램이 등록된 프로그램의 폴더에서 `python.exe`가 실행 중이다.
-#[cfg(windows)]
 #[test]
 fn finds_processes_when_only_the_uninstaller_is_registered() {
     let tmp = tempfile::tempdir().unwrap();
@@ -121,28 +131,35 @@ fn guesses_the_program_folder_without_reaching_other_programs() {
     let tmp = tempfile::tempdir().unwrap();
     let studio = tmp.path().join("Studio");
     let remover = touch(&studio.join("uninstall.exe"));
-    let app = Sample::new("Studio").exe(&touch(&studio.join(r"bin\studio.exe"))).app();
+    let app = Sample::new("Studio").exe(&touch(&studio.join("bin/studio.exe"))).app();
     assert_eq!(dir_of(&app, &[], Some(&remover)).as_deref(), Some(studio.as_path()));
     assert_eq!(dir_of(&app, &[], None).as_deref(), Some(studio.join("bin").as_path()));
 
     // 추정한 폴더에 다른 프로그램이 있으면 그 폴더 전체를 이 프로그램의 것으로 보지 않는다.
-    let neighbor = Sample::new("Neighbor").exe(&touch(&studio.join(r"tools\other.exe"))).app();
+    let neighbor = Sample::new("Neighbor").exe(&touch(&studio.join("tools/other.exe"))).app();
     assert_eq!(dir_of(&app, std::slice::from_ref(&neighbor), Some(&remover)), None);
     // 32비트와 64비트로 등록이 나뉜 같은 프로그램은 다른 프로그램이 아니다.
-    let twin = Sample::new("Studio (x86)").exe(&touch(&studio.join(r"bin32\studio.exe"))).app();
+    let twin = Sample::new("Studio (x86)").exe(&touch(&studio.join("bin32/studio.exe"))).app();
     assert_eq!(dir_of(&app, &[twin], Some(&remover)).as_deref(), Some(studio.as_path()));
 
     // 제거 프로그램만 모아 둔 공용 폴더는 추정에도, 등록된 위치에도 쓰지 않는다.
-    let cache = tmp.path().join("Package Cache");
-    let cached = touch(&cache.join(r"{1}\setup.exe"));
-    assert_eq!(dir_of(&Sample::new("Cached").app(), &[], Some(&cached)), None);
-    assert_eq!(dir_of(&Sample::new("Cached").at(&cache).app(), &[], None), None);
-    let program_files = PathBuf::from(std::env::var("ProgramFiles").unwrap_or(r"C:\Program Files".into()));
-    assert_eq!(dir_of(&Sample::new("Wide").at(&program_files).app(), &[], None), None);
+    #[cfg(windows)]
+    {
+        let cache = tmp.path().join("Package Cache");
+        let cached = touch(&cache.join("{1}/setup.exe"));
+        assert_eq!(dir_of(&Sample::new("Cached").app(), &[], Some(&cached)), None);
+        assert_eq!(dir_of(&Sample::new("Cached").at(&cache).app(), &[], None), None);
+        let program_files = PathBuf::from(std::env::var("ProgramFiles").unwrap_or(r"C:\Program Files".into()));
+        assert_eq!(dir_of(&Sample::new("Wide").at(&program_files).app(), &[], None), None);
+    }
+    #[cfg(not(windows))]
+    for shared in ["/usr/bin", "/opt", "/usr/local/bin"].map(Path::new) {
+        assert_eq!(dir_of(&Sample::new("Wide").at(shared).app(), &[], None), None);
+        assert_eq!(dir_of(&Sample::new("Wide").exe(&shared.join("wide")).app(), &[], None), None);
+    }
 }
 
 /// 설치 위치가 등록되어 있어도 그 안의 모든 프로세스가 이 프로그램의 것은 아니다.
-#[cfg(windows)]
 #[test]
 fn never_closes_another_program_in_the_registered_folder() {
     let tmp = tempfile::tempdir().unwrap();
@@ -181,7 +198,6 @@ fn never_closes_another_program_in_the_registered_folder() {
     assert_eq!(blocks(&app(), &[suite]), [other(None), own]);
 }
 
-#[cfg(windows)]
 #[test]
 fn never_closes_shared_tools_games_or_unchecked_programs() {
     let tmp = tempfile::tempdir().unwrap();
@@ -227,11 +243,10 @@ fn never_closes_shared_tools_games_or_unchecked_programs() {
 }
 
 /// npm 도구는 실행 파일 경로와 명령줄 두 방법으로 찾으므로 같은 프로세스가 두 번 잡힐 수 있다.
-#[cfg(windows)]
 #[test]
 fn lists_a_tool_process_once() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join(r"node_modules\sample-tool");
+    let dir = tmp.path().join("node_modules/sample-tool");
     let exe = dir.join("node.exe");
     let mut app = Sample::new("sample-tool").at(&dir).app();
     app.package = Some(crate::detect::tool_command::new_info(
@@ -239,14 +254,8 @@ fn lists_a_tool_process_once() {
         "sample-tool".into(),
         crate::model::PackageOrigin::PublicRegistry,
     ));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(r"C:\Windows\System32\ping.exe", &exe).unwrap();
-    let running = {
-        use std::os::windows::process::CommandExt;
-        // 전체 경로로 실행하면 명령줄에도 도구 폴더가 들어간다.
-        Command::new(&exe).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap()
-    };
-    let running = Running(running);
+    // 전체 경로로 실행하므로 명령줄에도 도구 폴더가 들어간다.
+    let running = start(&exe);
     let found = RunningScope { app: &app, apps: &[], config: &AppConfig::default() }.check().processes;
     assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [running.0.id()]);
 }
@@ -271,15 +280,15 @@ fn finds_the_folder_of_an_msi_from_its_installed_files() {
         assert_eq!(found[0], found[1]);
         found.into_iter().next().unwrap()
     };
-    let (main, tool) = (root.join(r"relay\relay.exe"), root.join(r"relay\tools\relay-cli.exe"));
+    let (main, tool) = (root.join("relay/relay.exe"), root.join("relay/tools/relay-cli.exe"));
     assert_eq!(find(&app, &[], vec![tool.clone(), main.clone()]), Some(root.join("relay")));
     assert_eq!(find(&app, &[], vec![]), None);
     // 실행 파일이 깊은 곳에 하나뿐이어도 다른 파일까지 보고 전체 폴더를 정한다. 시작 메뉴의 파일은 세지 않는다.
-    let (library, menu) = (root.join(r"relay\lib\core.dll"), PathBuf::from(r"C:\ProgramData\Menu\relay.lnk"));
+    let (library, menu) = (root.join("relay/lib/core.dll"), PathBuf::from(crate::paths::sample(r"C:\ProgramData\Menu\relay.lnk")));
     assert_eq!(find(&app, &[], vec![menu, tool.clone(), library.clone()]), Some(root.join("relay")));
     assert_eq!(find(&app, &[], vec![library]), None);
     // 그 폴더에 다른 프로그램도 있으면 정하지 않는다.
-    let neighbor = Sample::new("Neighbor").at(&root.join(r"relay\other")).app();
+    let neighbor = Sample::new("Neighbor").at(&root.join("relay/other")).app();
     assert_eq!(find(&app, &[neighbor], vec![main.clone(), tool]), None);
     // MSI로 등록되지 않은 프로그램은 묻지 않는다.
     app.installer_kind = InstallerKind::Exe;

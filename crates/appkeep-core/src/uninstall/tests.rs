@@ -37,6 +37,7 @@ impl Sandbox {
         InventoryStore::new(self.paths.inventory_path()).save(&snapshot).unwrap();
     }
 
+    #[cfg(windows)]
     fn listed(&self) -> Vec<String> {
         let snapshot = InventoryStore::new(self.paths.inventory_path()).load().unwrap().unwrap();
         snapshot.apps.into_iter().map(|a| a.name).collect()
@@ -57,6 +58,7 @@ fn portable(name: &str, exe: &Path, folder: Option<&Path>) -> AppEntry {
         install_location: folder.map(|f| f.to_string_lossy().into_owned()),
         executable_path: exe.to_string_lossy().into_owned(),
         github_zone: None,
+        update_repo: None,
         downloads_origin: None,
         site_origin: None,
         manual_registered: false,
@@ -99,6 +101,7 @@ fn block(sandbox: &Sandbox, app: AppEntry, others: Vec<AppEntry>) -> Option<Unin
     prepare_uninstall_with(&sandbox.paths, &id, &idle()).unwrap().block_code
 }
 
+#[cfg(windows)]
 #[test]
 fn splits_registered_commands_into_program_and_arguments() {
     let sandbox = Sandbox::new();
@@ -155,7 +158,7 @@ fn moves_only_the_file_or_a_folder_that_belongs_to_the_program() {
     let all = plan(&sample_id);
     assert_eq!(all.target_path.as_deref(), folder.to_str());
     assert_eq!((all.file_count, all.total_bytes), (2, 5));
-    assert_eq!(all.files, ["config.ini", r"bin\sample.exe"]);
+    assert_eq!(all.files, ["config.ini".to_string(), crate::paths::sample(r"bin\sample.exe")]);
 
     // 다른 프로그램이 안에 있거나 탐색 폴더 · 상위 폴더이면 옮기지 않는다.
     let inner = portable("Inner", &sandbox.file("Tools/Sample/Inner/inner.exe", b"1"), Some(&folder.join("Inner")));
@@ -175,8 +178,14 @@ fn moves_only_the_file_or_a_folder_that_belongs_to_the_program() {
         );
     }
     ConfigStore::new(sandbox.paths.config_path()).save(&AppConfig::default()).unwrap();
-    let profile = PathBuf::from(std::env::var("USERPROFILE").unwrap());
-    for dir in [PathBuf::from(r"C:\"), profile.clone(), profile.join("AppData")] {
+    #[cfg(windows)]
+    let shared = {
+        let profile = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+        [PathBuf::from(r"C:\"), profile.clone(), profile.join("AppData")]
+    };
+    #[cfg(not(windows))]
+    let shared = [PathBuf::from("/opt"), PathBuf::from("/usr"), PathBuf::from("/etc")];
+    for dir in shared {
         assert_eq!(
             block(&sandbox, portable("Sample", &dir.join("sample.exe"), Some(&dir)), vec![]),
             Some(UninstallBlock::ProtectedFolder),
@@ -279,6 +288,7 @@ fn shows_a_copyable_command_for_tools_with_safe_names_only() {
 }
 
 /// 표시 파일이 있는 동안 설치된 것으로 보는 가짜 프로그램. 제거 프로그램은 `cmd`로 대신한다.
+#[cfg(windows)]
 fn fake_installed(marker: &Path, command: String) -> UninstallRuntime {
     let marker = marker.to_path_buf();
     UninstallRuntime {
@@ -437,6 +447,7 @@ fn does_not_recycle_where_windows_would_delete_for_good() {
     assert!(!recycle::exceeds_capacity(None, u64::MAX));
 }
 
+#[cfg(windows)]
 #[test]
 fn blocks_folders_with_paths_the_recycle_bin_cannot_hold() {
     let sandbox = Sandbox::new();

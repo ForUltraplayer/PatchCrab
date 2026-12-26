@@ -4,6 +4,7 @@
 use crate::detect::{msi, pe_version, portable, registry, zone};
 use crate::model::{AppConfig, AppEntry, InstallerKind, PackageManager};
 use crate::risk;
+use crate::paths::folder_key;
 use crate::state::normalize_exe_path_key;
 use crate::status;
 use crate::uninstall::{is_protected_app, protected_folders, split_command};
@@ -13,6 +14,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
 /// 제거 프로그램이나 설치 캐시만 모아 두는 공용 폴더. 여기에 있는 파일로는 프로그램 폴더를 알 수 없다.
+/// 여러 프로그램이 함께 쓰는 Linux 폴더는 [`protected_folders`]에서 막는다.
 const SHARED_FOLDER_MARKERS: [&str; 4] = [
     r"\package cache\",
     r"\installshield installation information\",
@@ -153,19 +155,19 @@ impl RunningScope<'_> {
             .executable_path
             .as_deref()
             .filter(|p| !p.trim().is_empty() && !pe_version::is_helper_exe(Path::new(p)))
-            .map(normalize_exe_path_key);
+            .map(|p| normalize_exe_path_key(&real_path(p)));
         if dir.is_none() && exe.is_none() {
             return RunningCheck { processes: Vec::new(), unknown: true };
         }
-        let prefix = dir.as_deref().map(inside);
+        let prefix = dir.as_deref().map(|dir| folder_key(&real_path(&dir.to_string_lossy())));
         let mut processes = sys::running_processes_where(|path| {
             let path = normalize_exe_path_key(path);
             exe.as_deref() == Some(path.as_str()) || prefix.as_deref().is_some_and(|dir| path.starts_with(dir))
         });
         if let Some(dir) = self.app.install_location.as_deref()
-            && self.app.package.as_ref().is_some_and(|p| p.manager == PackageManager::Npm)
+            && self.app.package.as_ref().is_some_and(|p| p.manager == PackageManager::Npm || cfg!(not(windows)))
         {
-            // npm 도구는 `node.exe`가 실행하므로 명령줄까지 확인한다.
+            // npm 도구는 `node`가 실행하므로 명령줄까지 확인한다. Linux의 uv 도구도 폴더 밖의 `python`이 실행한다.
             let scripts = sys::script_processes_in(dir);
             processes.extend(scripts.into_iter().filter(|s| processes.iter().all(|p| p.pid != s.pid)).collect::<Vec<_>>());
         }
@@ -195,7 +197,7 @@ impl RunningScope<'_> {
             }
         };
         let family = sys::own_process_family();
-        let windows = std::env::var("SystemRoot").map(|r| format!("{}\\", normalize_exe_path_key(&r)));
+        let windows = std::env::var("SystemRoot").map(|r| folder_key(&r));
         for process in processes {
             let path = normalize_exe_path_key(&process.path);
             if shared_runtime {
@@ -265,9 +267,17 @@ impl RunningScope<'_> {
     }
 }
 
+/// Linux는 실행 중인 프로그램을 링크가 아닌 실제 위치로 알려 준다.
+fn real_path(path: &str) -> String {
+    if cfg!(windows) {
+        return path.to_string();
+    }
+    std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 /// 이 폴더 안의 경로가 공통으로 갖는 앞부분
 fn inside(dir: &Path) -> String {
-    format!("{}\\", key(dir))
+    folder_key(&dir.to_string_lossy())
 }
 
 fn key(path: &Path) -> String {

@@ -15,9 +15,14 @@ pub fn volume_root(path: &Path) -> Option<PathBuf> {
     (ok != 0 && len > 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&root[..len])))
 }
 
+/// 경로가 있는 파일 시스템의 시작 위치(`/`, `/home` 등). 아직 없는 폴더는 있는 상위 폴더로 확인한다.
 #[cfg(not(windows))]
-pub fn volume_root(_path: &Path) -> Option<PathBuf> {
-    None
+pub fn volume_root(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let device = |p: &Path| std::fs::metadata(p).ok().map(|m| m.dev());
+    let existing = std::fs::canonicalize(path.ancestors().find(|p| p.exists())?).ok()?;
+    let own = device(&existing)?;
+    existing.ancestors().take_while(|p| device(p) == Some(own)).last().map(Path::to_path_buf)
 }
 
 /// 이 사용자가 쓸 수 있는 여유 공간. 아직 없는 폴더는 있는 상위 폴더로 확인한다.
@@ -33,8 +38,13 @@ pub fn free_disk_bytes(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(windows))]
-pub fn free_disk_bytes(_path: &Path) -> Option<u64> {
-    None
+pub fn free_disk_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let existing = path.ancestors().find(|p| p.exists())?;
+    let raw = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::statvfs(raw.as_ptr(), &mut stats) } == 0;
+    ok.then(|| stats.f_bavail as u64 * stats.f_frsize as u64)
 }
 
 /// Windows가 인터넷에 연결되어 있지 않다고 판단하는지 확인한다. AppKeep이 따로 접속해 보지는 않는다.
@@ -50,9 +60,21 @@ pub fn internet_lost() -> bool {
     read && [NetworkConnectivityLevelHintNone, NetworkConnectivityLevelHintLocalAccess].contains(&hint.ConnectivityLevel)
 }
 
+/// 밖으로 나가는 기본 경로가 하나도 없는지 확인한다. 읽지 못하면 끊긴 것으로 보지 않는다.
 #[cfg(not(windows))]
 pub fn internet_lost() -> bool {
-    false
+    match (std::fs::read_to_string("/proc/net/route"), std::fs::read_to_string("/proc/net/ipv6_route")) {
+        (Ok(v4), v6) => !has_default_route(&v4, &v6.unwrap_or_default()),
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+fn has_default_route(v4: &str, v6: &str) -> bool {
+    let field = |line: &str, at: usize| line.split_whitespace().nth(at).unwrap_or_default().to_string();
+    v4.lines().skip(1).any(|line| field(line, 1) == "00000000" && field(line, 7) == "00000000")
+        // 연결이 없어도 커널이 `lo`에 도달할 수 없는 기본 경로를 넣어 둔다.
+        || v6.lines().any(|line| field(line, 0) == "0".repeat(32) && field(line, 1) == "00" && field(line, 9) != "lo")
 }
 
 /// 값이 있는 동안 PC가 스스로 절전 상태로 들어가지 않게 한다. 화면이 꺼지는 것은 막지 않는다.
@@ -109,19 +131,49 @@ impl Drop for KeepAwake {
     }
 }
 
+/// `systemd-inhibit`가 실행한 `cat`의 입력을 쥐고 있는 동안 유지된다. AppKeep이 비정상으로 끝나도 입력이 닫혀 함께 끝난다.
 #[cfg(not(windows))]
-pub struct KeepAwake;
+pub struct KeepAwake(std::process::Child);
 
 #[cfg(not(windows))]
 impl KeepAwake {
+    /// 요청하지 못해도 업데이트는 계속할 수 있으므로 `None`만 돌려준다.
     pub fn start() -> Option<Self> {
-        None
+        use std::process::{Command, Stdio};
+        let tool = crate::detect::tool_command::find_on_path("systemd-inhibit")?;
+        Command::new(tool)
+            .args(["--what=sleep:idle", "--who=AppKeep", "--why=AppKeep is updating apps", "--mode=block", "cat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
+            .map(Self)
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(not(windows))]
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn finds_a_default_route_only_outside_the_loopback() {
+        let head = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n";
+        assert!(has_default_route(&format!("{head}eth0\t00000000\t0100A8C0\t0003\t0\t0\t0\t00000000"), ""));
+        assert!(!has_default_route(&format!("{head}eth0\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF"), ""));
+        let zero = "0".repeat(32);
+        let v6 = |device: &str| format!("{zero} 00 {zero} 00 {zero} ffffffff 00000001 00000000 00200200 {device}");
+        assert!(!has_default_route(head, &v6("lo")) && has_default_route(head, &v6("eth0")));
+    }
 
     #[test]
     fn reads_space_of_a_folder_that_does_not_exist_yet() {
@@ -132,6 +184,7 @@ mod tests {
         assert!(volume_root(dir.path()).is_some_and(|root| dir.path().starts_with(&root)));
     }
 
+    #[cfg(windows)]
     #[test]
     fn asks_windows_to_stay_awake_and_lets_go() {
         let first = KeepAwake::start();

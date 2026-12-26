@@ -4,10 +4,10 @@
 //! 제거 목록의 위치, winget의 설치 범위, 실제 파일 위치를 본다. "설치할 때 관리자 권한으로 실행했는지"는 Windows에 남지 않아 판정하지 않는다.
 
 use crate::model::{AppEntry, InstallScope, InstallScopeInfo, ScopeEvidence, ScopeSource, SourceKind};
-use crate::state::normalize_exe_path_key;
+use crate::paths::folder_key;
 use std::sync::OnceLock;
 
-/// 끝에 `\`를 붙인 소문자 경로
+/// [`folder_key`]로 바꾼 경로
 #[derive(Debug, Clone, Default)]
 pub struct KnownFolders {
     pub machine: Vec<String>,
@@ -25,7 +25,7 @@ impl KnownFolders {
 
     pub fn of(&self, path: &str) -> Option<InstallScope> {
         // 스토어 앱은 현재 사용자용이어도 Program Files\WindowsApps에 있어 근거가 되지 않는다.
-        if format!("{}\\", normalize_exe_path_key(path)).contains(r"\windowsapps\") {
+        if cfg!(windows) && folder_key(path).contains(r"\windowsapps\") {
             None
         } else if within(&self.machine, path) {
             Some(InstallScope::Machine)
@@ -36,7 +36,7 @@ impl KnownFolders {
 }
 
 fn within(roots: &[String], path: &str) -> bool {
-    let path = format!("{}\\", normalize_exe_path_key(path).trim_end_matches('\\'));
+    let path = folder_key(path);
     roots.iter().any(|root| path.starts_with(root.as_str()))
 }
 
@@ -56,7 +56,7 @@ fn read_known_folders() -> KnownFolders {
             String::from_utf16_lossy(std::slice::from_raw_parts(raw, len))
         });
         CoTaskMemFree(raw.cast());
-        path.map(|p| format!("{}\\", normalize_exe_path_key(&p).trim_end_matches('\\')))
+        path.map(|p| folder_key(&p))
     };
     KnownFolders {
         machine: [
@@ -76,7 +76,12 @@ fn read_known_folders() -> KnownFolders {
 
 #[cfg(not(windows))]
 fn read_known_folders() -> KnownFolders {
-    KnownFolders::default()
+    let home = std::env::var("HOME").ok().filter(|h| h.starts_with('/') && h.len() > 1);
+    KnownFolders {
+        machine: ["/usr", "/opt", "/snap", "/var", "/bin", "/sbin", "/lib", "/etc"].map(folder_key).to_vec(),
+        user: home.iter().map(|h| folder_key(h)).collect(),
+        downloads: super::zone::downloads_dir().iter().map(|d| folder_key(&d.to_string_lossy())).collect(),
+    }
 }
 
 /// 제거 목록에서 읽은 등록 이름(`ARP\Machine\X64\키`)의 위치
@@ -127,6 +132,7 @@ mod tests {
     use super::*;
     use crate::detect::merge::merge_sources;
     use crate::model::{AppConfig, WingetInfo};
+    use crate::paths::sample;
     use std::collections::HashMap;
 
     fn app(arp: Option<&str>, winget: Option<&str>, path: Option<&str>) -> AppEntry {
@@ -146,38 +152,41 @@ mod tests {
     #[test]
     fn agrees_or_stays_unknown() {
         let folders = KnownFolders {
-            machine: vec![r"d:\program files\".into()],
-            user: vec![r"d:\users\홍길동\".into()],
-            downloads: vec![r"d:\users\홍길동\downloads\".into(), r"e:\받은 파일\".into()],
+            machine: vec![folder_key(&sample(r"D:\Program Files\"))],
+            user: vec![folder_key(&sample(r"D:\Users\홍길동\"))],
+            downloads: vec![folder_key(&sample(r"D:\Users\홍길동\Downloads\")), folder_key(&sample(r"E:\받은 파일\"))],
         };
-        let scope = |arp, winget, path| judge(&app(arp, winget, path), &folders);
+        let scope = |arp, winget, path: Option<&str>| judge(&app(arp, winget, path.map(sample).as_deref()), &folders);
         let machine = Some(r"ARP\Machine\X64\Sample");
         assert_eq!(scope(machine, Some("Machine"), Some(r"D:/Program Files/Sample")).scope, InstallScope::Machine);
         assert_eq!(scope(Some(r"ARP\User\X64\Sample"), None, None).scope, InstallScope::User);
         assert_eq!(scope(None, None, Some(r"D:\Users\홍길동\AppData\Local\Sample")).scope, InstallScope::User);
         // 스토어 앱의 폴더와 알 수 없는 폴더는 근거로 세지 않는다.
-        let store = scope(None, Some("User"), Some(r"D:\Program Files\WindowsApps\Acme"));
-        assert_eq!((store.scope, store.evidence.len()), (InstallScope::User, 1));
+        #[cfg(windows)]
+        {
+            let store = scope(None, Some("User"), Some(r"D:\Program Files\WindowsApps\Acme"));
+            assert_eq!((store.scope, store.evidence.len()), (InstallScope::User, 1));
+        }
         assert_eq!(scope(None, None, Some(r"E:\Games\Sample")).scope, InstallScope::Unknown);
         // 모든 사용자용으로 등록했지만 파일은 사용자 폴더에 있는 프로그램
         let conflict = scope(machine, None, Some(r"D:\Users\홍길동\Sample"));
         assert_eq!((conflict.scope, conflict.evidence.len()), (InstallScope::Unknown, 2));
         // 등록된 실행 파일이 사용자 폴더에 남은 설치 파일인 프로그램
-        let mut leftover = app(machine, None, Some(r"D:\Program Files\Sample"));
-        leftover.executable_path = Some(r"D:\Users\홍길동\Downloads\sample-setup.exe".into());
+        let mut leftover = app(machine, None, Some(&sample(r"D:\Program Files\Sample")));
+        leftover.executable_path = Some(sample(r"D:\Users\홍길동\Downloads\sample-setup.exe"));
         assert_eq!(judge(&leftover, &folders).scope, InstallScope::Machine);
         // 설치 위치를 모르고 설치 파일의 위치만 있으면 근거로 세지 않는다.
         for (arp, scope) in [(machine, InstallScope::Machine), (None, InstallScope::Unknown)] {
             for setup in [r"D:\Users\홍길동\Downloads\sample-setup.exe", r"E:\받은 파일\sample-setup.exe"] {
                 let mut unplaced = app(arp, None, None);
-                unplaced.executable_path = Some(setup.into());
+                unplaced.executable_path = Some(sample(setup));
                 let judged = judge(&unplaced, &folders);
                 assert_eq!((judged.scope, judged.evidence.len()), (scope, usize::from(arp.is_some())), "{setup}");
             }
         }
         // 무설치 프로그램은 다운로드 폴더의 실행 파일이 곧 프로그램이다. 다른 출처가 함께 있으면 남은 설치 파일일 수 있다.
         let mut portable = app(None, None, None);
-        portable.executable_path = Some(r"D:\Users\홍길동\Downloads\sample.exe".into());
+        portable.executable_path = Some(sample(r"D:\Users\홍길동\Downloads\sample.exe"));
         portable.sources = vec![SourceKind::Portable];
         assert_eq!(judge(&portable, &folders).scope, InstallScope::User);
         portable.sources.push(SourceKind::Winget);
@@ -191,5 +200,15 @@ mod tests {
         let windows = std::env::var("SystemRoot").unwrap();
         assert_eq!(folders.of(&format!(r"{windows}\System32")), Some(InstallScope::Machine));
         assert_eq!(folders.of(&std::env::var("LOCALAPPDATA").unwrap()), Some(InstallScope::User));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn reads_the_folders_of_this_pc() {
+        let folders = KnownFolders::system();
+        assert_eq!(folders.of("/usr/local/bin/sample"), Some(InstallScope::Machine));
+        assert_eq!(folders.of("/opt/Sample/sample"), Some(InstallScope::Machine));
+        assert_eq!(folders.of(&format!("{}/Applications/sample", std::env::var("HOME").unwrap())), Some(InstallScope::User));
+        assert_eq!(folders.of("/srv/sample"), None);
     }
 }

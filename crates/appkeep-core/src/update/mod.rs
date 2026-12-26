@@ -1,6 +1,8 @@
 //! @file mod.rs
 //! @brief AppKeep 2단계 업데이트 실행 엔진 모듈 진입점
 
+#[cfg(not(windows))]
+pub mod archive;
 pub mod asset;
 pub mod backup;
 pub mod close;

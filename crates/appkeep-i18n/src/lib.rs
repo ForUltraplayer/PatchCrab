@@ -78,7 +78,7 @@ pub enum Entry {
 
 pub type Catalog = HashMap<String, Entry>;
 
-/// 언어 파일은 실행 파일에 넣는다. 뒤의 파일이 같은 키를 덮어쓴다.
+/// 언어 파일은 실행 파일에 넣는다. 뒤의 파일이 같은 키를 덮어쓴다. `linux.json`에는 Linux에서 다르게 적는 문장만 있다.
 fn catalog(lang: Lang) -> &'static Catalog {
     static CATALOGS: OnceLock<[Catalog; 3]> = OnceLock::new();
     macro_rules! load {
@@ -86,6 +86,8 @@ fn catalog(lang: Lang) -> &'static Catalog {
             [
                 include_str!(concat!("../../../locales/", $code, "/shared.json")),
                 include_str!(concat!("../../../locales/", $code, "/cli.json")),
+                #[cfg(not(windows))]
+                include_str!(concat!("../../../locales/", $code, "/linux.json")),
             ]
             .into_iter()
             .flat_map(|text| {

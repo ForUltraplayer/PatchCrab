@@ -1,17 +1,35 @@
 //! @file sys.rs
-//! @brief Windows 실행 중 프로세스 점검 · 전체 화면 감지 · 관리자 권한 추정 · 종료 코드 판별
+//! @brief 실행 중 프로세스 점검 · 전체 화면 감지 · 관리자 권한 추정 · 종료 코드 판별
 
 use crate::detect::pe_version::is_helper_exe;
+#[cfg(windows)]
 use crate::detect::scope::KnownFolders;
 use crate::message::Message;
-use crate::model::{AppEntry, InstallScope};
+use crate::model::AppEntry;
+#[cfg(windows)]
+use crate::model::InstallScope;
+use crate::paths::{HOST, folder_key, key};
 use crate::update::running::RunningProcess;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
+
+#[cfg(not(windows))]
+mod linux;
+#[cfg(not(windows))]
+pub use linux::{can_terminate, has_window_environment, is_other_account, is_process_elevated, send_signal, service_process_ids};
+#[cfg(not(windows))]
+use linux::{process_command_line, runs_script_in};
+#[cfg(not(windows))]
+pub(crate) use linux::{process_ids, process_image_path, process_started_at};
 
 /// 실행한 프로세스가 끝났는지 확인하는 간격
+#[cfg(windows)]
 const PROCESS_POLL: Duration = Duration::from_millis(200);
 
 pub fn is_reboot_required_code(code: i32) -> bool {
@@ -90,11 +108,6 @@ pub fn is_process_elevated() -> bool {
     ok != 0 && elevation.TokenIsElevated != 0
 }
 
-#[cfg(not(windows))]
-pub fn is_process_elevated() -> bool {
-    false
-}
-
 /// 로그인한 사용자와 다른 계정으로 실행 중인지 확인한다. 이때 제거 목록과 사용자 폴더는 로그인한 사용자의 것이 아니다.
 /// 비교할 바탕 화면이 없으면(원격 명령 등) 다르다고 하지 않는다. 이름이 같은 계정이 있을 수 있어 SID로 비교한다.
 #[cfg(windows)]
@@ -113,11 +126,6 @@ pub fn is_other_account() -> bool {
         CloseHandle(shell);
         matches!((signed_in, process_user_sid(GetCurrentProcess())), (Some(a), Some(b)) if a != b)
     }
-}
-
-#[cfg(not(windows))]
-pub fn is_other_account() -> bool {
-    false
 }
 
 /// 프로세스를 실행한 계정의 SID 원본
@@ -399,16 +407,15 @@ pub fn run_uninstaller(
 
 /// 제거 프로그램이 실행한 프로세스 가운데 살아 있는 것. 값은 시작 시각이다.
 /// 끝난 프로세스의 ID는 다른 프로그램이 다시 쓸 수 있으므로 시작 시각까지 같아야 같은 프로세스로 본다.
-#[cfg(windows)]
 #[derive(Default)]
 struct ProcessFamily(HashMap<u32, Option<u64>>);
 
-#[cfg(windows)]
 impl ProcessFamily {
     fn add_root(&mut self, pid: u32, started_at: Option<u64>) {
         self.0.entry(pid).or_insert(started_at);
     }
 
+    #[cfg(any(windows, test))]
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -441,11 +448,10 @@ impl ProcessFamily {
 ///
 /// 제거 프로그램은 대개 임시 폴더에 복사본을 실행하고 먼저 끝난다. 업데이트 명령이 끝났다고 제거가 끝난 것은 아니므로 복사본까지 따라간다.
 /// 부모가 확인 간격보다 빨리 끝나면 이어진 관계를 알 수 없어, 명령줄에 프로그램 폴더가 적힌 새 프로세스도 넣는다.
-#[cfg(windows)]
 pub struct ProcessWatch {
     existing: HashSet<u32>,
     family: ProcessFamily,
-    /// 프로그램 폴더(끝에 `\\`를 붙인 소문자)
+    /// 프로그램 폴더의 [`folder_key`]
     dir: Option<String>,
     /// 도중에 꺼졌을 때 아직 실행 중인지 확인할 수 있게 알린다.
     on_root: Option<OnRoot>,
@@ -454,13 +460,12 @@ pub struct ProcessWatch {
 /// 새로 추적하는 프로세스의 ID와 시작 시각을 받는 함수
 pub type OnRoot = std::sync::Arc<dyn Fn(u32, Option<u64>) + Send + Sync>;
 
-#[cfg(windows)]
 impl ProcessWatch {
     pub fn start(program_dir: Option<&Path>) -> Self {
         Self {
             existing: process_ids().into_iter().map(|(pid, _)| pid).collect(),
             family: ProcessFamily::default(),
-            dir: program_dir.map(|d| format!("{}\\", normalize_win_path(&d.to_string_lossy()))),
+            dir: program_dir.map(|d| folder_key(&d.to_string_lossy())),
             on_root: None,
         }
     }
@@ -486,7 +491,7 @@ impl ProcessWatch {
                 .iter()
                 .filter(|(pid, parent)| !alive.contains(parent) && !self.family.0.contains_key(pid))
                 .filter(|(pid, _)| {
-                    let mentions = |text: String| text.replace('/', "\\").to_ascii_lowercase().contains(dir.as_str());
+                    let mentions = |text: String| HOST.text(&text).contains(dir.as_str());
                     // 설치가 끝난 뒤 실행된 프로그램 자신은 기다리지 않는다.
                     process_image_path(*pid).is_some_and(|image| !mentions(image))
                         && process_command_line(*pid).is_some_and(mentions)
@@ -509,44 +514,16 @@ impl ProcessWatch {
             let in_program_dir = self
                 .dir
                 .as_ref()
-                .is_some_and(|dir| normalize_win_path(&image).starts_with(dir.as_str()));
+                .is_some_and(|dir| key(&image).starts_with(dir.as_str()));
             !in_program_dir || is_helper_exe(Path::new(&image))
         })
     }
 }
 
-#[cfg(not(windows))]
-pub struct ProcessWatch;
-
-#[cfg(not(windows))]
-impl ProcessWatch {
-    pub fn start(_program_dir: Option<&Path>) -> Self {
-        Self
-    }
-
-    pub fn with_on_root(self, _on_root: OnRoot) -> Self {
-        self
-    }
-
-    pub fn add_root(&mut self, _pid: u32) {}
-
-    pub fn refresh(&mut self) {}
-
-    pub fn is_busy(&self) -> bool {
-        false
-    }
-}
-
 /// 그때 시작한 프로세스가 지금도 실행 중인지 확인한다.
 /// 끝난 프로세스도 누가 핸들을 쥐고 있으면 시작 시각을 읽을 수 있어, 실행 중인 목록에도 있어야 한다.
-#[cfg(windows)]
 pub(crate) fn is_still_running(pid: u32, started_at: u64) -> bool {
     process_ids().iter().any(|(id, _)| *id == pid) && process_started_at(pid) == Some(started_at)
-}
-
-#[cfg(not(windows))]
-pub(crate) fn is_still_running(_pid: u32, _started_at: u64) -> bool {
-    false
 }
 
 /// 프로세스를 시작한 시각(100나노초 단위). 권한이 없으면 `None`이다.
@@ -578,6 +555,10 @@ pub(crate) unsafe fn started_at_of(handle: windows_sys::Win32::Foundation::HANDL
 }
 
 pub fn requires_admin_for_app(app: &AppEntry) -> bool {
+    #[cfg(not(windows))]
+    return linux::needs_root(app);
+    #[cfg(windows)]
+    {
     if let Some(arp) = app.registry_arp_id.as_deref() {
         let lower = arp.to_ascii_lowercase();
         if lower.starts_with(r"arp\machine\") {
@@ -588,18 +569,19 @@ pub fn requires_admin_for_app(app: &AppEntry) -> bool {
         .into_iter()
         .flatten()
         .any(|path| KnownFolders::system().of(path) == Some(InstallScope::Machine))
+    }
 }
 
 /// 대상 프로그램의 설치 폴더 또는 실행 파일 경로와 일치하는 실행 중 프로세스의 이름을 반환한다(종료하지 않음).
 pub fn find_running_processes_for_app(install_location: Option<&str>, executable_path: Option<&str>) -> Vec<String> {
-    let target = |raw: Option<&str>| raw.map(normalize_win_path).filter(|s| !s.is_empty());
+    let target = |raw: Option<&str>| raw.map(key).filter(|s| !s.is_empty());
     let (dir, exe) = (target(install_location), target(executable_path));
     if dir.is_none() && exe.is_none() {
         return Vec::new();
     }
     let mut names: Vec<String> = running_processes_where(|path| {
-        let path = normalize_win_path(path);
-        exe.as_deref() == Some(path.as_str()) || dir.as_deref().is_some_and(|d| path.starts_with(&format!("{d}\\")))
+        let path = key(path);
+        exe.as_deref() == Some(path.as_str()) || dir.as_deref().is_some_and(|d| path.starts_with(&folder_key(d)))
     })
     .into_iter()
     .map(|p| p.name)
@@ -610,7 +592,6 @@ pub fn find_running_processes_for_app(install_location: Option<&str>, executable
 }
 
 /// 실행 파일 경로가 조건에 맞는 프로세스.
-#[cfg(windows)]
 pub fn running_processes_where(matches: impl Fn(&str) -> bool) -> Vec<RunningProcess> {
     running_images()
         .into_iter()
@@ -619,39 +600,23 @@ pub fn running_processes_where(matches: impl Fn(&str) -> bool) -> Vec<RunningPro
         .collect()
 }
 
-#[cfg(not(windows))]
-pub fn running_processes_where(_matches: impl Fn(&str) -> bool) -> Vec<RunningProcess> {
-    Vec::new()
-}
-
-/// 설치 폴더 안의 스크립트를 실행 중인 `node.exe` 등을 찾는다. 실행 파일이 폴더 밖에 있어 명령줄로 확인한다.
-#[cfg(windows)]
+/// 설치 폴더 안의 스크립트를 실행 중인 `node` 등을 찾는다. 실행 파일이 폴더 밖에 있어 명령줄로 확인한다.
 pub fn script_processes_in(dir: &str) -> Vec<RunningProcess> {
-    let dir = format!("{}\\", normalize_win_path(dir));
-    running_images()
-        .into_iter()
-        .filter(|image| {
-            let name = file_name_of(&image.image_path).to_ascii_lowercase();
-            matches!(name.as_str(), "node.exe" | "bun.exe" | "deno.exe")
-                && process_command_line(image.pid)
-                    .is_some_and(|line| line.replace('/', "\\").to_ascii_lowercase().contains(&dir))
-        })
-        .map(describe_process)
-        .collect()
-}
-
-#[cfg(not(windows))]
-pub fn script_processes_in(_dir: &str) -> Vec<RunningProcess> {
-    Vec::new()
+    running_images().into_iter().filter(|image| runs_script_in(image, dir)).map(describe_process).collect()
 }
 
 #[cfg(windows)]
+fn runs_script_in(image: &ProcessImage, dir: &str) -> bool {
+    let name = file_name_of(&image.image_path).to_ascii_lowercase();
+    matches!(name.as_str(), "node.exe" | "bun.exe" | "deno.exe")
+        && process_command_line(image.pid).is_some_and(|line| HOST.text(&line).contains(&folder_key(dir)))
+}
+
 struct ProcessImage {
     pid: u32,
     image_path: String,
 }
 
-#[cfg(windows)]
 fn describe_process(image: ProcessImage) -> RunningProcess {
     RunningProcess {
         pid: image.pid,
@@ -663,13 +628,11 @@ fn describe_process(image: ProcessImage) -> RunningProcess {
     }
 }
 
-#[cfg(windows)]
 fn file_name_of(image_path: &str) -> &str {
     Path::new(image_path).file_name().and_then(|n| n.to_str()).unwrap_or(image_path)
 }
 
 /// 이 프로세스를 실행한 상위 프로세스들의 ID. 부모보다 먼저 시작한 것은 ID가 다시 쓰인 것이므로 뺀다.
-#[cfg(windows)]
 pub fn own_process_family() -> HashSet<u32> {
     let parents: HashMap<u32, u32> = process_ids().into_iter().collect();
     let mut family = HashSet::new();
@@ -687,23 +650,12 @@ pub fn own_process_family() -> HashSet<u32> {
 }
 
 /// 이 프로세스를 실행한 프로그램의 파일 이름. 이미 끝났으면 `None`이다.
-#[cfg(windows)]
 pub fn parent_process_name(pid: u32) -> Option<String> {
     let parent = process_ids().into_iter().find(|(id, _)| *id == pid)?.1;
     // 부모가 끝난 뒤 그 ID를 다른 프로그램이 다시 썼으면 더 늦게 시작했다.
     let in_order = process_started_at(parent)? <= process_started_at(pid)?;
     let path = process_image_path(parent).filter(|_| in_order)?;
     Some(file_name_of(&path).to_string())
-}
-
-#[cfg(not(windows))]
-pub fn parent_process_name(_pid: u32) -> Option<String> {
-    None
-}
-
-#[cfg(not(windows))]
-pub fn own_process_family() -> HashSet<u32> {
-    HashSet::new()
 }
 
 /// 실행 중인 Windows 서비스의 프로세스 ID. 목록을 읽지 못하면 `None`이다.
@@ -756,11 +708,6 @@ pub fn service_process_ids() -> Option<HashSet<u32>> {
     Some(ids)
 }
 
-#[cfg(not(windows))]
-pub fn service_process_ids() -> Option<HashSet<u32>> {
-    None
-}
-
 /// 이 권한으로 끝낼 수 있는 프로세스인지 확인한다. 관리자 권한으로 실행 중이면 창에 닫기 요청도 보낼 수 없다.
 #[cfg(windows)]
 pub fn can_terminate(pid: u32) -> bool {
@@ -774,11 +721,6 @@ pub fn can_terminate(pid: u32) -> bool {
         CloseHandle(handle);
     }
     true
-}
-
-#[cfg(not(windows))]
-pub fn can_terminate(_pid: u32) -> bool {
-    false
 }
 
 /// (프로세스 ID, 부모 프로세스 ID) 목록.
@@ -807,7 +749,6 @@ fn process_ids() -> Vec<(u32, u32)> {
     ids
 }
 
-#[cfg(windows)]
 fn running_images() -> Vec<ProcessImage> {
     process_ids()
         .into_iter()
@@ -916,14 +857,6 @@ pub fn resolve_winget_exe() -> String {
     }
 }
 
-fn normalize_win_path(raw: &str) -> String {
-    raw.trim()
-        .trim_matches('"')
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1029,7 +962,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn process_family_drops_finished_and_reused_ids() {
         // (ID, 시작 시각). 10이 11을, 11이 12를 실행했다.

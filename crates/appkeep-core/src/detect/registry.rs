@@ -1,9 +1,14 @@
 //! @file registry.rs
 //! @brief Windows 제거 목록 레지스트리(HKLM 64/32비트, HKCU) 스캔
 
+#[cfg(windows)]
 use crate::detect::zone::{self, GitHubUrlMatch};
-use crate::model::{InstallerKind, SiteOrigin, SiteOriginEvidence};
+#[cfg(windows)]
+use crate::model::SiteOriginEvidence;
+use crate::model::{InstallerKind, SiteOrigin};
+#[cfg(windows)]
 use std::collections::HashSet;
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -344,6 +349,7 @@ pub fn clean_dir_path(raw: &str) -> String {
         .to_string()
 }
 
+#[cfg(windows)]
 fn guess_executable(display_icon: Option<&str>, install_location: Option<&str>) -> Option<String> {
     if let Some(icon) = display_icon {
         let stripped = icon.trim();

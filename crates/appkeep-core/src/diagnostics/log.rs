@@ -130,7 +130,7 @@ pub struct Log {
 }
 
 pub fn log_dir(paths: &AppPaths) -> PathBuf {
-    paths.cache_dir.join("logs")
+    paths.data_dir.join("logs")
 }
 
 /// 최신 파일부터의 경로. 없는 파일도 들어 있다.

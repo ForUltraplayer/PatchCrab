@@ -9,6 +9,10 @@ pub mod github;
 pub mod icons;
 pub mod model;
 pub mod origin;
+pub mod paths;
+#[cfg(test)]
+#[path = "../tests/common/program.rs"]
+mod testing;
 pub mod refresh;
 pub mod risk;
 pub mod security;
@@ -1973,6 +1977,7 @@ mod tests {
             downloads_file: None,
             received_file: None,
             received_copies: Vec::new(),
+            system_package: None,
             no_update_file: false,
             executable_version: None,
             install_scope: Default::default(),
@@ -2135,8 +2140,7 @@ mod tests {
         let paths = AppPaths::from_root(tmp.path().join("data"));
         let app_dir = tmp.path().join("MyPortable");
         std::fs::create_dir_all(&app_dir).unwrap();
-        let exe = app_dir.join("SoloTool.exe");
-        std::fs::write(&exe, b"MZ-fake-portable").unwrap();
+        let exe = testing::write_program(&app_dir, "SoloTool", b"MZ-fake-portable");
 
         // 파일 직접 등록 (dry_run 먼저 확인)
         let (dry_outcome, _) = register_manual_app(&paths, &exe, None, true).unwrap();

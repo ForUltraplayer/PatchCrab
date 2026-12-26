@@ -6,7 +6,7 @@ use crate::github::{
     REPO_CACHE_FORMAT_VERSION,
 };
 use crate::model::{AppConfig, InventorySnapshot, SCHEMA_VERSION};
-use crate::Result;
+use crate::{Result, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub config_dir: PathBuf,
+    /// 지워도 다시 만들 수 있는 파일. Windows에서는 `data_dir`과 같은 폴더이다.
     pub cache_dir: PathBuf,
+    /// 백업, 기록, 목록처럼 지우면 되돌릴 수 없는 파일
+    pub data_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -27,27 +30,32 @@ impl AppPaths {
             let root = PathBuf::from(override_dir.trim());
             return Self {
                 config_dir: root.clone(),
-                cache_dir: root,
+                cache_dir: root.clone(),
+                data_dir: root,
             };
         }
-        let config_dir = std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("AppKeep");
-        let cache_dir = std::env::var("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("AppKeep");
-        Self {
-            config_dir,
-            cache_dir,
-        }
+        #[cfg(windows)]
+        let folder = |name: &str| {
+            std::env::var(name).map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(".")).join("AppKeep")
+        };
+        #[cfg(windows)]
+        let (config_dir, cache_dir, data_dir) = (folder("APPDATA"), folder("LOCALAPPDATA"), folder("LOCALAPPDATA"));
+        #[cfg(not(windows))]
+        let folder = |name: &str, default: &str| xdg_dir(name, default).unwrap_or_else(|| PathBuf::from(".")).join("appkeep");
+        #[cfg(not(windows))]
+        let (config_dir, cache_dir, data_dir) = (
+            folder("XDG_CONFIG_HOME", ".config"),
+            folder("XDG_CACHE_HOME", ".cache"),
+            folder("XDG_DATA_HOME", ".local/share"),
+        );
+        Self { config_dir, cache_dir, data_dir }
     }
 
     pub fn from_root(root: PathBuf) -> Self {
         Self {
             config_dir: root.clone(),
-            cache_dir: root,
+            cache_dir: root.clone(),
+            data_dir: root,
         }
     }
 
@@ -56,7 +64,7 @@ impl AppPaths {
     }
 
     pub fn inventory_path(&self) -> PathBuf {
-        self.cache_dir.join("inventory.json")
+        self.data_dir.join("inventory.json")
     }
 
     pub fn cache_path(&self) -> PathBuf {
@@ -72,7 +80,7 @@ impl AppPaths {
     }
 
     pub fn backups_dir(&self) -> PathBuf {
-        self.cache_dir.join("backups")
+        self.data_dir.join("backups")
     }
 
     pub fn downloads_staging_dir(&self) -> PathBuf {
@@ -80,15 +88,15 @@ impl AppPaths {
     }
 
     pub fn run_lock_path(&self) -> PathBuf {
-        self.cache_dir.join("run.lock")
+        self.data_dir.join("run.lock")
     }
 
     pub fn history_path(&self) -> PathBuf {
-        self.cache_dir.join("history.json")
+        self.data_dir.join("history.json")
     }
 
     pub fn portable_versions_path(&self) -> PathBuf {
-        self.cache_dir.join("portable-versions.json")
+        self.data_dir.join("portable-versions.json")
     }
 
     pub fn security_cache_path(&self) -> PathBuf {
@@ -96,17 +104,22 @@ impl AppPaths {
     }
 
     pub fn origin_records_path(&self) -> PathBuf {
-        self.cache_dir.join("origin-records.json")
+        self.data_dir.join("origin-records.json")
     }
+}
+
+/// XDG 기준 폴더. 환경 변수가 없거나 상대 경로이면 규격대로 홈 폴더의 기본 위치를 쓴다.
+#[cfg(not(windows))]
+pub(crate) fn xdg_dir(name: &str, default: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?).join(default)))
 }
 
 /// 실행 파일 경로 비교·저장용 정규화 키를 만든다.
 pub fn normalize_exe_path_key(raw: &str) -> String {
-    raw.trim()
-        .trim_matches('"')
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
+    paths::key(raw)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,10 +351,13 @@ mod tests {
 
     #[test]
     fn portable_version_store_normalizes_paths_and_restores_previous() {
+        use crate::paths::sample;
         let tmp = tempfile::tempdir().unwrap();
         let store = PortableVersionStore::new(tmp.path().join("portable-versions.json"));
-        let exe_win = r"C:\Tools\Mirror\mirror.exe";
-        let exe_alt = r"c:/tools/mirror/MIRROR.EXE";
+        let exe_win = &sample(r"C:\Tools\Mirror\mirror.exe");
+        // Windows에서만 대소문자와 구분자가 달라도 같은 파일이다.
+        let exe_alt = &if cfg!(windows) { r"c:/tools/mirror/MIRROR.EXE".to_string() } else { format!("{exe_win}/") };
+        assert_eq!(normalize_exe_path_key(exe_win) == normalize_exe_path_key(&exe_win.to_uppercase()), cfg!(windows));
 
         assert!(store.get(exe_win).is_none());
         store.restore_or_remove(exe_win, None).unwrap();

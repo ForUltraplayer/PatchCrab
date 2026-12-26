@@ -197,3 +197,38 @@ fn hides_values_but_keeps_field_names_and_codes() {
     assert_eq!(redactor.apply(line).text, hidden);
     assert_eq!(redactor.apply(hidden).text, hidden);
 }
+
+#[cfg(not(windows))]
+#[test]
+fn hides_people_and_disks_in_linux_paths() {
+    check(&[
+        ("/home/kim/.local/share/appkeep/logs", "/home/<user>/.local/share/appkeep/logs"),
+        ("cannot open '/home/kim': denied", "cannot open '/home/<user>': denied"),
+        ("PATH=/usr/bin:/home/kim/bin:/opt/Tool/bin", "PATH=/usr/bin:/home/<user>/bin:/opt/Tool/bin"),
+        ("file:///home/kim/a.txt", "file:///home/<user>/a.txt"),
+        ("%2Fhome%2Fkim%2Fa.txt", "%2Fhome%2F<user>%2Fa.txt"),
+        ("/run/user/1000/bus", "/run/user/<uid>/bus"),
+        ("/run/systemd/system/x.service", "/run/systemd/system/x.service"),
+        ("/media/kim/Acme Backup/tools/app.AppImage", "/media/<user>/<folder>/<folder>/app.AppImage"),
+        ("/run/media/kim/DISK/a.zip", "/run/media/<user>/<folder>/a.zip"),
+        ("/mnt/acme/tools/sample", "/mnt/<folder>/<folder>/<folder>"),
+        ("/data/acme/a.tar.gz 다음 /srv/acme/b.deb", "/<folder>/<folder>/a.tar.gz 다음 /srv/<folder>/b.deb"),
+        ("홍길동@DESK-77:~$", "<user>@<computer>:~$"),
+        // 경로가 아닌 것
+        ("https://example.com/home/page/x", "https://example.com/home/page/x"),
+        ("setup.exe /quiet /norestart owner/repo", "setup.exe /quiet /norestart owner/repo"),
+        ("https://github.com/acme/tool/releases", "https://github.com/acme/tool/releases"),
+        ("error processing /var/cache/apt/archives/x_1.0_amd64.deb (--unpack)", "error processing /var/cache/apt/archives/x_1.0_amd64.deb (--unpack)"),
+    ]);
+    assert_eq!(sample().apply_folder("/mnt/Acme Corp").text, "/mnt/<folder>");
+    assert_eq!(sample().apply_folder("/home/kim").text, "/home/<user>");
+    assert_eq!(sample().apply_folder("/opt/Tool").text, "/opt/Tool");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn hides_the_names_of_this_computer() {
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let result = Redactor::system().apply(&format!("on {} now", host.trim()));
+    assert_eq!(result.text, "on <computer> now");
+}

@@ -19,6 +19,7 @@ struct NpmConfig {
     registry: String,
     /// `@범위` → 저장소 주소
     scope_registries: HashMap<String, String>,
+    volta_packages: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -42,20 +43,43 @@ struct PublishConfig {
 /// `npm config get prefix` 대신 `npm config ls --json`을 쓴다. 같은 실행 결과에서 전역 위치와
 /// 기본 · 범위별 저장소를 함께 읽어야 사설 저장소의 이름을 공개 저장소로 보내지 않을 수 있다.
 pub async fn scan_npm() -> ToolScan {
-    let Some(npm) = tool_command::find_on_path(if cfg!(windows) { "npm.cmd" } else { "npm" }) else {
-        return ToolScan::default();
-    };
-    // 업데이트 알림을 끄지 않으면 설정만 읽어도 npm이 저장소에 접속할 수 있다.
-    match tool_command::run(&npm, &["config", "ls", "--json", "--no-update-notifier"]).await {
-        Ok(text) => match parse_config(&text) {
-            Some(config) => ToolScan {
-                entries: scan_global(&config),
-                error: None,
-            },
-            None => ToolScan::failed(ToolScanErrorCode::InvalidOutput),
-        },
-        Err(code) => ToolScan::failed(code),
+    let mut scan = ToolScan::default();
+    for npm in tool_command::managers(PackageManager::Npm) {
+        match read_config(&npm).await {
+            Ok(config) => {
+                // 같은 도구가 두 곳에 있으면 터미널에서 실행되는 앞의 것만 보여 준다.
+                let found = scan_global(&config);
+                scan.entries.extend(
+                    found.into_iter().filter(|e| scan.entries.iter().all(|known| known.info.name != e.info.name)).collect::<Vec<_>>(),
+                );
+            }
+            Err(code) => scan.error = scan.error.or(Some(code)),
+        }
     }
+    scan
+}
+
+/// 이 도구를 설치한 npm. 사용자 폴더와 시스템에 npm이 따로 있으면 설치 위치가 서로 다르다.
+pub async fn owner_of(install_path: &Path) -> Option<PathBuf> {
+    let managers = tool_command::managers(PackageManager::Npm);
+    if managers.len() > 1 {
+        for npm in &managers {
+            if read_config(npm).await.is_ok_and(|config| global_roots(&config).iter().any(|root| install_path.starts_with(root))) {
+                return Some(npm.clone());
+            }
+        }
+    }
+    managers.into_iter().next()
+}
+
+async fn read_config(npm: &Path) -> Result<NpmConfig, ToolScanErrorCode> {
+    // 업데이트 알림을 끄지 않으면 설정만 읽어도 npm이 저장소에 접속할 수 있다.
+    let text = tool_command::run(npm, &["config", "ls", "--json", "--no-update-notifier"]).await?;
+    let mut config = parse_config(&text).ok_or(ToolScanErrorCode::InvalidOutput)?;
+    // volta는 `npm install -g`를 가로채 도구마다 다른 폴더에 설치한다.
+    let volta = npm.parent().and_then(Path::parent).map(|home| home.join("tools/image/packages"));
+    config.volta_packages = volta.filter(|dir| cfg!(not(windows)) && dir.is_dir());
+    Ok(config)
 }
 
 fn parse_config(text: &str) -> Option<NpmConfig> {
@@ -72,6 +96,7 @@ fn parse_config(text: &str) -> Option<NpmConfig> {
                 Some((scope.to_ascii_lowercase(), v.as_str()?.to_string()))
             })
             .collect(),
+        volta_packages: None,
     })
 }
 
@@ -93,14 +118,21 @@ pub fn is_safe_package_name(name: &str) -> bool {
     }
 }
 
+/// 전역 도구가 설치되는 폴더
+fn global_roots(config: &NpmConfig) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return vec![config.prefix.join("node_modules")];
+    }
+    // 범위가 있는 이름(`@범위/이름`)은 폴더가 한 단계 더 깊다.
+    let volta = config.volta_packages.iter().flat_map(|dir| list_dirs(dir)).flat_map(|(name, path)| {
+        if name.starts_with('@') { list_dirs(&path).into_iter().map(|(_, path)| path).collect() } else { vec![path] }
+    });
+    std::iter::once(config.prefix.clone()).chain(volta).map(|prefix| prefix.join("lib").join("node_modules")).collect()
+}
+
 fn scan_global(config: &NpmConfig) -> Vec<ToolRawEntry> {
-    let root = if cfg!(windows) {
-        config.prefix.join("node_modules")
-    } else {
-        config.prefix.join("lib").join("node_modules")
-    };
     let mut dirs: Vec<(String, PathBuf)> = Vec::new();
-    for (name, path) in list_dirs(&root) {
+    for (name, path) in global_roots(config).iter().flat_map(|root| list_dirs(root)) {
         if name.starts_with('@') {
             dirs.extend(list_dirs(&path).into_iter().map(|(n, p)| (format!("{name}/{n}"), p)));
         } else {
@@ -165,7 +197,7 @@ mod tests {
     use super::*;
 
     fn write_package(root: &Path, dir: &str, json: &str) {
-        let path = root.join("node_modules").join(dir);
+        let path = root.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" }).join(dir);
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("package.json"), json).unwrap();
     }
@@ -181,7 +213,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(windows)]
     #[test]
     fn reads_global_packages_and_separates_non_public_sources() {
         let tmp = tempfile::tempdir().unwrap();

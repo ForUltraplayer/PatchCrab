@@ -66,7 +66,7 @@ static FILE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
         r"(?i)^.*?\.(?:exe|msi|msp|mst|msix|msixbundle|appx|appxbundle|cab|zip|7z|rar|gz|xz|tar|tgz|iso|nupkg|whl|jar|",
         r"dll|sys|ocx|pdb|inf|com|bat|cmd|ps1|vbs|js|mjs|py|lnk|ico|png|log|jsonl?|ya?ml|toml|xml|ini|cfg|config|reg|",
-        r"txt|md|html?|csv|db|dat|bin|tmp|part|bak|old)(?:[^A-Za-z0-9]|$)"
+        r"txt|md|html?|csv|db|dat|bin|tmp|part|bak|old|appimage|deb|desktop|service|conf|sh)(?:[^A-Za-z0-9]|$)"
     ))
 });
 /// 자유 문장에 적힌 winget 패키지 ID와 프로그램 이름. `admin`이나 `MSI`가 사용자나 PC의 이름이어도 원인을 찾는 데 필요하다.
@@ -94,6 +94,17 @@ static USER_DIR: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?i)((?:\\|/|%5c|%2f)(?:users|documents and settings|docume~\d)(?:\\u005c|\\|/|%5c|%2f)+)((?:\\u[0-9a-f]{4}|[^\\/"'<>|:*?\r\n])+)"#,
     )
 });
+/// Linux의 홈 폴더, 이동식 디스크, 사용자 실행 폴더. 주소 속의 `/home/`은 앞에 글자가 있어 걸리지 않는다.
+#[cfg(not(windows))]
+static UNIX_USER: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r#"((?:^|file://|[^A-Za-z0-9._~%/<>\\@+\-])/(?:home|media|run/media)/|(?i:%2f(?:home|media|run%2fmedia)%2f)|(?:^|[^A-Za-z0-9._~%/<>\\@+\-])/run/user/)([^/\\"'<>|:*?\s]+)"#,
+    )
+});
+/// 폴더가 하나 이상 이어지는 Linux의 절대 경로. `/quiet`나 `소유자/이름`은 경로로 보지 않는다.
+#[cfg(not(windows))]
+static UNIX_START: LazyLock<Regex> =
+    LazyLock::new(|| regex(r#"(?:^|file://|[^A-Za-z0-9._~%/<>\\@+\-])(/)[^/\s:"'<>|]+/"#));
 static SEPARATOR: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)%5c|%2f|\\u005c"));
 static SID: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bS-1-5-21-\d+-\d+-\d+(?:-\d+)?"));
 static EMAIL: LazyLock<Regex> =
@@ -108,8 +119,22 @@ impl Redactor {
     /// 지금 로그인한 사용자와 PC의 이름을 가린다.
     pub fn system() -> Self {
         let read = |name: &str| std::env::var(name).unwrap_or_default();
-        let profile = read("USERPROFILE");
         let last = |path: &str| path.rsplit(['\\', '/']).next().unwrap_or_default().to_string();
+        #[cfg(not(windows))]
+        {
+            let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+            let short = host.split('.').next().unwrap_or_default().to_string();
+            return Self::with_names([
+                (read("USER"), "<user>"),
+                (read("LOGNAME"), "<user>"),
+                (last(read("HOME").trim_end_matches('/')), "<user>"),
+                (host, "<computer>"),
+                (short, "<computer>"),
+            ]);
+        }
+        #[cfg(windows)]
+        let profile = read("USERPROFILE");
+        #[cfg(windows)]
         Self::with_names([
             (read("USERNAME"), "<user>"),
             (last(&profile), "<user>"),
@@ -161,7 +186,7 @@ impl Redactor {
         match value {
             Value::String(text) if is_secret_field(name) && !text.is_empty() => *text = "<redacted>".into(),
             Value::String(text) if name == "install_location" => *text = self.apply_folder(text).text,
-            Value::String(text) if is_coded_field(name) || (FILE_FIELDS.contains(&name) && !text.contains(['\\', ':'])) => *text = self.apply_coded(text).text,
+            Value::String(text) if is_coded_field(name) || (FILE_FIELDS.contains(&name) && !text.contains(['\\', ':']) && !text.starts_with('/')) => *text = self.apply_coded(text).text,
             Value::String(text) => *text = self.apply(text).text,
             Value::Array(items) => {
                 // 명령의 인자 가운데 옵션 이름과 winget에 넘기는 정해진 값
@@ -205,6 +230,14 @@ impl Redactor {
         text = replace(text, &LONG_UNC, &share);
         text = replace(text, &UNC, &share);
         text = replace(text, &USER_DIR, &|c| user_dir(&c[1], &c[2]));
+        #[cfg(not(windows))]
+        {
+            text = replace(text, &UNIX_USER, &|c| {
+                // 주소에 적힌 경로는 구분자도 `%2F`로 적혀 있어 이름 뒤의 폴더까지 이어진다.
+                let rest = SEPARATOR.find(&c[2]).map_or("", |m| &c[2][m.start()..]);
+                Some(format!("{}{}{rest}", &c[1], if c[1].ends_with("/run/user/") { "<uid>" } else { "<user>" }))
+            });
+        }
         text = replace(text, &SID, &|_| Some("<sid>".into()));
         text = replace(text, &EMAIL, &|_| Some("<email>".into()));
         text = replace(text, &ONEDRIVE, &|c| Some(format!("{}<folder>", &c[1])));
@@ -232,8 +265,9 @@ impl Redactor {
 
     /// 폴더 경로만 든 값. 마지막 이름도 파일이 아니라 폴더이다.
     pub fn apply_folder(&self, path: &str) -> Redacted {
-        let Redacted { text, count } = self.apply(&format!("{}\\", path.trim_end_matches(['\\', '/'])));
-        Redacted { text: text.trim_end_matches('\\').to_string(), count }
+        let end = crate::paths::HOST.separator();
+        let Redacted { text, count } = self.apply(&format!("{}{end}", path.trim_end_matches(['\\', '/'])));
+        Redacted { text: text.trim_end_matches(end).to_string(), count }
     }
 
     /// 계정과 `?` · `#` 뒤를 지우고, 공개된 것을 확인하지 못한 저장소와 내부 주소는 이름까지 가린다.
@@ -384,7 +418,7 @@ impl Name {
 /// 문장 안의 경로가 어디서 끝나는지는 정확히 알 수 없어, 빈칸이 든 마지막 폴더 이름은 뒷부분이 남을 수 있다.
 fn hide_folders(text: &str) -> (String, usize) {
     let (mut out, mut at, mut count) = (String::with_capacity(text.len()), 0, 0);
-    while let Some(start) = PATH_START.captures_at(text, at) {
+    while let Some(start) = path_start(text, at) {
         let first = start.get(1).map_or(0..0, |m| m.range());
         // JSON으로 바뀐 글에서는 구분자가 `\\`이고, 하나뿐인 `\`는 `\n`이나 `\"`이다.
         let least = if first.len() == 1 { 1 } else { 2 };
@@ -407,7 +441,17 @@ fn hide_folders(text: &str) -> (String, usize) {
             let ends = separator < least || file.is_some_and(|len| name[len..].starts_with(char::is_whitespace));
             if !ends {
                 standard |= depth == 0 && STANDARD_FOLDER.is_match(name);
-                if standard || hidden {
+                #[cfg(windows)]
+                let mount = false;
+                // `/run/media/이름`은 이동식 디스크이고, 그 밖의 `/run`은 시스템 폴더이다.
+                #[cfg(not(windows))]
+                let mount = (depth == 0 && (UNIX_MOUNTS.contains(&name) || (name == "run" && after.starts_with("/media/"))))
+                        || (depth == 1 && name == "media" && text[..at].ends_with("/run/"));
+                #[cfg(not(windows))]
+                {
+                    standard |= depth == 0 && !mount && UNIX_FOLDERS.contains(&name);
+                }
+                if standard || hidden || mount {
                     out.push_str(name);
                 } else {
                     out.push_str("<folder>");
@@ -435,6 +479,25 @@ fn hide_folders(text: &str) -> (String, usize) {
     (out, count)
 }
 
+fn path_start(text: &str, at: usize) -> Option<Captures<'_>> {
+    let drive = PATH_START.captures_at(text, at);
+    #[cfg(not(windows))]
+    {
+        let start = |c: &Captures| c.get(1).map_or(usize::MAX, |m| m.start());
+        return drive.into_iter().chain(UNIX_START.captures_at(text, at)).min_by_key(start);
+    }
+    #[cfg(windows)]
+    drive
+}
+
+/// 프로그램과 시스템 파일이 있는 폴더. 사람이나 회사의 이름이 들어가지 않아 그대로 남긴다. 홈 폴더의 이름은 먼저 가린다.
+#[cfg(not(windows))]
+const UNIX_FOLDERS: [&str; 18] = [
+    "bin", "boot", "dev", "etc", "home", "lib", "lib64", "opt", "proc", "root", "run", "sbin", "snap", "sys", "tmp", "usr", "var", "lost+found",
+];
+#[cfg(not(windows))]
+const UNIX_MOUNTS: [&str; 3] = ["media", "mnt", "srv"];
+
 /// Windows가 만든 짧은 이름(`ADMINI~1`)의 경로. 한글 이름은 규칙으로 짐작할 수 없는 글자로 바뀌어 직접 묻는다.
 #[cfg(windows)]
 fn short_path(path: &str) -> String {
@@ -443,11 +506,6 @@ fn short_path(path: &str) -> String {
     let mut buffer = [0u16; 1024];
     let len = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
     String::from_utf16_lossy(buffer.get(..len).unwrap_or_default())
-}
-
-#[cfg(not(windows))]
-fn short_path(_path: &str) -> String {
-    String::new()
 }
 
 #[cfg(test)]

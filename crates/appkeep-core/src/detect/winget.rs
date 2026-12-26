@@ -298,6 +298,9 @@ pub fn combine_winget_lists(
 /// winget 전체 목록과 업그레이드 가능 목록(`--include-unknown`)을 병렬 조회한다.
 /// 형식 불일치나 실행 실패 시 빈 목록을 정상으로 간주하지 않고 오류를 반환한다.
 pub async fn scan_winget() -> (Vec<WingetRawEntry>, Option<Message>) {
+    if cfg!(not(windows)) {
+        return (Vec::new(), None);
+    }
     let mut errors = Vec::new();
     let (all_res, up_res) = tokio::join!(
         run_winget(&[

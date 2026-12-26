@@ -1,6 +1,7 @@
 //! @file autostart.rs
 //! @brief 프로그램을 가리키는 자동 시작 등록 조회(지우지 않음)
 
+use crate::paths::folder_key;
 use crate::state::normalize_exe_path_key;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -24,7 +25,7 @@ pub struct AutostartEntry {
 /// 설치 폴더나 실행 파일 경로가 들어 있는 자동 시작 등록을 찾는다. 권한이 없어 읽지 못한 것은 건너뛴다.
 pub fn find(install_location: Option<&str>, executable_path: Option<&str>) -> Vec<AutostartEntry> {
     let needles: Vec<String> = install_location
-        .map(|dir| format!("{}\\", normalize_exe_path_key(dir)))
+        .map(folder_key)
         // 드라이브 루트처럼 짧은 경로는 다른 프로그램까지 걸린다.
         .filter(|dir| dir.len() > 4)
         .into_iter()
@@ -34,8 +35,11 @@ pub fn find(install_location: Option<&str>, executable_path: Option<&str>) -> Ve
         return Vec::new();
     }
     let mut found = registered_values(&needles);
-    for dir in startup_dirs() {
-        found.extend(matching_files(&dir, &needles, AutostartKind::StartupFolder));
+    for (dir, kind) in startup_dirs() {
+        found.extend(matching_files(&dir, &needles, kind));
+    }
+    if cfg!(not(windows)) {
+        return found;
     }
     let tasks = Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
         .join("System32")
@@ -45,16 +49,35 @@ pub fn find(install_location: Option<&str>, executable_path: Option<&str>) -> Ve
 }
 
 fn mentions(text: &str, needles: &[String]) -> bool {
-    let text = text.replace('/', "\\").to_lowercase();
+    let text = if cfg!(windows) { text.replace('/', "\\").to_lowercase() } else { text.to_string() };
     needles.iter().any(|n| text.contains(n))
 }
 
-fn startup_dirs() -> Vec<PathBuf> {
+#[cfg(windows)]
+fn startup_dirs() -> Vec<(PathBuf, AutostartKind)> {
     ["APPDATA", "ProgramData"]
         .iter()
         .filter_map(|name| std::env::var_os(name))
         .map(|base| PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs\Startup"))
+        .map(|dir| (dir, AutostartKind::StartupFolder))
         .collect()
+}
+
+/// 로그인할 때 여는 프로그램의 desktop 파일과, 사용자나 관리자가 만든 systemd 유닛
+#[cfg(not(windows))]
+fn startup_dirs() -> Vec<(PathBuf, AutostartKind)> {
+    let config = crate::state::xdg_dir("XDG_CONFIG_HOME", ".config");
+    let in_config = |name: &str, kind| config.as_ref().map(|dir| (dir.join(name), kind));
+    [
+        in_config("autostart", AutostartKind::StartupFolder),
+        Some((PathBuf::from("/etc/xdg/autostart"), AutostartKind::StartupFolder)),
+        in_config("systemd/user", AutostartKind::Service),
+        Some((PathBuf::from("/etc/systemd/user"), AutostartKind::Service)),
+        Some((PathBuf::from("/etc/systemd/system"), AutostartKind::Service)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// 바로 가기(.lnk)와 예약 작업 파일에는 대상 경로가 ANSI 또는 UTF-16으로 그대로 들어 있다.
@@ -69,7 +92,7 @@ fn matching_files(root: &Path, needles: &[String], kind: AutostartKind) -> Vec<A
                 pending.push(path);
                 continue;
             }
-            if meta.len() > 1024 * 1024 {
+            if meta.len() > 1024 * 1024 || (cfg!(not(windows)) && meta.is_symlink()) {
                 continue;
             }
             let Ok(bytes) = fs::read(&path) else { continue };
@@ -145,6 +168,20 @@ fn registered_values(_needles: &[String]) -> Vec<AutostartEntry> {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
+    #[test]
+    fn finds_programs_in_desktop_files_and_units() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("sample.desktop"), "[Desktop Entry]\nExec=\"/opt/Sample/sample\" --hidden\n").unwrap();
+        fs::write(dir.path().join("other.desktop"), "[Desktop Entry]\nExec=/opt/sample/sample\n").unwrap();
+        // 켜 둔 유닛은 `*.wants` 폴더의 링크로도 보인다. 같은 유닛을 두 번 보여 주지 않는다.
+        fs::create_dir(dir.path().join("default.target.wants")).unwrap();
+        std::os::unix::fs::symlink("../sample.desktop", dir.path().join("default.target.wants/sample.desktop")).unwrap();
+        let found = matching_files(dir.path(), &["/opt/Sample/".to_string()], AutostartKind::Service);
+        assert_eq!(found.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["sample.desktop"]);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn finds_paths_in_ansi_and_utf16_files() {
         let dir = tempfile::tempdir().unwrap();

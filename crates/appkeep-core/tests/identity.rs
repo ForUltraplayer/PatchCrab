@@ -46,6 +46,7 @@ fn keys(portable_path: &str) -> Vec<(String, String)> {
         install_location: None,
         executable_path: portable_path.into(),
         github_zone: None,
+        update_repo: None,
         downloads_origin: None,
         site_origin: None,
         manual_registered: false,
@@ -103,4 +104,25 @@ fn windows_ids_and_keys_do_not_change() {
     assert_eq!(normalize_exe_path_key(r"\\Server\Share\App.exe"), r"\\server\share\app.exe");
     assert_eq!(normalize_exe_path_key("/opt/Foo/Bar"), r"\opt\foo\bar");
     assert_eq!(stable_app_id("Mirror", r"portable:C:\Tools\Mirror\Mirror.EXE"), "mirror-6d4acb97");
+}
+
+/// 경로가 아닌 항목의 ID는 Windows와 같고, 경로는 적힌 그대로 구분한다.
+#[cfg(not(windows))]
+#[test]
+fn linux_ids_and_keys_do_not_change() {
+    let mirror = keys("/opt/Mirror/Mirror");
+    assert_eq!(
+        mirror,
+        expected(&[
+            ("sample-editor-57fc9ce1", r"reg:arp\machine\x64\sampleeditor"),
+            ("app-c1e06586", r"reg:arp\user\x64\한글 도구"),
+            ("sample-tool-a8f950b8", "winget:acme.sampletool"),
+            ("mirror-5ba3fb67", "portable:/opt/Mirror/Mirror"),
+            ("acme-cli-96e64eee", "npm:@acme/cli"),
+            ("ruff-a40a0508", "uv:ruff"),
+        ])
+    );
+    assert_ne!(mirror[3].0, keys("/opt/mirror/Mirror")[3].0);
+    assert_eq!(normalize_exe_path_key(r"/opt/a\b/"), r"/opt/a\b");
+    assert_ne!(stable_app_id("Mirror", "portable:/opt/Mirror/Mirror"), stable_app_id("Mirror", "portable:/opt/mirror/Mirror"));
 }

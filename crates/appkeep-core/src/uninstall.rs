@@ -6,6 +6,7 @@ use crate::diagnostics::run::Recorder;
 use crate::detect::{pe_version, portable, registry, tool_command, winget};
 use crate::message::Message;
 use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, SCHEMA_VERSION, SourceKind, sentence};
+use crate::paths::folder_key;
 use crate::state::{AppPaths, ConfigStore, InventoryStore, normalize_exe_path_key, write_json_atomic};
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::sys::{self, ShellExecOutcome};
@@ -388,7 +389,7 @@ fn protected_kind(app: &AppEntry) -> Option<Blocked> {
                 .into_iter()
                 .flatten()
                 .map(|p| normalize_exe_path_key(p))
-                .any(|p| own == p || own.starts_with(&format!("{p}\\")))
+                .any(|p| own == p || own.starts_with(&folder_key(&p)))
         });
     let winget_id = app.winget.as_ref().map_or("", |w| w.package_id.as_str());
     let protected_id = PROTECTED_WINGET_IDS
@@ -563,6 +564,10 @@ fn portable_target(
     let key = |p: &Path| normalize_exe_path_key(&p.to_string_lossy());
     let own = key(&path);
     let protected = || (UninstallBlock::ProtectedFolder, msg!(UninstallBlockedFolder, path = path.display()));
+    if cfg!(not(windows)) && meta.file_type().is_symlink() {
+        let real = fs::canonicalize(&path).map_err(|_| gone())?;
+        return Err((UninstallBlock::ProtectedFolder, msg!(UninstallBlockedLink, path = real.display())));
+    }
     if !path.is_absolute() || meta.file_type().is_symlink() || path.components().any(|c| c.as_os_str() == "..") {
         return Err(protected());
     }
@@ -570,13 +575,13 @@ fn portable_target(
         return Ok(path);
     }
     // 실행 파일이 폴더 밖에 있으면 폴더가 이 프로그램의 것인지 알 수 없다.
-    if !key(&exe).starts_with(&format!("{own}\\")) {
+    if !key(&exe).starts_with(&folder_key(&own)) {
         return Err(protected());
     }
     let holds_protected = protected_folders(config)
         .iter()
         .map(|p| key(p))
-        .any(|p| p == own || p.starts_with(&format!("{own}\\")));
+        .any(|p| p == own || p.starts_with(&folder_key(&own)));
     if portable::is_drive_root(&path) || holds_protected {
         return Err(protected());
     }
@@ -586,7 +591,7 @@ fn portable_target(
             .flatten()
             .any(|p| {
                 let other = normalize_exe_path_key(p);
-                other == own || other.starts_with(&format!("{own}\\"))
+                other == own || other.starts_with(&folder_key(&own))
             })
     });
     match shares {
@@ -597,7 +602,7 @@ fn portable_target(
 
 /// 이 폴더 자체와 이 폴더를 포함하는 상위 폴더는 옮기지 않는다.
 pub(crate) fn protected_folders(config: &AppConfig) -> Vec<PathBuf> {
-    let from_env = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let from_env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let mut dirs: Vec<PathBuf> = portable::effective_portable_dirs(&config.portable_dirs)
         .into_iter()
         .map(|(dir, _)| dir)
@@ -616,6 +621,29 @@ pub(crate) fn protected_folders(config: &AppConfig) -> Vec<PathBuf> {
         );
         dirs.push(profile);
     }
+    #[cfg(not(windows))]
+    {
+        dirs.extend(
+            [
+                "/home", "/root", "/opt", "/usr", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/share", "/usr/games", "/usr/local", "/usr/local/bin",
+                "/usr/local/lib", "/usr/local/share", "/bin", "/sbin", "/lib", "/etc", "/var", "/var/lib", "/srv", "/mnt", "/media", "/snap", "/boot",
+                "/tmp",
+            ]
+            .map(PathBuf::from),
+        );
+        if let Some(home) = from_env("HOME") {
+            dirs.extend(
+                [
+                    ".local", ".local/bin", ".local/share", ".local/state", ".local/lib", ".config", ".cache", "bin", "Applications", "Desktop",
+                    "Documents", "Downloads", "Pictures", "Music", "Videos", "snap", ".var",
+                ]
+                .map(|d| home.join(d)),
+            );
+            // `~/다운로드`처럼 언어에 따라 이름이 다른 폴더도 사용자가 정한 이름으로 막는다.
+            dirs.extend(detect::zone::user_dirs());
+            dirs.push(home);
+        }
+    }
     dirs
 }
 
@@ -632,7 +660,7 @@ fn other_programs(dir: &Path, main_exe: Option<&str>) -> Vec<String> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+        .filter(|p| detect::program::is_program_file(p))
         .filter(|p| product(p).is_some_and(|name| Some(&name) != own.as_ref()))
         .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
         .collect();

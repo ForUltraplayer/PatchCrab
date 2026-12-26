@@ -5,8 +5,9 @@ use crate::diagnostics::run::{self, Interruption};
 use crate::state::AppPaths;
 use crate::{AppKeepError, Result};
 use std::fs::{self, File, TryLockError};
+use std::time::Duration;
 
-/// 잠금은 파일이 아니라 열린 핸들에 걸린다. 프로세스가 비정상으로 끝나도 Windows가 핸들을 닫으면서 풀어,
+/// 잠금은 파일이 아니라 열린 핸들에 걸린다. 프로세스가 비정상으로 끝나도 운영체제가 핸들을 닫으면서 풀어,
 /// 파일이 남아 있어도 다음 실행이 막히지 않는다. 데이터 폴더가 다르면 서로 막지 않는다.
 #[derive(Debug)]
 pub struct RunLock {
@@ -32,7 +33,15 @@ impl RunLock {
             fs::create_dir_all(parent)?;
         }
         let file = File::options().create(true).truncate(false).write(true).open(path)?;
-        match file.try_lock() {
+        let mut locked = file.try_lock();
+        // Linux에서는 다른 명령을 시작하는 짧은 동안 그 프로세스도 방금 닫은 잠금을 함께 갖는다.
+        for _ in 0..if cfg!(windows) { 0 } else { 10 } {
+            if matches!(locked, Err(TryLockError::WouldBlock)) {
+                std::thread::sleep(Duration::from_millis(20));
+                locked = file.try_lock();
+            }
+        }
+        match locked {
             Ok(()) => Ok(Self { _file: file }),
             Err(TryLockError::WouldBlock) => Err(AppKeepError::Busy(msg!(AnotherRunActive))),
             Err(TryLockError::Error(e)) => Err(e.into()),

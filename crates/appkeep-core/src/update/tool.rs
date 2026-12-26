@@ -9,7 +9,7 @@ use crate::model::{AppEntry, PackageInfo, PackageManager};
 use crate::state::normalize_exe_path_key;
 use crate::update::sys;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 use tokio::process::Command;
@@ -70,7 +70,11 @@ pub async fn install_version(
 ) -> Result<ToolInstallOutcome, Message> {
     let manager = manager_name(pkg.manager);
     let args = tool_command::install_args(pkg, version).ok_or_else(|| msg!(ToolUpdateUnavailable, name = &pkg.name))?;
-    let exe = find_manager(pkg.manager).ok_or_else(|| msg!(ToolManagerMissing, manager = manager))?;
+    let found = match (pkg.manager, app.install_location.as_deref()) {
+        (PackageManager::Npm, Some(path)) => npm::owner_of(Path::new(path)).await,
+        _ => tool_command::managers(pkg.manager).into_iter().next(),
+    };
+    let exe = found.ok_or_else(|| msg!(ToolManagerMissing, manager = manager))?;
     let mut cmd = Command::new(&exe);
     cmd.args(&args)
         .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
@@ -81,6 +85,9 @@ pub async fn install_version(
     // 현재 폴더의 프로젝트 설정(.npmrc, uv.toml)이 섞이지 않게 한다.
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
+    }
+    if let Some(path) = tool_command::path_with(&exe) {
+        cmd.env("PATH", path);
     }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -96,15 +103,6 @@ pub async fn install_version(
         installed_version: read_installed(app).await?.and_then(|e| e.version),
         exit_code: output.status.code(),
         error_detail: error_tail(&String::from_utf8_lossy(&output.stderr)),
-    })
-}
-
-fn find_manager(manager: PackageManager) -> Option<PathBuf> {
-    tool_command::find_on_path(match (manager, cfg!(windows)) {
-        (PackageManager::Npm, true) => "npm.cmd",
-        (PackageManager::Npm, false) => "npm",
-        (PackageManager::Uv, true) => "uv.exe",
-        (PackageManager::Uv, false) => "uv",
     })
 }
 

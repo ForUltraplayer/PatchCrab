@@ -14,7 +14,7 @@ const PYPI_HOST: &str = "pypi.org";
 
 /// uv가 없으면 빈 결과를 돌려준다.
 pub async fn scan_uv() -> ToolScan {
-    let Some(uv) = tool_command::find_on_path(if cfg!(windows) { "uv.exe" } else { "uv" }) else {
+    let Some(uv) = tool_command::managers(PackageManager::Uv).into_iter().next() else {
         return ToolScan::default();
     };
     match tool_command::run(&uv, &["tool", "dir", "--color", "never"]).await {

@@ -66,7 +66,7 @@ fn read_marker(paths: &AppPaths) -> Option<Marker> {
 }
 
 fn marker_path(paths: &AppPaths) -> PathBuf {
-    paths.cache_dir.join("running.json")
+    paths.data_dir.join("running.json")
 }
 
 /// 한 번의 실행을 로그와 `running.json`에 남긴다.
