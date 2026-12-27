@@ -640,7 +640,17 @@ export const SAMPLES = {
   // 다른 패키지도 바꿔야 해서 실패한 `.deb`. 다시 하면 그 카드에서 확인받는다.
   debretry: {
     ...base,
-    qaPlan: plan([item("deb", "Sample Deb", { management: "github", method: "github_deb", winget_id: null, winget_source: null, upgrade_behavior: null })]),
+    qaPlan: plan([
+      item("deb", "Sample Deb", {
+        management: "github",
+        method: "github_deb",
+        winget_id: null,
+        winget_source: null,
+        upgrade_behavior: null,
+        selected_asset: asset("sample-deb_1.5.0_amd64.deb", 12000000, "asset_installer"),
+        verification: { kind: "github_digest", expected_sha256: null, checksum_asset_name: null, warning: null },
+      }),
+    ]),
     qaRun: run([result("deb", "Sample Deb", "failed", message("result_system_changes", { packages: "libsample1" }), { method: "github_deb", block_code: "system_changes" })]),
   },
   systemchanges: {
