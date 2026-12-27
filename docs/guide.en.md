@@ -32,7 +32,7 @@
 ## Command line
 
 ```powershell
-# Scan installed software (no network requests)
+# Scan installed apps (no GitHub/npm/PyPI checks; on Windows, winget itself contacts its sources)
 pcrab scan --json
 
 # Check GitHub releases, winget upgrades, and security data
@@ -104,7 +104,10 @@ See [docs/cli.md](cli.md) (Korean) for the full command table, options, `--lang`
 | Log path | Windows: `%LOCALAPPDATA%\PatchCrab\logs`<br>Linux: `~/.local/share/patchcrab/logs`<br>(safe to delete once the app is closed) |
 
 - The installer puts the app and the CLI in `%LOCALAPPDATA%\Programs\PatchCrab`, which is separate from the settings and data above.
-- Uninstalling PatchCrab keeps your settings, history, and backups. To delete them too, select the option in the uninstaller and confirm once more.
+- The Windows installer asks whether to add the `pcrab` command to your PATH. If you don't choose it, PATH isn't changed. The `deb` installs `/usr/bin/pcrab`.
+- If WebView2 is missing, the installer downloads it from Microsoft, which is the only time installing needs the internet. The portable ZIP doesn't install it but shows where to get it.
+- PatchCrab appears in its own list but doesn't replace itself. Run the new installer from the releases page; your settings and history are kept.
+- Uninstall from Windows `Settings` → `Apps`. Your settings, history, and backups are kept. To delete them too, select the option in the uninstaller and confirm once more.
 - If you used the portable ZIP, delete the folder you extracted, and delete the folders above if you no longer need the data. Without the backups, portable apps you updated can't be rolled back.
 
 ## What was checked in the previews
@@ -129,4 +132,4 @@ See [docs/cli.md](cli.md) (Korean) for the full command table, options, `--lang`
 - **Linux limits**: Security information isn't checked for distribution packages. apt packages and apps installed from a `.deb` can't be rolled back. To get administrator rights from the app, your desktop needs a program that shows the password prompt (a PolicyKit authentication agent).
 - Security information and update impact tiers (`Low impact`, `Medium impact`, `High impact`, `Unclassified`) are independent. `High impact` apps are excluded from `Select all` even for a security fix (unless `High` is the only impact filter turned on).
 - A maker calling a release a security fix never triggers `Security fix` or shortens the 3-day `Just released` waiting period.
-- See [docs/security-data.md](security-data.md) (Korean) for remaining limits (dependencies not scanned, 9 supported winget products, latest 100 GitHub advisories, npm GHSA/origin caveats).
+- See [Security data and outbound values](security-data.en.md) for remaining limits (dependencies not scanned, 9 supported winget products, latest 100 GitHub advisories, npm GHSA/origin caveats).

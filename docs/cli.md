@@ -83,7 +83,7 @@ pcrab check --id sample-app-1a2b3c4d --json
 
 | 명령 | 인자 · 옵션 | 설명 |
 |---|---|---|
-| `scan` | 없음 | 레지스트리 · winget · 무설치 폴더 · npm/uv 전역 도구 탐색 및 프로그램 목록 저장(확정한 winget ID는 winget으로 조회)<br>Linux: apt · flatpak · snap 패키지 · 무설치 폴더 · npm/uv 전역 도구 탐색 |
+| `scan` | 없음 | 레지스트리 · winget · 무설치 폴더 · npm/uv 전역 도구 탐색 및 프로그램 목록 저장(확정한 winget ID는 winget으로 조회 · Windows에서 winget은 자체 출처에 접속함)<br>Linux: apt · flatpak · snap 패키지 · 무설치 폴더 · npm/uv 전역 도구 탐색 |
 | `check` | `--id <ID>` · `--force` · `--no-rescan` | GitHub 릴리스 · winget 업데이트 · 보안 자료 확인(`--force` 시 1시간 동안 보관한 이전 확인 결과를 쓰지 않고 ETag 조건부 재확인, `--no-rescan` 시 프로그램 탐색 생략)<br>Linux: apt는 이 PC의 패키지 목록과 비교, flatpak · snap은 저장소에 조회 |
 | `refresh-index` | 없음 | Linux 전용. `sudo apt-get update`로 apt의 패키지 목록을 새로 받음(프로그램은 업데이트하지 않음)<br>아래 `Linux에서 사용` 참조 |
 | `list` | `--outdated` · `--recent` · `--needs-check` · `--up-to-date` · `--untracked` · `--ignored` · `--unlinked` · `--unknown-origin` · `--status <값>` · `--security` · `--source <값>` · `--risk <값>` · `--received` · `--query <검색어>` · `--limit <N>` | 저장된 프로그램 목록 필터링 출력(`--received`는 다운로드 파일만 표시, `--query`는 이름 · 게시자 · 저장소 · 패키지 ID · 메모 검색, `--unknown-origin`은 서명 없음 우선 정렬) |

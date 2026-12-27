@@ -17,7 +17,7 @@ Issues are public. Leave out passwords, tokens, and personal paths, and open a d
 
 1. For a large change, agree on the direction in an issue first. Automatic updates, scheduled runs, and background services won't be added.
 2. Test without changing real apps. The automated tests use a fake winget and temporary folders. When you run PatchCrab yourself, point `PATCHCRAB_DATA_DIR` to an empty folder.
-3. If you change text in the app or CLI, change Korean, English, and Japanese together and follow the [glossary](docs/glossary.md) (Korean). Update the Korean and English versions of the README, the user guide, and this document together.
+3. If you change text in the app or CLI, change Korean, English, and Japanese together and follow the [glossary](docs/glossary.md) (Korean). Update the Korean and English versions of the README, the user guide, the security data document, and this document together.
 4. Make sure `cargo test --workspace`, `npm run build`, and `npm test` pass. If you changed the screens, run `npm run check:screens` too.
 5. Keep personal information such as names, email addresses, and real app lists out of code, test data, and screenshots.
 
