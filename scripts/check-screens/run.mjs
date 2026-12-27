@@ -562,6 +562,11 @@ async function checkConfirm(lang, theme, size) {
   await tap(PLAN_BOX);
   await capture(name("systemchanges-ticked"));
   expect(name("systemchanges"), (await focused()) === "box:plan" && !(await runDisabled()), `모두 고른 뒤 초점이 옮겨지거나 실행할 수 없음: ${await focused()}`);
+  // 함께 바뀌는 패키지의 동의는 그 카드에 이름이 있는 프로그램에만 보낸다.
+  await answer({ execute_update_plan: { held: {} } });
+  await click(RUN);
+  const granted = Object.entries((await sent("execute_update_plan"))[0]?.consents ?? {}).filter(([, c]) => c.allow_system_changes).map(([id]) => id);
+  expect(name("systemchanges"), granted.join() === "sample-editor", `함께 바뀌는 패키지의 동의를 보낸 곳: ${granted.join()}`);
   await call("Emulation.setEmulatedMedia", { features: [] });
 
   await go("risky", "&qaUpdate=confirm");
