@@ -12,8 +12,8 @@ use patchcrab_core::model::{
 };
 use patchcrab_core::state::{AppPaths, InventoryStore};
 use patchcrab_core::update::{
-    BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
-    UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, close_app as core_close_app,
+    AppConsents, BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
+    UpdatePlan, UpdateRunSummary, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen::{self, ReopenTarget}, execute_update_plan as core_execute_update_plan,
     handoff::ConfirmedPlan,
     prepare_update_plan as core_prepare_update_plan, refresh_package_index as core_refresh_package_index, rollback_any, sys,
@@ -724,7 +724,7 @@ async fn execute_update_plan(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, RunSlot>,
     plan_id: String,
-    options: UpdateExecuteOptions,
+    consents: AppConsents,
 ) -> Result<UpdateRunPayload, Message> {
     let control = RunControl::default();
     let paths = AppPaths::resolve();
@@ -733,7 +733,7 @@ async fn execute_update_plan(
     let progress = move |ev: patchcrab_core::update::UpdateProgressEvent| {
         let _ = handle.emit("update-progress", &ev);
     };
-    let result = core_execute_update_plan(running.lock(), &paths, &plan_id, &options, control, Some(&progress)).await;
+    let result = core_execute_update_plan(running.lock(), &paths, &plan_id, consents, control, Some(&progress)).await;
     let run = result?;
     let CheckPayload { snapshot, summary } = reload_view(&paths)?;
     Ok(UpdateRunPayload {
@@ -764,7 +764,7 @@ async fn execute_admin_plan(
     state: tauri::State<'_, RunSlot>,
     confirmed: tauri::State<'_, ConfirmedPlan>,
     plan_id: String,
-    options: UpdateExecuteOptions,
+    consents: AppConsents,
 ) -> Result<UpdateRunPayload, Message> {
     // 관리자 확인을 거절하거나 다른 실행과 겹쳐 시작하지 못하면 같은 계획으로 다시 누를 수 있게 남겨 둔다.
     let plan = confirmed.get(&plan_id)?;
@@ -772,7 +772,7 @@ async fn execute_admin_plan(
     let control = RunControl::default();
     let paths = AppPaths::resolve();
     let running = begin_run(&app_handle, &state, &paths, control.clone()).await?;
-    let handoff = Handoff::create(running.lock(), &paths, &plan, &options)?;
+    let handoff = Handoff::create(running.lock(), &paths, &plan, &consents)?;
     let _seat = running.hand_over();
     let handle = app_handle.clone();
     let progress = move |ev: patchcrab_core::update::UpdateProgressEvent| {

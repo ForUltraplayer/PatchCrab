@@ -12,7 +12,7 @@ use patchcrab_core::uninstall::{UninstallBlock, UninstallRuntime, execute_uninst
 use patchcrab_core::update::run_lock::RunLock;
 use patchcrab_core::update::system::{Elevation, SystemRunner};
 use patchcrab_core::update::{
-    BlockCode, HistoryOutcome, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, UpdateRuntime,
+    AppConsents, BlockCode, Consent, HistoryOutcome, UpdateExecuteOptions, UpdatePlan, UpdateRunSummary, UpdateRuntime,
     execute_update_plan_with_runtime, prepare_update_plan_with_client, rollback_any,
 };
 use chrono::Utc;
@@ -174,9 +174,9 @@ impl Distro {
         prepare_update_plan_with_client(&self.paths, &ids, &HashMap::new(), None, Some(&self.runtime())).await.unwrap()
     }
 
-    async fn execute(&self, plan: &UpdatePlan, options: &UpdateExecuteOptions) -> UpdateRunSummary {
+    async fn execute(&self, plan: &UpdatePlan, consent: impl Into<Consent>) -> UpdateRunSummary {
         let stop = Arc::new(AtomicBool::new(false));
-        execute_update_plan_with_runtime(&self.paths, &plan.plan_id, options, stop, &self.runtime(), None).await.unwrap()
+        execute_update_plan_with_runtime(&self.paths, &plan.plan_id, consent, stop, &self.runtime(), None).await.unwrap()
     }
 
     fn uninstall_runtime(&self) -> UninstallRuntime {
@@ -431,8 +431,8 @@ async fn a_restart_mark_that_was_already_there_is_noticed_again() {
 }
 
 /// 받은 `.deb`를 설치했던 프로그램과, 그 저장소의 새 배포 파일 하나
-async fn deb_app(distro: &Distro, deb: &str) -> AppEntry {
-    distro.write("local/demo", "");
+async fn deb_app(distro: &Distro, name: &str, deb: &str) -> AppEntry {
+    distro.write(&format!("local/{name}"), "");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/demo_2.0_{ARCH}.deb", listener.local_addr().unwrap());
     let body = deb.replace("ARCH", ARCH);
@@ -443,7 +443,7 @@ async fn deb_app(distro: &Distro, deb: &str) -> AppEntry {
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });
-    let mut app = distro.scan().await.remove(0);
+    let mut app = named(&distro.scan().await, name).clone();
     app.github = serde_json::from_value(serde_json::json!({
         "owner": "demo", "repo": "demo", "full_name": "demo/demo", "html_url": "https://github.com/demo/demo",
         "original_full_name": null, "owner_changed": false, "repo_renamed": false, "archived": null, "evidence": {"kind": "user_manual"}
@@ -474,7 +474,7 @@ async fn a_deb_is_installed_only_when_it_is_newer_and_really_installed() {
     ] {
         let distro = Distro::new(&[("demo", installed, installed)]);
         distro.write("act", act);
-        let app = deb_app(&distro, deb).await;
+        let app = deb_app(&distro, "demo", deb).await;
         let run = distro.execute(&distro.plan(std::slice::from_ref(&app)).await, &unverified()).await;
         assert_eq!(run.results[0].outcome, expected, "{deb:?} {:?}", run.results[0]);
         let log = distro.log();
@@ -483,12 +483,54 @@ async fn a_deb_is_installed_only_when_it_is_newer_and_really_installed() {
     }
 }
 
+fn only(apps: &[(&AppEntry, UpdateExecuteOptions)]) -> AppConsents {
+    AppConsents(apps.iter().map(|(app, given)| (app.id.clone(), given.clone())).collect())
+}
+
+/// 함께 바뀌는 패키지를 apt 목록이나 다른 `.deb`에서 확인받았어도, 처음 설치하는 `.deb`는 그 결과를 본 뒤에 따로 확인받는다.
+#[tokio::test]
+async fn a_new_deb_is_not_covered_by_the_consent_of_other_apps() {
+    let distro = Distro::new(&[("alpha", "1.0", "2.0"), ("fresh", "1.0", "1.0"), ("retried", "1.0", "1.0")]);
+    distro.write("simsh", "case \"$*\" in *alpha=*) echo 'Remv old [1.0]';; *.deb*) echo 'Inst extra (1.0 Demo:1)';; esac");
+    distro.write("act", "for a in \"$@\"; do case \"$a\" in *.deb) printf 2.0 > \"$D/state/$(head -n 1 \"$a\")\";; esac; done");
+    let retried = deb_app(&distro, "retried", "retried\n2.0\nARCH\n").await;
+    let fresh = deb_app(&distro, "fresh", "fresh\n2.0\nARCH\n").await;
+    let alpha = named(&distro.scan().await, "alpha").clone();
+    let apps = distro.save(vec![fresh.clone(), retried.clone(), alpha.clone()]);
+    let plan = distro.plan(&apps).await;
+    let unverified = UpdateExecuteOptions { allow_unverified: true, ..UpdateExecuteOptions::default() };
+    let both = UpdateExecuteOptions { allow_unverified: true, ..allow() };
+    let run = distro.execute(&plan, only(&[(&fresh, unverified), (&retried, both), (&alpha, allow())])).await;
+    let blocked: Vec<_> = run.results.iter().filter_map(|r| r.block_code.map(|code| (&r.app_id, code))).collect();
+    assert_eq!(blocked, [(&fresh.id, BlockCode::SystemChanges)], "{:?}", run.results);
+    assert_eq!(run.succeeded, 2, "{:?}", run.results);
+    assert_eq!(fs::read_to_string(distro.dir.path().join("state/fresh")).unwrap(), "1.0");
+    assert_eq!(distro.log().len(), 2, "{:?}", distro.log());
+}
+
+/// 확인받은 apt 항목과 그렇지 않은 항목을 한 명령으로 묶지 않는다.
+#[tokio::test]
+async fn an_apt_app_without_consent_does_not_join_the_command() {
+    for (first, second) in [("alpha", "beta"), ("beta", "alpha")] {
+        let distro = Distro::new(&[("alpha", "1.0", "2.0"), ("beta", "1.0", "2.0")]);
+        distro.write("simsh", "case \"$*\" in *alpha=*) echo 'Remv old-alpha [1.0]';; esac; case \"$*\" in *beta=*) echo 'Remv old-beta [1.0]';; esac");
+        let apps = distro.scan().await;
+        let plan = distro.plan(&apps).await;
+        assert_eq!(plan.also_changed.len(), 2);
+        let run = distro.execute(&plan, only(&[(named(&apps, first), allow())])).await;
+        assert_eq!(outcome(&run, named(&apps, first)), HistoryOutcome::Succeeded, "{:?}", run.results);
+        let blocked = run.results.iter().find(|r| r.app_id == named(&apps, second).id).unwrap();
+        assert_eq!(blocked.block_code, Some(BlockCode::SystemChanges));
+        assert!(distro.log().len() == 1 && distro.log()[0].ends_with(&format!(" {first}=2.0")), "{:?}", distro.log());
+    }
+}
+
 #[tokio::test]
 async fn a_deb_replaced_after_the_check_is_not_installed() {
     let distro = Distro::new(&[("demo", "1.0", "1.0")]);
     // 모의 실행까지 마친 뒤 받은 파일이 바뀐 상황
     distro.write("simsh", "for f in \"$@\"; do :; done; echo changed >> \"$f\"");
-    let app = deb_app(&distro, "demo\n2.0\nARCH\n").await;
+    let app = deb_app(&distro, "demo", "demo\n2.0\nARCH\n").await;
     let options = UpdateExecuteOptions { allow_unverified: true, ..allow() };
     let run = distro.execute(&distro.plan(std::slice::from_ref(&app)).await, &options).await;
     assert_eq!(run.results[0].outcome, HistoryOutcome::Failed);

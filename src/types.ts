@@ -865,7 +865,8 @@ export interface DownloadEstimate {
   shortages?: { app_id: string; app_name: string; drive: string; needed_bytes: number; free_bytes: number }[];
 }
 
-export interface UpdateExecuteOptions {
+/** 프로그램 하나에 받은 확인 */
+export interface ItemConsent {
   allow_unverified: boolean;
   allow_owner_change: boolean;
   allow_protected: boolean;
@@ -880,6 +881,9 @@ export interface UpdateExecuteOptions {
   allow_locale_change: boolean;
   allow_system_changes: boolean;
 }
+
+/** 프로그램 ID마다 따로 받은 확인. 없는 프로그램은 확인받지 않은 것이다. */
+export type UpdateExecuteOptions = Record<string, ItemConsent>;
 
 /** 끝난 항목의 결과별 개수 */
 export type OutcomeCounts = Record<Exclude<HistoryOutcome, "rolled_back" | "uninstalled">, number> & {

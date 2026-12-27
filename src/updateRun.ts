@@ -5,6 +5,7 @@
 import { impactOf, isSystemManager, removesPrevious } from "./selection.ts";
 import type {
   HistoryRecord,
+  ItemConsent,
   Message,
   OutcomeCounts,
   StoredBackup,
@@ -26,7 +27,7 @@ const STATED_ON_CARD = {
 };
 
 /** 실행 옵션 이름이 곧 확인란의 이름이다. */
-export type StartCheck = Exclude<keyof UpdateExecuteOptions, keyof typeof STATED_ON_CARD>;
+export type StartCheck = Exclude<keyof ItemConsent, keyof typeof STATED_ON_CARD>;
 
 export function isItemBlocked(item: UpdatePlanItem): boolean {
   return (
@@ -92,32 +93,33 @@ export function startBoxes(items: readonly UpdatePlanItem[], changingOthers: rea
   ];
 }
 
-/** 실행 옵션은 계획 전체에 하나씩이라, 그 확인란이 있고 모두 선택된 때에만 보낸다. */
+/** 확인은 받은 카드의 프로그램에만 보낸다. apt의 목록에서 받은 것은 그 목록의 apt 항목에만 보낸다. */
 export function executeOptions(
   items: readonly UpdatePlanItem[],
   checked: readonly string[],
   changingOthers: readonly string[] = [],
 ): UpdateExecuteOptions {
-  const boxes = startBoxes(items, changingOthers);
-  const accepted = (check: StartCheck) => {
-    const own = boxes.filter((b) => b.check === check);
-    return own.length > 0 && own.every((b) => checked.includes(b.id));
+  const ticked = startBoxes(items, changingOthers).filter((b) => checked.includes(b.id));
+  const consent = (item: UpdatePlanItem): ItemConsent => {
+    const accepted = (check: StartCheck, card = item.app_id) => ticked.some((b) => b.card === card && b.check === check);
+    const listed = item.method === "apt" && changingOthers.includes(item.app_id);
+    return {
+      allow_unverified: accepted("allow_unverified"),
+      allow_owner_change: accepted("allow_owner_change"),
+      allow_protected: accepted("allow_protected"),
+      allow_recent: STATED_ON_CARD.allow_recent(item),
+      allow_phased: accepted("allow_phased"),
+      allow_version_mismatch: accepted("allow_version_mismatch"),
+      allow_scope_change: accepted("allow_scope_change"),
+      allow_uninstall_previous: accepted("allow_uninstall_previous"),
+      allow_stop_services: STATED_ON_CARD.allow_stop_services(item),
+      allow_driver_update: accepted("allow_driver_update"),
+      allow_overwrite_modified: accepted("allow_overwrite_modified"),
+      allow_locale_change: STATED_ON_CARD.allow_locale_change(item),
+      allow_system_changes: accepted("allow_system_changes", listed ? PLAN_CARD : item.app_id),
+    };
   };
-  return {
-    allow_unverified: accepted("allow_unverified"),
-    allow_owner_change: accepted("allow_owner_change"),
-    allow_protected: accepted("allow_protected"),
-    allow_recent: items.some(STATED_ON_CARD.allow_recent),
-    allow_phased: accepted("allow_phased"),
-    allow_version_mismatch: accepted("allow_version_mismatch"),
-    allow_scope_change: accepted("allow_scope_change"),
-    allow_uninstall_previous: accepted("allow_uninstall_previous"),
-    allow_stop_services: items.some(STATED_ON_CARD.allow_stop_services),
-    allow_driver_update: accepted("allow_driver_update"),
-    allow_overwrite_modified: accepted("allow_overwrite_modified"),
-    allow_locale_change: items.some(STATED_ON_CARD.allow_locale_change),
-    allow_system_changes: accepted("allow_system_changes"),
-  };
+  return Object.fromEntries(items.map((item) => [item.app_id, consent(item)]));
 }
 
 /** 되돌릴 수 없는 손실로 이어질 수 있어 눈에 띄게 표시하는 확인란 */

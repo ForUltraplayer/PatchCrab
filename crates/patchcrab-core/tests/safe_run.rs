@@ -8,15 +8,21 @@ use patchcrab_core::model::{
     ElevationRequirement, InstallScope, InstallerFacts, InstallerFormat, ScopeSupport, UpdateRiskTier, UpgradeBehavior,
 };
 use patchcrab_core::update::{
-    BlockCode, HistoryOutcome, InstallState, NotRunReason, RunControl, ScopeChangeKind, StateBasis,
-    UpdateExecuteOptions, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime, execute_update_plan_with_runtime,
+    AppConsents, BlockCode, Consent, HistoryOutcome, InstallState, NotRunReason, PlanStore, RunLock, RunControl, ScopeChangeKind, StateBasis,
+    UpdateExecuteOptions, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime, VerificationKind, execute_update_plan_with_runtime,
     prepare_update_plan_with_client,
 };
 use patchcrab_core::message::MessageCode;
+use patchcrab_core::detect::portable_entry::{EntryDetails, PortableRecord};
+use patchcrab_core::state::InventoryStore;
+use patchcrab_core::update::handoff::{self, Handoff};
+use patchcrab_core::update::runner::LocaleChange;
+use patchcrab_core::update::verify::compute_file_sha256;
 use patchcrab_core::update::services::{ServiceControl, ServiceInfo, ServiceState};
 use common::{FAILED, Pc};
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -522,7 +528,7 @@ async fn a_service_started_after_the_plan_is_shown_by_the_next_one() {
     assert_eq!(pc.plan(vec![app], &runtime).await.items[0].services.len(), 1);
 }
 
-/// 서비스를 멈추는 동의는 계획 전체에 하나이지만, 그 항목의 카드에 적힌 서비스에만 쓴다.
+/// CLI의 서비스를 멈추는 동의는 계획 전체에 하나이지만, 그 항목의 카드에 적힌 서비스에만 쓴다.
 #[tokio::test]
 async fn consent_covers_only_the_services_listed_for_that_app() {
     let pc = Pc::new();
@@ -565,4 +571,138 @@ async fn consent_covers_only_the_services_listed_for_that_app() {
     assert!(done.iter().all(|r| r.block_code.is_none()), "{done:?}");
     assert!(ran.exists());
     assert_eq!(running(), [true, false, true]);
+}
+
+/// 옵션마다, 한 프로그램에 받은 확인은 같은 확인이 필요한 다른 프로그램에 쓰이지 않는다. 확인받지 못한 항목 뒤의 항목은 그대로 실행한다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn consent_for_one_app_never_applies_to_another() {
+    let serde_json::Value::Object(none) = serde_json::to_value(UpdateExecuteOptions::default()).unwrap() else { unreachable!() };
+    // 함께 바뀌는 패키지의 확인은 `system_packages.rs`에서 시험한다.
+    let options = none.keys().filter(|key| key.starts_with("allow_") && *key != "allow_system_changes").cloned();
+    let mut checks: tokio::task::JoinSet<()> = options.map(|key| consent_stays_with_its_app(key, none.clone())).collect();
+    while let Some(done) = checks.join_next().await {
+        done.unwrap();
+    }
+}
+
+async fn consent_stays_with_its_app(key: String, none: serde_json::Map<String, serde_json::Value>) {
+    let with = |all: bool| {
+        let given = none.keys().map(|k| (k.clone(), (k.starts_with("allow_") && all != (*k == key)).into())).collect();
+        serde_json::from_value::<UpdateExecuteOptions>(serde_json::Value::Object(given)).unwrap()
+    };
+    let pc = Pc::new();
+    let ran = pc.path("ran.txt");
+    let [other, chosen] = ["Other", "Chosen"].map(|name| {
+        let mut app = pc.install_in("Machine", name, None);
+        app.install_location = Some(pc.path(name).to_string_lossy().into());
+        fs::write(pc.path(name).join("tool.exe"), "installed").unwrap();
+        app
+    });
+    let sha256 = compute_file_sha256(&pc.path("Other").join("tool.exe")).unwrap();
+    let root = pc.path("");
+    let details = move |id: &str| {
+        let target = root.join(id.rsplit('\\').next().unwrap()).join("tool.exe");
+        EntryDetails { portable: Some(PortableRecord { target, sha256: sha256.clone() }), language: None }
+    };
+    let services = Arc::new(SwitchedServices(["Other", "Chosen"].map(|name| (pc.path(name), Default::default())).into()));
+    let runtime = UpdateRuntime {
+        mock_running_as_admin: Some(true),
+        mock_running_processes: None,
+        services: Some(services.clone()),
+        read_drivers: Some(Arc::new(Vec::new)),
+        read_pending_files: Some(Arc::new(Vec::new)),
+        read_details: Some(Arc::new(details.clone())),
+        ..pc.runtime(&format!("echo %*>>\"{}\"\r\nexit /b 0", ran.display()))
+    };
+    if key == "allow_stop_services" {
+        services.0.iter().for_each(|(_, on)| on.store(true, Ordering::Relaxed));
+    }
+    let mut plan = pc.plan(vec![other.clone(), chosen.clone()], &runtime).await;
+    assert_eq!(plan.items.iter().map(|i| (&i.app_id, i.block_code)).collect::<Vec<_>>(), [(&other.id, None), (&chosen.id, None)]);
+    plan.for_admin = true;
+    let mut code = None;
+    for (item, app) in plan.items.iter_mut().zip([&other, &chosen]) {
+        code = Some(match key.as_str() {
+            "allow_unverified" => {
+                item.verification.kind = VerificationKind::None;
+                BlockCode::UnverifiedAsset
+            }
+            "allow_owner_change" => {
+                item.owner_changed = true;
+                BlockCode::OwnerChanged
+            }
+            // 계획을 만든 뒤에 보호한 프로그램
+            "allow_protected" => BlockCode::ProtectedApp,
+            "allow_recent" => {
+                item.is_recent = true;
+                BlockCode::RecentRelease
+            }
+            "allow_phased" => {
+                item.phased = true;
+                BlockCode::RecentRelease
+            }
+            "allow_version_mismatch" => {
+                item.asset_version_mismatch = true;
+                BlockCode::AssetVersionMismatch
+            }
+            "allow_scope_change" => {
+                item.scope_warning = Some("x".into());
+                BlockCode::ScopeDiffers
+            }
+            "allow_stop_services" => {
+                assert_eq!(item.services.len(), 1);
+                BlockCode::ServiceRunning
+            }
+            "allow_overwrite_modified" => {
+                fs::write(pc.path(&app.name).join("tool.exe"), "changed").unwrap();
+                item.modified_portable = details(app.registry_arp_id.as_ref().unwrap()).modified();
+                assert!(item.modified_portable.is_some());
+                BlockCode::PortableModified
+            }
+            "allow_locale_change" => {
+                item.locale_change = Some(LocaleChange { installed: "ko-KR".into(), new: "en-US".into() });
+                BlockCode::LocaleDiffers
+            }
+            "allow_uninstall_previous" => {
+                item.upgrade_behavior = Some(UpgradeBehavior::UninstallPrevious);
+                BlockCode::UninstallsPrevious
+            }
+            "allow_driver_update" => {
+                item.driver = true;
+                BlockCode::DriverUpdate
+            }
+            new => panic!("시험에 없는 옵션: {new}"),
+        });
+    }
+    PlanStore::new(pc.paths.plans_dir()).save(&plan).unwrap();
+    if key == "allow_protected" {
+        let store = InventoryStore::new(pc.paths.inventory_path());
+        let mut snapshot = store.load().unwrap().unwrap();
+        snapshot.apps.iter_mut().for_each(|app| app.protected = true);
+        store.save(&snapshot).unwrap();
+    }
+
+    // 다른 프로그램에는 이 확인만 빼고 모두 받은 상태로, 고른 프로그램에는 이 확인만 받은 상태로 실행한다.
+    let consents = AppConsents(HashMap::from([(other.id.clone(), with(true)), (chosen.id.clone(), with(false))]));
+    let check = |path: &str, results: &serde_json::Value| {
+        let codes = [0, 1].map(|i| results[i]["block_code"].clone());
+        assert_eq!(codes[0], serde_json::to_value(code).unwrap(), "{key} {path}: {results}");
+        assert_ne!(codes[1], codes[0], "{key} {path}: {results}");
+        let commands = fs::read_to_string(&ran).unwrap_or_default();
+        assert!(commands.contains("Acme.Chosen") && !commands.contains("Acme.Other"), "{key} {path}: {commands}");
+        fs::remove_file(&ran).unwrap();
+    };
+    let run = |consent: Consent| execute_update_plan_with_runtime(&pc.paths, &plan.plan_id, consent, RunControl::default(), &runtime, None);
+    check("일반", &serde_json::to_value(run(consents.clone().into()).await.unwrap().results).unwrap());
+
+    let handoff = Handoff::create(&RunLock::hold(&pc.paths).unwrap(), &pc.paths, &plan, &consents).unwrap();
+    let [_, request, sha256] = handoff.arguments();
+    assert!(handoff::apply(Path::new(&request), &sha256, &runtime).await);
+    let reply = fs::read(Path::new(&request).with_file_name("result.json")).unwrap();
+    check("관리자 권한", &serde_json::from_slice::<serde_json::Value>(&reply).unwrap()["done"]["results"]);
+
+    // CLI의 옵션은 계획 전체에 적용한다.
+    run((&with(false)).into()).await.unwrap();
+    let commands = fs::read_to_string(&ran).unwrap();
+    assert!(commands.contains("Acme.Chosen") && commands.contains("Acme.Other"), "{key}: {commands}");
 }

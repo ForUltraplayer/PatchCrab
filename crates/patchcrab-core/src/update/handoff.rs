@@ -17,7 +17,7 @@ use crate::model::{AppConfig, InventorySnapshot};
 use crate::state::AppPaths;
 use crate::update::run_lock::RunLock;
 use crate::update::runner::{
-    RunControl, UpdateExecuteOptions, UpdatePlan, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
+    AppConsents, RunControl, UpdatePlan, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
     refresh_after, run_plan,
 };
 use crate::update::staging;
@@ -52,7 +52,7 @@ struct Request {
     inventory_sha256: String,
     /// 설정 파일의 해시. 파일이 없으면 `None`이다.
     config_sha256: Option<String>,
-    options: UpdateExecuteOptions,
+    consents: AppConsents,
     plan: UpdatePlan,
 }
 
@@ -112,7 +112,7 @@ fn changed() -> PatchCrabError {
 
 impl Handoff {
     /// 잠금을 쥔 동안에는 다른 요청이 실행 중일 수 없으므로 남아 있는 폴더를 지우고 새로 만든다.
-    pub fn create(_lock: &RunLock, paths: &AppPaths, plan: &UpdatePlan, options: &UpdateExecuteOptions) -> Result<Self> {
+    pub fn create(_lock: &RunLock, paths: &AppPaths, plan: &UpdatePlan, consents: &AppConsents) -> Result<Self> {
         let root = paths.cache_dir.join("handoff");
         let _ = fs::remove_dir_all(&root);
         let dir = root.join(&plan.plan_id);
@@ -124,7 +124,7 @@ impl Handoff {
             data_dir: std::path::absolute(&paths.data_dir)?,
             inventory_sha256: sha256(&fs::read(paths.inventory_path())?),
             config_sha256: read_config(paths)?.map(|bytes| sha256(&bytes)),
-            options: options.clone(),
+            consents: consents.clone(),
             plan: plan.clone(),
         })?;
         fs::write(dir.join(REQUEST), &request)?;
@@ -279,7 +279,7 @@ struct Job {
     plan: UpdatePlan,
     snapshot: InventorySnapshot,
     config: AppConfig,
-    options: UpdateExecuteOptions,
+    consents: AppConsents,
 }
 
 async fn check(request: &Path, expected_sha256: &str, runtime: &UpdateRuntime) -> Result<Job> {
@@ -310,7 +310,7 @@ async fn check(request: &Path, expected_sha256: &str, runtime: &UpdateRuntime) -
         plan: request.plan,
         snapshot: serde_json::from_slice(&inventory)?,
         config: config.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default(),
-        options: request.options,
+        consents: request.consents,
     })
 }
 
@@ -341,7 +341,7 @@ impl Job {
                     self.plan,
                     self.snapshot,
                     self.config,
-                    &self.options,
+                    self.consents.into(),
                     control.clone(),
                     runtime,
                     Some(&on_progress),

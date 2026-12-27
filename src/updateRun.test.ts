@@ -29,6 +29,7 @@ import {
   splitForReview,
   startBlock,
   startBoxes,
+  type StartCheck,
   stoppedServices,
 } from "./updateRun.ts";
 
@@ -154,8 +155,14 @@ test("other packages changed by apt need their own check", () => {
   assert.deepEqual(ids(ready, ["editor", "deb"]), [[PLAN_CARD, "allow_system_changes"], ["deb", "allow_system_changes"]]);
   const listOnly = [all(ready, ["editor"])[0]];
   assert.deepEqual(startBlock(ready, false, listOnly, ["editor", "deb"]), { kind: "unchecked", count: 1 });
-  assert.equal(executeOptions(ready, listOnly, ["editor", "deb"]).allow_system_changes, false);
-  assert.equal(executeOptions(ready, all(ready, ["editor", "deb"]), ["editor", "deb"]).allow_system_changes, true);
+  // 보내는 동의도 프로그램마다 따로이다. 목록의 것은 그 목록의 apt에만, `.deb`의 것은 그 `.deb`에만 보낸다.
+  const sent = (items: UpdatePlanItem[], checked: string[], changing: string[]) =>
+    Object.entries(executeOptions(items, checked, changing)).filter(([, c]) => c.allow_system_changes).map(([id]) => id);
+  assert.deepEqual(sent(ready, listOnly, ["editor", "deb"]), ["editor"]);
+  assert.deepEqual(sent(ready, ["deb|allow_system_changes"], ["editor", "deb"]), ["deb"]);
+  assert.deepEqual(sent(ready, all(ready, ["editor", "deb"]), ["editor", "deb"]), ["editor", "deb"]);
+  // 처음 설치하는 `.deb`와 목록에 들지 않은 apt 항목에는 보내지 않는다.
+  assert.deepEqual(sent([...two, items[3]], listOnly, ["editor"]), ["editor"]);
 });
 
 test("only items stopped for administrator rights continue as administrator", () => {
@@ -226,21 +233,21 @@ test("facts the card states need no box and are sent as accepted only for the it
     { locale_change: { installed: "ko-KR", new: "en-US" } },
   ];
   const sent = (items: UpdatePlanItem[]) => {
-    const options = executeOptions(items, []);
-    return [options.allow_recent, options.allow_stop_services, options.allow_locale_change];
+    const sentTo = executeOptions(items, []);
+    return items.map(({ app_id }) => [sentTo[app_id].allow_recent, sentTo[app_id].allow_stop_services, sentTo[app_id].allow_locale_change]);
   };
   const items = facts.map((extra, i) => calm(`fact-${i}`, extra));
   assert.deepEqual(startBoxes(items), []);
   assert.equal(startBlock(items, false, []), null);
-  assert.deepEqual(sent(items), [true, true, true]);
-  assert.deepEqual(sent([calm("calm")]), [false, false, false]);
+  assert.deepEqual(sent(items), [[true, false, false], [false, true, false], [false, false, true]]);
+  assert.deepEqual(sent([calm("calm")]), [[false, false, false]]);
   // 막힌 항목은 실행하지 않으므로 그 서비스와 언어는 동의로 보내지 않는다.
-  assert.deepEqual(sent(facts.slice(1).map((extra, i) => calm(`blocked-${i}`, { ...extra, blocked_reason: "x" }))), [false, false, false]);
+  assert.deepEqual(sent(facts.slice(1).map((extra, i) => calm(`blocked-${i}`, { ...extra, blocked_reason: "x" }))), [[false, false, false], [false, false, false]]);
   const driver = [calm("driver", { driver: true })];
-  assert.equal(executeOptions(driver, ["driver|allow_driver_update"]).allow_driver_update, true);
-  assert.equal(executeOptions(driver, []).allow_driver_update, false);
+  assert.equal(executeOptions(driver, ["driver|allow_driver_update"]).driver.allow_driver_update, true);
+  assert.equal(executeOptions(driver, []).driver.allow_driver_update, false);
   // 그 확인란이 없는 계획에는 남은 선택을 보내지 않는다.
-  assert.equal(executeOptions(items, ["driver|allow_driver_update"]).allow_driver_update, false);
+  assert.ok(Object.values(executeOptions(items, ["driver|allow_driver_update"])).every((c) => !c.allow_driver_update));
 });
 
 test("a staged rollout needs its own box and is never accepted as a recent release", () => {
@@ -250,11 +257,11 @@ test("a staged rollout needs its own box and is never accepted as a recent relea
   assert.deepEqual(startBlock([phased], false, []), { kind: "unchecked", count: 1 });
   assert.equal(needsReview(phased, [], []), true);
   const sent = (items: UpdatePlanItem[], checked: string[]) => {
-    const options = executeOptions(items, checked);
-    return [options.allow_recent, options.allow_phased];
+    const sentTo = executeOptions(items, checked);
+    return items.map(({ app_id }) => [sentTo[app_id].allow_recent, sentTo[app_id].allow_phased]);
   };
-  assert.deepEqual(sent([phased], ["phased|allow_phased"]), [false, true]);
-  assert.deepEqual(sent([phased, recent], []), [true, false]);
+  assert.deepEqual(sent([phased, recent], ["phased|allow_phased"]), [[false, true], [true, false]]);
+  assert.deepEqual(sent([phased, recent], []), [[false, false], [true, false]]);
   assert.deepEqual(startBoxes([calm("blocked", { is_recent: true, phased: true, blocked_reason: "x" })]), []);
 });
 
@@ -390,11 +397,31 @@ const owner = (id: string, extra: Partial<UpdatePlanItem> = {}) => calm(id, { ow
 test("ticking one app never satisfies the same check on another app", () => {
   const items = [owner("a"), owner("b")];
   assert.deepEqual(startBlock(items, false, ["a|allow_owner_change"]), { kind: "unchecked", count: 1 });
-  assert.equal(executeOptions(items, ["a|allow_owner_change"]).allow_owner_change, false);
-  assert.equal(executeOptions(items, all(items)).allow_owner_change, true);
+  const sent = (checked: string[]) => Object.values(executeOptions(items, checked)).map((c) => c.allow_owner_change);
+  assert.deepEqual(sent(["a|allow_owner_change"]), [true, false]);
+  assert.deepEqual(sent(all(items)), [true, true]);
   // 제외한 프로그램의 확인란은 사라진다.
   assert.deepEqual(ids([items[1]]), [["b", "allow_owner_change"]]);
   assert.equal(startBlock([items[1]], false, ["b|allow_owner_change"]), null);
+});
+
+test("each box sends its own option for its own app and nothing else", () => {
+  const extras: [StartCheck, Partial<UpdatePlanItem>][] = [
+    ["allow_unverified", { selected_asset: {}, verification: { kind: "none" } } as Partial<UpdatePlanItem>],
+    ["allow_owner_change", { owner_changed: true }],
+    ["allow_protected", { protected: true }],
+    ["allow_phased", { phased: true }],
+    ["allow_version_mismatch", { asset_version_mismatch: true }],
+    ["allow_scope_change", { scope_warning: "x" }],
+    ["allow_uninstall_previous", { upgrade_behavior: "uninstall_previous" }],
+    ["allow_driver_update", { driver: true }],
+    ["allow_overwrite_modified", { modified_portable: { file: "demo.exe" } } as Partial<UpdatePlanItem>],
+  ];
+  extras.forEach(([check, extra]) => {
+    const sentTo = executeOptions([calm("a", extra), calm("b", extra)], [`a|${check}`]);
+    const granted = Object.entries(sentTo).flatMap(([id, c]) => Object.entries(c).filter(([, on]) => on).map(([name]) => `${id}|${name}`));
+    assert.deepEqual(granted, [`a|${check}`]);
+  });
 });
 
 test("the run stays disabled until every box of every app is ticked", () => {
@@ -406,7 +433,7 @@ test("the run stays disabled until every box of every app is ticked", () => {
   assert.equal(startBlock(items, false, every), null);
 });
 
-test("an app keeps its checks together with the severe ones first", () => {
+test("the checks of one app stay together with the severe ones first", () => {
   const items = [owner("a", { protected: true, driver: true, upgrade_behavior: "uninstall_previous" })];
   const checks = startBoxes(items).map((b) => b.check);
   assert.deepEqual(checks, ["allow_uninstall_previous", "allow_driver_update", "allow_owner_change", "allow_protected"]);
