@@ -98,7 +98,7 @@ const browserPath =
 const browser = spawn(
   browserPath,
   // 가려진 창으로 보고 그리기를 멈추면 캡처가 끝나지 않는다.
-  // Edge는 새 프로필도 Windows 계정으로 로그인해 사용자의 확장을 내려받는다. 그 확장이 점검 도중에 탭을 앞에 열면 이동과 캡처의 답이 오지 않으므로 로그인, 동기화, 확장을 모두 끈다.
+  // Edge는 새 프로필도 Windows 계정으로 로그인해 사용자의 확장을 내려받는다. 그 확장이 점검 도중에 탭을 열면 캡처의 답이 오지 않으므로 로그인, 동기화, 확장을 모두 끈다.
   ["--headless=new", "--disable-gpu", "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion,msImplicitSignin", "--disable-sync", "--disable-extensions", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
   { stdio: "ignore", windowsHide: true },
 );
