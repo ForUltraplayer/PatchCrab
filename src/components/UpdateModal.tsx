@@ -2,13 +2,13 @@
  * @file UpdateModal.tsx
  * @brief 선택한 프로그램 업데이트 확인·진행·결과 대화상자(취소 가능/불가 단계 구분)
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Download, FolderSync, Hourglass, RefreshCw, Shield } from "lucide-react";
 import { estimateBackupSizes, stopAfterCurrent } from "../api.ts";
 import { messageText, t } from "../i18n.ts";
 import { impactOf, rollbackCapable } from "../selection.ts";
 import {
-  SEVERE_CHECKS,
+  PLAN_CARD,
   adminContinuable,
   blockGroups,
   changesOthers,
@@ -18,12 +18,13 @@ import {
   finishedCounts,
   finishedTotal,
   isItemBlocked,
-  requiredChecks,
+  nextCard,
   retryable,
   splitForReview,
   startBlock,
+  startBoxes,
   type Rollbacks,
-  type StartCheck,
+  type StartBox,
 } from "../updateRun.ts";
 import type {
   AppEntry,
@@ -35,7 +36,7 @@ import type {
 } from "../types.ts";
 import { useCloser } from "./CloseRunning.tsx";
 import { ActionButton, Banner, CloseButton, DialogError, MoreList, NameLinks } from "./DialogParts.tsx";
-import { UpdateItemCard, cardId, formatBytes } from "./UpdateItemCard.tsx";
+import { CheckRows, UpdateItemCard, cardId, formatBytes } from "./UpdateItemCard.tsx";
 import { UpdateResult } from "./UpdateResult.tsx";
 
 export type UpdateModalStage = "confirm" | "running" | "result";
@@ -142,9 +143,10 @@ export function UpdateModal({
   const titleRef = useRef<HTMLHeadingElement>(null);
 
   const bodyRef = useRef<HTMLDivElement>(null);
-  const checksRef = useRef<HTMLDivElement>(null);
+  const alsoChangedId = useId();
 
-  const [checked, setChecked] = useState<StartCheck[]>([]);
+  /** 선택한 확인란의 `StartBox.id` */
+  const [checked, setChecked] = useState<string[]>([]);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [stopping, setStopping] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -213,10 +215,8 @@ export function UpdateModal({
 
   const changingOthers = plan ? changesOthers(plan, changedIds) : [];
   const alsoChanged = plan?.also_changed ?? [];
-  // 되돌리기 어려운 확인을 앞에 둔다.
-  const checks = requiredChecks(items, changingOthers).sort(
-    (a, b) => Number(SEVERE_CHECKS.includes(b.check)) - Number(SEVERE_CHECKS.includes(a.check)),
-  );
+  const boxes = startBoxes(items, changingOthers);
+  const planBoxes = boxes.filter((b) => b.card === PLAN_CARD);
   const block = startBlock(items, busy, checked, changingOthers);
   // 지금 실행할 수 없는 항목은 먼저 실행하는 수에도, 실행 단추의 수에도 넣지 않는다.
   const runnable = items.filter((i) => !isItemBlocked(i));
@@ -229,7 +229,7 @@ export function UpdateModal({
   const groups = blockGroups(items, adminIds);
   const closable = groups.close.filter((i) => !closer.views[i.app_id]);
   const shortages = plan?.download?.shortages ?? [];
-  const { review, rest, folds } = splitForReview(
+  const { act, review, rest, folds } = splitForReview(
     items,
     shortages.map((s) => s.app_id),
     changingOthers,
@@ -251,6 +251,21 @@ export function UpdateModal({
     onClose();
   };
 
+  /** 확인할 것을 맨 위에 모은다. 그 묶음이 있거나 접는 목록이면 뒤의 묶음에도 제목을 단다. */
+  const hasTop = act.length > 0 || planBoxes.length > 0;
+  const headed = folds || hasTop;
+
+  /** 카드의 마지막 확인란을 선택하면 다음 카드로 옮긴다. 초점은 확인란이 아니라 카드에 두어, 읽지 않고 이어서 선택하지 않게 한다. */
+  const tick = (box: StartBox, value: boolean) => {
+    const next = value ? [...checked, box.id] : checked.filter((id) => id !== box.id);
+    setChecked(next);
+    const moveTo = nextCard(box, items, changingOthers, next);
+    if (moveTo === null) return;
+    const card = document.getElementById(cardId(moveTo));
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+
   /** 프로그램의 카드로 이동한다. 파일을 골라야 하면 고르는 칸에 초점을 둔다. */
   const showItem = (appId: string) => {
     const card = document.getElementById(cardId(appId));
@@ -266,14 +281,14 @@ export function UpdateModal({
 
   const showBlock = () => {
     if (block?.kind !== "blocked_items") {
-      const box = checksRef.current?.querySelector<HTMLInputElement>("input:not(:checked)");
+      const box = bodyRef.current?.querySelector<HTMLInputElement>(".ak-checks input:not(:checked)");
       box?.scrollIntoView({ block: "center" });
       box?.focus({ preventScroll: true });
       return;
     }
     const banner = bodyRef.current?.querySelector<HTMLElement>("[data-block-banner]");
     if (blockedKinds[0] === "pick" || !banner) {
-      showItem(items.find(isItemBlocked)!.app_id);
+      showItem(act.find(isItemBlocked)!.app_id);
       return;
     }
     banner.scrollIntoView({ block: "center" });
@@ -349,6 +364,9 @@ export function UpdateModal({
       }
       busy={busy}
       closer={closer}
+      boxes={boxes.filter((b) => b.card === item.app_id)}
+      checked={checked}
+      onCheck={tick}
       onPickAsset={(name) => {
         const next = { ...overrides, [item.app_id]: name };
         setOverrides(next);
@@ -359,32 +377,25 @@ export function UpdateModal({
     />
   );
 
-  const checkFields = checks.length > 0 && (
-    // WebKitGTK는 legend를 늘 fieldset의 테두리 위에 놓아 위쪽 테두리가 끊긴다.
-    <div ref={checksRef} role="group" aria-labelledby="start-checks-title" data-testid="start-checks" className="ak-checks">
-      <div id="start-checks-title" className="font-semibold">
-        {t("update.extra_checks")}
-      </div>
-      {checks.map(({ check, items: affected }) => (
-        <div key={check} data-severe={SEVERE_CHECKS.includes(check) || undefined} className="ak-check">
-          <label className="flex cursor-pointer items-start gap-2 py-1">
-            <input
-              type="checkbox"
-              checked={checked.includes(check)}
-              aria-describedby={`check-apps-${check}`}
-              onChange={(e) => setChecked((prev) => (e.target.checked ? [...prev, check] : prev.filter((c) => c !== check)))}
-              className="mt-0.5 shrink-0"
-            />
-            <span className="min-w-0 break-words">{t(`update.check.${check}`)}</span>
-          </label>
-          <NameLinks
-            id={`check-apps-${check}`}
-            onShow={showItem}
-            apps={affected}
-          />
-        </div>
-      ))}
-    </div>
+  const packageList = alsoChanged.length > 0 && (
+    <>
+      <span id={alsoChangedId}>{t("update.also_changed", { count: alsoChanged.length })}</span>
+      <MoreList first={8} style={{ fontSize: 12 }}>
+        {[...alsoChanged]
+          .sort((a, b) => Number(a.to !== null) - Number(b.to !== null))
+          .map((change) => (
+            <li key={change.name} className="break-all">
+              {change.to ? (
+                `${change.name} ${change.from ?? t("update.new_package")} → ${change.to}`
+              ) : (
+                <strong style={{ color: "var(--a-check)" }}>
+                  {t("update.package_removed", { name: change.name, version: change.from ?? "" })}
+                </strong>
+              )}
+            </li>
+          ))}
+      </MoreList>
+    </>
   );
 
   const refreshing = progress?.stage === "refresh";
@@ -539,26 +550,7 @@ export function UpdateModal({
               </Banner>
             )}
 
-            {alsoChanged.length > 0 && (
-              <Banner data-testid="also-changed">
-                {t("update.also_changed", { count: alsoChanged.length })}
-                <MoreList first={8} style={{ fontSize: 12 }}>
-                  {[...alsoChanged]
-                    .sort((a, b) => Number(a.to !== null) - Number(b.to !== null))
-                    .map((change) => (
-                      <li key={change.name} className="break-all">
-                        {change.to ? (
-                          `${change.name} ${change.from ?? t("update.new_package")} → ${change.to}`
-                        ) : (
-                          <strong style={{ color: "var(--a-check)" }}>
-                            {t("update.package_removed", { name: change.name, version: change.from ?? "" })}
-                          </strong>
-                        )}
-                      </li>
-                    ))}
-                </MoreList>
-              </Banner>
-            )}
+            {packageList && planBoxes.length === 0 && <Banner data-testid="also-changed">{packageList}</Banner>}
 
             {items.length === 0 && (
               <div
@@ -569,27 +561,46 @@ export function UpdateModal({
               </div>
             )}
 
-            {!folds && (
-              <>
-                {checkFields}
-                <ul className="m-0 flex list-none flex-col gap-3 p-0">{items.map((item) => card(item, false))}</ul>
-              </>
-            )}
-            {folds && review.length > 0 && (
-              <section data-testid="review-group" aria-labelledby="review-title" className="flex flex-col gap-3">
-                <h2 id="review-title" className="ak-group-title">
-                  {t("update.review_group", { count: review.length })}
+            {hasTop && (
+              <section data-testid="check-group" aria-labelledby="check-title" className="flex flex-col gap-3">
+                <h2 id="check-title" className="ak-group-title">
+                  {t("update.extra_checks")}
                 </h2>
-                {checkFields}
+                {planBoxes.length > 0 && (
+                  <div
+                    id={cardId(PLAN_CARD)}
+                    tabIndex={-1}
+                    role="group"
+                    aria-labelledby={alsoChangedId}
+                    data-testid="also-changed"
+                    className="ak-item ak-focus-shown"
+                    style={{ fontSize: 13 }}
+                  >
+                    <div>{packageList}</div>
+                    <CheckRows boxes={planBoxes} checked={checked} onCheck={tick} describedBy={alsoChangedId} />
+                  </div>
+                )}
+                {act.length > 0 && <ul className="m-0 flex list-none flex-col gap-3 p-0">{act.map((item) => card(item, false))}</ul>}
+              </section>
+            )}
+            {review.length > 0 && (
+              <section data-testid="review-group" aria-labelledby={headed ? "review-title" : undefined} className="flex flex-col gap-3">
+                {headed && (
+                  <h2 id="review-title" className="ak-group-title">
+                    {t("update.review_group", { count: review.length })}
+                  </h2>
+                )}
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">{review.map((item) => card(item, false))}</ul>
               </section>
             )}
-            {folds && rest.length > 0 && (
-              <section data-testid="ready-group" aria-labelledby="ready-title" className="flex flex-col gap-2">
-                <h2 id="ready-title" className="ak-group-title">
-                  {t("update.ready_group", { count: rest.length })}
-                </h2>
-                <ul className="ak-ready-list">{rest.map((item) => card(item, true))}</ul>
+            {rest.length > 0 && (
+              <section data-testid="ready-group" aria-labelledby={headed ? "ready-title" : undefined} className="flex flex-col gap-2">
+                {headed && (
+                  <h2 id="ready-title" className="ak-group-title">
+                    {t("update.ready_group", { count: rest.length })}
+                  </h2>
+                )}
+                <ul className={folds ? "ak-ready-list" : "m-0 flex list-none flex-col gap-3 p-0"}>{rest.map((item) => card(item, folds))}</ul>
               </section>
             )}
 
@@ -784,7 +795,7 @@ export function UpdateModal({
                     showBlock();
                     return;
                   }
-                  void onExecute(executeOptions(items, checked));
+                  void onExecute(executeOptions(items, checked, changingOthers));
                 }}
                 className="ak-run-btn min-h-8 cursor-pointer rounded-md px-3.5 font-medium"
                 style={{ fontSize: 13 }}

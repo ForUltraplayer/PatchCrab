@@ -19,15 +19,17 @@ import {
   lastBackups,
   leftoverFolder,
   needsReview,
+  nextCard,
   notStartedForAdmin,
+  PLAN_CARD,
   recordNotStartedForAdmin,
-  requiredChecks,
   resultCounts,
   retryable,
+  SEVERE_CHECKS,
   splitForReview,
   startBlock,
+  startBoxes,
   stoppedServices,
-  type StartCheck,
 } from "./updateRun.ts";
 
 test("deleting backups names only the apps left without one", () => {
@@ -60,16 +62,20 @@ const fifty = Array.from({ length: 50 }, (_, i) =>
   item(`app-${i}`, { owner_changed: i >= 47, requires_admin: i < 31 }),
 );
 
-test("fifty apps with three changed owners report one unchecked box", () => {
-  assert.deepEqual(startBlock(fifty, false, []), { kind: "unchecked", count: 1 });
-  assert.deepEqual(requiredChecks(fifty).map((c) => [c.check, c.items.length]), [["allow_owner_change", 3]]);
-  assert.equal(startBlock(fifty, false, ["allow_owner_change"]), null);
+/** 화면의 확인란을 모두 선택한 값 */
+const all = (items: UpdatePlanItem[], changingOthers: string[] = []) => startBoxes(items, changingOthers).map((b) => b.id);
+const ids = (items: UpdatePlanItem[], changingOthers: string[] = []) => startBoxes(items, changingOthers).map((b) => [b.card, b.check]);
+
+test("fifty apps with three changed owners report one unchecked box per app", () => {
+  assert.deepEqual(startBlock(fifty, false, []), { kind: "unchecked", count: 3 });
+  assert.deepEqual(ids(fifty), [47, 48, 49].map((i) => [`app-${i}`, "allow_owner_change"]));
+  assert.equal(startBlock(fifty, false, all(fifty)), null);
   // 다른 확인란을 선택해도 풀리지 않는다.
-  assert.deepEqual(startBlock(fifty, false, ["allow_protected"]), { kind: "unchecked", count: 1 });
+  assert.deepEqual(startBlock(fifty, false, ["app-47|allow_protected"]), { kind: "unchecked", count: 3 });
 });
 
 test("every state that blocks the run has a reason", () => {
-  assert.deepEqual(startBlock(fifty, true, ["allow_owner_change"]), { kind: "busy" });
+  assert.deepEqual(startBlock(fifty, true, all(fifty)), { kind: "busy" });
   assert.deepEqual(startBlock([], false, []), { kind: "empty" });
   const blocked = [
     item("running", { running_processes: ["demo.exe"] }),
@@ -77,15 +83,15 @@ test("every state that blocks the run has a reason", () => {
     item("pick", { needs_asset_selection: true }),
   ];
   assert.deepEqual(startBlock([...fifty, ...blocked], false, []), { kind: "blocked_items", count: 3 });
-  const all = item("all", {
+  const every = item("every", {
     owner_changed: true,
     protected: true,
     asset_version_mismatch: true,
     selected_asset: { name: "demo.exe" } as UpdatePlanItem["selected_asset"],
     verification: { kind: "none" } as UpdatePlanItem["verification"],
   });
-  assert.deepEqual(startBlock([all], false, []), { kind: "unchecked", count: 4 });
-  assert.deepEqual(startBlock([all], false, ["allow_owner_change", "allow_unverified"]), { kind: "unchecked", count: 2 });
+  assert.deepEqual(startBlock([every], false, []), { kind: "unchecked", count: 4 });
+  assert.deepEqual(startBlock([every], false, ["every|allow_owner_change", "every|allow_unverified"]), { kind: "unchecked", count: 2 });
 });
 
 test("removing the current version first needs its own check", () => {
@@ -95,12 +101,9 @@ test("removing the current version first needs its own check", () => {
     item("unknown", { upgrade_behavior: "unknown" }),
     item("denied", { upgrade_behavior: "deny", blocked_reason: "x" }),
   ];
-  assert.deepEqual(
-    requiredChecks(items).map((c) => [c.check, c.items.map((i) => i.app_id)]),
-    [["allow_uninstall_previous", ["removes", "may-remove"]]],
-  );
-  assert.deepEqual(startBlock(items.slice(0, 3), false, []), { kind: "unchecked", count: 1 });
-  assert.equal(startBlock(items.slice(0, 3), false, ["allow_uninstall_previous"]), null);
+  assert.deepEqual(ids(items), [["removes", "allow_uninstall_previous"], ["may-remove", "allow_uninstall_previous"]]);
+  assert.deepEqual(startBlock(items.slice(0, 3), false, []), { kind: "unchecked", count: 2 });
+  assert.equal(startBlock(items.slice(0, 3), false, all(items)), null);
   assert.equal(countAttention(items), 1);
 });
 
@@ -141,8 +144,18 @@ test("other packages changed by apt need their own check", () => {
   assert.deepEqual(changesOthers({ items }, ["deb", "viewer"]), ["deb"]);
   const ready = [items[0], items[3]];
   assert.deepEqual(startBlock(ready, false, [], ["editor"]), { kind: "unchecked", count: 1 });
-  assert.deepEqual(requiredChecks(ready, ["editor"]).map((c) => [c.check, c.items.map((i) => i.app_id)]), [["allow_system_changes", ["editor"]]]);
-  assert.equal(startBlock(ready, false, ["allow_system_changes"], ["editor"]), null);
+  // apt의 것은 목록이 있는 계획 전체에 하나이다.
+  assert.deepEqual(ids(ready, ["editor"]), [[PLAN_CARD, "allow_system_changes"]]);
+  assert.equal(startBlock(ready, false, all(ready, ["editor"]), ["editor"]), null);
+  const two = [items[0], item("viewer2", { method: "apt" })];
+  assert.deepEqual(ids(two, ["editor", "viewer2"]), [[PLAN_CARD, "allow_system_changes"]]);
+  // 목록이 없는 `.deb`는 그 카드에서 확인하며, apt의 확인란으로는 풀리지 않는다.
+  assert.deepEqual(ids(ready, ["deb"]), [["deb", "allow_system_changes"]]);
+  assert.deepEqual(ids(ready, ["editor", "deb"]), [[PLAN_CARD, "allow_system_changes"], ["deb", "allow_system_changes"]]);
+  const listOnly = [all(ready, ["editor"])[0]];
+  assert.deepEqual(startBlock(ready, false, listOnly, ["editor", "deb"]), { kind: "unchecked", count: 1 });
+  assert.equal(executeOptions(ready, listOnly, ["editor", "deb"]).allow_system_changes, false);
+  assert.equal(executeOptions(ready, all(ready, ["editor", "deb"]), ["editor", "deb"]).allow_system_changes, true);
 });
 
 test("only items stopped for administrator rights continue as administrator", () => {
@@ -161,7 +174,7 @@ test("only items stopped for administrator rights continue as administrator", ()
 
 test("a driver update needs its own check", () => {
   const items = [item("a", { driver: true }), item("b", { driver: true, blocked_reason: "x" })];
-  assert.deepEqual(requiredChecks(items).map((c) => [c.check, c.items.length]), [["allow_driver_update", 1]]);
+  assert.deepEqual(ids(items), [["a", "allow_driver_update"]]);
 });
 
 /** 확인할 것이 없는 항목. 여기에 하나씩 더해 접히지 않는지 본다. */
@@ -200,8 +213,10 @@ test("every warning a card can show keeps the card out of the folded list", () =
   assert.equal(needsReview(calm("short"), ["short"], []), true);
   assert.equal(needsReview(calm("apt"), [], ["apt"]), true);
   // 추가 확인란이 걸린 항목은 모두 위 묶음에 있다.
-  Object.entries(warnings).forEach(([name, extra]) =>
-    requiredChecks([calm(name, extra)], ["apt"]).forEach((c) => assert.ok(c.items.every((i) => needsReview(i, [], ["apt"])), c.check)));
+  Object.entries(warnings).forEach(([name, extra]) => {
+    const one = calm(name, extra);
+    startBoxes([one], ["apt"]).forEach((box) => assert.ok(needsReview(one, [], ["apt"]), box.check));
+  });
 });
 
 test("facts the card states need no box and are sent as accepted only for the items that state them", () => {
@@ -215,29 +230,32 @@ test("facts the card states need no box and are sent as accepted only for the it
     return [options.allow_recent, options.allow_stop_services, options.allow_locale_change];
   };
   const items = facts.map((extra, i) => calm(`fact-${i}`, extra));
-  assert.deepEqual(requiredChecks(items), []);
+  assert.deepEqual(startBoxes(items), []);
   assert.equal(startBlock(items, false, []), null);
   assert.deepEqual(sent(items), [true, true, true]);
   assert.deepEqual(sent([calm("calm")]), [false, false, false]);
   // 막힌 항목은 실행하지 않으므로 그 서비스와 언어는 동의로 보내지 않는다.
   assert.deepEqual(sent(facts.slice(1).map((extra, i) => calm(`blocked-${i}`, { ...extra, blocked_reason: "x" }))), [false, false, false]);
-  assert.equal(executeOptions(items, ["allow_driver_update"]).allow_driver_update, true);
-  assert.equal(executeOptions(items, []).allow_driver_update, false);
+  const driver = [calm("driver", { driver: true })];
+  assert.equal(executeOptions(driver, ["driver|allow_driver_update"]).allow_driver_update, true);
+  assert.equal(executeOptions(driver, []).allow_driver_update, false);
+  // 그 확인란이 없는 계획에는 남은 선택을 보내지 않는다.
+  assert.equal(executeOptions(items, ["driver|allow_driver_update"]).allow_driver_update, false);
 });
 
 test("a staged rollout needs its own box and is never accepted as a recent release", () => {
   const phased = calm("phased", { method: "apt", is_recent: true, phased: true });
   const recent = calm("recent", { is_recent: true });
-  assert.deepEqual(requiredChecks([phased, recent]).map((c) => [c.check, c.items.map((i) => i.app_id)]), [["allow_phased", ["phased"]]]);
+  assert.deepEqual(ids([phased, recent]), [["phased", "allow_phased"]]);
   assert.deepEqual(startBlock([phased], false, []), { kind: "unchecked", count: 1 });
   assert.equal(needsReview(phased, [], []), true);
-  const sent = (items: UpdatePlanItem[], checked: StartCheck[]) => {
+  const sent = (items: UpdatePlanItem[], checked: string[]) => {
     const options = executeOptions(items, checked);
     return [options.allow_recent, options.allow_phased];
   };
-  assert.deepEqual(sent([phased], ["allow_phased"]), [false, true]);
+  assert.deepEqual(sent([phased], ["phased|allow_phased"]), [false, true]);
   assert.deepEqual(sent([phased, recent], []), [true, false]);
-  assert.deepEqual(requiredChecks([calm("blocked", { is_recent: true, phased: true, blocked_reason: "x" })]), []);
+  assert.deepEqual(startBoxes([calm("blocked", { is_recent: true, phased: true, blocked_reason: "x" })]), []);
 });
 
 test("every case that showed a warning now merged into a box still has that box", () => {
@@ -247,7 +265,7 @@ test("every case that showed a warning now merged into a box still has that box"
       [false, true].flatMap((driver) =>
         [false, true].map((isProtected) => calm("one", { blocked_reason, upgrade_behavior, driver, protected: isProtected })))));
   cases.forEach((one) => {
-    const boxes = requiredChecks([one]).map((c) => c.check);
+    const boxes = startBoxes([one]).map((b) => b.check);
     // 왼쪽은 카드가 경고를 보이던 조건이다.
     const warnings = [
       [!one.blocked_reason && removesPrevious(one.upgrade_behavior), "allow_uninstall_previous"],
@@ -256,7 +274,7 @@ test("every case that showed a warning now merged into a box still has that box"
     ] as const;
     warnings.filter(([shown]) => shown).forEach(([, check]) => {
       assert.ok(boxes.includes(check), `${check} ${JSON.stringify(one)}`);
-      // 접힌 항목만 있으면 확인란 묶음을 그리지 않으므로 위 묶음에 있어야 한다.
+      // 확인란은 접힌 줄에 두지 않으므로 펼치는 묶음에 있어야 한다.
       assert.ok(needsReview(one, [], []), check);
     });
   });
@@ -365,4 +383,91 @@ test("the leftover folder is found even inside another sentence", () => {
   assert.equal(leftoverFolder({ code: "next_with_warning", params: { next: inner, count: 1 } }), "C:\\Demo");
   assert.equal(leftoverFolder({ code: "next_reinstall" }), null);
   assert.equal(leftoverFolder(null), null);
+});
+
+const owner = (id: string, extra: Partial<UpdatePlanItem> = {}) => calm(id, { owner_changed: true, ...extra });
+
+test("ticking one app never satisfies the same check on another app", () => {
+  const items = [owner("a"), owner("b")];
+  assert.deepEqual(startBlock(items, false, ["a|allow_owner_change"]), { kind: "unchecked", count: 1 });
+  assert.equal(executeOptions(items, ["a|allow_owner_change"]).allow_owner_change, false);
+  assert.equal(executeOptions(items, all(items)).allow_owner_change, true);
+  // 제외한 프로그램의 확인란은 사라진다.
+  assert.deepEqual(ids([items[1]]), [["b", "allow_owner_change"]]);
+  assert.equal(startBlock([items[1]], false, ["b|allow_owner_change"]), null);
+});
+
+test("the run stays disabled until every box of every app is ticked", () => {
+  const items = [owner("a", { protected: true }), owner("b", { driver: true }), calm("c")];
+  const every = all(items);
+  assert.equal(every.length, 4);
+  every.forEach((missing) =>
+    assert.deepEqual(startBlock(items, false, every.filter((id) => id !== missing)), { kind: "unchecked", count: 1 }, missing));
+  assert.equal(startBlock(items, false, every), null);
+});
+
+test("an app keeps its checks together with the severe ones first", () => {
+  const items = [owner("a", { protected: true, driver: true, upgrade_behavior: "uninstall_previous" })];
+  const checks = startBoxes(items).map((b) => b.check);
+  assert.deepEqual(checks, ["allow_uninstall_previous", "allow_driver_update", "allow_owner_change", "allow_protected"]);
+  assert.deepEqual(checks.map((c) => SEVERE_CHECKS.includes(c)), [true, true, false, false]);
+});
+
+test("apps to act on come first, then warnings, then the rest, also with one or two apps", () => {
+  const items = [
+    calm("calm"),
+    calm("warn", { is_recent: true }),
+    owner("box"),
+    calm("running", { running_processes: ["demo.exe"] }),
+    calm("pick", { needs_asset_selection: true }),
+    calm("blocked", { blocked_reason: "x" }),
+    owner("box2"),
+  ];
+  const order = (list: UpdatePlanItem[]) => {
+    const { act, review, rest } = splitForReview(list, [], []);
+    return [act, review, rest].map((group) => group.map((i) => i.app_id));
+  };
+  assert.deepEqual(order(items), [["blocked", "pick", "running", "box", "box2"], ["warn"], ["calm"]]);
+  assert.deepEqual(order([items[0], items[2]]), [["box"], [], ["calm"]]);
+  // 확인란의 선택은 순서를 정하는 데 쓰지 않는다.
+  assert.deepEqual(order(items), order(items));
+});
+
+test("focus moves to the next app only after the last box of a card is ticked", () => {
+  const items = [owner("a", { protected: true }), calm("warn", { is_recent: true }), owner("b"), owner("c")];
+  const [first, second] = startBoxes(items);
+  const move = (box: typeof first, checked: string[]) => nextCard(box, items, [], checked);
+  assert.equal(move(first, [first.id]), null);
+  assert.equal(move(second, [first.id, second.id]), "b");
+  // 선택을 풀면 옮기지 않는다.
+  assert.equal(move(second, [first.id]), null);
+  // 뒤에 남은 것이 없으면 앞에서 찾고, 이미 끝난 카드는 건너뛴다.
+  const [, , b, c] = startBoxes(items);
+  assert.equal(move(c, [c.id]), "a");
+  assert.equal(move(c, [first.id, second.id, c.id]), "b");
+  assert.equal(move(b, [first.id, second.id, b.id]), "c");
+});
+
+test("apps that are blocked, running or waiting for a file still need action", () => {
+  const items = [owner("a"), calm("blocked", { blocked_reason: "x" })];
+  const [a] = startBoxes(items);
+  assert.equal(nextCard(a, items, [], [a.id]), "blocked");
+});
+
+test("the plan-wide box is one of the places to move from and to", () => {
+  const items = [calm("editor", { method: "apt" }), owner("a")];
+  const [plan, a] = startBoxes(items, ["editor"]);
+  assert.equal(nextCard(plan, items, ["editor"], [plan.id]), "a");
+  assert.equal(nextCard(a, items, ["editor"], [a.id]), PLAN_CARD);
+});
+
+test("focus goes only to a card, and nowhere when nothing is left", () => {
+  const items = [owner("a"), owner("b", { protected: true })];
+  const boxes = startBoxes(items);
+  const every = boxes.map((b) => b.id);
+  boxes.forEach((box) => {
+    assert.equal(nextCard(box, items, [], every), null);
+    const next = nextCard(box, items, [], [box.id]);
+    assert.ok(next === null || items.some((i) => i.app_id === next), String(next));
+  });
 });

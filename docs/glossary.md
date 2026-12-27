@@ -90,7 +90,7 @@
 | 기존 버전 먼저 지울 수 있음 | May uninstall first | 先に削除の可能性 |
 | 관리자 권한 필요 | Needs administrator rights | 管理者権限が必要 |
 | 서비스 확인 필요 | Check the service | サービスを要確認 |
-| 확인이 필요한 프로그램 | apps to review | 確認が必要なアプリ |
+| 경고가 있는 프로그램 | apps with warnings | 警告のあるアプリ |
 | 바로 업데이트할 수 있는 프로그램 | apps ready to update | すぐに更新できるアプリ |
 
 ## 대상

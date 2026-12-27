@@ -62,32 +62,61 @@ export function changesOthers(plan: Pick<UpdatePlan, "items" | "also_changed">, 
     .map((i) => i.app_id);
 }
 
-/** 사용자가 직접 선택해야 하는 확인란과 그 대상 */
-export function requiredChecks(
-  items: readonly UpdatePlanItem[],
-  changingOthers: readonly string[] = [],
-): { check: StartCheck; items: UpdatePlanItem[] }[] {
-  const systemChanges = { check: "allow_system_changes" as const, items: items.filter((i) => changingOthers.includes(i.app_id)) };
-  return [...NEEDS_CHECK.map(([check, applies]) => ({ check, items: items.filter(applies) })), systemChanges].filter(
-    (c) => c.items.length > 0,
-  );
+/** 확인란 하나. `card`는 확인란이 놓이는 카드의 프로그램 ID이고, 계획 전체의 확인은 `PLAN_CARD`이다. */
+export interface StartBox {
+  id: string;
+  card: string;
+  check: StartCheck;
 }
 
-export function executeOptions(items: readonly UpdatePlanItem[], checked: readonly StartCheck[]): UpdateExecuteOptions {
+/** 함께 바뀌는 패키지 목록과 그 확인란이 놓이는 자리. 프로그램 ID는 비어 있지 않다. */
+export const PLAN_CARD = "";
+
+/**
+ * 사용자가 직접 선택해야 하는 확인란. 프로그램마다 따로이고, 한 프로그램 안에서는 되돌리기 어려운 것이 앞이다.
+ * apt가 함께 바꾸는 패키지는 계획 전체의 목록이라 확인란도 하나이고, 목록이 없는 `.deb`는 그 카드에 둔다.
+ */
+export function startBoxes(items: readonly UpdatePlanItem[], changingOthers: readonly string[] = []): StartBox[] {
+  const box = (card: string, check: StartCheck): StartBox => ({ id: `${card}|${check}`, card, check });
+  const planWide = items.some((i) => i.method === "apt" && changingOthers.includes(i.app_id));
+  return [
+    ...(planWide ? [box(PLAN_CARD, "allow_system_changes")] : []),
+    ...items.flatMap((item) =>
+      [
+        ...NEEDS_CHECK.filter(([, applies]) => applies(item)).map(([check]) => check),
+        ...(item.method !== "apt" && changingOthers.includes(item.app_id) ? ["allow_system_changes" as const] : []),
+      ]
+        .sort((a, b) => Number(SEVERE_CHECKS.includes(b)) - Number(SEVERE_CHECKS.includes(a)))
+        .map((check) => box(item.app_id, check)),
+    ),
+  ];
+}
+
+/** 실행 옵션은 계획 전체에 하나씩이라, 그 확인란이 있고 모두 선택된 때에만 보낸다. */
+export function executeOptions(
+  items: readonly UpdatePlanItem[],
+  checked: readonly string[],
+  changingOthers: readonly string[] = [],
+): UpdateExecuteOptions {
+  const boxes = startBoxes(items, changingOthers);
+  const accepted = (check: StartCheck) => {
+    const own = boxes.filter((b) => b.check === check);
+    return own.length > 0 && own.every((b) => checked.includes(b.id));
+  };
   return {
-    allow_unverified: checked.includes("allow_unverified"),
-    allow_owner_change: checked.includes("allow_owner_change"),
-    allow_protected: checked.includes("allow_protected"),
+    allow_unverified: accepted("allow_unverified"),
+    allow_owner_change: accepted("allow_owner_change"),
+    allow_protected: accepted("allow_protected"),
     allow_recent: items.some(STATED_ON_CARD.allow_recent),
-    allow_phased: checked.includes("allow_phased"),
-    allow_version_mismatch: checked.includes("allow_version_mismatch"),
-    allow_scope_change: checked.includes("allow_scope_change"),
-    allow_uninstall_previous: checked.includes("allow_uninstall_previous"),
+    allow_phased: accepted("allow_phased"),
+    allow_version_mismatch: accepted("allow_version_mismatch"),
+    allow_scope_change: accepted("allow_scope_change"),
+    allow_uninstall_previous: accepted("allow_uninstall_previous"),
     allow_stop_services: items.some(STATED_ON_CARD.allow_stop_services),
-    allow_driver_update: checked.includes("allow_driver_update"),
-    allow_overwrite_modified: checked.includes("allow_overwrite_modified"),
+    allow_driver_update: accepted("allow_driver_update"),
+    allow_overwrite_modified: accepted("allow_overwrite_modified"),
     allow_locale_change: items.some(STATED_ON_CARD.allow_locale_change),
-    allow_system_changes: checked.includes("allow_system_changes"),
+    allow_system_changes: accepted("allow_system_changes"),
   };
 }
 
@@ -163,16 +192,55 @@ export function needsReview(item: UpdatePlanItem, shortIds: readonly string[], c
   );
 }
 
-/** 이보다 적으면 나누거나 접지 않는다. */
+/** 손대야 하는 프로그램. 업데이트 불가, 파일 선택, 프로그램 닫기, 확인란 순서이고 같은 종류는 계획의 순서이다. 확인란의 선택과는 무관하다. */
+function actionItems(items: readonly UpdatePlanItem[], changingOthers: readonly string[]): UpdatePlanItem[] {
+  const boxed = new Set(startBoxes(items, changingOthers).map((b) => b.card));
+  const kinds = [
+    (i: UpdatePlanItem) => Boolean(i.blocked_reason),
+    (i: UpdatePlanItem) => i.needs_asset_selection,
+    (i: UpdatePlanItem) => i.running_processes.length > 0,
+    (i: UpdatePlanItem) => boxed.has(i.app_id),
+  ];
+  const rank = (item: UpdatePlanItem) => kinds.findIndex((applies) => applies(item));
+  return items.filter((i) => rank(i) >= 0).sort((a, b) => rank(a) - rank(b));
+}
+
+/** 이보다 적으면 접지 않는다. */
 const FOLD_FROM = 3;
 
+/** `act`는 손대야 하는 것, `review`는 경고만 있는 것, `rest`는 나머지이다. */
 export function splitForReview(
   items: readonly UpdatePlanItem[],
   shortIds: readonly string[],
   changingOthers: readonly string[],
-): { review: UpdatePlanItem[]; rest: UpdatePlanItem[]; folds: boolean } {
-  const review = items.filter((i) => needsReview(i, shortIds, changingOthers));
-  return { review, rest: items.filter((i) => !review.includes(i)), folds: items.length >= FOLD_FROM };
+): { act: UpdatePlanItem[]; review: UpdatePlanItem[]; rest: UpdatePlanItem[]; folds: boolean } {
+  const act = actionItems(items, changingOthers);
+  const others = items.filter((i) => !act.includes(i));
+  const review = others.filter((i) => needsReview(i, shortIds, changingOthers));
+  return { act, review, rest: others.filter((i) => !review.includes(i)), folds: items.length >= FOLD_FROM };
+}
+
+/**
+ * 확인란 `box`를 누른 뒤 옮겨 갈 카드. 선택을 풀었거나 그 카드에 확인란이 남았거나 더 할 것이 없으면 null이다.
+ * 화면에서 뒤에 있는 카드를 먼저 찾고, 없으면 앞에서 찾는다.
+ */
+export function nextCard(
+  box: StartBox,
+  items: readonly UpdatePlanItem[],
+  changingOthers: readonly string[],
+  checked: readonly string[],
+): string | null {
+  const boxes = startBoxes(items, changingOthers);
+  const unchecked = (card: string) => boxes.some((b) => b.card === card && !checked.includes(b.id));
+  if (unchecked(box.card)) return null;
+  const act = actionItems(items, changingOthers);
+  const order = [PLAN_CARD, ...act.map((i) => i.app_id)];
+  const at = order.indexOf(box.card);
+  return (
+    [...order.slice(at + 1), ...order.slice(0, at)].find(
+      (card) => unchecked(card) || act.some((i) => i.app_id === card && isItemBlocked(i)),
+    ) ?? null
+  );
 }
 
 /** 실행 단추를 누를 수 없는 이유. 먼저 해결해야 하는 것부터 하나만 돌려준다. */
@@ -183,14 +251,14 @@ export type StartBlock =
 export function startBlock(
   items: readonly UpdatePlanItem[],
   busy: boolean,
-  checked: readonly StartCheck[],
+  checked: readonly string[],
   changingOthers: readonly string[] = [],
 ): StartBlock | null {
   if (busy) return { kind: "busy" };
   if (items.length === 0) return { kind: "empty" };
   const blocked = items.filter(isItemBlocked).length;
   if (blocked > 0) return { kind: "blocked_items", count: blocked };
-  const unchecked = requiredChecks(items, changingOthers).filter((c) => !checked.includes(c.check)).length;
+  const unchecked = startBoxes(items, changingOthers).filter((b) => !checked.includes(b.id)).length;
   return unchecked > 0 ? { kind: "unchecked", count: unchecked } : null;
 }
 

@@ -622,7 +622,39 @@ const ARCHIVE = {
 };
 
 /** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
+/** 저장소 소유자가 바뀌어 확인란이 하나 필요한 항목 */
+const owned = (id, name, extra = {}) => item(id, name, { owner_changed: true, owner_change_detail: "old-org → new-org", ...extra });
+
 export const SAMPLES = {
+  onecheck: { ...base, qaPlan: plan([owned("notes", "Sample Notes")]) },
+  severalchecks: { ...base, qaPlan: plan([owned("studio", "Sample Studio", { protected: true, driver: true, upgrade_behavior: "uninstall_previous", update_risk: REMOVES_FIRST })]) },
+  // 같은 확인이 필요한 프로그램 넷과 경고만 있는 것, 없는 것
+  manychecks: {
+    ...base,
+    qaPlan: plan([
+      item("calm", "Sample Calm"),
+      item("recent", "Sample Recent", { is_recent: true, release_age_days: 1 }),
+      ...["Editor", "Paint", "Music", "Chat"].map((n) => owned(n.toLowerCase(), `Sample ${n}`)),
+    ]),
+  },
+  systemchanges: {
+    ...base,
+    qaPlan: {
+      ...LINUX_PLAN,
+      items: [
+        ...LINUX_PLAN.items,
+        owned("sample-tool", "Sample Tool", {
+          management: "github",
+          method: "github_portable",
+          winget_id: null,
+          winget_source: null,
+          upgrade_behavior: null,
+          selected_asset: asset("sample-tool-1.5.0-win-x64.zip", 23400000, "asset_portable_archive"),
+          verification: { kind: "github_digest", expected_sha256: null, checksum_asset_name: null, warning: null },
+        }),
+      ],
+    },
+  },
   preview: { ...base, snapshot: { ...base.snapshot, apps: PREVIEW_APPS }, summary: { ...base.summary, ...counted(PREVIEW_APPS) } },
   first: { ...base, snapshot: null, summary: null },
   first_linux: { ...base, platform: "linux", snapshot: null, summary: null },

@@ -226,6 +226,50 @@ const release = async () => {
 const sent = (command) => evaluate(`window.sentCommands.filter(([name]) => name === ${JSON.stringify(command)}).map(([, args]) => args)`);
 const count = (selector) => evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
 const BODY = "[data-testid=update-body]";
+const BOXES = "dialog[open] .ak-checks input";
+const checkedBoxes = () => evaluate(`[...document.querySelectorAll("${BOXES}")].map((e) => Number(e.checked)).join("")`);
+const cardOrder = () => evaluate("[...document.querySelectorAll('dialog[open] li[id^=update-item-]')].map((e) => e.id.slice(12)).join()");
+/** 초점이 있는 곳. 카드는 프로그램 이름으로, 확인란은 놓인 카드와 함께 적는다. */
+const focused = () =>
+  evaluate(`(() => {
+    const e = document.activeElement;
+    if (e.matches(".ak-run-btn")) return "run";
+    if (e.type === "checkbox") return "box:" + (e.closest("li")?.getAttribute("aria-label") ?? "plan");
+    return e.getAttribute("aria-label") ?? e.dataset.testid ?? e.tagName;
+  })()`);
+/** 부드러운 스크롤이 끝날 때까지 기다린다. 시작이 늦을 수 있어 0.5초 동안 그대로여야 끝난 것으로 본다. */
+const settled = () =>
+  evaluate(`(async () => {
+    const body = document.querySelector("${BODY}");
+    for (let last = -1, same = 0, i = 0; i < 80 && same < 5; i++) {
+      same = body.scrollTop === last ? same + 1 : 0;
+      last = body.scrollTop;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  })()`);
+const setMotion = (value) => call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
+/** 초점이 있는 카드의 윗부분이 본문 안에 보이는지 */
+const landed = () =>
+  evaluate(`(() => {
+    const body = document.querySelector("${BODY}").getBoundingClientRect();
+    const card = document.activeElement.getBoundingClientRect();
+    return card.top >= body.top - 1 && card.top < body.bottom - 24;
+  })()`);
+/** 마우스로 누른다. 라벨을 누를 때 브라우저가 옮기는 초점까지 확인하려면 스크립트의 `click()`으로는 모자라다. */
+const tap = async (selector) => {
+  // 스크롤하는 중에는 누르는 자리와 떼는 자리가 달라진다.
+  await settled();
+  const point = await evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    el.scrollIntoView({ block: "center" });
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  for (const type of ["mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+  await sleep(120);
+  await settled();
+};
+const boxOf = (appId) => `#update-item-${appId} .ak-checks input`;
 /** 창 안에서 따로 스크롤되는 영역의 수. 본문 하나만 있어야 한다. */
 const scrollers = () =>
   evaluate(
@@ -378,7 +422,7 @@ async function checkConfirm(lang, theme, size) {
   await go("fifty", "&qaUpdate=confirm");
   await capture(name("confirm50"));
   expect(name("confirm50"), await evaluate(seen("#update-start-reason button")), "실행할 수 없는 이유가 보이지 않음");
-  expect(name("confirm50"), await evaluate(seen("[data-testid=start-checks] input")), "확인란이 보이지 않음");
+  expect(name("confirm50"), (await evaluate(`[...document.querySelectorAll("${BOXES}")].map((e) => e.closest("li")?.id).join()`)) === "update-item-app-13,update-item-app-31,update-item-app-45", "확인란이 해당 카드에 하나씩 있지 않음");
   expect(name("confirm50"), (await count("[data-testid=review-item]")) === 3 && (await count("[data-testid=ready-item]")) === 47, "확인할 것이 있는 프로그램만 펼치지 않음");
   expect(name("confirm50"), (await count("[data-testid=ready-item] dl")) === 0, "나머지 프로그램이 접혀 있지 않음");
   const fold = "[data-testid=ready-item] button[aria-expanded]";
@@ -388,17 +432,23 @@ async function checkConfirm(lang, theme, size) {
   await press("Enter");
   await evaluate(`document.querySelector("${fold}").scrollIntoView()`);
   await capture(name("confirm50-folded"));
-  await click("[data-testid=start-checks] .ak-link");
-  expect(name("confirm50"), await evaluate(`document.activeElement.id === "update-item-app-13" && ${seen("#update-item-app-13 h3")}`), "확인란의 이름을 눌러도 그 카드로 이동하지 않음");
+  await click("#update-start-reason button");
+  expect(name("confirm50"), (await focused()) === "box:Sample App 13" && await evaluate(seen(boxOf("app-13"))), "아래 안내를 눌러도 첫 확인란으로 이동하지 않음");
   expect(name("confirm50"), /(?=.*31)(?=.*50)/.test(await text("[data-testid=admin-count]")), "먼저 실행할 항목 수가 없음");
   await click(RUN);
   expect(name("confirm50"), await evaluate("document.activeElement?.type === 'checkbox'"), "꺼진 단추를 눌러도 확인란으로 이동하지 않음");
-  await click("[data-testid=start-checks] input");
+  await tap(boxOf("app-13"));
+  expect(name("confirm50"), (await focused()) === "Sample App 31" && await landed(), `확인란을 고른 뒤 다음 카드로 가지 않음: ${await focused()}`);
+  await capture(name("confirm50-moved"));
+  await tap(boxOf("app-31"));
+  expect(name("confirm50"), await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "true"`), "확인란이 남았는데 실행할 수 있음");
+  await tap(boxOf("app-45"));
+  expect(name("confirm50"), (await focused()) === "box:Sample App 45", `할 것이 없는데 초점을 옮김: ${await focused()}`);
   expect(name("confirm50"), await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "false"`), "확인란을 골라도 실행할 수 없음");
   const updates = await doubleClick(`document.querySelector("${RUN}")`);
   expect(name("confirm50"), updates === "execute_update_plan", `실행을 연속으로 누르면 여러 번 실행됨: ${updates}`);
   await go("fifty", "&qaUpdate=confirm");
-  await click("[data-testid=start-checks] input");
+  for (const id of ["app-13", "app-31", "app-45"]) await click(boxOf(id));
   await click(RUN);
   await capture(name("error"));
   expect(name("error"), await evaluate(seen("[data-testid=update-error] span span")), "실행 오류가 창 안에 보이지 않음");
@@ -407,18 +457,103 @@ async function checkConfirm(lang, theme, size) {
   await capture(name("checks6"));
   expect(name("checks6"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 6, "확인란이 6개가 아님");
   expect(name("checks6"), (await scrollers()) === 1, "창 안에 스크롤되는 영역이 하나가 아님");
-  expect(name("checks6"), await evaluate("document.querySelector('[data-testid=start-checks]').compareDocumentPosition(document.querySelector('[data-testid=review-item]')) === 4"), "확인란이 카드보다 위에 있지 않음");
-  expect(name("checks6"), await evaluate("document.querySelector('[data-testid=start-checks] .ak-check').dataset.severe !== undefined"), "되돌리기 어려운 확인이 맨 앞에 구분되어 있지 않음");
+  expect(name("checks6"), await evaluate(`[...document.querySelectorAll("${BOXES}")].every((e) => e.closest("[id$=-body] > .ak-checks:last-child"))`), "확인란이 카드의 맨 아래에 있지 않음");
+  expect(name("checks6"), (await cardOrder()).startsWith("app-4,app-5,app-6,app-7,app-8,"), `확인할 프로그램이 맨 위에 있지 않음: ${await cardOrder()}`);
   expect(name("checks6"), /(?=[^]*43\.0 MB)(?=[^]*49)/.test(await text("[data-testid=download-estimate]")), "받을 크기와 알 수 없는 항목 수가 없음");
   expect(name("checks6"), /(?=[^]*D:)(?=[^]*Sample App 06)/.test(await text("[data-testid=disk-short]")), "여유 공간이 부족한 항목이 없음");
   expect(name("checks6"), await evaluate("document.querySelectorAll('[data-testid=scope-warning]').length === 1"), "설치 범위가 다른 파일의 경고 없음");
   expect(name("checks6"), (await count("[data-testid=item-scope] [data-warning]")) === 1, "두 범위에 설치된 항목의 안내 없음");
 
+  const runDisabled = () => evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "true"`);
+  const heading = () => evaluate(`[...document.querySelectorAll("dialog[open] *")].filter((e) => e.childElementCount === 0 && e.textContent === ${JSON.stringify(TEXTS[lang]["update.extra_checks"])}).map((e) => e.tagName).join()`);
+
+  // 누르는 자리가 움직이지 않게 바로 옮긴다. 부드러운 이동은 아래에서 따로 본다.
+  await setMotion("reduce");
+  await go("onecheck", "&qaUpdate=confirm");
+  await capture(name("onecheck"));
+  expect(name("onecheck"), (await heading()) === "H2" && (await count(BOXES)) === 1 && (await count("#update-item-notes-body > .ak-checks:last-child")) === 1, "제목이 한 번이 아니거나 확인란이 카드 아래에 없음");
+  expect(name("onecheck"), await runDisabled(), "확인란을 고르지 않았는데 실행할 수 있음");
+  await tap(boxOf("notes"));
+  await capture(name("onecheck-ticked"));
+  expect(name("onecheck"), (await focused()) === "box:Sample Notes" && !(await runDisabled()), `한 항목을 고른 뒤 초점이 옮겨지거나 실행할 수 없음: ${await focused()}`);
+
+  await go("severalchecks", "&qaUpdate=confirm");
+  await capture(name("severalchecks"));
+  const severity = await evaluate("[...document.querySelectorAll('#update-item-studio .ak-check')].map((e) => Number(e.dataset.severe !== undefined)).join('')");
+  expect(name("severalchecks"), severity === "1100", `되돌리기 어려운 확인이 앞에 구분되어 있지 않음: ${severity}`);
+  for (let i = 0; i < 4; i++) {
+    expect(name("severalchecks"), await runDisabled(), `확인란 ${i}개만 골랐는데 실행할 수 있음`);
+    await tap(`#update-item-studio .ak-check:nth-child(${i + 1}) input`);
+    expect(name("severalchecks"), (await focused()) === "box:Sample Studio", `${i + 1}번째를 고른 뒤 초점이 옮겨짐: ${await focused()}`);
+  }
+  expect(name("severalchecks"), !(await runDisabled()), "모두 골라도 실행할 수 없음");
+
+  await go("manychecks", "&qaUpdate=confirm");
+  const order = "editor,paint,music,chat,recent,calm";
+  expect(name("manychecks"), (await cardOrder()) === order && (await heading()) === "H2" && (await count("[data-testid=ready-item]")) === 1, `확인란, 경고, 나머지 순서가 아님: ${await cardOrder()}`);
+  await evaluate(`document.querySelector("${BODY}").scrollTop = 0`);
+  await capture(name("manychecks"));
+  const left = async () => Number((await text("#update-start-reason")).match(/\d+/)?.[0] ?? 0);
+  expect(name("manychecks"), (await left()) === 4, "남은 확인란을 프로그램마다 세지 않음");
+  await tap(boxOf("editor"));
+  await capture(name("manychecks-moved"));
+  expect(name("manychecks"), (await checkedBoxes()) === "1000" && (await left()) === 3, `한 프로그램의 확인이 다른 프로그램에 적용됨: ${await checkedBoxes()}`);
+  expect(name("manychecks"), (await focused()) === "Sample Paint" && await landed(), `다음 카드로 가지 않음: ${await focused()}`);
+  // 옮겨 간 곳에서 Space를 다시 눌러도 선택되지 않는다.
+  await press(" ");
+  await settled();
+  expect(name("manychecks"), (await checkedBoxes()) === "1000", "카드에 초점이 있는데 Space로 선택됨");
+  await tap(boxOf("editor"));
+  expect(name("manychecks"), (await focused()) === "box:Sample Editor" && (await checkedBoxes()) === "0000", `선택을 풀었는데 초점이 옮겨짐: ${await focused()}`);
+  await evaluate(`document.querySelector("${boxOf("paint")}").focus()`);
+  await press(" ");
+  await settled();
+  expect(name("manychecks"), (await checkedBoxes()) === "0100" && (await focused()) === "Sample Music", `키보드로 고른 뒤 다음 카드로 가지 않음: ${await focused()}`);
+  await tap(boxOf("chat"));
+  expect(name("manychecks"), (await focused()) === "Sample Editor" && await landed(), `뒤에 남은 것이 없을 때 앞의 카드로 가지 않음: ${await focused()}`);
+  await tap(boxOf("editor"));
+  await tap(boxOf("music"));
+  expect(name("manychecks"), (await focused()) === "box:Sample Music" && !(await runDisabled()), `모두 고른 뒤 초점이 옮겨지거나 실행할 수 없음: ${await focused()}`);
+  expect(name("manychecks"), (await cardOrder()) === order && (await scrollers()) === 1, "선택하는 동안 순서가 바뀌었거나 스크롤 영역이 둘 이상임");
+
+  // 움직임 줄이기에서는 바로 옮기고, 아니면 부드럽게 옮긴다.
+  for (const motion of ["reduce", "no-preference"]) {
+    await setMotion(motion);
+    await go("manychecks", "&qaUpdate=confirm");
+    const jumped = await evaluate(`(() => {
+      const body = document.querySelector("${BODY}");
+      body.scrollTop = 0;
+      document.querySelector("${boxOf("editor")}").click();
+      return body.scrollTop > 0;
+    })()`);
+    expect(name("manychecks"), jumped === (motion === "reduce"), `prefers-reduced-motion: ${motion}인데 ${jumped ? "바로" : "부드럽게"} 옮김`);
+    await settled();
+    expect(name("manychecks"), (await focused()) === "Sample Paint" && await landed(), `${motion}에서 다음 카드가 보이지 않음`);
+  }
+  await setMotion("reduce");
+  // 제외한 프로그램의 확인란은 사라지고 남은 선택은 해제된다.
+  const without = { ...SAMPLES.manychecks.qaPlan, plan_id: "without-editor", items: SAMPLES.manychecks.qaPlan.items.filter((i) => i.app_id !== "editor") };
+  await answer({ prepare_update_plan: without });
+  await click(`#update-item-editor [aria-label=${JSON.stringify(TEXTS[lang]["update.exclude_label"].replace("{name}", "Sample Editor"))}]`);
+  await sleep(200);
+  expect(name("manychecks"), (await checkedBoxes()) === "000" && (await count(boxOf("editor"))) === 0, `제외한 뒤의 확인란이 맞지 않음: ${await checkedBoxes()}`);
+
+  await go("systemchanges", "&qaUpdate=confirm");
+  await capture(name("systemchanges"));
+  const PLAN_BOX = "[data-testid=check-group] [data-testid=also-changed] .ak-checks input";
+  expect(name("systemchanges"), (await count(PLAN_BOX)) === 1 && (await count(BOXES)) === 2 && (await count("[data-testid=also-changed]")) === 1 && (await text("[data-testid=also-changed]")).includes("libsample1"), "함께 바뀌는 패키지의 목록과 확인란이 한 곳에 있지 않음");
+  await tap(boxOf("sample-tool"));
+  expect(name("systemchanges"), (await focused()) === "also-changed" && await landed() && await runDisabled(), `남은 계획 전체의 확인으로 가지 않음: ${await focused()}`);
+  await tap(PLAN_BOX);
+  await capture(name("systemchanges-ticked"));
+  expect(name("systemchanges"), (await focused()) === "box:plan" && !(await runDisabled()), `모두 고른 뒤 초점이 옮겨지거나 실행할 수 없음: ${await focused()}`);
+  await call("Emulation.setEmulatedMedia", { features: [] });
+
   await go("risky", "&qaUpdate=confirm");
   await capture(name("risky"));
-  expect(name("risky"), (await text("#check-apps-allow_uninstall_previous")).includes("Snake3"), "먼저 지우는 업데이트의 확인란에 이름 없음");
-  expect(name("risky"), (await text("[data-testid=review-item]")).includes("sample-agent.exe"), "실행 환경을 쓰는 프로그램의 이름 없음");
-  expect(name("risky"), await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length === 1"), "먼저 지우는 업데이트의 확인란 없음");
+  expect(name("risky"), (await cardOrder()) === "studio,shell,snake3,unread", `업데이트 불가, 닫기, 경고 순서가 아님: ${await cardOrder()}`);
+  expect(name("risky"), (await text("#update-item-snake3")).includes("sample-agent.exe"), "실행 환경을 쓰는 프로그램의 이름 없음");
+  expect(name("risky"), (await count(BOXES)) === 1 && (await count(boxOf("snake3"))) === 1, "먼저 지우는 업데이트의 확인란 없음");
   expect(name("risky"), await evaluate("document.querySelector('[data-testid=close-all]') === null"), "닫지 않는 프로그램에 닫기 안내가 있음");
   expect(name("risky"), (await count("[data-testid=item-blocked-badge]")) === 2, "업데이트할 수 없는 항목의 표시가 없음");
   expect(name("risky"), /(?=[^]*Sample Studio)(?=[^]*Sample Shell)/.test(await text("[data-testid=blocked-banner]")), "제외할 항목의 이름이 없음");
@@ -441,10 +576,10 @@ async function checkConfirm(lang, theme, size) {
     return [...document.querySelectorAll("[data-testid=ready-item] *")].filter((e) => e.matches("[data-warning]") || colors.includes(getComputedStyle(e).color)).map((e) => e.textContent);
   })()`);
   expect(name("warnings"), hidden.length === 0, `접힌 줄에 경고가 숨어 있음: ${hidden.join(" / ")}`);
-  const silent = await evaluate("[...document.querySelectorAll('[data-testid=review-item]')].filter((e) => !e.querySelector('[data-warning]')).map((e) => e.id).join()");
-  // 드라이버와 덮어쓰기 방지 항목은 카드 대신 확인란이 사실을 적으므로, 확인란에 이름이 있어야 한다.
-  expect(name("warnings"), silent === "update-item-driver,update-item-protected,update-item-high,update-item-disk", `펼친 카드에 경고가 없음: ${silent}`);
-  expect(name("warnings"), (await text("#check-apps-allow_driver_update")).includes("Sample driver") && (await text("#check-apps-allow_protected")).includes("Sample protected"), "카드 경고를 뺀 항목이 확인란에 없음");
+  // 드라이버와 덮어쓰기 방지 항목은 경고 대신 카드의 확인란이 사실을 적는다.
+  const silent = await evaluate("[...document.querySelectorAll('[data-testid=review-item]')].filter((e) => !e.querySelector('[data-warning], .ak-checks')).map((e) => e.id).join()");
+  expect(name("warnings"), silent === "update-item-high,update-item-disk", `펼친 카드에 경고가 없음: ${silent}`);
+  expect(name("warnings"), (await count(boxOf("driver"))) === 1 && (await count(boxOf("protected"))) === 1, "카드 경고를 뺀 항목에 확인란이 없음");
 
   await go("mixed", "&qaUpdate=confirm");
   await capture(name("mixed"));
@@ -517,7 +652,7 @@ async function checkConfirm(lang, theme, size) {
   expect(name("elevated"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 2, "드라이버, 바뀐 파일 확인란만 있지 않음");
   expect(name("elevated"), (await text("[data-testid=modified-portable]")).includes("2026.12.20") && (await text("[data-testid=locale-change]")).includes("en-US"), "바뀐 파일의 버전이나 바뀔 언어가 없음");
   expect(name("elevated"), (await text("[data-testid=item-services]")).includes("Sample VM Service"), "멈출 서비스의 이름 없음");
-  expect(name("elevated"), (await text("#check-apps-allow_driver_update")).includes("Sample Virtual Display Driver") && (await count("[data-testid=continue-as-admin]")) === 0, "드라이버 확인란이 없거나 관리자 권한 단추가 다시 나옴");
+  expect(name("elevated"), (await count(boxOf("driver"))) === 1 && (await count("[data-testid=continue-as-admin]")) === 0, "드라이버 확인란이 없거나 관리자 권한 단추가 다시 나옴");
   await evaluate("document.querySelectorAll('[data-testid=start-checks] input').forEach((box) => box.click())");
   const elevated = await doubleClick(`document.querySelector("${RUN}")`);
   expect(name("elevated"), elevated === "execute_admin_plan", `관리자 권한 계획을 다른 명령으로 실행함: ${elevated}`);

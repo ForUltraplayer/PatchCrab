@@ -1,15 +1,15 @@
 /**
  * @file UpdateItemCard.tsx
- * @brief 확인 창의 프로그램 하나: 방식 · 파일 · 검증 · 경고와 이번만 제외. 확인할 것이 없으면 한 줄로 접는다.
+ * @brief 확인 창의 프로그램 하나: 방식 · 파일 · 검증 · 경고 · 확인란과 이번만 제외. 확인할 것이 없으면 한 줄로 접는다.
  */
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, ExternalLink, Shield, ShieldAlert, XCircle } from "lucide-react";
 import { openExternalUrl } from "../api.ts";
 import { formatDisplayVersionForUi, getAppRisk, riskReasonText, riskTierColors, riskTierLabel, safeHttpsUrl } from "../format.ts";
 import { messageText, t } from "../i18n.ts";
 import { isSystemManager } from "../selection.ts";
 import type { UpdatePlanItem } from "../types.ts";
-import { isToolItem } from "../updateRun.ts";
+import { SEVERE_CHECKS, isToolItem, type StartBox } from "../updateRun.ts";
 import { CloseControl, type Closer } from "./CloseRunning.tsx";
 import { CommandText } from "./CopyCommand.tsx";
 import { RiskGlyph } from "./DetailPane.tsx";
@@ -128,7 +128,34 @@ function VersionChange({ item }: { item: UpdatePlanItem }) {
 
 export const cardId = (appId: string) => `update-item-${appId}`;
 
-interface UpdateItemCardProps {
+export interface CheckRowsProps {
+  boxes: readonly StartBox[];
+  checked: readonly string[];
+  onCheck: (box: StartBox, value: boolean) => void;
+}
+
+/** 카드 아래의 확인란. `describedBy`는 어느 프로그램의 확인란인지 읽어 줄 요소이다. */
+export function CheckRows({ boxes, checked, onCheck, describedBy }: CheckRowsProps & { describedBy: string }) {
+  if (boxes.length === 0) return null;
+  return (
+    <div data-testid="start-checks" className="ak-checks">
+      {boxes.map((box) => (
+        <label key={box.id} data-severe={SEVERE_CHECKS.includes(box.check) || undefined} className="ak-check">
+          <input
+            type="checkbox"
+            checked={checked.includes(box.id)}
+            aria-describedby={describedBy}
+            onChange={(e) => onCheck(box, e.target.checked)}
+            className="mt-0.5 shrink-0"
+          />
+          <span className="min-w-0 break-words">{t(`update.check.${box.check}`)}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+interface UpdateItemCardProps extends CheckRowsProps {
   item: UpdatePlanItem;
   /** 백업을 보관하면 되돌릴 수 있는데 보관하지 않는 설정이다. */
   rollbackOff: boolean;
@@ -147,8 +174,10 @@ interface UpdateItemCardProps {
   onProtect: () => void;
 }
 
-export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, elevated, fold, busy, closer, onPickAsset, onExclude, onProtect }: UpdateItemCardProps) {
+export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, elevated, fold, busy, closer, boxes, checked, onCheck, onPickAsset, onExclude, onProtect }: UpdateItemCardProps) {
   const id = cardId(item.app_id);
+  // 프로그램 ID에는 공백이 있을 수 있어 `aria-describedby`에 그대로 쓰지 않는다.
+  const nameId = useId();
   const folded = fold !== undefined && !fold.open;
   const exclude = (
     <ActionButton small disabled={busy} aria-label={t("update.exclude_label", { name: item.app_name })} onClick={onExclude}>
@@ -159,8 +188,9 @@ export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, elevated
     <li
       id={id}
       tabIndex={-1}
+      aria-label={item.app_name}
       data-testid={fold ? "ready-item" : "review-item"}
-      className={`ak-item ${fold ? "ak-item-row" : ""}`}
+      className={`ak-item ak-focus-shown ${fold ? "ak-item-row" : ""}`}
     >
       <div className="ak-item-head">
         {fold ? (
@@ -173,7 +203,7 @@ export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, elevated
           </>
         ) : (
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <h3 className="m-0 min-w-0 font-semibold break-words" style={{ fontSize: 14 }}>
+            <h3 id={nameId} className="m-0 min-w-0 font-semibold break-words" style={{ fontSize: 14 }}>
               {item.app_name}
             </h3>
             {badge && (
@@ -192,6 +222,7 @@ export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, elevated
         <div id={`${id}-body`} className="flex flex-col gap-2.5">
           <ItemFacts item={item} rollbackOff={rollbackOff} backupBytes={backupBytes} elevated={elevated} busy={busy} closer={closer} />
           <ItemWarnings item={item} busy={busy} onPickAsset={onPickAsset} onProtect={onProtect} />
+          <CheckRows boxes={boxes} checked={checked} onCheck={onCheck} describedBy={nameId} />
         </div>
       )}
     </li>
