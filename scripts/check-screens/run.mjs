@@ -88,6 +88,8 @@ const server = http.createServer((request, response) => {
     response.end(error ? "" : body);
   });
 });
+// Node는 5초 쉰 연결을 닫는다. 통신을 검사하는 보안 프로그램이 사이에 있으면 브라우저가 닫힌 것을 모르고 그 연결로 요청을 보내, 이동의 답이 오지 않을 때가 있다.
+server.keepAliveTimeout = 0;
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
@@ -98,15 +100,16 @@ const browserPath =
 const browser = spawn(
   browserPath,
   // 가려진 창으로 보고 그리기를 멈추면 캡처가 끝나지 않는다.
-  ["--headless=new", "--disable-gpu", "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
+  // Edge는 새 프로필도 Windows 계정으로 로그인해 사용자의 확장을 내려받는다. 그 확장이 점검 도중에 탭을 열면 캡처의 답이 오지 않으므로 로그인, 동기화, 확장을 모두 끈다.
+  ["--headless=new", "--disable-gpu", "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion,msImplicitSignin", "--disable-sync", "--disable-extensions", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
   { stdio: "ignore", windowsHide: true },
 );
 
 const portFile = path.join(profile, "DevToolsActivePort");
 for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
 const [debugPort] = fs.readFileSync(portFile, "utf8").split("\n");
-const tabs = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json();
-const socket = new WebSocket(tabs.find((tab) => tab.type === "page").webSocketDebuggerUrl);
+const openPages = async () => (await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json()).filter((tab) => tab.type === "page");
+const socket = new WebSocket((await openPages())[0].webSocketDebuggerUrl);
 await new Promise((resolve) => (socket.onopen = resolve));
 
 let lastId = 0;
@@ -1190,6 +1193,9 @@ try {
   const [lang, kind, width, part] = process.env.SCREENS_JOB.split("-");
   const size = SIZES.find(([w]) => w === Number(width));
   await (kind === "linux" ? checkLinux(lang, size) : kind === "preview" ? takePreview(lang, size) : (part === "confirm" ? checkConfirm : checkRest)(lang, kind, size));
+  // 사용자의 확장이 연 탭일 수 있으므로 주소는 적지 않는다.
+  const pages = (await openPages()).length;
+  expect(process.env.SCREENS_JOB, pages === 1, `점검하지 않는 탭이 ${pages - 1}개 열림. 브라우저가 계정에 로그인했거나 확장을 설치했는지 확인`);
 } finally {
   socket.close();
   browser.kill();
