@@ -75,6 +75,8 @@ if (!process.env.SCREENS_JOB) {
 }
 
 const server = http.createServer((request, response) => {
+  // 통신을 검사하는 보안 프로그램이 있으면, 서버가 닫은 연결로 브라우저가 요청을 보내고 끝없이 기다릴 때가 있다. 연결을 다시 쓰지 않는다.
+  response.setHeader("connection", "close");
   const name = new URL(request.url, "http://localhost").pathname;
   const sample = SAMPLES[/^\/sample-(\w+)\.json$/.exec(name)?.[1]];
   if (sample) {
