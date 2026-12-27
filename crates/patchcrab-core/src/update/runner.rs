@@ -430,6 +430,49 @@ pub struct UpdateExecuteOptions {
     pub force_close: bool,
 }
 
+/// 앱에서 프로그램 ID마다 따로 받은 확인. 없거나 읽을 수 없으면 확인받지 않은 것이다.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(from = "serde_json::Value")]
+pub struct AppConsents(pub HashMap<String, UpdateExecuteOptions>);
+
+impl From<serde_json::Value> for AppConsents {
+    fn from(value: serde_json::Value) -> Self {
+        let serde_json::Value::Object(apps) = value else { return Self::default() };
+        // 배열도 구조체로 읽히므로 이름이 붙은 값만 받는다.
+        let read = |given: serde_json::Value| given.is_object().then(|| serde_json::from_value(given).ok()).flatten();
+        Self(apps.into_iter().filter_map(|(id, given)| Some((id, read(given)?))).collect())
+    }
+}
+
+/// 실행할 때 받은 확인
+#[derive(Debug, Clone)]
+pub enum Consent {
+    /// 모든 항목에 같은 옵션(CLI)
+    Every(UpdateExecuteOptions),
+    PerApp(AppConsents),
+}
+
+impl Consent {
+    fn of(&self, app_id: &str) -> UpdateExecuteOptions {
+        match self {
+            Self::Every(options) => options.clone(),
+            Self::PerApp(AppConsents(apps)) => apps.get(app_id).cloned().unwrap_or_default(),
+        }
+    }
+}
+
+impl From<&UpdateExecuteOptions> for Consent {
+    fn from(options: &UpdateExecuteOptions) -> Self {
+        Self::Every(options.clone())
+    }
+}
+
+impl From<AppConsents> for Consent {
+    fn from(apps: AppConsents) -> Self {
+        Self::PerApp(apps)
+    }
+}
+
 /// 실행 중에 받는 두 가지 멈춤 신호.
 #[derive(Debug, Clone, Default)]
 pub struct RunControl {
@@ -1487,14 +1530,14 @@ pub async fn execute_update_plan(
     _lock: &RunLock,
     paths: &AppPaths,
     plan_id: &str,
-    options: &UpdateExecuteOptions,
+    consent: impl Into<Consent>,
     control: impl Into<RunControl>,
     on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
 ) -> Result<UpdateRunSummary> {
     staging::clean_leftovers(paths);
     let runtime = UpdateRuntime::default();
     let mut summary =
-        Box::pin(execute_update_plan_with_runtime(paths, plan_id, options, control, &runtime, on_progress)).await?;
+        Box::pin(execute_update_plan_with_runtime(paths, plan_id, consent, control, &runtime, on_progress)).await?;
     refresh_after(paths, &mut summary, on_progress).await;
     Ok(summary)
 }
@@ -1538,7 +1581,7 @@ pub(crate) async fn refresh_after(
 pub async fn execute_update_plan_with_runtime(
     paths: &AppPaths,
     plan_id: &str,
-    options: &UpdateExecuteOptions,
+    consent: impl Into<Consent>,
     control: impl Into<RunControl>,
     runtime: &UpdateRuntime,
     on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
@@ -1548,7 +1591,7 @@ pub async fn execute_update_plan_with_runtime(
         .load()?
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(InventoryMissing)))?;
     let config = load_config(paths).unwrap_or_default();
-    run_plan(paths, plan, snapshot, config, options, control, runtime, on_progress).await
+    run_plan(paths, plan, snapshot, config, consent.into(), control, runtime, on_progress).await
 }
 
 /// 이미 읽은 계획과 목록, 설정으로 실행한다. 관리자 권한 쪽은 내용을 확인한 뒤 파일을 다시 읽지 않는다.
@@ -1558,7 +1601,7 @@ pub(crate) async fn run_plan(
     plan: UpdatePlan,
     mut snapshot: InventorySnapshot,
     config: AppConfig,
-    options: &UpdateExecuteOptions,
+    consent: Consent,
     control: impl Into<RunControl>,
     runtime: &UpdateRuntime,
     on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
@@ -1667,6 +1710,8 @@ pub(crate) async fn run_plan(
             continue;
         };
         let app = snapshot.apps[app_idx].clone();
+
+        let options = &consent.of(&item.app_id);
 
         rec.item(&app, &method_name(item.method), item.to_version.as_deref());
 
@@ -1863,11 +1908,15 @@ pub(crate) async fn run_plan(
                 for other in &plan.items[index + 1..] {
                     let Some(other_app) = snapshot.apps.iter().find(|a| a.id == other.app_id) else { continue };
                     let scope = RunningScope { app: other_app, apps: &snapshot.apps, config: &config, services: service_control };
-                    let same_command = other.method == item.method && user_install(other_app) == user_install(&app);
+                    let given = consent.of(&other.app_id);
+                    // 함께 바뀌는 패키지는 명령 전체에 걸리므로 그 확인이 같은 항목끼리만 묶는다.
+                    let same_command = other.method == item.method
+                        && user_install(other_app) == user_install(&app)
+                        && given.allow_system_changes == options.allow_system_changes;
                     // 조건에 막힌 항목은 차례가 되었을 때 그 이유를 결과로 남긴다.
                     if same_command
                         && other_app.latest_version_raw == other.to_version
-                        && check_safety_gates(other, &scope, options, runtime).is_none()
+                        && check_safety_gates(other, &scope, &given, runtime).is_none()
                     {
                         batch.push((other, other_app));
                     }
@@ -5069,6 +5118,22 @@ mod tests {
             update_risk: crate::model::UpdateRiskInfo::default(),
             fingerprint: "fp".into(),
         }
+    }
+
+    #[test]
+    fn missing_or_malformed_consent_allows_nothing() {
+        let read = |text: &str| Consent::from(serde_json::from_str::<AppConsents>(text).unwrap());
+        let nothing = serde_json::to_value(UpdateExecuteOptions::default()).unwrap();
+        for text in [
+            "null", "[]", "true", "\"app\"", "{}", r#"{"allow_protected":true}"#, r#"{"other":{"allow_protected":true}}"#,
+            r#"{"app":null}"#, r#"{"app":true}"#, r#"{"app":[true,true,true]}"#, r#"{"app":["allow_protected"]}"#,
+            r#"{"app":{}}"#, r#"{"app":{"allow_protected":"true"}}"#, r#"{"app":{"allow_protected":1}}"#,
+        ] {
+            assert_eq!(serde_json::to_value(read(text).of("app")).unwrap(), nothing, "{text}");
+        }
+        // 한 프로그램의 값이 잘못되어도 다른 프로그램의 확인은 그대로이다.
+        let mixed = read(r#"{"app":{"allow_protected":true},"broken":7}"#);
+        assert!(mixed.of("app").allow_protected && !mixed.of("app").allow_recent && !mixed.of("broken").allow_protected);
     }
 
     /// GitHub 설치 파일은 이름에 현재 사용자용이라고 적힌 때만 범위가 정해진 것으로 본다.

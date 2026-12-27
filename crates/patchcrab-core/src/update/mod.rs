@@ -37,7 +37,7 @@ pub use backup::{
 pub use close::{CLOSE_LIMIT, CloseOutcome, ClosePhase, CloseProgress, close_app, close_app_or_force, force_close_app};
 pub use install_state::{InstallState, StateBasis};
 pub use runner::{
-    BlockCode, NotRunItem, NotRunReason, OutcomeCounts, PlanStore, ProgressWait, RollbackOutcome, RunControl, ScopeChange, ScopeChangeKind, UpdateExecuteOptions, UpdateItemResult, UpdateMethod,
+    AppConsents, BlockCode, Consent, NotRunItem, NotRunReason, OutcomeCounts, PlanStore, ProgressWait, RollbackOutcome, RunControl, ScopeChange, ScopeChangeKind, UpdateExecuteOptions, UpdateItemResult, UpdateMethod,
     UpdatePlan, UpdatePlanItem, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
     VerificationInfo, VerificationKind, choose_update_method, compute_item_fingerprint,
     execute_update_plan, execute_update_plan_with_runtime, prepare_admin_plan, prepare_update_plan,

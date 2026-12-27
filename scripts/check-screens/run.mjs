@@ -700,7 +700,8 @@ async function checkConfirm(lang, theme, size) {
   expect(name("single-admin"), (await text(RUN)) === plural("update.start_as_admin", 1), "첫 확인의 단추가 관리자 권한으로 시작하지 않음");
   await click(RUN);
   const ran = (await sent("execute_admin_plan"))[0];
-  expect(name("single-admin"), ran?.planId === "plan-admin" && ran.options.allow_recent && ran.options.allow_stop_services && !ran.options.allow_locale_change, `카드에 적은 확인을 보내지 않음: ${JSON.stringify(ran)}`);
+  const given = ran?.consents[SAMPLES.single.qaPlan.items[0].app_id];
+  expect(name("single-admin"), ran?.planId === "plan-admin" && given.allow_recent && given.allow_stop_services && !given.allow_locale_change, `카드에 적은 확인을 보내지 않음: ${JSON.stringify(ran)}`);
 
   // 일반 권한 항목을 제외하면 바로 관리자 권한 계획이 되고, 되돌리면 일반 권한 계획으로 돌아온다.
   const [driver, subsystem, notes] = SAMPLES.admin.qaPlan.items;
@@ -1157,8 +1158,9 @@ async function checkLinux(lang, size) {
   await answer({ execute_update_plan: { held: {} } });
   await click(RUN);
   await sleep(120);
-  const options = (await sent("execute_update_plan"))[0]?.options;
-  expect(name("phased"), options?.allow_phased === true && options.allow_recent === true, `확인란을 골라도 동의를 보내지 않음: ${JSON.stringify(options)}`);
+  const consents = (await sent("execute_update_plan"))[0]?.consents;
+  const given = Object.values(consents ?? {}).map((c) => [c.allow_phased, c.allow_recent].join());
+  expect(name("phased"), given.join(" ") === "true,false false,true", `동의를 받은 항목에만 보내지 않음: ${JSON.stringify(consents)}`);
   await go("&qaUpdate=result");
   await shot("result");
   expect(name("result"), await evaluate("document.querySelector('[data-testid=continue-as-admin]') === null"), "Linux에서 관리자 권한으로 이어서 하는 단추가 나옴");

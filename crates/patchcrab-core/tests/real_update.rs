@@ -17,7 +17,7 @@ use patchcrab_core::update::sys::ShellExecOutcome;
 use patchcrab_core::update::runner::{LocaleChange, choose_update_method};
 use patchcrab_core::update::verify::compute_file_sha256;
 use patchcrab_core::update::{
-    BlockCode, HistoryOutcome, InstallState, RunControl, RunLock, UpdateExecuteOptions, UpdatePlan,
+    AppConsents, BlockCode, HistoryOutcome, InstallState, RunControl, RunLock, UpdateExecuteOptions, UpdatePlan,
     UpdateRuntime, execute_update_plan_with_runtime, prepare_admin_plan,
 };
 use common::{FAILED, Pc};
@@ -158,12 +158,12 @@ async fn a_program_with_its_own_kernel_driver_counts_as_a_driver() {
 fn hand_over(
     pc: &Pc,
     plan: &UpdatePlan,
-    options: &UpdateExecuteOptions,
+    consents: &AppConsents,
     elevated: &UpdateRuntime,
     before: impl FnOnce(&Path),
 ) -> (Ended, Vec<String>) {
     let lock = RunLock::hold(&pc.paths).unwrap();
-    let handoff = Handoff::create(&lock, &pc.paths, plan, options).unwrap();
+    let handoff = Handoff::create(&lock, &pc.paths, plan, consents).unwrap();
     let [flag, request, sha256] = handoff.arguments();
     assert_eq!(flag, handoff::APPLY_ARGUMENT);
     drop(lock);
@@ -191,6 +191,7 @@ async fn runs_only_the_confirmed_plan_with_admin_rights() {
     let plan = prepare_admin_plan(&pc.paths, std::slice::from_ref(&app.id), &HashMap::new(), Some(&normal.runtime)).await.unwrap();
     assert!(plan.for_admin && plan.items[0].block_code.is_none());
     let options = UpdateExecuteOptions { allow_driver_update: true, ..Default::default() };
+    let consents = AppConsents(HashMap::from([(plan.items[0].app_id.clone(), options.clone())]));
     // 이 계획을 일반 권한에서 실행하면 막힌다.
     let refused = pc.run(&plan, &options, &normal.runtime).await.results.remove(0);
     assert_eq!(refused.block_code, Some(BlockCode::AdminRequired));
@@ -200,25 +201,25 @@ async fn runs_only_the_confirmed_plan_with_admin_rights() {
     let saved = fs::read(&inventory).unwrap();
     // 확인한 뒤에 요청이나 목록이 바뀌면 실행하지 않는다.
     let edit = |path: &Path| fs::write(path, fs::read_to_string(path).unwrap().replace("Parsec.ParsecVUD", "Other.Package")).unwrap();
-    let (ended, _) = hand_over(&pc, &plan, &options, &admin.runtime, edit);
+    let (ended, _) = hand_over(&pc, &plan, &consents, &admin.runtime, edit);
     assert!(!ended.started && ended.result.unwrap_err().to_string().contains("바뀌어"));
-    let (ended, _) = hand_over(&pc, &plan, &options, &admin.runtime, |_| edit(&inventory));
+    let (ended, _) = hand_over(&pc, &plan, &consents, &admin.runtime, |_| edit(&inventory));
     assert!(!ended.started && ended.result.unwrap_err().to_string().contains("바뀌어"));
     fs::write(&inventory, &saved).unwrap();
     // 확인한 뒤에 설정이 생기거나 바뀌어도 실행하지 않는다.
     let config = pc.paths.config_path();
-    let (ended, _) = hand_over(&pc, &plan, &options, &admin.runtime, |_| fs::write(&config, "{}").unwrap());
+    let (ended, _) = hand_over(&pc, &plan, &consents, &admin.runtime, |_| fs::write(&config, "{}").unwrap());
     assert!(!ended.started && ended.result.unwrap_err().to_string().contains("바뀌어"));
     fs::remove_file(&config).unwrap();
     // 일반 권한으로 만든 보통 계획이나, 관리자 권한이 없는 실행은 거절한다.
     let ordinary = UpdatePlan { for_admin: false, ..plan.clone() };
-    let (ended, _) = hand_over(&pc, &ordinary, &options, &admin.runtime, |_| {});
+    let (ended, _) = hand_over(&pc, &ordinary, &consents, &admin.runtime, |_| {});
     assert!(!ended.started && ended.result.is_err());
-    let (ended, _) = hand_over(&pc, &plan, &options, &normal.runtime, |_| {});
+    let (ended, _) = hand_over(&pc, &plan, &consents, &normal.runtime, |_| {});
     assert!(!ended.started && ended.result.unwrap_err().to_string().contains("관리자 권한이 없는"));
     // 다른 창이 먼저 실행을 시작했으면 겹쳐서 실행하지 않는다.
     let mut other = None;
-    let (ended, _) = hand_over(&pc, &plan, &options, &admin.runtime, |_| other = Some(RunLock::hold(&pc.paths).unwrap()));
+    let (ended, _) = hand_over(&pc, &plan, &consents, &admin.runtime, |_| other = Some(RunLock::hold(&pc.paths).unwrap()));
     assert!(!ended.started && ended.result.is_err());
     // 시작하지 못한 계획은 다시 누를 수 있게 남는다.
     let confirmed = ConfirmedPlan::default();
@@ -229,7 +230,7 @@ async fn runs_only_the_confirmed_plan_with_admin_rights() {
     drop(other);
     assert!(admin.commands().is_empty());
 
-    let (ended, stages) = hand_over(&pc, &plan, &options, &admin.runtime, |_| {});
+    let (ended, stages) = hand_over(&pc, &plan, &consents, &admin.runtime, |_| {});
     confirmed.settle(&plan.plan_id, &ended);
     assert!(confirmed.get(&plan.plan_id).is_err());
     let summary = ended.result.unwrap();
@@ -247,7 +248,7 @@ async fn passes_the_stop_request_on_and_explains_a_missing_result() {
     pc.save(vec![app.clone()]);
     let plan = prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), Some(&admin.runtime)).await.unwrap();
     let lock = RunLock::hold(&pc.paths).unwrap();
-    let create = || Handoff::create(&lock, &pc.paths, &plan, &UpdateExecuteOptions::default()).unwrap();
+    let create = || Handoff::create(&lock, &pc.paths, &plan, &AppConsents::default()).unwrap();
     let control = RunControl::default();
     let handoff = create();
     let folder = Path::new(&handoff.arguments()[1]).parent().unwrap().to_path_buf();
@@ -599,7 +600,8 @@ async fn a_request_works_once_and_never_writes_over_a_planted_file() {
     pc.save(vec![app.clone()]);
     let plan = prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), Some(&admin.runtime)).await.unwrap();
     let options = UpdateExecuteOptions { allow_driver_update: true, ..Default::default() };
-    let create = || Handoff::create(&RunLock::hold(&pc.paths).unwrap(), &pc.paths, &plan, &options).unwrap().arguments();
+    let consents = AppConsents(HashMap::from([(plan.items[0].app_id.clone(), options.clone())]));
+    let create = || Handoff::create(&RunLock::hold(&pc.paths).unwrap(), &pc.paths, &plan, &consents).unwrap().arguments();
 
     let [_, request, sha256] = create();
     let victim = pc.path("victim.txt");

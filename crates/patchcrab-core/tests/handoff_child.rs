@@ -25,7 +25,7 @@ mod windows {
     use patchcrab_core::update::services::{ServiceControl, ServiceInfo, ServiceRestore, ServiceState};
     use patchcrab_core::update::sys::{self, ShellExecOutcome};
     use patchcrab_core::update::{
-        BlockCode, HistoryOutcome, ProgressWait, RunControl, RunLock, UpdateExecuteOptions, UpdateRuntime, prepare_admin_plan,
+        AppConsents, BlockCode, HistoryOutcome, ProgressWait, RunControl, RunLock, UpdateExecuteOptions, UpdateRuntime, prepare_admin_plan,
     };
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
@@ -261,9 +261,10 @@ mod windows {
             let plan = executor.block_on(prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), Some(&planning))).unwrap();
             assert_eq!((plan.items[0].block_code, plan.items[0].services.len()), (None, 1), "{:?}", plan.items[0]);
             let options = UpdateExecuteOptions { allow_stop_services: true, ..Default::default() };
+            let consents = AppConsents(HashMap::from([(plan.items[0].app_id.clone(), options)]));
             let handoff = {
                 let lock = RunLock::hold(&pc.paths).unwrap();
-                Handoff::create(&lock, &pc.paths, &plan, &options).unwrap()
+                Handoff::create(&lock, &pc.paths, &plan, &consents).unwrap()
             };
 
             let (events, told, over) = (Mutex::new(Vec::new()), AtomicBool::new(false), AtomicBool::new(false));
@@ -350,7 +351,7 @@ mod windows {
         let hand_over = |admin: &str| -> (Ended, i32, Vec<String>) {
             let handoff = {
                 let lock = RunLock::hold(&pc.paths).unwrap();
-                Handoff::create(&lock, &pc.paths, &plan, &UpdateExecuteOptions::default()).unwrap()
+                Handoff::create(&lock, &pc.paths, &plan, &AppConsents::default()).unwrap()
             };
             let (stages, mut code) = (Mutex::new(Vec::new()), -1);
             let on_progress = |event: patchcrab_core::update::UpdateProgressEvent| stages.lock().unwrap().push(event.stage);

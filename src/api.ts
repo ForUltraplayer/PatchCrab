@@ -330,21 +330,21 @@ export async function prepareAdminPlan(
 }
 
 /** 방금 확인한 계획만 관리자 권한으로 실행한다. 앱은 일반 권한 그대로 둔다. */
-export async function executeAdminPlan(planId: string, options: UpdateExecuteOptions): Promise<UpdateRunPayload> {
+export async function executeAdminPlan(planId: string, consents: UpdateExecuteOptions): Promise<UpdateRunPayload> {
   if (!isTauriRuntime()) {
     throw new Error(t("desktop_only.check"));
   }
-  return invoke<UpdateRunPayload>("execute_admin_plan", { planId, options });
+  return invoke<UpdateRunPayload>("execute_admin_plan", { planId, consents });
 }
 
 export async function executeUpdatePlan(
   planId: string,
-  options: UpdateExecuteOptions,
+  consents: UpdateExecuteOptions,
 ): Promise<UpdateRunPayload> {
   if (!isTauriRuntime()) {
     throw new Error(t("desktop_only.check"));
   }
-  return invoke<UpdateRunPayload>("execute_update_plan", { planId, options });
+  return invoke<UpdateRunPayload>("execute_update_plan", { planId, consents });
 }
 
 export async function cancelUpdateRun(): Promise<boolean> {
