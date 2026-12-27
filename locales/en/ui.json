@@ -519,6 +519,7 @@
     "one": "1 package you didn't select will also change.",
     "other": "{count} packages you didn't select will also change."
   },
+  "update.also_changed_apps": "Updating:",
   "update.new_package": "new",
   "update.package_removed": "{name} {version} will be removed",
   "update.high_impact": {
@@ -553,7 +554,7 @@
   "update.check.allow_version_mismatch": "Update even though the file name version differs from the release",
   "update.check.allow_scope_change": "Update even though the install scope may change or add a second copy",
   "update.check.allow_unverified": "Update with a file that can't be verified (no SHA-256)",
-  "update.check.allow_protected": "Overwrite this time despite \"Don't overwrite\"",
+  "update.check.allow_protected": "Update once (\"Don't overwrite\" is on)",
   "update.check.allow_phased": "Update without waiting for the staged rollout",
   "update.check.allow_uninstall_previous": "Remove current version first and update (app and settings may be lost if it fails; back up first)",
   "update.check.allow_driver_update": "Replace driver (device may stop working if it fails; keep installer ready)",
@@ -644,8 +645,8 @@
   "update.retry_failed": "Retry {count} failed",
   "outcome.not_run": "Not started",
   "update.review_group": {
-    "one": "{count} app with warnings",
-    "other": "{count} apps with warnings"
+    "one": "{count} app with cautions",
+    "other": "{count} apps with cautions"
   },
   "update.ready_group": {
     "one": "{count} app ready to update",

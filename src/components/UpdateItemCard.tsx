@@ -132,10 +132,11 @@ export interface CheckRowsProps {
   boxes: readonly StartBox[];
   checked: readonly string[];
   onCheck: (box: StartBox, value: boolean) => void;
+  busy: boolean;
 }
 
 /** 카드 아래의 확인란. `describedBy`는 어느 프로그램의 확인란인지 읽어 줄 요소이다. */
-export function CheckRows({ boxes, checked, onCheck, describedBy }: CheckRowsProps & { describedBy: string }) {
+export function CheckRows({ boxes, checked, onCheck, busy, describedBy }: CheckRowsProps & { describedBy: string }) {
   if (boxes.length === 0) return null;
   return (
     <div data-testid="start-checks" className="ak-checks">
@@ -144,6 +145,7 @@ export function CheckRows({ boxes, checked, onCheck, describedBy }: CheckRowsPro
           <input
             type="checkbox"
             checked={checked.includes(box.id)}
+            disabled={busy}
             aria-describedby={describedBy}
             onChange={(e) => onCheck(box, e.target.checked)}
             className="mt-0.5 shrink-0"
@@ -167,7 +169,6 @@ interface UpdateItemCardProps extends CheckRowsProps {
   elevated: boolean;
   /** 접을 수 있는 줄이면 펼친 상태와 바꾸는 함수. 없으면 항상 펼친다. */
   fold?: { open: boolean; toggle: () => void };
-  busy: boolean;
   closer: Closer;
   onPickAsset: (name: string) => void;
   onExclude: () => void;
@@ -222,7 +223,7 @@ export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, elevated
         <div id={`${id}-body`} className="flex flex-col gap-2.5">
           <ItemFacts item={item} rollbackOff={rollbackOff} backupBytes={backupBytes} elevated={elevated} busy={busy} closer={closer} />
           <ItemWarnings item={item} busy={busy} onPickAsset={onPickAsset} onProtect={onProtect} />
-          <CheckRows boxes={boxes} checked={checked} onCheck={onCheck} describedBy={nameId} />
+          <CheckRows boxes={boxes} checked={checked} onCheck={onCheck} busy={busy} describedBy={nameId} />
         </div>
       )}
     </li>

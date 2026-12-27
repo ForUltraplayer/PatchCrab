@@ -602,6 +602,8 @@ dialog::backdrop {
 }
 
 .ak-item-toggle {
+  /* 키보드로 옮겨 왔을 때 초점 테두리가 위에서 잘리지 않게 한다. */
+  scroll-margin-block: 12px;
   display: inline-flex;
   flex: 1 1 160px;
   align-items: center;

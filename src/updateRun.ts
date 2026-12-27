@@ -72,6 +72,12 @@ export interface StartBox {
 /** 함께 바뀌는 패키지 목록과 그 확인란이 놓이는 자리. 프로그램 ID는 비어 있지 않다. */
 export const PLAN_CARD = "";
 
+/** 업데이트할 수 없거나 파일을 골라야 하는 항목은 풀리면 계획이 바뀌므로, 그때까지 확인란을 두지 않는다. */
+function takesNoBox(item: UpdatePlanItem): boolean {
+  const { other, pick } = blockGroups([item], []);
+  return other.length + pick.length > 0;
+}
+
 /**
  * 사용자가 직접 선택해야 하는 확인란. 프로그램마다 따로이고, 한 프로그램 안에서는 되돌리기 어려운 것이 앞이다.
  * apt가 함께 바꾸는 패키지는 계획 전체의 목록이라 확인란도 하나이고, 목록이 없는 `.deb`는 그 카드에 둔다.
@@ -81,7 +87,7 @@ export function startBoxes(items: readonly UpdatePlanItem[], changingOthers: rea
   const planWide = items.some((i) => i.method === "apt" && changingOthers.includes(i.app_id));
   return [
     ...(planWide ? [box(PLAN_CARD, "allow_system_changes")] : []),
-    ...items.flatMap((item) =>
+    ...items.filter((item) => !takesNoBox(item)).flatMap((item) =>
       [
         ...NEEDS_CHECK.filter(([, applies]) => applies(item)).map(([check]) => check),
         ...(item.method !== "apt" && changingOthers.includes(item.app_id) ? ["allow_system_changes" as const] : []),
@@ -181,28 +187,28 @@ const CARD_WARNINGS: ((item: UpdatePlanItem) => boolean)[] = [
   (i) => i.owner_changed || i.is_recent || Boolean(i.phased) || i.protected || Boolean(i.modified_warning),
 ];
 
-/** 실행하기 전에 사용자가 봐야 할 것이 있는 항목. 위에 모아 펼친다. */
-export function needsReview(item: UpdatePlanItem, shortIds: readonly string[], changingOthers: readonly string[]): boolean {
+/** 실행하기 전에 사용자가 봐야 할 것이 있는 항목. 접지 않는다. */
+export function needsReview(item: UpdatePlanItem, shortIds: readonly string[]): boolean {
   return (
     isItemBlocked(item) ||
     impactOf(item) === "high" ||
     shortIds.includes(item.app_id) ||
-    changingOthers.includes(item.app_id) ||
     CARD_WARNINGS.some((applies) => applies(item))
   );
 }
 
-/** 손대야 하는 프로그램. 업데이트 불가, 파일 선택, 프로그램 닫기, 확인란 순서이고 같은 종류는 계획의 순서이다. 확인란의 선택과는 무관하다. */
-function actionItems(items: readonly UpdatePlanItem[], changingOthers: readonly string[]): UpdatePlanItem[] {
+/**
+ * `업데이트 전 확인` 묶음의 카드 순서. 배너와 같은 순서의 업데이트 불가 · 파일 선택 · 프로그램 닫기, 계획 전체의 확인, 확인란이 있는 카드이다.
+ * 앞의 셋을 풀면 계획이 바뀌어 선택이 해제되므로 계획 전체의 확인은 그 뒤에 둔다. 확인란의 선택과는 무관하다.
+ */
+export function topCards(items: readonly UpdatePlanItem[], changingOthers: readonly string[]): string[] {
   const boxed = new Set(startBoxes(items, changingOthers).map((b) => b.card));
-  const kinds = [
-    (i: UpdatePlanItem) => Boolean(i.blocked_reason),
-    (i: UpdatePlanItem) => i.needs_asset_selection,
-    (i: UpdatePlanItem) => i.running_processes.length > 0,
-    (i: UpdatePlanItem) => boxed.has(i.app_id),
+  const { other, pick, close } = blockGroups(items, []);
+  return [
+    ...[...other, ...pick, ...close].map((i) => i.app_id),
+    ...(boxed.has(PLAN_CARD) ? [PLAN_CARD] : []),
+    ...items.filter((i) => !isItemBlocked(i) && boxed.has(i.app_id)).map((i) => i.app_id),
   ];
-  const rank = (item: UpdatePlanItem) => kinds.findIndex((applies) => applies(item));
-  return items.filter((i) => rank(i) >= 0).sort((a, b) => rank(a) - rank(b));
 }
 
 /** 이보다 적으면 접지 않는다. */
@@ -214,10 +220,20 @@ export function splitForReview(
   shortIds: readonly string[],
   changingOthers: readonly string[],
 ): { act: UpdatePlanItem[]; review: UpdatePlanItem[]; rest: UpdatePlanItem[]; folds: boolean } {
-  const act = actionItems(items, changingOthers);
+  const act = topCards(items, changingOthers).flatMap((card) => items.filter((i) => i.app_id === card));
   const others = items.filter((i) => !act.includes(i));
-  const review = others.filter((i) => needsReview(i, shortIds, changingOthers));
+  const review = others.filter((i) => needsReview(i, shortIds));
   return { act, review, rest: others.filter((i) => !review.includes(i)), folds: items.length >= FOLD_FROM };
+}
+
+/** 화면 순서에서 확인란이 남은 첫 카드. 없으면 null이다. */
+export function firstOpenCard(
+  items: readonly UpdatePlanItem[],
+  changingOthers: readonly string[],
+  checked: readonly string[],
+): string | null {
+  const open = new Set(startBoxes(items, changingOthers).filter((b) => !checked.includes(b.id)).map((b) => b.card));
+  return topCards(items, changingOthers).find((card) => open.has(card)) ?? null;
 }
 
 /**
@@ -233,14 +249,18 @@ export function nextCard(
   const boxes = startBoxes(items, changingOthers);
   const unchecked = (card: string) => boxes.some((b) => b.card === card && !checked.includes(b.id));
   if (unchecked(box.card)) return null;
-  const act = actionItems(items, changingOthers);
-  const order = [PLAN_CARD, ...act.map((i) => i.app_id)];
+  const order = topCards(items, changingOthers);
   const at = order.indexOf(box.card);
   return (
     [...order.slice(at + 1), ...order.slice(0, at)].find(
-      (card) => unchecked(card) || act.some((i) => i.app_id === card && isItemBlocked(i)),
+      (card) => unchecked(card) || items.some((i) => i.app_id === card && isItemBlocked(i)),
     ) ?? null
   );
+}
+
+/** 카드가 본문에서 잘려 보이는지. 다 보이는 카드로 갈 때는 스크롤하지 않는다. */
+export function outOfView(card: { top: number; bottom: number }, view: { top: number; bottom: number }): boolean {
+  return card.top < view.top || card.bottom > view.bottom;
 }
 
 /** 실행 단추를 누를 수 없는 이유. 먼저 해결해야 하는 것부터 하나만 돌려준다. */

@@ -228,7 +228,7 @@ const count = (selector) => evaluate(`document.querySelectorAll(${JSON.stringify
 const BODY = "[data-testid=update-body]";
 const BOXES = "dialog[open] .ak-checks input";
 const checkedBoxes = () => evaluate(`[...document.querySelectorAll("${BOXES}")].map((e) => Number(e.checked)).join("")`);
-const cardOrder = () => evaluate("[...document.querySelectorAll('dialog[open] li[id^=update-item-]')].map((e) => e.id.slice(12)).join()");
+const cardOrder = () => evaluate("[...document.querySelectorAll('dialog[open] [id^=update-item-]:not([id$=-body])')].map((e) => e.id.slice(12) || 'plan').join()");
 /** 초점이 있는 곳. 카드는 프로그램 이름으로, 확인란은 놓인 카드와 함께 적는다. */
 const focused = () =>
   evaluate(`(() => {
@@ -433,10 +433,11 @@ async function checkConfirm(lang, theme, size) {
   await evaluate(`document.querySelector("${fold}").scrollIntoView()`);
   await capture(name("confirm50-folded"));
   await click("#update-start-reason button");
-  expect(name("confirm50"), (await focused()) === "box:Sample App 13" && await evaluate(seen(boxOf("app-13"))), "아래 안내를 눌러도 첫 확인란으로 이동하지 않음");
+  await settled();
+  expect(name("confirm50"), (await focused()) === "Sample App 13" && await landed(), `아래 안내를 눌러도 첫 카드로 이동하지 않음: ${await focused()}`);
   expect(name("confirm50"), /(?=.*31)(?=.*50)/.test(await text("[data-testid=admin-count]")), "먼저 실행할 항목 수가 없음");
   await click(RUN);
-  expect(name("confirm50"), await evaluate("document.activeElement?.type === 'checkbox'"), "꺼진 단추를 눌러도 확인란으로 이동하지 않음");
+  expect(name("confirm50"), (await focused()) === "Sample App 13" && (await checkedBoxes()) === "000", `꺼진 단추를 눌러도 첫 카드로 이동하지 않음: ${await focused()}`);
   await tap(boxOf("app-13"));
   expect(name("confirm50"), (await focused()) === "Sample App 31" && await landed(), `확인란을 고른 뒤 다음 카드로 가지 않음: ${await focused()}`);
   await capture(name("confirm50-moved"));
@@ -473,6 +474,18 @@ async function checkConfirm(lang, theme, size) {
   await capture(name("onecheck"));
   expect(name("onecheck"), (await heading()) === "H2" && (await count(BOXES)) === 1 && (await count("#update-item-notes-body > .ak-checks:last-child")) === 1, "제목이 한 번이 아니거나 확인란이 카드 아래에 없음");
   expect(name("onecheck"), await runDisabled(), "확인란을 고르지 않았는데 실행할 수 있음");
+  const scrollTop = () => evaluate(`document.querySelector("${BODY}").scrollTop`);
+  const whole = () =>
+    evaluate(`(() => {
+      const body = document.querySelector("${BODY}").getBoundingClientRect();
+      const card = document.getElementById("update-item-notes").getBoundingClientRect();
+      return card.top >= body.top && card.bottom <= body.bottom;
+    })()`);
+  const before = { top: await scrollTop(), whole: await whole() };
+  await click("#update-start-reason button");
+  await settled();
+  expect(name("onecheck"), (await focused()) === "Sample Notes" && (await checkedBoxes()) === "0", `아래 안내를 누르면 확인란이 아니라 카드로 가야 함: ${await focused()}`);
+  expect(name("onecheck"), before.whole ? (await scrollTop()) === before.top : await landed(), `다 보이는 카드를 스크롤하거나, 잘린 카드의 처음으로 가지 않음: ${before.whole}`);
   await tap(boxOf("notes"));
   await capture(name("onecheck-ticked"));
   expect(name("onecheck"), (await focused()) === "box:Sample Notes" && !(await runDisabled()), `한 항목을 고른 뒤 초점이 옮겨지거나 실행할 수 없음: ${await focused()}`);
@@ -533,15 +546,17 @@ async function checkConfirm(lang, theme, size) {
   await setMotion("reduce");
   // 제외한 프로그램의 확인란은 사라지고 남은 선택은 해제된다.
   const without = { ...SAMPLES.manychecks.qaPlan, plan_id: "without-editor", items: SAMPLES.manychecks.qaPlan.items.filter((i) => i.app_id !== "editor") };
-  await answer({ prepare_update_plan: without });
+  await answer({ prepare_update_plan: { held: without } });
   await click(`#update-item-editor [aria-label=${JSON.stringify(TEXTS[lang]["update.exclude_label"].replace("{name}", "Sample Editor"))}]`);
-  await sleep(200);
+  expect(name("manychecks"), await evaluate(`[...document.querySelectorAll("${BOXES}")].every((e) => e.disabled)`), "계획을 확인하는 동안 확인란을 누를 수 있음");
+  await release();
   expect(name("manychecks"), (await checkedBoxes()) === "000" && (await count(boxOf("editor"))) === 0, `제외한 뒤의 확인란이 맞지 않음: ${await checkedBoxes()}`);
 
   await go("systemchanges", "&qaUpdate=confirm");
   await capture(name("systemchanges"));
   const PLAN_BOX = "[data-testid=check-group] [data-testid=also-changed] .ak-checks input";
   expect(name("systemchanges"), (await count(PLAN_BOX)) === 1 && (await count(BOXES)) === 2 && (await count("[data-testid=also-changed]")) === 1 && (await text("[data-testid=also-changed]")).includes("libsample1"), "함께 바뀌는 패키지의 목록과 확인란이 한 곳에 있지 않음");
+  expect(name("systemchanges"), (await cardOrder()).startsWith("plan,sample-tool,") && (await text("[data-testid=also-changed]")).includes("Sample Editor") && (await count("[data-testid=review-group]")) === 0, `해당 프로그램의 이름이 없거나 경고 없는 프로그램이 경고 묶음에 있음: ${await cardOrder()}`);
   await tap(boxOf("sample-tool"));
   expect(name("systemchanges"), (await focused()) === "also-changed" && await landed() && await runDisabled(), `남은 계획 전체의 확인으로 가지 않음: ${await focused()}`);
   await tap(PLAN_BOX);
@@ -551,11 +566,12 @@ async function checkConfirm(lang, theme, size) {
 
   await go("risky", "&qaUpdate=confirm");
   await capture(name("risky"));
-  expect(name("risky"), (await cardOrder()) === "studio,shell,snake3,unread", `업데이트 불가, 닫기, 경고 순서가 아님: ${await cardOrder()}`);
+  expect(name("risky"), (await cardOrder()) === "snake3,studio,shell,unread", `업데이트 불가, 경고 순서가 아님: ${await cardOrder()}`);
+  expect(name("risky"), (await evaluate("[...document.querySelectorAll('[data-testid=blocked-banner] .ak-link')].map((e) => e.innerText).join()")) === "Snake3 2025.12-1,Sample Studio,Sample Shell 7-x64", "배너와 카드의 순서가 다름");
   expect(name("risky"), (await text("#update-item-snake3")).includes("sample-agent.exe"), "실행 환경을 쓰는 프로그램의 이름 없음");
-  expect(name("risky"), (await count(BOXES)) === 1 && (await count(boxOf("snake3"))) === 1, "먼저 지우는 업데이트의 확인란 없음");
+  expect(name("risky"), (await count(BOXES)) === 0, "업데이트할 수 없는 카드에 확인란이 있음");
   expect(name("risky"), await evaluate("document.querySelector('[data-testid=close-all]') === null"), "닫지 않는 프로그램에 닫기 안내가 있음");
-  expect(name("risky"), (await count("[data-testid=item-blocked-badge]")) === 2, "업데이트할 수 없는 항목의 표시가 없음");
+  expect(name("risky"), (await count("[data-testid=item-blocked-badge]")) === 3 && (await count("#update-item-snake3 [data-testid=item-blocked-badge]")) === 1, "업데이트할 수 없는 항목의 표시가 없음");
   expect(name("risky"), /(?=[^]*Sample Studio)(?=[^]*Sample Shell)/.test(await text("[data-testid=blocked-banner]")), "제외할 항목의 이름이 없음");
   expect(name("risky"), (await count("[data-testid=admin-count]")) === 0, "지금 실행할 수 없는 항목을 방패 줄에서 셈");
   await click(RUN);
@@ -664,6 +680,18 @@ async function checkConfirm(lang, theme, size) {
     await sleep(200);
   };
   const plural = (key, n) => (TEXTS[lang][key][n === 1 ? "one" : "other"] ?? TEXTS[lang][key]).replace("{count}", n);
+  // 다른 패키지도 바꿔야 해서 실패한 `.deb`는 다시 할 때 그 카드에서 확인받고, 창을 닫았다가 열면 그 상태가 남지 않는다.
+  await go("debretry", "&qaUpdate=result");
+  await answer({ prepare_update_plan: SAMPLES.debretry.qaPlan });
+  await click("[data-testid=retry-failed] button");
+  await sleep(200);
+  await capture(name("deb-retry"));
+  expect(name("deb-retry"), (await count(boxOf("deb"))) === 1, "다시 할 때 `.deb` 카드에 확인란이 없음");
+  await evaluate("document.querySelector('dialog[open]').close()");
+  await sleep(200);
+  await runList();
+  expect(name("deb-reopen"), (await count("dialog[open] [data-testid=review-item], dialog[open] [data-testid=ready-item]")) === 1 && (await count(BOXES)) === 0, "창을 다시 열었는데 앞 실행의 확인란이 남음");
+
   await go("single", "");
   await answer({ prepare_update_plan: SAMPLES.single.qaNormalPlan, prepare_admin_plan: SAMPLES.single.qaPlan, execute_admin_plan: { error: { code: "sample_rejected" } } });
   await runList();
@@ -1115,7 +1143,8 @@ async function checkLinux(lang, size) {
   expect(name("confirm"), /(?=[^]*libsample1)(?=[^]*sample-old)/.test(await text("[data-testid=also-changed]")), "함께 바뀌는 패키지가 없음");
   expect(name("confirm"), (await evaluate("document.querySelectorAll('[data-testid=start-checks] input').length")) === 1, "함께 바뀌는 패키지의 확인란 없음");
   await click(RUN);
-  expect(name("confirm"), await evaluate("document.activeElement?.type === 'checkbox'"), "꺼진 단추를 눌러도 확인란으로 이동하지 않음");
+  expect(name("confirm"), await evaluate("document.activeElement?.dataset.testid === 'also-changed'"), "꺼진 단추를 눌러도 함께 바뀌는 패키지의 카드로 이동하지 않음");
+  expect(name("confirm"), (await text("[data-testid=also-changed]")).includes("Sample Editor") && (await evaluate("document.querySelector('[data-testid=review-group]') === null")), "함께 바뀌는 패키지의 카드에 프로그램 이름이 없거나, 경고 없는 프로그램이 경고 묶음에 있음");
   await click("[data-testid=start-checks] input");
   expect(name("confirm"), await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "false"`), "확인란을 골라도 실행할 수 없음");
   await open("linux_phased", lang, "light", size, "&qaUpdate=confirm");

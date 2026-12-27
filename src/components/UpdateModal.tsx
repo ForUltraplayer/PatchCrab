@@ -17,12 +17,15 @@ import {
   executeOptions,
   finishedCounts,
   finishedTotal,
+  firstOpenCard,
   isItemBlocked,
   nextCard,
+  outOfView,
   retryable,
   splitForReview,
   startBlock,
   startBoxes,
+  topCards,
   type Rollbacks,
   type StartBox,
 } from "../updateRun.ts";
@@ -166,6 +169,7 @@ export function UpdateModal({
     if (!dialog) return;
     if (open) {
       setChecked([]);
+      setChangedIds([]);
       setReopenable([]);
       setOpened([]);
       setOverrides({});
@@ -217,6 +221,9 @@ export function UpdateModal({
   const alsoChanged = plan?.also_changed ?? [];
   const boxes = startBoxes(items, changingOthers);
   const planBoxes = boxes.filter((b) => b.card === PLAN_CARD);
+  /** 함께 바뀌는 패키지의 확인에 해당하는 프로그램 */
+  const changingApps = items.filter((i) => i.method === "apt" && changingOthers.includes(i.app_id));
+  const top = topCards(items, changingOthers);
   const block = startBlock(items, busy, checked, changingOthers);
   // 지금 실행할 수 없는 항목은 먼저 실행하는 수에도, 실행 단추의 수에도 넣지 않는다.
   const runnable = items.filter((i) => !isItemBlocked(i));
@@ -252,18 +259,24 @@ export function UpdateModal({
   };
 
   /** 확인할 것을 맨 위에 모은다. 그 묶음이 있거나 접는 목록이면 뒤의 묶음에도 제목을 단다. */
-  const hasTop = act.length > 0 || planBoxes.length > 0;
+  const hasTop = top.length > 0;
   const headed = folds || hasTop;
 
-  /** 카드의 마지막 확인란을 선택하면 다음 카드로 옮긴다. 초점은 확인란이 아니라 카드에 두어, 읽지 않고 이어서 선택하지 않게 한다. */
+  /** 초점은 확인란이 아니라 카드에 두어, 읽지 않고 이어서 선택하지 않게 한다. 다 보이는 카드는 스크롤하지 않는다. */
+  const moveTo = (cardOf: string) => {
+    const target = document.getElementById(cardId(cardOf));
+    if (!target || !bodyRef.current) return;
+    target.focus({ preventScroll: true });
+    if (!outOfView(target.getBoundingClientRect(), bodyRef.current.getBoundingClientRect())) return;
+    target.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+
+  /** 카드의 마지막 확인란을 선택하면 다음 카드로 옮긴다. */
   const tick = (box: StartBox, value: boolean) => {
     const next = value ? [...checked, box.id] : checked.filter((id) => id !== box.id);
     setChecked(next);
-    const moveTo = nextCard(box, items, changingOthers, next);
-    if (moveTo === null) return;
-    const card = document.getElementById(cardId(moveTo));
-    card?.focus({ preventScroll: true });
-    card?.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    const following = nextCard(box, items, changingOthers, next);
+    if (following !== null) moveTo(following);
   };
 
   /** 프로그램의 카드로 이동한다. 파일을 골라야 하면 고르는 칸에 초점을 둔다. */
@@ -281,9 +294,8 @@ export function UpdateModal({
 
   const showBlock = () => {
     if (block?.kind !== "blocked_items") {
-      const box = bodyRef.current?.querySelector<HTMLInputElement>(".ak-checks input:not(:checked)");
-      box?.scrollIntoView({ block: "center" });
-      box?.focus({ preventScroll: true });
+      const open = firstOpenCard(items, changingOthers, checked);
+      if (open !== null) moveTo(open);
       return;
     }
     const banner = bodyRef.current?.querySelector<HTMLElement>("[data-block-banner]");
@@ -339,7 +351,7 @@ export function UpdateModal({
   const badgeOf = (item: UpdatePlanItem) =>
     groups.admin.includes(item)
       ? t("outcome.admin_required")
-      : item.blocked_reason
+      : item.blocked_reason || groups.other.includes(item)
         ? t("update.badge_blocked")
         : item.needs_asset_selection
           ? t("update.excluded_pick_file")
@@ -380,6 +392,11 @@ export function UpdateModal({
   const packageList = alsoChanged.length > 0 && (
     <>
       <span id={alsoChangedId}>{t("update.also_changed", { count: alsoChanged.length })}</span>
+      {changingApps.length > 0 && (
+        <div>
+          {t("update.also_changed_apps")} <NameLinks apps={changingApps} onShow={showItem} />
+        </div>
+      )}
       <MoreList first={8} style={{ fontSize: 12 }}>
         {[...alsoChanged]
           .sort((a, b) => Number(a.to !== null) - Number(b.to !== null))
@@ -396,6 +413,23 @@ export function UpdateModal({
           ))}
       </MoreList>
     </>
+  );
+
+  const planCard = (
+    <li key="plan-card">
+      <div
+        id={cardId(PLAN_CARD)}
+        tabIndex={-1}
+        role="group"
+        aria-labelledby={alsoChangedId}
+        data-testid="also-changed"
+        className="ak-item ak-focus-shown"
+        style={{ fontSize: 13 }}
+      >
+        <div>{packageList}</div>
+        <CheckRows boxes={planBoxes} checked={checked} onCheck={tick} busy={busy} describedBy={alsoChangedId} />
+      </div>
+    </li>
   );
 
   const refreshing = progress?.stage === "refresh";
@@ -566,21 +600,9 @@ export function UpdateModal({
                 <h2 id="check-title" className="ak-group-title">
                   {t("update.extra_checks")}
                 </h2>
-                {planBoxes.length > 0 && (
-                  <div
-                    id={cardId(PLAN_CARD)}
-                    tabIndex={-1}
-                    role="group"
-                    aria-labelledby={alsoChangedId}
-                    data-testid="also-changed"
-                    className="ak-item ak-focus-shown"
-                    style={{ fontSize: 13 }}
-                  >
-                    <div>{packageList}</div>
-                    <CheckRows boxes={planBoxes} checked={checked} onCheck={tick} describedBy={alsoChangedId} />
-                  </div>
-                )}
-                {act.length > 0 && <ul className="m-0 flex list-none flex-col gap-3 p-0">{act.map((item) => card(item, false))}</ul>}
+                <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                  {top.map((id) => (id === PLAN_CARD ? planCard : card(act.find((i) => i.app_id === id)!, false)))}
+                </ul>
               </section>
             )}
             {review.length > 0 && (

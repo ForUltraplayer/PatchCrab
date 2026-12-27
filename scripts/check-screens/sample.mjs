@@ -637,6 +637,12 @@ export const SAMPLES = {
       ...["Editor", "Paint", "Music", "Chat"].map((n) => owned(n.toLowerCase(), `Sample ${n}`)),
     ]),
   },
+  // 다른 패키지도 바꿔야 해서 실패한 `.deb`. 다시 하면 그 카드에서 확인받는다.
+  debretry: {
+    ...base,
+    qaPlan: plan([item("deb", "Sample Deb", { management: "github", method: "github_deb", winget_id: null, winget_source: null, upgrade_behavior: null })]),
+    qaRun: run([result("deb", "Sample Deb", "failed", message("result_system_changes", { packages: "libsample1" }), { method: "github_deb", block_code: "system_changes" })]),
+  },
   systemchanges: {
     ...base,
     qaPlan: {

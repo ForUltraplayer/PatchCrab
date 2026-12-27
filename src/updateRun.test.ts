@@ -16,11 +16,13 @@ import {
   executeOptions,
   finishedCounts,
   finishedTotal,
+  firstOpenCard,
   lastBackups,
   leftoverFolder,
   needsReview,
   nextCard,
   notStartedForAdmin,
+  outOfView,
   PLAN_CARD,
   recordNotStartedForAdmin,
   resultCounts,
@@ -30,6 +32,7 @@ import {
   startBlock,
   startBoxes,
   stoppedServices,
+  topCards,
 } from "./updateRun.ts";
 
 test("deleting backups names only the apps left without one", () => {
@@ -182,7 +185,7 @@ const calm = (id: string, extra: Partial<UpdatePlanItem> = {}) =>
   item(id, { method: "winget", upgrade_behavior: "install", update_risk: { tier: "easy", reason: "", source: "auto" }, ...extra } as Partial<UpdatePlanItem>);
 
 test("every warning a card can show keeps the card out of the folded list", () => {
-  assert.equal(needsReview(calm("calm"), [], []), false);
+  assert.equal(needsReview(calm("calm"), []), false);
   const warnings: Record<string, Partial<UpdatePlanItem>> = {
     blocked: { blocked_reason: "x" },
     pick: { needs_asset_selection: true },
@@ -207,15 +210,14 @@ test("every warning a card can show keeps the card out of the folded list", () =
     modified: { modified_warning: "x" } as Partial<UpdatePlanItem>,
     high: { update_risk: { tier: "when_needed", reason: "", source: "auto" } },
   };
-  Object.entries(warnings).forEach(([name, extra]) => assert.equal(needsReview(calm(name, extra), [], []), true, name));
+  Object.entries(warnings).forEach(([name, extra]) => assert.equal(needsReview(calm(name, extra), []), true, name));
   // npm과 uv 도구라는 것만으로는 펼치지 않는다.
-  assert.equal(needsReview(calm("npm", { method: "npm", verification: { kind: "none" } } as Partial<UpdatePlanItem>), [], []), false);
-  assert.equal(needsReview(calm("short"), ["short"], []), true);
-  assert.equal(needsReview(calm("apt"), [], ["apt"]), true);
+  assert.equal(needsReview(calm("npm", { method: "npm", verification: { kind: "none" } } as Partial<UpdatePlanItem>), []), false);
+  assert.equal(needsReview(calm("short"), ["short"]), true);
   // 추가 확인란이 걸린 항목은 모두 위 묶음에 있다.
   Object.entries(warnings).forEach(([name, extra]) => {
     const one = calm(name, extra);
-    startBoxes([one], ["apt"]).forEach((box) => assert.ok(needsReview(one, [], ["apt"]), box.check));
+    startBoxes([one]).forEach((box) => assert.ok(needsReview(one, []), box.check));
   });
 });
 
@@ -248,7 +250,7 @@ test("a staged rollout needs its own box and is never accepted as a recent relea
   const recent = calm("recent", { is_recent: true });
   assert.deepEqual(ids([phased, recent]), [["phased", "allow_phased"]]);
   assert.deepEqual(startBlock([phased], false, []), { kind: "unchecked", count: 1 });
-  assert.equal(needsReview(phased, [], []), true);
+  assert.equal(needsReview(phased, []), true);
   const sent = (items: UpdatePlanItem[], checked: string[]) => {
     const options = executeOptions(items, checked);
     return [options.allow_recent, options.allow_phased];
@@ -270,12 +272,12 @@ test("every case that showed a warning now merged into a box still has that box"
     const warnings = [
       [!one.blocked_reason && removesPrevious(one.upgrade_behavior), "allow_uninstall_previous"],
       [!one.blocked_reason && one.driver, "allow_driver_update"],
-      [one.protected, "allow_protected"],
+      [!one.blocked_reason && one.protected, "allow_protected"],
     ] as const;
     warnings.filter(([shown]) => shown).forEach(([, check]) => {
       assert.ok(boxes.includes(check), `${check} ${JSON.stringify(one)}`);
       // 확인란은 접힌 줄에 두지 않으므로 펼치는 묶음에 있어야 한다.
-      assert.ok(needsReview(one, [], []), check);
+      assert.ok(needsReview(one, []), check);
     });
   });
 });
@@ -428,6 +430,7 @@ test("apps to act on come first, then warnings, then the rest, also with one or 
     return [act, review, rest].map((group) => group.map((i) => i.app_id));
   };
   assert.deepEqual(order(items), [["blocked", "pick", "running", "box", "box2"], ["warn"], ["calm"]]);
+  assert.deepEqual(topCards(items, []), ["blocked", "pick", "running", "box", "box2"]);
   assert.deepEqual(order([items[0], items[2]]), [["box"], [], ["calm"]]);
   // 확인란의 선택은 순서를 정하는 데 쓰지 않는다.
   assert.deepEqual(order(items), order(items));
@@ -470,4 +473,63 @@ test("focus goes only to a card, and nowhere when nothing is left", () => {
     const next = nextCard(box, items, [], [box.id]);
     assert.ok(next === null || items.some((i) => i.app_id === next), String(next));
   });
+});
+
+test("apt apps without their own warning stay out of the warning group when other packages change", () => {
+  const items = [calm("editor", { method: "apt" }), calm("warn", { method: "apt", is_recent: true }), calm("viewer")];
+  const { review, rest } = splitForReview(items, [], ["editor", "warn"]);
+  assert.deepEqual([review.map((i) => i.app_id), rest.map((i) => i.app_id)], [["warn"], ["editor", "viewer"]]);
+});
+
+test("the plan-wide box comes after the cards whose solving would clear the ticks", () => {
+  const items = [
+    calm("editor", { method: "apt" }),
+    owner("a"),
+    owner("running", { running_processes: ["demo.exe"] }),
+    calm("pick", { needs_asset_selection: true }),
+    calm("blocked", { blocked_reason: "x" }),
+  ];
+  assert.deepEqual(topCards(items, ["editor"]), ["blocked", "pick", "running", PLAN_CARD, "a"]);
+  const three = [calm("editor", { method: "apt" }), owner("a"), owner("running", { running_processes: ["demo.exe"] })];
+  const running = startBoxes(three, ["editor"]).find((b) => b.card === "running")!;
+  assert.equal(nextCard(running, three, ["editor"], [running.id]), PLAN_CARD);
+});
+
+test("a card that is blocked or waits for a file has no boxes until that is solved", () => {
+  const cases = [
+    owner("blocked", { blocked_reason: "x", protected: true }),
+    owner("pick", { needs_asset_selection: true }),
+    owner("shared", { running_processes: ["demo.exe"], close_block: "shared_runtime" }),
+  ];
+  assert.deepEqual(startBoxes(cases), []);
+  assert.deepEqual(ids([owner("closable", { running_processes: ["demo.exe"] })]), [["closable", "allow_owner_change"]]);
+  assert.deepEqual(ids(cases.map((i) => owner(i.app_id))).map(([card]) => card), ["blocked", "pick", "shared"]);
+});
+
+test("cards of apps that cannot be closed are in the order of the banners", () => {
+  const items = [
+    calm("close", { running_processes: ["demo.exe"] }),
+    calm("pick", { needs_asset_selection: true }),
+    calm("shared", { running_processes: ["demo.exe"], close_block: "shared_runtime" }),
+    calm("denied", { blocked_reason: "x" }),
+  ];
+  const { other, pick, close } = blockGroups(items, []);
+  assert.deepEqual(topCards(items, []), [...other, ...pick, ...close].map((i) => i.app_id));
+  assert.deepEqual(topCards(items, []), ["shared", "denied", "pick", "close"]);
+});
+
+test("the footer jumps to the first card with an open box in screen order", () => {
+  const items = [calm("editor", { method: "apt" }), owner("a"), owner("running", { running_processes: ["demo.exe"] })];
+  assert.equal(firstOpenCard(items, ["editor"], []), "running");
+  assert.equal(firstOpenCard(items, ["editor"], ["running|allow_owner_change"]), PLAN_CARD);
+  assert.equal(firstOpenCard(items, ["editor"], all(items, ["editor"])), null);
+});
+
+test("a card that is already fully visible is not scrolled", () => {
+  const view = { top: 100, bottom: 700 };
+  assert.equal(outOfView({ top: 120, bottom: 500 }, view), false);
+  assert.equal(outOfView({ top: 100, bottom: 700 }, view), false);
+  assert.equal(outOfView({ top: 80, bottom: 500 }, view), true);
+  assert.equal(outOfView({ top: 400, bottom: 900 }, view), true);
+  assert.equal(outOfView({ top: 120, bottom: 900 }, view), true);
 });
