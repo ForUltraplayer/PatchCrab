@@ -88,6 +88,8 @@ const server = http.createServer((request, response) => {
     response.end(error ? "" : body);
   });
 });
+// Node는 5초 쉰 연결을 닫는다. 통신을 검사하는 보안 프로그램이 사이에 있으면 브라우저가 닫힌 것을 모르고 그 연결로 요청을 보내, 이동의 답이 오지 않을 때가 있다.
+server.keepAliveTimeout = 0;
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
