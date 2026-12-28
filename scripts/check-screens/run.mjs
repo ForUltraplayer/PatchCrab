@@ -1150,7 +1150,7 @@ async function checkFeedback(lang, theme, size) {
 
   await go("preparing", "&qaUpdate=running");
   await capture(name("running-prepare"));
-  expect(name("running-prepare"), (await text("[data-testid=current-item]")).includes(SHARED[lang]["stage.prepare"]) && (await foot()) === controls, "준비 단계의 이름이나 취소 단추가 없음");
+  expect(name("running-prepare"), (await text("[data-testid=current-item]")).includes(SHARED[lang]["stage.prepare"]) && (await foot()) === t("update.stop_after"), "준비 단계의 이름이 없거나, 받기 전인데 다운로드 취소 단추가 보임");
 
   await go("feedback", "&qaUpdate=result");
   await capture(name("result-feedback"));
@@ -1179,7 +1179,7 @@ async function checkFeedback(lang, theme, size) {
   expect(name("health-list"), (await count("[data-testid=missing-files-badge]")) === 1, "파일이 없는 항목만 목록에 표시하지 않음");
   await detail("broken");
   await capture(name("health-missing"));
-  expect(name("health-missing"), (await count("[data-testid=detail-missing-files]")) === 1 && (await evaluate(`document.querySelector('.ak-detail-pane section[aria-label=${JSON.stringify(t("uninstall.section"))}]')?.nextElementSibling !== null`)), "파일 없음 표시나 위쪽의 삭제 단추가 없음");
+  expect(name("health-missing"), (await count("[data-testid=detail-missing-files]")) === 1 && (await evaluate(`Boolean(document.querySelector('.ak-detail-pane section[aria-label=${JSON.stringify(t("uninstall.section"))}]')?.nextElementSibling)`)), "파일 없음 표시나 위쪽의 삭제 단추가 없음");
   await detail("old");
   expect(name("health-old"), (await count("[data-testid=detail-missing-files]")) === 0, "일부 파일만 없는 항목을 파일 없음으로 표시함");
   await capture(name("health-superseded"));

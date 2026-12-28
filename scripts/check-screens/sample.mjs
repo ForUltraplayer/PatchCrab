@@ -689,7 +689,7 @@ export const SAMPLES = {
   slow: { ...base, qaPlan: mixedTools, qaProgress: slowProgress() },
   // 이미 다른 방식으로 받는 중이라 권할 것이 없음
   slownohint: { ...base, qaPlan: mixedTools, qaProgress: slowProgress({ downloader: "wininet", downloader_hint: null, total_bytes: 45120000, run_total_incomplete: false }) },
-  preparing: { ...base, qaPlan: mixedTools, qaProgress: progress({ stage: "prepare", cancellable: true, message_i18n: message("progress_winget_prepare", { package_id: "Example.App03" }) }) },
+  preparing: { ...base, qaPlan: mixedTools, qaProgress: progress({ stage: "prepare", cancellable: false, message_i18n: message("progress_winget_prepare", { package_id: "Example.App03" }) }) },
   feedback: { ...base, qaPlan: plan([item("notes", "Sample Notes")]), qaRun: feedbackResults, qaUninstall: { notes: { ...uninstall.player, app_id: "notes", app_name: "Sample Notes", running_processes: [] } } },
   restarters: { ...base, qaPlan: plan(restartItems), qaClose: { desktop: { step: "open", phase: "not_responding", remaining: [HELPER] } } },
   health: {

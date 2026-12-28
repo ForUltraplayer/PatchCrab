@@ -441,7 +441,7 @@
   "core.asset_state_not_runnable": "This release file can't be run.",
   "core.asset_not_runnable_download": "The selected file can't be run directly. Download it from the release page and install it yourself.",
   "core.asset_not_found": "Release file not found: {file}",
-  "core.release_unread": "Couldn't read the GitHub release, so it isn't known whether there's a file to download. {reason}",
+  "core.release_unread": "Couldn't read the GitHub release, so it isn't known whether there's a release file to download. {reason}",
   "core.only_archives_download": "This release has only archives, no installer (.exe/.msi). Download it from the release page and install it yourself.",
   "core.no_windows_asset_check": "This release has no Windows file to download. Check the release page.",
   "core.no_windows_asset": "This release has no Windows file to download.",

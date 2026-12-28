@@ -419,7 +419,7 @@
   },
   "winget.confirmed": "ID confirmed by you",
   "winget.unlink": "Unlink winget",
-  "winget.unlink_hint": "winget will no longer match this app automatically.",
+  "winget.unlink_hint": "Unlinking also turns off automatic winget matching.",
   "winget.unlinked": "Automatic matching is off. Unlinked ID:",
   "winget.restore": "Use winget again",
   "uninstall.section": "Uninstall app",

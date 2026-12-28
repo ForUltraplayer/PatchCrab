@@ -611,7 +611,7 @@ test("the WinINet tip is shown only when the backend suggests it", () => {
 
 test("a winget download can be canceled and an install only stops after it", () => {
   assert.deepEqual(runControls(progress(), false), { cancel: true, stopAfter: true });
-  assert.deepEqual(runControls(progress({ stage: "verify" }), false), { cancel: true, stopAfter: true });
+  assert.deepEqual(runControls(progress({ stage: "prepare", cancellable: false }), false), { cancel: false, stopAfter: true });
   assert.deepEqual(runControls(progress({ stage: "apply", cancellable: false }), false), { cancel: false, stopAfter: true });
   assert.deepEqual(runControls(progress({ stage: "apply", cancellable: false, item_index: 2 }), false), { cancel: false, stopAfter: false });
   assert.deepEqual(runControls(progress({ stage: "refresh" }), false), { cancel: false, stopAfter: false });
