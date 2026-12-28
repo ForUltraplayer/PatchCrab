@@ -421,7 +421,7 @@ export function DetailPane({
                 {t("version.from_file")}
               </div>
             )}
-            {app.status !== "untracked" && !fileVersion && !(app.status === "up_to_date" && installedRawText === latestRawText) && (
+            {app.status !== "untracked" && !fileVersion && installedRawText !== latestRawText && (
               <>
                 <span style={{ color: "var(--a-ink-subtle)" }}> → </span>
                 <span

@@ -85,7 +85,7 @@
   "update.running_blocked": "実行中: {processes}。{reason}",
   "update.running_unknown": "フォルダーが不明なため、実行中かどうか確認できませんでした。閉じてあるか確認してください。",
   "update.attention_first": "最初の {count} 件は、インストーラーのクリックや管理者権限の確認が必要になる場合があります。残りはウィンドウなしで続けて実行します。",
-  "update.download_known": "{app} のダウンロードサイズ: 約 {mb} MB",
+  "update.download_known": "{app} のダウンロード合計: 約 {mb} MB",
   "update.download_unknown": "ダウンロードサイズを事前に確認できない項目: {count} 件 (winget、npm、uv は各ツールが直接ダウンロード)",
   "update.disk_short_cli": "空き容量不足: {drive} ドライブ、{name} で不足 (必要 約 {needed_mb} MB、空き {free_mb} MB)",
   "update.run_hint": "実行するには: {command}",

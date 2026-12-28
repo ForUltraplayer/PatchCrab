@@ -1853,7 +1853,7 @@ fn cli_unlink_winget_also_drops_an_automatic_match() {
     let shown = run(&["show", id, "--json"]);
     let app = shown.get("app").unwrap_or(&shown);
     assert_eq!((&app["winget"], &app["winget_unlinked"], &app["unlinked_winget_id"]), (&serde_json::Value::Null, &true.into(), &"Acme.Alpha".into()), "{shown}");
-    assert!(run_in(tmp.path(), &["--lang", "ko", "show", id]).1.contains("winget: 연결 끊음 (Acme.Alpha)"));
+    assert!(run_in(tmp.path(), &["--lang", "ko", "show", id]).1.contains("winget: 연결 해제됨 (Acme.Alpha)"));
 }
 
 /// 데스크톱 앱이 잠금을 쥔 동안 CLI는 아무것도 바꾸지 않고, 앱이 끝나면 바로 실행된다.

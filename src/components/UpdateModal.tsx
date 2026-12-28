@@ -708,7 +708,7 @@ export function UpdateModal({
                             : `${t(stageKey(progress.stage))}\u00a0· ${messageText(progress.message_i18n, progress.message)}`}
                     </div>
                   </div>
-                  {!cancelling && !refreshing && !progress?.cancellable && (
+                  {controls.notCancellable && (
                     <span
                       className="shrink-0 rounded-md px-2.5 py-1 font-medium"
                       style={{ fontSize: 12, backgroundColor: "var(--a-surface-subtle)", color: "var(--a-ink-muted)" }}

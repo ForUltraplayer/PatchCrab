@@ -153,7 +153,7 @@
     "one": "{count} uninstalls first: select manually",
     "other": "{count} uninstall first: select manually"
   },
-  "group.removes_first_reason": "Removes the old version first. If it fails, the app may be lost, so it's excluded from Select all.",
+  "group.removes_first_reason": "Uninstalls the old version first. If it fails, the app may be lost, so it's excluded from Select all.",
   "group.select_all": "Select all ({count})",
   "row.select": "Select {name} for update",
   "row.block.protected": "\"Don't overwrite\" is on. Select \"Allow overwriting\" in details to update.",
@@ -569,7 +569,7 @@
   "update.check.allow_unverified": "Update with a file that can't be verified (no SHA-256)",
   "update.check.allow_protected": "Update once (\"Don't overwrite\" is on)",
   "update.check.allow_phased": "Update without waiting for the staged rollout",
-  "update.check.allow_uninstall_previous": "Remove current version first and update (app and settings may be lost if it fails; back up first)",
+  "update.check.allow_uninstall_previous": "Uninstall current version first and update (app and settings may be lost if it fails; back up first)",
   "update.check.allow_driver_update": "Replace driver (device may stop working if it fails; keep installer ready)",
   "update.check.allow_overwrite_modified": "Overwrite files changed by you or the app's own updater",
   "update.check.allow_system_changes": "Also change or remove packages you didn't select",
@@ -606,8 +606,8 @@
   "update.start_block.busy": "Checking the update plan...",
   "update.start_block.empty": "There are no apps to update.",
   "update.start_block.blocked_items": {
-    "one": "Resolve {count} app that can't be updated.",
-    "other": "Resolve {count} apps that can't be updated."
+    "one": "Resolve {count} item before updating.",
+    "other": "Resolve {count} items before updating."
   },
   "update.start_block.unchecked": {
     "one": "Check {count} remaining box.",
@@ -701,8 +701,8 @@
     "other": "Leave out {count} apps that can't be updated."
   },
   "update.start_block.pick": {
-    "one": "Choose a file for {count} app.",
-    "other": "Choose files for {count} apps."
+    "one": "Choose a release file for {count} app.",
+    "other": "Choose release files for {count} apps."
   },
   "update.start_block.close": {
     "one": "Close or leave out {count} running app.",
@@ -739,7 +739,7 @@
   "close.stop_waiting": "Stop waiting",
   "close.again": "Ask again",
   "close.still_open": "It's still open. Close it in the app or ask again.",
-  "close.service": "Running as a Windows service ({service}), so closing windows won't stop it. Stop it from the app's settings.",
+  "close.service": "Runs as a Windows service ({service}), so closing windows won't stop it. Stop the service or update from inside the app.",
   "close.force_open": "Force close...",
   "close.confirm": "Force close {name}? Unsaved work may be lost.",
   "close.force": "Force close",

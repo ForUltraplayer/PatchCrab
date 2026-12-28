@@ -120,6 +120,12 @@ export function WingetLink({
   const { linked, restore } = wingetActions(app);
   const others = report?.candidates.filter((c) => c.match === "not_matched") ?? [];
   const listed = report?.candidates.filter((c) => c.match !== "not_matched") ?? [];
+  const action = {
+    type: "button",
+    disabled: busy || finding,
+    className: "ak-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 disabled:opacity-50",
+    style: { fontSize: 13, backgroundColor: "var(--a-surface)", border: "1px solid var(--a-border)", color: "var(--a-ink)" },
+  } as const;
   return (
     <section
       aria-label={t("winget.title")}
@@ -131,38 +137,39 @@ export function WingetLink({
           <h3 className="m-0 font-semibold" style={{ fontSize: 13 }}>
             {t("winget.title")}
           </h3>
-          <button
-            type="button"
-            disabled={busy || finding}
-            onClick={() => (linked ? onSetWingetId(null) : restore ? onSetWingetId(restore) : void find())}
-            className="ak-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 disabled:opacity-50"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-surface)",
-              border: "1px solid var(--a-border)",
-              color: "var(--a-ink)",
-            }}
-          >
-            {!linked && !restore && <Search aria-hidden="true" size={13} />}
-            <span>
-              {linked ? t("winget.unlink") : restore ? t("winget.restore") : finding ? t("winget.finding") : t("winget.find")}
-            </span>
-          </button>
+          {/* 연결을 끊은 뒤에도 후보를 찾을 수 있어야, 잘못 이어졌던 ID 대신 맞는 ID를 고를 수 있다. */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(linked || restore) && (
+              <button {...action} data-testid="winget-pin" onClick={() => onSetWingetId(linked ? null : restore)}>
+                {linked ? t("winget.unlink") : t("winget.restore")}
+              </button>
+            )}
+            {!linked && (
+              <button {...action} data-testid="winget-find" onClick={() => void find()}>
+                <Search aria-hidden="true" size={13} />
+                <span>{finding ? t("winget.finding") : t("winget.find")}</span>
+              </button>
+            )}
+          </div>
         </div>
         {linked ? (
           <>
-            <p className="m-0 mt-1 break-all">
+            <p className="m-0 mt-1 break-words">
               {app.winget?.confirmed_match ? `${t("winget.confirmed")}: ` : ""}
-              <strong>{linked}</strong>
-              {app.winget?.confirmed_match && `\u00a0· ${t(`winget_match.${app.winget.confirmed_match}`)}`}
+              {/* 가운뎃점을 ID와 한 덩어리로 두어야 줄 맨 앞에 남지 않는다. */}
+              <span className="inline-block break-all">
+                <strong>{linked}</strong>
+                {app.winget?.confirmed_match && "\u00a0·"}
+              </span>
+              {app.winget?.confirmed_match && ` ${t(`winget_match.${app.winget.confirmed_match}`)}`}
             </p>
             <p className="m-0 mt-1" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
               {t("winget.unlink_hint")}
             </p>
           </>
         ) : restore ? (
-          <p className="m-0 mt-1 break-all">
-            {t("winget.unlinked")} <strong>{restore}</strong>
+          <p className="m-0 mt-1 break-words">
+            {t("winget.unlinked")} <strong className="inline-block break-all">{restore}</strong>
           </p>
         ) : (
           <p className="m-0 mt-1" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>

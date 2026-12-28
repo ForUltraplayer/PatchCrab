@@ -1151,6 +1151,9 @@ async function checkFeedback(lang, theme, size) {
   await go("preparing", "&qaUpdate=running");
   await capture(name("running-prepare"));
   expect(name("running-prepare"), (await text("[data-testid=current-item]")).includes(SHARED[lang]["stage.prepare"]) && (await foot()) === t("update.stop_after"), "준비 단계의 이름이 없거나, 받기 전인데 다운로드 취소 단추가 보임");
+  expect(name("running-prepare"), !(await text("dialog[open]")).includes(t("update.not_cancellable")), "적용을 시작하기 전인데 적용 중이라고 적음");
+  await go("fifty", "&qaUpdate=running");
+  expect(name("running-apply"), (await text("dialog[open]")).includes(t("update.not_cancellable")), "적용 중인데 취소할 수 없다는 표시가 없음");
 
   await go("feedback", "&qaUpdate=result");
   await capture(name("result-feedback"));
@@ -1162,6 +1165,7 @@ async function checkFeedback(lang, theme, size) {
   await sleep(200);
   await capture(name("result-remove-previous"));
   expect(name("result-remove-previous"), (await count("dialog[open]")) === 2, "이전 버전의 삭제 창이 열리지 않음");
+  expect(name("result-remove-previous"), await evaluate("document.body.innerText.includes('C:\\\\Sample\\\\notes\\\\uninstall.exe')"), "삭제 창이 다른 프로그램의 제거 명령을 보임");
 
   await go("restarters", "&qaUpdate=confirm");
   await capture(name("restarters"));
@@ -1177,6 +1181,12 @@ async function checkFeedback(lang, theme, size) {
   await go("health", "");
   await capture(name("health-list"));
   expect(name("health-list"), (await count("[data-testid=missing-files-badge]")) === 1, "파일이 없는 항목만 목록에 표시하지 않음");
+  // 설치된 버전과 새 버전이 같으면 화살표 없이 한 번만 적는다.
+  const sameRow = await text('[data-app-id="same"] [data-col=version]');
+  expect(name("health-same"), sameRow === "2.0", `목록이 같은 버전을 두 번 적음: ${sameRow}`);
+  await detail("same");
+  const sameDetail = await text("[data-testid=detail-version]");
+  expect(name("health-same"), sameDetail.includes("2.0") && !sameDetail.includes("→"), `상세가 같은 버전을 화살표로 이음: ${sameDetail}`);
   await detail("broken");
   await capture(name("health-missing"));
   expect(name("health-missing"), (await count("[data-testid=detail-missing-files]")) === 1 && (await evaluate(`Boolean(document.querySelector('.ak-detail-pane section[aria-label=${JSON.stringify(t("uninstall.section"))}]')?.nextElementSibling)`)), "파일 없음 표시나 위쪽의 삭제 단추가 없음");
@@ -1185,17 +1195,24 @@ async function checkFeedback(lang, theme, size) {
   await capture(name("health-superseded"));
   await click("[data-testid=open-newer]");
   expect(name("health-superseded"), (await text(".ak-detail-pane h2")) === "Sample New", "새 버전 항목으로 이동하지 않음");
-  const wingetButton = () => evaluate(`document.querySelector('.ak-detail-pane section[aria-label=${JSON.stringify(t("winget.title"))}] button')?.innerText.trim()`);
-  for (const [id, label, packageId] of [["unlinked", "winget.restore", "Example.unlinked"], ["notes", "winget.unlink", null]]) {
+  const section = () => `document.querySelector('.ak-detail-pane section[aria-label=${JSON.stringify(t("winget.title"))}]')`;
+  const wingetButtons = () => evaluate(`[...${section()}.querySelectorAll("button[data-testid^=winget-]")].map((e) => e.innerText.trim()).join("|")`);
+  for (const [id, labels, packageId] of [["unlinked", ["winget.restore", "winget.find"], "Example.unlinked"], ["notes", ["winget.unlink"], null]]) {
     await detail(id);
-    await evaluate(`document.querySelector('.ak-detail-pane section[aria-label=${JSON.stringify(t("winget.title"))}]').scrollIntoView({ block: "center" })`);
+    await evaluate(`${section()}.scrollIntoView({ block: "center" })`);
     await capture(name(`winget-${id}`));
-    expect(name(`winget-${id}`), (await wingetButton()) === t(label), `winget 단추가 다름: ${await wingetButton()}`);
+    expect(name(`winget-${id}`), (await wingetButtons()) === labels.map((key) => t(key)).join("|"), `winget 단추가 다름: ${await wingetButtons()}`);
+    // 짧은 ID는 가운데에서 나누지 않고 통째로 다음 줄로 보낸다.
+    expect(name(`winget-${id}`), await evaluate(`${section()}.querySelector("strong").getBoundingClientRect().height < 24`), "패키지 ID가 두 줄로 나뉨");
     await answer({ set_winget_id: { error: { code: "core_sample_unreadable" } } });
-    await click(`.ak-detail-pane section[aria-label=${JSON.stringify(t("winget.title"))}] button`);
+    await click(`.ak-detail-pane [data-testid=winget-pin]`);
     const [args] = await sent("set_winget_id");
     expect(name(`winget-${id}`), args?.appId === id && args?.packageId === packageId, `보낸 값이 다름: ${JSON.stringify(args)}`);
   }
+  await detail("unlinked");
+  await answer({ find_winget_candidates: { error: { code: "core_sample_unreadable" } } });
+  await click(`.ak-detail-pane [data-testid=winget-find]`);
+  expect(name("winget-unlinked"), (await sent("find_winget_candidates"))[0]?.appId === "unlinked", "연결을 끊은 프로그램의 후보를 찾지 않음");
 
   // 배너의 제외 단추는 무엇을 빼는지에 따라 이름이 다르다.
   for (const sample of ["mixed", "warnings"]) {

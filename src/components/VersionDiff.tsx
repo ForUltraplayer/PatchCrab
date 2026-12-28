@@ -78,7 +78,7 @@ export function VersionDiff({
   }
 
   // 최신 버전이 설치된 버전과 같으면 한 번만 적는다.
-  if (isUntracked || (status === "up_to_date" && latest === installed)) {
+  if (isUntracked || latest === installed) {
     return (
       <span
         className={`tabular-nums w-full text-right ${installed.length > 22 ? "break-all leading-tight" : "whitespace-nowrap"}`}

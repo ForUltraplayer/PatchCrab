@@ -443,6 +443,9 @@ export function runControls(progress: UpdateProgressEvent | null, cancelling: bo
   return {
     cancel: Boolean(progress?.cancellable || cancelling) && !refreshing,
     stopAfter: progress !== null && progress.item_index < progress.item_total && !refreshing && !cancelling,
+    // "적용 중"이라는 말은 적용이 시작된 뒤에만 맞다. 준비 단계는 곧 취소할 수 있는 다운로드로 넘어간다.
+    notCancellable:
+      progress !== null && !progress.cancellable && !cancelling && !refreshing && progress.stage !== "prepare" && progress.stage !== "preflight",
   };
 }
 

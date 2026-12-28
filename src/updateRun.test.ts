@@ -610,13 +610,17 @@ test("the WinINet tip is shown only when the backend suggests it", () => {
 });
 
 test("a winget download can be canceled and an install only stops after it", () => {
-  assert.deepEqual(runControls(progress(), false), { cancel: true, stopAfter: true });
-  assert.deepEqual(runControls(progress({ stage: "prepare", cancellable: false }), false), { cancel: false, stopAfter: true });
-  assert.deepEqual(runControls(progress({ stage: "apply", cancellable: false }), false), { cancel: false, stopAfter: true });
-  assert.deepEqual(runControls(progress({ stage: "apply", cancellable: false, item_index: 2 }), false), { cancel: false, stopAfter: false });
-  assert.deepEqual(runControls(progress({ stage: "refresh" }), false), { cancel: false, stopAfter: false });
-  assert.deepEqual(runControls(progress(), true), { cancel: true, stopAfter: false });
-  assert.deepEqual(runControls(null, false), { cancel: false, stopAfter: false });
+  const only = (cancel: boolean, stopAfter: boolean, notCancellable = false) => ({ cancel, stopAfter, notCancellable });
+  assert.deepEqual(runControls(progress(), false), only(true, true));
+  assert.deepEqual(runControls(progress({ stage: "apply", cancellable: false }), false), only(false, true, true));
+  assert.deepEqual(runControls(progress({ stage: "apply", cancellable: false, item_index: 2 }), false), only(false, false, true));
+  assert.deepEqual(runControls(progress({ stage: "verify", cancellable: false }), false), only(false, true, true));
+  // 적용을 시작하기 전에는 "적용 중"이라고 적지 않는다.
+  assert.deepEqual(runControls(progress({ stage: "prepare", cancellable: false }), false), only(false, true));
+  assert.deepEqual(runControls(progress({ stage: "preflight", cancellable: false }), false), only(false, true));
+  assert.deepEqual(runControls(progress({ stage: "refresh", cancellable: false }), false), only(false, false));
+  assert.deepEqual(runControls(progress(), true), only(true, false));
+  assert.deepEqual(runControls(null, false), only(false, false));
 });
 
 test("the run total names the tools it leaves out", () => {

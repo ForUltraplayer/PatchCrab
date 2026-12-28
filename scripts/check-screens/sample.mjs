@@ -666,18 +666,30 @@ const restartItems = [
 
 /** 파일이 없는 항목, 새 버전이 따로 설치된 항목, winget 연결을 끊은 항목 */
 const HEALTH_APPS = [
-  app("broken", "Sample Broken", "1.0", "1.0", {
+  app("broken", "Sample Broken", "1.0", "1.5", {
     status: "needs_check",
     status_reason_i18n: message("install_files_missing", { path: "C:\\Sample\\broken\\broken.exe" }),
     install_health: { missing_files: true, missing: [{ role: "uninstaller", path: "C:\\Sample\\broken\\uninstall.exe" }] },
   }),
   app("old", "Sample Old", "1.0", null, {
     status: "untracked",
+    management: "unmanaged",
+    winget: null,
     status_reason_i18n: message("superseded_by_separate", { name: "Sample New", version: "2.0" }),
     superseded_by: { app_id: "new", name: "Sample New", version: "2.0" },
     install_health: { missing_files: false, missing: [{ role: "display_icon", path: "C:\\Sample\\old\\old.ico" }] },
   }),
   app("new", "Sample New", "2.0", "2.0", { status: "up_to_date", status_reason_i18n: message("winget_up_to_date") }),
+  // 버전 표기가 분명하지 않아 확인이 필요하지만 설치된 버전과 새 버전이 같은 항목
+  app("same", "Sample Same", "2.0", "2.0", {
+    status: "needs_check",
+    status_reason_i18n: message("release_version_format_differs", { installed: "2.0", latest: "2.0" }),
+    management: "github",
+    sources: ["portable"],
+    registry_arp_id: null,
+    winget: null,
+    github: { owner: "example-labs", repo: "same", full_name: "example-labs/same", html_url: "https://github.com/example-labs/same", original_full_name: null, owner_changed: false, repo_renamed: false, archived: false, evidence: { kind: "user_manual" } },
+  }),
   app("unlinked", "Sample Unlinked", "1.0", null, { status: "untracked", status_reason_i18n: message("no_update_source"), management: "unmanaged", sources: ["registry"], winget: null, winget_unlinked: true, unlinked_winget_id: "Example.unlinked" }),
 ];
 
@@ -690,7 +702,7 @@ export const SAMPLES = {
   // 이미 다른 방식으로 받는 중이라 권할 것이 없음
   slownohint: { ...base, qaPlan: mixedTools, qaProgress: slowProgress({ downloader: "wininet", downloader_hint: null, total_bytes: 45120000, run_total_incomplete: false }) },
   preparing: { ...base, qaPlan: mixedTools, qaProgress: progress({ stage: "prepare", cancellable: false, message_i18n: message("progress_winget_prepare", { package_id: "Example.App03" }) }) },
-  feedback: { ...base, qaPlan: plan([item("notes", "Sample Notes")]), qaRun: feedbackResults, qaUninstall: { notes: { ...uninstall.player, app_id: "notes", app_name: "Sample Notes", running_processes: [] } } },
+  feedback: { ...base, qaPlan: plan([item("notes", "Sample Notes")]), qaRun: feedbackResults, qaUninstall: { notes: { ...uninstall.player, app_id: "notes", app_name: "Sample Notes", version: "1.4.0", location: "C:\\Sample\\notes", command: '"C:\\Sample\\notes\\uninstall.exe"', running_processes: [] } } },
   restarters: { ...base, qaPlan: plan(restartItems), qaClose: { desktop: { step: "open", phase: "not_responding", remaining: [HELPER] } } },
   health: {
     ...base,
