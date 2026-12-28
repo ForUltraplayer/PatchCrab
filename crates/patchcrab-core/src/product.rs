@@ -40,7 +40,34 @@ pub fn is_itself(app: &AppEntry) -> bool {
         return package.manager == SystemManager::Apt && package.bare_name() == DEB_PACKAGE;
     }
     app.name.eq_ignore_ascii_case(NAME)
+        || app.executable_path.as_deref().is_some_and(is_own_appimage)
         || OWN_EXE.as_ref().zip(app.executable_path.as_ref()).is_some_and(|(own, exe)| is_own_file(own, exe))
+}
+
+/// 파일 이름과 등록한 이름을 바꾼 이 앱의 AppImage. 이름은 파일 안에 적힌 것으로 확인한다.
+/// 목록을 다룰 때마다 부르므로, 바뀌지 않은 파일은 다시 읽지 않는다.
+#[cfg(not(windows))]
+fn is_own_appimage(exe: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    type Seen = HashMap<String, (u64, SystemTime, bool)>;
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
+    let Some((len, at)) = std::fs::metadata(exe).ok().filter(|m| m.is_file()).and_then(|m| Some((m.len(), m.modified().ok()?))) else {
+        return false;
+    };
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, own)) = seen.get(exe).filter(|(l, t, _)| (*l, *t) == (len, at)) {
+        return *own;
+    }
+    let own = crate::detect::appimage::read(Path::new(exe)).is_some_and(|info| info.name.as_deref() == Some(NAME));
+    seen.insert(exe.to_string(), (len, at, own));
+    own
+}
+
+#[cfg(windows)]
+fn is_own_appimage(_exe: &str) -> bool {
+    false
 }
 
 /// 실행 중인 파일이거나 그 파일과 함께 설치한 앱이나 CLI인지 본다.

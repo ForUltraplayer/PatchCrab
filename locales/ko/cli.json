@@ -330,5 +330,7 @@
   "help.installer-path.folder": "폴더 경로 (생략하면 이 명령이 있는 폴더)",
   "help.diagnose.id": "자료를 넣을 프로그램 ID",
   "help.diagnose.out": "저장할 파일(.zip)",
-  "help.diagnose.all_apps": "설치된 전체 프로그램의 요약도 넣기"
+  "help.diagnose.all_apps": "설치된 전체 프로그램의 요약도 넣기",
+  "detail.status_only": "상태: {status}",
+  "detail.found_location": "설치 폴더(등록 정보에 없어 찾은 위치): {path}"
 }

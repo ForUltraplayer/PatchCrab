@@ -192,6 +192,7 @@ fn move_settings(config: &mut AppConfig, renames: &[(String, String)]) -> bool {
             move_entry(&mut config.skipped_versions, old, new),
             move_entry(&mut config.risk_overrides, old, new),
             move_entry(&mut config.notes, old, new),
+            move_entry(&mut config.setups, old, new),
             !winget_decided && move_entry(&mut config.winget_ids, old, new),
             !winget_decided && move_member(&mut config.unlinked_winget, old, new),
             move_member(&mut config.ignored, old, new),

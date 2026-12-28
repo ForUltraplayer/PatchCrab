@@ -359,7 +359,7 @@ fn key(path: &Path) -> String {
 }
 
 /// 제거 목록에 등록된 제거 명령의 실행 파일
-fn registered_uninstaller(app: &AppEntry) -> Option<PathBuf> {
+pub(crate) fn registered_uninstaller(app: &AppEntry) -> Option<PathBuf> {
     let info = registry::read_uninstall_info(app.registry_arp_id.as_deref()?)?;
     let (exe, _) = split_command(info.uninstall_string.as_deref()?)?;
     Some(exe)
@@ -413,16 +413,20 @@ fn program_dir(
                 common_folder(&together)
             }),
         (None, None) => None,
-    }?;
-    let own = inside(&guess);
-    let holds_other = scope.others().any(|other| {
-        [&other.install_location, &other.executable_path]
-            .into_iter()
-            .flatten()
-            .any(|p| inside(Path::new(p)).starts_with(&own))
-    });
-    let shared = SHARED_FOLDER_MARKERS.iter().any(|m| own.contains(m));
-    (usable(&guess) && !holds_other && !shared).then_some(guess)
+    };
+    let own_folder = |guess: &PathBuf| {
+        let own = inside(guess);
+        let holds_other = scope.others().any(|other| {
+            [&other.install_location, &other.executable_path]
+                .into_iter()
+                .flatten()
+                .any(|p| inside(Path::new(p)).starts_with(&own))
+        });
+        let shared = SHARED_FOLDER_MARKERS.iter().any(|m| own.contains(m));
+        usable(guess) && !holds_other && !shared
+    };
+    // 시작 메뉴에서 찾은 폴더는 다른 근거가 없을 때만 쓴다.
+    guess.filter(own_folder).or_else(|| app.found_location.as_ref().map(|f| PathBuf::from(&f.path)).filter(own_folder))
 }
 
 /// 파일이 모두 들어 있는 가장 아래 폴더

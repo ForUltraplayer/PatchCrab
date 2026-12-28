@@ -245,6 +245,7 @@ async fn scan_inventory_with(
     detect::received::apply(&mut apps, config);
     detect::pe_version::read_executable_versions(&mut apps);
     detect::install_health::check(&mut apps);
+    detect::install_folder::find_missing(&mut apps);
     let release_digests = CacheStore::new(paths.cache_path())
         .load()
         .unwrap_or_default()
@@ -1991,7 +1992,6 @@ mod tests {
     use super::*;
     use crate::model::{CheckMeta, ManagementChannel, SourceKind};
     use crate::state::ApiCache;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     #[test]
@@ -2071,6 +2071,8 @@ mod tests {
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            found_location: None,
+            setup: None,
             check_meta: CheckMeta::default(),
         }
     }
@@ -2131,12 +2133,7 @@ mod tests {
                 };
                 let flag = Arc::clone(&fail_on_second);
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 4096];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let Some(req) = testing::read_request(&mut sock).await else { return };
                     let path = req
                         .lines()
                         .next()
@@ -2193,9 +2190,7 @@ mod tests {
                     }
                     resp.push_str("\r\n");
                     resp.push_str(body);
-                    let _ = sock.write_all(resp.as_bytes()).await;
-                    // 응답을 보내자마자 닫으면 Windows의 일부 PC에서 연결이 끊겨 응답이 사라진다.
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    testing::reply(sock, resp.as_bytes()).await;
                 });
             }
         });

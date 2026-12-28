@@ -15,7 +15,6 @@ use crate::state::ApiCache;
 use chrono::Duration;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const GHSA_A: &str = "GHSA-2222-3333-4444";
@@ -570,32 +569,14 @@ async fn mock(handler: impl Fn(&str, &str) -> (u16, Vec<(&'static str, String)>,
         while let Ok((mut sock, _)) = listener.accept().await {
             let (handler, seen) = (Arc::clone(&handler), Arc::clone(&seen));
             tokio::spawn(async move {
-                let mut data = Vec::new();
-                let mut buf = [0u8; 4096];
-                let request = loop {
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    data.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&data).to_string();
-                    let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-                        let length = head
-                            .lines()
-                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
-                            .unwrap_or(0);
-                        body.len() >= length
-                    });
-                    if n == 0 || complete {
-                        break text;
-                    }
-                };
+                let Some(request) = crate::testing::read_request(&mut sock).await else { return };
                 let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let body = request.split_once("\r\n\r\n").map_or("", |(_, b)| b);
                 seen.lock().unwrap().push(format!("{path} {body}").trim().to_string());
                 let (status, headers, reply) = handler(&path, &request);
                 let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
                 let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n", reply.len());
-                let _ = sock.write_all(format!("{head}{reply}").as_bytes()).await;
-                // 응답을 보내자마자 닫으면 Windows의 일부 PC에서 연결이 끊겨 응답이 사라진다.
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                crate::testing::reply(sock, format!("{head}{reply}").as_bytes()).await;
             });
         }
     });

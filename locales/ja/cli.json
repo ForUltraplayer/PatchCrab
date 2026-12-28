@@ -330,5 +330,7 @@
   "help.installer-path.folder": "フォルダーのパス (省略時はこのコマンドがあるフォルダー)",
   "help.diagnose.id": "含めるアプリの ID",
   "help.diagnose.out": "保存先のファイル (.zip)",
-  "help.diagnose.all_apps": "インストール済みの全アプリの概要も含める"
+  "help.diagnose.all_apps": "インストール済みの全アプリの概要も含める",
+  "detail.status_only": "状態: {status}",
+  "detail.found_location": "インストール先 (登録情報になく検出した場所): {path}"
 }

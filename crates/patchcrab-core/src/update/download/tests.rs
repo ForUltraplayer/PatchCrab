@@ -4,7 +4,7 @@
 use super::*;
 use std::sync::Mutex;
 use std::time::Instant;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 
 /// 서버가 차례로 하는 일. 끝나면 연결을 닫는다.
@@ -30,12 +30,8 @@ impl Server {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let (seen, answer) = (seen.clone(), answer.clone());
                 tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    let n = socket.read(&mut buf).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    let Some(request) = crate::testing::read_request(&mut socket).await else { return };
+                    let request = request.to_ascii_lowercase();
                     let steps = {
                         let mut seen = seen.lock().unwrap();
                         seen.push(request.clone());
@@ -52,8 +48,7 @@ impl Server {
                             Step::Wait(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
                         }
                     }
-                    // 응답을 보내자마자 닫으면 Windows의 일부 PC에서 연결이 끊겨 응답이 사라진다.
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    crate::testing::reply(socket, b"").await;
                 });
             }
         });
@@ -127,7 +122,7 @@ impl Ran {
 
     fn resumed_from(&self) -> Option<u64> {
         self.events.iter().find_map(|e| match e {
-            DownloadEvent::Resumed { from } => Some(*from),
+            DownloadEvent::Resumed { from, .. } => Some(*from),
             _ => None,
         })
     }
@@ -308,4 +303,120 @@ fn reads_both_forms_of_retry_after() {
     assert_eq!(read("Sat, 26 Dec 2026 00:00:30 GMT"), Some(Duration::from_secs(30)));
     assert_eq!(read("Fri, 25 Dec 2026 00:00:00 GMT"), Some(Duration::ZERO));
     assert_eq!(read("soon"), None);
+}
+
+/// 앱을 껐다 켠 것처럼 앞의 실행과 새 실행이 보관 폴더만 함께 쓴다.
+struct Restarted {
+    dir: tempfile::TempDir,
+    store: ResumeStore,
+}
+
+impl Restarted {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ResumeStore::new(&crate::state::AppPaths::from_root(dir.path().join("data")));
+        Self { dir, store }
+    }
+
+    async fn get(&self, server: &Server, expected: Option<&str>) -> (Result<DownloadResult, DownloadFailure>, Vec<DownloadEvent>) {
+        let events = Mutex::new(Vec::new());
+        let on_event = |event| events.lock().unwrap().push(event);
+        let dest = self.dir.path().join("run").join("file.exe");
+        let policy = DownloadPolicy { retries: 0, ..quick() };
+        let result =
+            download_resumable(&server.url, &dest, true, Arc::default(), &policy, Some(&on_event), Some(&self.store), expected).await;
+        (result, events.into_inner().unwrap())
+    }
+}
+
+fn earlier(events: &[DownloadEvent]) -> Option<u64> {
+    events.iter().find_map(|e| match e {
+        DownloadEvent::Resumed { from, earlier_run: true } => Some(*from),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn continues_after_the_app_was_closed_and_checks_the_whole_file() {
+    fn dated(total: usize, extra: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+        [
+            &[
+                ("Content-Length", total.to_string()),
+                ("Last-Modified", "Fri, 25 Dec 2026 00:00:00 GMT".to_string()),
+                ("Date", "Sat, 26 Dec 2026 00:00:00 GMT".to_string()),
+            ][..],
+            extra,
+        ]
+        .concat()
+    }
+    let with_etag = Server::start(|request, _| {
+        if request.contains("range: bytes=8000-") && request.contains("if-range: \"v1\"") {
+            rest(&body(), 8000, "\"v1\"")
+        } else {
+            cut(&body(), 8000, "\"v1\"")
+        }
+    })
+    .await;
+    let with_date = Server::start(move |request, _| {
+        if request.contains("if-range: fri, 25 dec 2026 00:00:00 gmt") {
+            let range = [("Content-Range", "bytes 8000-19999/20000".to_string())];
+            vec![head("206 Partial Content", &dated(12000, &range)), Step::Send(body()[8000..].to_vec())]
+        } else {
+            vec![head("200 OK", &dated(20000, &[])), Step::Send(body()[..8000].to_vec())]
+        }
+    })
+    .await;
+    for server in [with_etag, with_date] {
+        let pc = Restarted::new();
+        assert_eq!(pc.get(&server, Some(&sha(&body()))).await.0.unwrap_err().kind, FailureKind::Network);
+        let kept = pc.store.find(&server.url, None).unwrap();
+        assert_eq!((kept.downloaded_bytes, kept.total_bytes, kept.file_name.as_str()), (8000, 20000, "file.exe"));
+
+        let (result, events) = pc.get(&server, Some(&sha(&body()))).await;
+        assert_eq!(result.unwrap().sha256, sha(&body()));
+        assert_eq!(earlier(&events), Some(8000));
+        assert!(pc.store.find(&server.url, None).is_none(), "다 받으면 남기지 않는다.");
+    }
+}
+
+#[tokio::test]
+async fn starts_over_when_the_kept_part_no_longer_fits() {
+    let new = || body().into_iter().rev().collect::<Vec<u8>>();
+    // 서버의 파일이 바뀌어 200으로 답함
+    let changed = Server::start(move |_, hit| if hit == 0 { cut(&body(), 8000, "\"v1\"") } else { whole(&new(), "\"v2\"") }).await;
+    let pc = Restarted::new();
+    assert!(pc.get(&changed, None).await.0.is_err());
+    let (result, events) = pc.get(&changed, None).await;
+    assert_eq!((result.unwrap().sha256, earlier(&events)), (sha(&new()), None));
+
+    // 서버가 같은 파일이라고 했지만 전체 해시가 다르면 처음부터 한 번 더 받는다.
+    let lying = Server::start(move |request, hit| match hit {
+        0 => cut(&body(), 8000, "\"v1\""),
+        _ if request.contains("range: bytes=") => rest(&new(), 8000, "\"v1\""),
+        _ => whole(&new(), "\"v1\""),
+    })
+    .await;
+    let pc = Restarted::new();
+    assert!(pc.get(&lying, Some(&sha(&new()))).await.0.is_err());
+    let (result, _) = pc.get(&lying, Some(&sha(&new()))).await;
+    assert_eq!((result.unwrap().sha256, lying.requests().len()), (sha(&new()), 3));
+
+    // 같은 파일인지 확인할 값이 없으면 남기지 않는다.
+    let plain = Server::start(|_, _| cut(&body(), 8000, "")).await;
+    let pc = Restarted::new();
+    assert!(pc.get(&plain, None).await.0.is_err());
+    assert!(pc.store.find(&plain.url, None).is_none());
+    assert!(!pc.dir.path().join("data/downloads/partial").exists());
+}
+
+#[tokio::test]
+async fn a_finished_file_that_was_not_run_is_not_downloaded_again() {
+    let server = Server::start(|_, _| whole(&body(), "\"v1\"")).await;
+    let pc = Restarted::new();
+    let expected = sha(&body());
+    let done = pc.get(&server, Some(&expected)).await.0.unwrap();
+    pc.store.keep_finished(&server.url, &done.file_path, &done.sha256);
+    let (result, events) = pc.get(&server, Some(&expected)).await;
+    assert_eq!((result.unwrap().sha256, earlier(&events)), (expected, Some(20000)));
+    assert_eq!(server.requests().len(), 1);
 }

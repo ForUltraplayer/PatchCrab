@@ -8,6 +8,7 @@ pub mod backup;
 pub mod close;
 pub mod closed;
 pub mod download;
+pub mod failure;
 pub mod drivers;
 pub mod handoff;
 pub mod installer_zip;
@@ -17,6 +18,7 @@ pub mod install_sign;
 pub mod install_state;
 pub mod privilege;
 pub mod reopen;
+pub mod resume;
 pub mod run_lock;
 pub mod run_slot;
 pub mod runner;
@@ -37,6 +39,7 @@ pub use backup::{
     BackupRecord, HistoryLoadResult, HistoryOutcome, HistoryRecord, HistoryStore, OverlayError,
     OverlayOutcome, PreservedConfigFile,
 };
+pub use failure::{FailureCode, FailureSource, InstallFailure};
 pub use close::{CLOSE_LIMIT, CloseOutcome, ClosePhase, CloseProgress, close_app, close_app_or_force, force_close_app};
 pub use install_state::{InstallState, StateBasis};
 pub use runner::{

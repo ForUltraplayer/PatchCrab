@@ -6,6 +6,7 @@
 
 use crate::product::PROTECTED_PREFIX;
 use crate::state::AppPaths;
+use crate::update::resume::ResumeStore;
 use crate::update::sys;
 use chrono::Utc;
 use std::fs;
@@ -161,13 +162,14 @@ fn protected_if_admin() -> Option<PathBuf> {
 }
 
 pub(crate) fn has_leftovers(paths: &AppPaths) -> bool {
-    leftovers(places(paths, protected_if_admin())).next().is_some()
+    leftovers(places(paths, protected_if_admin())).next().is_some() || ResumeStore::new(paths).has_stale()
 }
 
 /// 비정상 종료로 남은 임시 폴더를 지운다. PatchCrab이 만드는 이름만 대상이다.
 /// 이전 버전이나 다른 사용자의 PatchCrab이 받고 있을 수 있어 하루가 지난 것만 지운다.
 pub(crate) fn clean_leftovers(paths: &AppPaths) {
     clean(places(paths, protected_if_admin()));
+    ResumeStore::new(paths).clean();
 }
 
 fn clean(places: Vec<(PathBuf, fn(&str) -> bool)>) {

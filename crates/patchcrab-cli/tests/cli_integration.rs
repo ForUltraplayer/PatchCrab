@@ -125,6 +125,8 @@ fn sample_snapshot() -> InventorySnapshot {
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            found_location: None,
+            setup: None,
             check_meta: CheckMeta::default(),
         },
         AppEntry {
@@ -191,6 +193,8 @@ fn sample_snapshot() -> InventorySnapshot {
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            found_location: None,
+            setup: None,
             check_meta: CheckMeta::default(),
         }],
     }
@@ -346,6 +350,8 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        found_location: None,
+        setup: None,
         check_meta: CheckMeta::default(),
     });
     InventoryStore::new(tmp.path().join("inventory.json"))

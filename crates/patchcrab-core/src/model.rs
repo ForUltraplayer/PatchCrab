@@ -1,6 +1,7 @@
 //! @file model.rs
 //! @brief PatchCrab 공용 데이터 모델 · 스키마 버전 · 안정적 프로그램 ID 생성
 
+use crate::detect::install_folder::FoundLocation;
 use crate::detect::install_health::InstallHealth;
 use crate::installed_release::InstalledRelease;
 use crate::message::Message;
@@ -1416,7 +1417,78 @@ pub struct AppEntry {
     /// 연결을 끊기 전의 winget 패키지. 다시 연결할 때와, winget으로만 삭제할 수 있는 프로그램을 삭제할 때 쓴다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlinked_winget_id: Option<String>,
+    /// 등록 정보에 설치 폴더가 없어 다른 근거로 찾은 폴더. 삭제나 백업의 범위로는 쓰지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_location: Option<FoundLocation>,
+    /// PatchCrab으로 설치한 프로그램의 설치 이유와 설정 기록
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<AppSetup>,
     pub check_meta: CheckMeta,
+}
+
+/// 설치한 뒤 바꾼 설정 하나
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupStep {
+    pub id: String,
+    pub recorded_at: String,
+    #[serde(default)]
+    pub kind: SetupKind,
+    pub text: String,
+    /// 설정 방법을 읽은 곳. 예: README의 주소
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how_to_revert: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupKind {
+    /// 설정 파일이나 프로그램 안의 설정
+    Config,
+    /// PATH와 환경 변수
+    Environment,
+    /// 자동 시작
+    Startup,
+    /// 실행한 명령
+    Command,
+    #[default]
+    Note,
+}
+
+/// PatchCrab으로 설치했을 때의 정보
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallRecord {
+    pub repo: String,
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub asset: String,
+    /// 버전 자리를 `*`로 바꾼 파일 이름. 다음 업데이트에서 같은 종류의 파일을 고른다.
+    pub asset_pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    pub installed_at: String,
+}
+
+/// 프로그램을 설치한 이유, PatchCrab으로 설치한 정보, 설치한 뒤 바꾼 설정
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AppSetup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<InstallRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<SetupStep>,
+}
+
+impl AppSetup {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1572,9 +1644,34 @@ pub struct AppConfig {
     /// "받은 파일" 묶음에서 프로그램 목록으로 되돌린 canonical_key 목록
     #[serde(default)]
     pub received_shown: BTreeSet<String>,
+    /// canonical_key -> 설치 이유와 설정 기록
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setups: BTreeMap<String, AppSetup>,
+    /// 새 버전을 정해진 간격으로 확인해 알림. 사용자가 켜기 전에는 운영체제에 아무것도 등록하지 않는다.
+    #[serde(default)]
+    pub background_check: BackgroundCheck,
     /// 화면과 CLI의 표시 언어
     #[serde(default)]
     pub language: LanguageSetting,
+}
+
+/// 새 버전을 정해진 간격으로 확인해 알리는 설정. 기본은 꺼짐이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundCheck {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_check_interval")]
+    pub interval_hours: u32,
+}
+
+fn default_check_interval() -> u32 {
+    24
+}
+
+impl Default for BackgroundCheck {
+    fn default() -> Self {
+        Self { enabled: false, interval_hours: default_check_interval() }
+    }
 }
 
 /// 표시 언어 설정. 모르는 값은 시스템 언어를 따른다.
@@ -1613,6 +1710,8 @@ impl Default for AppConfig {
             unlinked_winget: BTreeSet::new(),
             link_packages: BTreeMap::new(),
             received_shown: BTreeSet::new(),
+            setups: BTreeMap::new(),
+            background_check: BackgroundCheck::default(),
             language: LanguageSetting::System,
         }
     }

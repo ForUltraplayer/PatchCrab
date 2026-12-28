@@ -5,6 +5,7 @@
 import { ArrowRight } from "lucide-react";
 import type { AppStatus } from "../types.ts";
 import { formatVersionForUi } from "../format.ts";
+import { sameVersion } from "../version.ts";
 import { t } from "../i18n.ts";
 
 interface VersionDiffProps {
@@ -78,7 +79,7 @@ export function VersionDiff({
   }
 
   // 최신 버전이 설치된 버전과 같으면 한 번만 적는다.
-  if (isUntracked || latest === installed) {
+  if (isUntracked || (latest && sameVersion(latest, installed))) {
     return (
       <span
         className={`tabular-nums w-full text-right ${installed.length > 22 ? "break-all leading-tight" : "whitespace-nowrap"}`}

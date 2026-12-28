@@ -513,7 +513,69 @@ export interface AppEntry {
   /** 사용자가 winget 연결을 끊음. 다시 연결할 때 `unlinked_winget_id`를 쓴다. */
   winget_unlinked?: boolean;
   unlinked_winget_id?: string | null;
+  /** 등록 정보에 설치 폴더가 없어 다른 근거로 찾은 폴더. `install_location`이 있으면 없다. */
+  found_location?: FoundLocation | null;
+  /** 설치 이유, PatchCrab으로 설치한 정보, 설치한 뒤 바꾼 설정 */
+  setup?: AppSetup | null;
   check_meta: CheckMeta;
+}
+
+export interface InstallFailure {
+  code:
+    | "missing_component"
+    | "disk_full"
+    | "access_denied"
+    | "installer_busy"
+    | "other_version_installed"
+    | "blocked_by_policy"
+    | "system_not_supported"
+    | "damaged_installer"
+    | "stated_by_installer";
+  /** 먼저 설치해야 하는 구성 요소. 예: `.NET 11 Desktop Runtime (x64)` */
+  component?: string | null;
+  component_url?: string | null;
+  /** 근거로 삼은 설치 로그의 한 줄(외부 프로그램이 쓴 글) */
+  detail?: string | null;
+  source: "exit_code" | "installer_log";
+  message: string;
+  message_i18n: Message;
+  next_action: string;
+  next_action_i18n: Message;
+}
+
+export interface FoundLocation {
+  path: string;
+  source: "display_icon" | "uninstaller" | "start_menu" | "executable";
+}
+
+export type SetupKind = "config" | "environment" | "startup" | "command" | "note";
+
+export interface SetupStep {
+  id: string;
+  recorded_at: string;
+  kind: SetupKind;
+  text: string;
+  source_url?: string | null;
+  how_to_revert?: string | null;
+}
+
+export interface InstallRecord {
+  repo: string;
+  tag: string;
+  version?: string | null;
+  asset: string;
+  /** 버전 자리를 `*`로 바꾼 파일 이름 */
+  asset_pattern: string;
+  sha256?: string | null;
+  kind: string;
+  location?: string | null;
+  installed_at: string;
+}
+
+export interface AppSetup {
+  reason?: string | null;
+  installed?: InstallRecord | null;
+  steps?: SetupStep[];
 }
 
 export interface ScanSummary {
@@ -938,6 +1000,8 @@ export interface UpdateProgressEvent {
   /** `stage`를 묶은 단계 */
   phase?: "preparing" | "downloading" | "verifying" | "installing" | "finishing";
   cancellable: boolean;
+  /** 앱을 다시 켠 뒤 이전 실행에서 받던 것을 이어받았으면 그때까지 받아 둔 크기 */
+  resumed_from?: number | null;
   /** 이 항목에서 받은 크기와 전체 크기 */
   downloaded_bytes: number;
   total_bytes: number | null;
@@ -990,6 +1054,8 @@ export interface UpdateItemResult {
   install_state?: InstallState | null;
   exit_code?: number | null;
   installer_exit_code?: string | null;
+  /** 종료 코드와 설치 로그에서 찾은 실패 이유 */
+  failure?: InstallFailure | null;
   reinstall_command?: string | null;
   /** 업데이트하는 동안 멈춘 서비스를 되돌린 결과. 다시 켜져 있지 않은 것에만 `warning`이 있다. */
   services?: {

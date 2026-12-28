@@ -147,6 +147,8 @@ pub fn merge_sources(
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            found_location: None,
+            setup: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -298,6 +300,8 @@ pub fn merge_sources(
                 superseded_by: None,
                 winget_unlinked: false,
                 unlinked_winget_id: None,
+                found_location: None,
+                setup: None,
                 check_meta: CheckMeta::default(),
             });
         }
@@ -471,6 +475,8 @@ pub fn merge_sources(
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            found_location: None,
+            setup: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -587,6 +593,8 @@ fn new_entry(name: &str, canonical_key: String, source: SourceKind) -> AppEntry 
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        found_location: None,
+        setup: None,
         check_meta: CheckMeta::default(),
     }
 }
@@ -848,6 +856,7 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
     app.protected = config.protected.contains(&app.canonical_key);
     app.skipped_version = config.skipped_versions.get(&app.canonical_key).cloned();
     app.note = config.notes.get(&app.canonical_key).cloned();
+    app.setup = config.setups.get(&app.canonical_key).cloned();
     app.origin_hidden = config.origin_hidden.contains(&app.canonical_key);
 
     app.management = app.management_channel();

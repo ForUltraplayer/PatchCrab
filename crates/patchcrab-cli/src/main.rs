@@ -2405,14 +2405,18 @@ fn risk_texts(lang: Lang, app: &AppEntry) -> (String, String) {
     )
 }
 
-/// `이전 -> 최신`. 실행 파일의 버전으로 최신임을 판정했으면 그 버전만 쓴다.
+/// `이전 -> 최신`. 두 버전이 같으면 하나만 쓴다. 실행 파일의 버전으로 최신임을 판정했으면 그 버전만 쓴다.
 fn version_change(lang: Lang, app: &AppEntry, installed: Option<&str>, latest: Option<&str>) -> String {
     let by_file = app.status_reason_i18n.as_ref().is_some_and(|m| m.code == MessageCode::ExecutableUpToDate);
     match &app.executable_version {
         Some(file) if app.status == AppStatus::UpToDate && by_file => {
             tr!(lang, "line.version_from_file", version = file.version.as_str())
         }
-        _ => format!("{} -> {}", installed.unwrap_or("-"), latest.unwrap_or("-")),
+        // 표기만 다른 같은 버전이면 설치된 버전만 쓴다.
+        _ => match (installed, latest) {
+            (Some(installed), Some(latest)) if version::same_version(installed, latest) => installed.to_string(),
+            _ => format!("{} -> {}", installed.unwrap_or("-"), latest.unwrap_or("-")),
+        },
     }
 }
 
@@ -2485,14 +2489,13 @@ fn warn_security_lookups(lang: Lang, apps: &[AppEntry]) -> bool {
 
 fn print_app_detail(lang: Lang, app: &AppEntry) {
     println!("{} ({})", name_with_disambiguator(lang, app), app.id);
+    let (status, reason) = (label(lang, "status", &app.status), text::status_reason_text(lang, app));
     println!(
         "{}",
-        tr!(
-            lang,
-            "detail.status",
-            status = label(lang, "status", &app.status),
-            reason = text::status_reason_text(lang, app)
-        )
+        match status == reason {
+            true => tr!(lang, "detail.status_only", status = status),
+            false => tr!(lang, "detail.status", status = status, reason = reason),
+        }
     );
     if let Some(at) = &app.earlier_result_at {
         println!("  {}", tr!(lang, "earlier_result_detail", time = at));
@@ -2627,6 +2630,9 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
     }
     if app.winget_unlinked {
         println!("{}", tr!(lang, "detail.winget_unlinked", id = app.unlinked_winget_id.as_deref().unwrap_or("-")));
+    }
+    if let Some(found) = &app.found_location {
+        println!("{}", tr!(lang, "detail.found_location", path = &found.path));
     }
     for missing in app.install_health.iter().flat_map(|h| &h.missing) {
         println!("{}", tr!(lang, "detail.missing_file", path = &missing.path));

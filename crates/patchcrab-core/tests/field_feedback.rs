@@ -11,7 +11,7 @@ use patchcrab_core::state::{ConfigStore, InventoryStore};
 use patchcrab_core::update::services::{ServiceControl, ServiceInfo, ServiceState};
 use patchcrab_core::update::winget_watch::{Downloader, Received};
 use patchcrab_core::update::{
-    BlockCode, HistoryOutcome, HistoryStore, NotRunReason, ProgressPhase, ProgressWait, RunControl, RunningProcess,
+    BlockCode, FailureCode, HistoryOutcome, HistoryStore, NotRunReason, ProgressPhase, ProgressWait, RunControl, RunningProcess,
     UpdateExecuteOptions, UpdateItemResult, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
     execute_update_plan_with_runtime, prepare_admin_plan,
 };
@@ -378,4 +378,24 @@ async fn unlinking_winget_lets_github_decide() {
 
     config.set_winget_link(key, Some("DORON177.BatteryHub".into()));
     assert!(config.unlinked_winget.is_empty() && config.winget_ids[key] == "DORON177.BatteryHub");
+}
+
+/// CapFrameX 1.9.3은 .NET 11이 없으면 1603으로 끝난다. winget은 설치 파일의 로그를 자기 로그와 같은 폴더에 받는다.
+#[tokio::test]
+async fn says_which_runtime_a_failed_installer_needs() {
+    let pc = Pc::new();
+    let app = with_versions(&pc, "CapFrameX", "CXWorld.CapFrameX", "1.7.8.0", "1.9.3");
+    let log = pc.path("winget-logs").join("CXWorld.CapFrameX.1.9.3-26-12-28-01-02-03.log");
+    let body = format!(
+        ">\"{}\" echo Product: CapFrameX -- CapFrameX requires the .NET 11 Desktop Runtime ^(x64^).\r\n\
+         echo Installer failed with exit code: 1603\r\nexit /b {}",
+        log.display(),
+        common::FAILED
+    );
+    let result = pc.run_one(app, &logging(&pc, "CXWorld.CapFrameX", &body)).await;
+    assert_eq!(codes(&result), (HistoryOutcome::Failed, Some(MessageCode::FailureNeedsComponent), Some(MessageCode::NextInstallComponent)));
+    let failure = result.failure.clone().unwrap();
+    assert_eq!((failure.code, failure.component.as_deref()), (FailureCode::MissingComponent, Some(".NET 11 Desktop Runtime (x64)")));
+    assert_eq!((result.installer_exit_code.as_deref(), result.retry_recommended), (Some("1603"), false));
+    assert_eq!(HistoryStore::new(pc.paths.history_path()).load().unwrap()[0].failure, Some(failure));
 }

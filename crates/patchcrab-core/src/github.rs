@@ -1847,7 +1847,6 @@ pub fn empty_cache_maps() -> (HashMap<String, CachedRepoEntry>, HashMap<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     /// PATH에 짝이 없는 큰따옴표가 있어도 그 뒤의 폴더에서 `gh`를 찾는다.
@@ -1874,12 +1873,7 @@ mod tests {
                 };
                 let h = Arc::clone(&handler);
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 8192];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let Some(req) = crate::testing::read_request(&mut sock).await else { return };
                     let first_line = req.lines().next().unwrap_or("");
                     let path = first_line.split_whitespace().nth(1).unwrap_or("/").to_string();
                     let (status, headers, body) = h(path, req);
@@ -1901,9 +1895,7 @@ mod tests {
                     }
                     resp.push_str("\r\n");
                     resp.push_str(&body);
-                    let _ = sock.write_all(resp.as_bytes()).await;
-                    // 응답을 보내자마자 닫으면 Windows의 일부 PC에서 연결이 끊겨 응답이 사라진다.
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    crate::testing::reply(sock, resp.as_bytes()).await;
                 });
             }
         });

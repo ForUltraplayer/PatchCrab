@@ -406,6 +406,7 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
         winget_log: None,
         separate_install: None,
         install_sign: None,
+        failure: None,
     });
     let _ = fs::remove_file(&path);
     let message = match stopped_services.is_empty() {

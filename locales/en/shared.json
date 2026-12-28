@@ -151,7 +151,7 @@
   "close_block.parent_program": "Started the app, so it isn't closed automatically. Close it yourself.",
   "close_block.windows_component": "It's part of Windows, so it isn't closed for you. Close it yourself.",
   "close_block.driver": "It's a driver, so it isn't closed for you. Close it yourself.",
-  "close_block.service": "It's running as a Windows service, so it isn't closed for you. Stop it from the app's own settings.",
+  "close_block.service": "It runs as a Windows service, so it isn't closed for you. Stop the service first.",
   "close_block.game": "It's a game or includes anti-cheat, so it isn't closed for you. Close it yourself.",
   "close_block.shared_runtime": "Other work may be using this runtime, so it isn't closed for you. Check what's using it, then close it yourself.",
   "close_block.other_program": "It may belong to another app that uses the same folder, so it isn't closed for you. Close it yourself.",
@@ -885,5 +885,18 @@
   "backups.over_limit": "Over the limit. Each app's latest backup is kept.",
   "backups.leftover": "Leftover files",
   "backups.last": "You won't be able to roll back: {names}",
-  "backups.remove_failed": "Couldn't delete backup for {name}: {message}"
+  "backups.remove_failed": "Couldn't delete backup for {name}: {message}",
+  "core.failure_needs_component": "This installer needs {component} installed first.",
+  "core.failure_installer_stated": "The installer reported: {detail}",
+  "core.failure_installer_disk_full": "There wasn't enough disk space to install.",
+  "core.failure_installer_access_denied": "Installation failed because access to a file or setting was denied.",
+  "core.failure_installer_busy": "Another installation was in progress.",
+  "core.failure_installer_other_version": "Another version is already installed, so the installer stopped.",
+  "core.failure_installer_policy": "A policy on this PC blocked the installation.",
+  "core.failure_installer_unsupported": "The installer doesn't support this PC's Windows version or processor.",
+  "core.failure_installer_damaged": "The installer couldn't be opened or is damaged.",
+  "core.next_install_component": "Install {component} from its official site, then try again.",
+  "core.next_ask_pc_admin_install": "Ask this PC's administrator to allow the installation.",
+  "core.next_free_space_retry": "Free up disk space, then try again.",
+  "core.next_follow_installer": "Do what the installer asks, then try again."
 }

@@ -369,5 +369,7 @@
   "help.installer-path.folder": "Folder path (default: folder containing this command)",
   "help.diagnose.id": "App ID to include",
   "help.diagnose.out": "File to save (.zip)",
-  "help.diagnose.all_apps": "Also include a summary of every installed app"
+  "help.diagnose.all_apps": "Also include a summary of every installed app",
+  "detail.status_only": "Status: {status}",
+  "detail.found_location": "Install folder (found, not in the app's install record): {path}"
 }

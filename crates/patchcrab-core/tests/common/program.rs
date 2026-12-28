@@ -41,3 +41,35 @@ pub fn write_program(dir: &Path, stem: &str, body: &[u8]) -> PathBuf {
     fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     path
 }
+
+/// 가짜 서버가 요청 하나를 끝까지 읽는다. 머리글이 여러 조각으로 나뉘어 와도 다 읽는다.
+/// 다 읽지 않고 연결을 닫으면 Windows가 연결을 강제로 끊어, 이미 보낸 응답까지 사라질 수 있다.
+pub async fn read_request(sock: &mut tokio::net::TcpStream) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        data.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&data);
+        let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+            let length = head
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                .unwrap_or(0);
+            body.len() >= length
+        });
+        if n == 0 || complete {
+            return complete.then(|| text.into_owned());
+        }
+    }
+}
+
+/// 응답을 보내고 상대가 연결을 닫을 때까지 기다린다. 바로 닫거나 정해진 시간만 기다리면 느린 PC에서 응답이 사라질 수 있다.
+pub async fn reply(mut sock: tokio::net::TcpStream, response: &[u8]) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = sock.write_all(response).await;
+    let _ = sock.shutdown().await;
+    let rest = async { while sock.read(&mut [0u8; 256]).await.is_ok_and(|n| n > 0) {} };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rest).await;
+}

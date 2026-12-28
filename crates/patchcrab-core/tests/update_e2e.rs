@@ -28,7 +28,7 @@ use std::fs::File;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -81,12 +81,7 @@ async fn spawn_asset_server(files: HashMap<String, Vec<u8>>) -> String {
             };
             let files_ref = Arc::clone(&files);
             tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
-                    return;
-                }
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let Some(req) = sample::read_request(&mut sock).await else { return };
                 let path = req
                     .lines()
                     .next()
@@ -106,8 +101,7 @@ async fn spawn_asset_server(files: HashMap<String, Vec<u8>>) -> String {
                         .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                         .await;
                 }
-                // 응답을 보내자마자 닫으면 Windows의 일부 PC에서 연결이 끊겨 응답이 사라진다.
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                sample::reply(sock, b"").await;
             });
         }
     });
@@ -209,6 +203,8 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        found_location: None,
+        setup: None,
         check_meta: CheckMeta::default(),
     }
 }
@@ -535,6 +531,8 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        found_location: None,
+        setup: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -970,6 +968,8 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        found_location: None,
+        setup: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -1870,6 +1870,8 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        found_location: None,
+        setup: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![app]);
@@ -2026,6 +2028,8 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        found_location: None,
+        setup: None,
         check_meta: CheckMeta::default(),
     };
 
@@ -3073,5 +3077,49 @@ async fn a_cancelled_windows_prompt_always_ends_as_cancelled() {
         // 어느 창에서 취소했는지 모르므로 관리자 권한을 거절했다고 하지 않는다.
         assert_eq!(result.reason_i18n.as_ref().unwrap().code, MessageCode::ResultPromptCancelled, "{i}");
         assert_eq!((run.user_cancelled, run.failed, run.succeeded), (1, 0, 0));
+    }
+}
+
+/// 앱을 껐다 켠 뒤 남아 있던 파일을 이어받고, 그 사실을 진행 상황으로 알린다. 관리자 권한이면 그 폴더를 쓰지 않는다.
+#[tokio::test]
+async fn continues_a_download_left_by_an_earlier_run() {
+    for as_admin in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(tmp.path().join("data"));
+        let zip = make_zip_bytes(&[("demo.exe", &program(b"v2"))]);
+        let digest = sha256_hex(&zip);
+        let base = spawn_asset_server(HashMap::from([("/pkg.zip".to_string(), zip.clone())])).await;
+        let dir = tmp.path().join("app");
+        write_program(&dir, "demo", b"v1");
+        let url = format!("{base}/pkg.zip");
+        let app = portable_app("demo-11111111", &dir.to_string_lossy(), url.clone(), Some(format!("sha256:{digest}")), false);
+        save_snap(&paths, vec![app]);
+
+        let left = tmp.path().join("left.zip");
+        fs::write(&left, &zip).unwrap();
+        let store = patchcrab_core::update::resume::ResumeStore::new(&paths);
+        store.keep_finished(&url, &left, &digest);
+        assert_eq!(store.find(&url, Some(&digest)).unwrap().downloaded_bytes, zip.len() as u64);
+
+        let runtime = UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_processes: Some(vec![]),
+            mock_running_as_admin: Some(as_admin),
+            #[cfg(windows)]
+            make_protected: Some(new_folder_in(tmp.path())),
+            ..fixed_runtime()
+        };
+        let plan = prepare_update_plan_with_client(&paths, &["demo-11111111".into()], &HashMap::new(), None, Some(&runtime)).await.unwrap();
+        let resumed = std::sync::Mutex::new(None);
+        let on_progress = |ev: UpdateProgressEvent| {
+            if let Some(from) = ev.resumed_from {
+                *resumed.lock().unwrap() = Some(from);
+            }
+        };
+        let (options, stop) = (UpdateExecuteOptions { allow_unverified: true, ..Default::default() }, Arc::new(AtomicBool::new(false)));
+        let run = execute_update_plan_with_runtime(&paths, &plan.plan_id, &options, stop, &runtime, Some(&on_progress)).await.unwrap();
+        assert_eq!(run.results[0].outcome, HistoryOutcome::Succeeded, "{}", run.results[0].reason);
+        assert_eq!(resumed.into_inner().unwrap(), (!as_admin).then_some(zip.len() as u64));
+        assert_eq!(store.find(&url, None).is_some(), as_admin, "일반 권한에서 받은 뒤에는 남기지 않는다.");
     }
 }

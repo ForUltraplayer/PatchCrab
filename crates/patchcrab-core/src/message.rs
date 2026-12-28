@@ -716,6 +716,19 @@ message_codes! {
     DesktopWindowsOnly => "Windows에서만 지원하는 기능입니다.",
     DesktopSearchStateLocked => "검색 상태 잠금에 실패했습니다.",
     DesktopIconFailed => "아이콘을 불러오지 못했습니다: {detail}",
+    FailureNeedsComponent => "이 설치 파일에는 {component} 설치가 먼저 필요합니다.",
+    FailureInstallerStated => "설치 파일이 알린 이유: {detail}",
+    FailureInstallerDiskFull => "디스크 공간이 부족해 설치하지 못했습니다.",
+    FailureInstallerAccessDenied => "파일이나 설정을 바꿀 권한이 없어 설치하지 못했습니다.",
+    FailureInstallerBusy => "다른 설치 작업이 진행 중이라 설치하지 못했습니다.",
+    FailureInstallerOtherVersion => "다른 버전이 이미 설치되어 있어 설치하지 못했습니다.",
+    FailureInstallerPolicy => "이 PC의 정책이 설치를 막았습니다.",
+    FailureInstallerUnsupported => "설치 파일이 이 PC의 Windows 버전이나 프로세서를 지원하지 않습니다.",
+    FailureInstallerDamaged => "설치 파일을 열 수 없거나 파일이 손상되었습니다.",
+    NextInstallComponent => "공식 사이트에서 {component} 설치 후 다시 시도하세요.",
+    NextAskPcAdminInstall => "이 PC의 관리자에게 설치를 허용해 달라고 문의하세요.",
+    NextFreeSpaceRetry => "디스크 공간을 확보한 뒤 다시 시도하세요.",
+    NextFollowInstaller => "설치 파일이 알린 조건을 갖춘 뒤 다시 시도하세요.",
 }
 
 impl MessageCode {

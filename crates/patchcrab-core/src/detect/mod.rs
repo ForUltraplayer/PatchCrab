@@ -3,6 +3,7 @@
 
 #[cfg(not(windows))]
 pub mod appimage;
+pub mod install_folder;
 pub mod install_health;
 pub mod merge;
 pub mod msi;

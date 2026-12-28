@@ -1027,6 +1027,7 @@ fn record_history(
         winget_log: None,
         separate_install: None,
         install_sign: None,
+        failure: None,
     });
     match saved {
         Ok(Some(path)) => Some(msg!(HistoryCorruptPreserved, path = path)),

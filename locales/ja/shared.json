@@ -148,7 +148,7 @@
   "close_block.parent_program": "このアプリを起動したプログラムのため、自動では終了しません。直接閉じてください。",
   "close_block.windows_component": "Windows の構成要素のため終了しません。直接閉じてください。",
   "close_block.driver": "ドライバーのため終了しません。直接閉じてください。",
-  "close_block.service": "Windows サービスとして実行中のため終了しません。アプリの設定から停止してください。",
+  "close_block.service": "Windows サービスとして実行中のため終了しません。先にサービスを停止してください。",
   "close_block.game": "ゲームまたはアンチチートを含むため終了しません。直接閉じてください。",
   "close_block.shared_runtime": "ほかの作業が使用している可能性がある実行環境のため終了しません。使用中の作業を確認してから直接閉じてください。",
   "close_block.other_program": "同じフォルダーを使う別のアプリのものである可能性があるため終了しません。直接閉じてください。",
@@ -850,5 +850,18 @@
   "backups.over_limit": "上限を超えています。各アプリの最新のバックアップは残します。",
   "backups.leftover": "残ったファイル",
   "backups.last": "元に戻せなくなるアプリ: {names}",
-  "backups.remove_failed": "{name} のバックアップを削除できませんでした: {message}"
+  "backups.remove_failed": "{name} のバックアップを削除できませんでした: {message}",
+  "core.failure_needs_component": "このインストーラーには、先に {component} のインストールが必要です。",
+  "core.failure_installer_stated": "インストーラーからの報告: {detail}",
+  "core.failure_installer_disk_full": "ディスクの空き容量が不足しているため、インストールできませんでした。",
+  "core.failure_installer_access_denied": "ファイルまたは設定へのアクセスが拒否されたため、インストールできませんでした。",
+  "core.failure_installer_busy": "別のインストールが進行中だったため、インストールできませんでした。",
+  "core.failure_installer_other_version": "別のバージョンが既にインストールされているため、インストールできませんでした。",
+  "core.failure_installer_policy": "この PC のポリシーでインストールが禁止されています。",
+  "core.failure_installer_unsupported": "インストーラーがこの PC の Windows のバージョンまたはプロセッサに対応していません。",
+  "core.failure_installer_damaged": "インストーラーを開けないか、ファイルが破損しています。",
+  "core.next_install_component": "公式サイトから {component} をインストールしてから、もう一度お試しください。",
+  "core.next_ask_pc_admin_install": "この PC の管理者にインストールの許可を問い合わせてください。",
+  "core.next_free_space_retry": "ディスクの空き容量を増やしてから、もう一度お試しください。",
+  "core.next_follow_installer": "インストーラーの条件を満たしてから、もう一度お試しください。"
 }

@@ -64,6 +64,16 @@ impl Before {
         read(&self.find(verb, package_id)?)
     }
 
+    /// winget이 실행한 설치 파일의 로그. winget은 같은 폴더에 `<패키지 ID>.<버전>-<시각>.log`로 받고, 설치 파일이 여러 개를 남기기도 한다.
+    pub fn installer_texts(&self, package_id: &str) -> Vec<String> {
+        let Some(dir) = self.dir.as_deref() else { return Vec::new() };
+        let prefix = format!("{}.", package_id.to_ascii_lowercase());
+        log_names(dir)
+            .filter(|n| !self.names.contains(n) && n.to_string_lossy().to_ascii_lowercase().starts_with(&prefix))
+            .filter_map(|n| crate::update::failure::read_log(&dir.join(n)))
+            .collect()
+    }
+
     /// 이 명령의 로그에서 필요한 줄만 옮긴 사본을 만들고 파일 이름을 돌려준다.
     pub fn save_excerpt(
         &self,

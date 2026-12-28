@@ -4,10 +4,14 @@
 //! 전체 시간은 제한하지 않는다. 느린 회선에서도 계속 받고 있으면 기다리고, 받지 못한 채 지난 시간으로만 멈춘다.
 
 use crate::message::Message;
+use crate::update::resume::{PartialRecord, ResumeStore};
 use crate::update::verify::compute_file_sha256;
 use chrono::{DateTime, Utc};
-use reqwest::header::{CONTENT_RANGE, ETAG, HeaderMap, IF_RANGE, LOCATION, RANGE, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{
+    CONTENT_RANGE, DATE, ETAG, HeaderMap, HeaderName, IF_RANGE, LAST_MODIFIED, LOCATION, RANGE, RETRY_AFTER, USER_AGENT,
+};
 use reqwest::{Client, Response, StatusCode};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::future::Future;
 use std::io::Write;
@@ -22,6 +26,8 @@ const MAX_REDIRECTS: usize = 5;
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 /// 받은 크기를 알리는 간격. 조각마다 알리면 큰 파일에서는 화면과 CLI 출력이 수만 번 바뀐다.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+/// 앱이 갑자기 꺼져도 이 간격 안에 받은 것만 다시 받는다.
+const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 
 /// 시험에서는 짧은 값으로 바꿔 끼운다.
 #[derive(Debug, Clone)]
@@ -90,8 +96,8 @@ pub enum DownloadEvent {
     Progress { bytes: u64, total: Option<u64> },
     /// `wait` 뒤에 다시 시도한다. `resumable`이면 받은 부분부터 이어받는다.
     Retry { attempt: u32, max: u32, wait: Duration, resumable: bool, failure: DownloadFailure },
-    /// 서버가 이어받기를 받아들임
-    Resumed { from: u64 },
+    /// 서버가 이어받기를 받아들임. `earlier_run`이면 앱을 다시 켠 뒤 이전 실행에서 받던 것을 이어받는다.
+    Resumed { from: u64, earlier_run: bool },
 }
 
 type OnEvent<'a> = Option<&'a (dyn Fn(DownloadEvent) + Send + Sync)>;
@@ -112,21 +118,101 @@ enum Interrupted {
     Retry(DownloadFailure, Option<Duration>),
 }
 
+/// 같은 파일인지 확인할 수 있는 값과 처음 응답이 알린 전체 크기. 하나라도 없으면 이어받지 않는다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Source {
+    validator: Validator,
+    total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Validator {
+    Etag(String),
+    LastModified(String),
+}
+
+impl Validator {
+    fn of(headers: &HeaderMap) -> Option<Self> {
+        strong_etag(headers).map(Self::Etag).or_else(|| settled_last_modified(headers).map(Self::LastModified))
+    }
+
+    /// 앞서 받은 응답과 같은 파일인지. `Last-Modified`로 이어받은 응답은 `Date`가 없어도 값이 같으면 된다.
+    fn matches(&self, headers: &HeaderMap) -> bool {
+        match self {
+            Self::Etag(value) => strong_etag(headers).as_ref() == Some(value),
+            Self::LastModified(value) => header(headers, LAST_MODIFIED) == Some(value),
+        }
+    }
+
+    fn value(&self) -> &str {
+        match self {
+            Self::Etag(value) | Self::LastModified(value) => value,
+        }
+    }
+}
+
 /// 받는 중인 `.part` 파일.
-struct Partial {
+struct Partial<'a> {
     path: PathBuf,
     file: File,
     bytes: u64,
-    /// 같은 파일인지 확인할 수 있는 값과 처음 응답이 알린 전체 크기. 하나라도 없으면 이어받지 않는다.
-    source: Option<(String, u64)>,
+    hasher: Sha256,
+    source: Option<Source>,
+    /// 앱을 껐다 켜도 이어받도록 정보를 남길 곳
+    keep: Option<Keep<'a>>,
+    /// 이전 실행에서 받던 내용을 아직 쓰고 있음
+    earlier_run: bool,
 }
 
-impl Partial {
-    fn restart(&mut self, source: Option<(String, u64)>) -> std::io::Result<()> {
+struct Keep<'a> {
+    store: &'a ResumeStore,
+    url: &'a str,
+    file_name: &'a str,
+    expected_sha256: Option<&'a str>,
+}
+
+impl Partial<'_> {
+    fn restart(&mut self, source: Option<Source>) -> std::io::Result<()> {
         self.file = File::create(&self.path)?;
-        (self.bytes, self.source) = (0, source);
+        (self.bytes, self.source, self.hasher, self.earlier_run) = (0, source, Sha256::new(), false);
         Ok(())
     }
+
+    /// 받은 내용을 디스크에 쓴 뒤 그 크기를 기록한다. 기록하지 못해도 다운로드는 계속한다.
+    fn save(&mut self) {
+        let (Some(keep), Some(source)) = (&self.keep, &self.source) else { return };
+        if self.bytes == 0 || self.file.sync_data().is_err() {
+            return;
+        }
+        let (etag, last_modified) = match &source.validator {
+            Validator::Etag(value) => (Some(value.clone()), None),
+            Validator::LastModified(value) => (None, Some(value.clone())),
+        };
+        let _ = keep.store.save(&PartialRecord {
+            format: 1,
+            url: keep.url.to_string(),
+            file_name: keep.file_name.to_string(),
+            expected_sha256: keep.expected_sha256.map(str::to_ascii_lowercase),
+            etag,
+            last_modified,
+            total_bytes: source.total,
+            downloaded_bytes: self.bytes,
+            prefix_sha256: hex::encode(self.hasher.clone().finalize()),
+            updated_at: Utc::now().to_rfc3339(),
+        });
+    }
+}
+
+fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    headers.get(name)?.to_str().ok().map(str::trim)
+}
+
+/// 수정 시각은 초 단위라서, 응답보다 1분 넘게 앞서야 그 뒤에 바뀌지 않았다고 볼 수 있다(RFC 9110 8.8.2.2).
+fn settled_last_modified(headers: &HeaderMap) -> Option<String> {
+    let value = header(headers, LAST_MODIFIED)?;
+    let modified = DateTime::parse_from_rfc2822(value).ok()?;
+    let sent = DateTime::parse_from_rfc2822(header(headers, DATE)?).ok()?;
+    (sent - modified >= chrono::Duration::seconds(60)).then(|| value.to_string())
 }
 
 /// `W/`로 시작하는 값은 내용이 조금 달라도 같을 수 있어 이어받기에 쓰지 않는다.
@@ -160,6 +246,21 @@ pub async fn download_file_with_sha256(
     policy: &DownloadPolicy,
     on_event: OnEvent<'_>,
 ) -> Result<DownloadResult, DownloadFailure> {
+    download_resumable(url, dest_path, allow_insecure_localhost, cancel, policy, on_event, None, None).await
+}
+
+/// `store`가 있으면 취소하거나 연결이 끊긴 뒤에도 받던 내용을 남기고, 다음에 같은 주소를 받을 때 이어받는다.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_resumable(
+    url: &str,
+    dest_path: &Path,
+    allow_insecure_localhost: bool,
+    cancel: Arc<AtomicBool>,
+    policy: &DownloadPolicy,
+    on_event: OnEvent<'_>,
+    store: Option<&ResumeStore>,
+    expected_sha256: Option<&str>,
+) -> Result<DownloadResult, DownloadFailure> {
     let first = validate_download_url(url, allow_insecure_localhost)?;
     // 압축을 풀어 받으면 이어받을 위치가 파일의 위치와 달라진다.
     let client = Client::builder()
@@ -171,25 +272,78 @@ pub async fn download_file_with_sha256(
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent).map_err(|e| DownloadFailure::disk(&e))?;
     }
-    let name = dest_path.file_name().and_then(|n| n.to_str()).unwrap_or("download");
-    let path = dest_path.with_file_name(format!("{name}.part"));
-    let file = File::create(&path).map_err(|e| DownloadFailure::disk(&e))?;
-    let mut partial = Partial { path, file, bytes: 0, source: None };
-
+    let file_name = dest_path.file_name().and_then(|n| n.to_str()).unwrap_or("download");
+    let store = store.filter(|_| ResumeStore::accepts(&first));
     let request = Request { client, first, allow_insecure_localhost, cancel: &cancel, policy, on_event };
-    let result = request.run(&mut partial).await;
-    let Partial { path, file, bytes, .. } = partial;
-    drop(file);
-    let finished = match result {
-        Ok(final_url) => finish(&path, dest_path)
-            .await
-            .map(|sha256| DownloadResult { file_path: dest_path.to_path_buf(), bytes, sha256, final_url }),
-        Err(failure) => Err(failure),
+    let keep = |store| Keep { store, url, file_name, expected_sha256 };
+
+    let earlier = store.and_then(|store| store.reopen(url, expected_sha256));
+    let mut partial = match (earlier, store) {
+        (Some(earlier), Some(store)) => {
+            let record = earlier.record;
+            let validator = record.etag.map(Validator::Etag).or(record.last_modified.map(Validator::LastModified));
+            Partial {
+                path: store.part_path(url).map_err(|e| DownloadFailure::disk(&e))?,
+                file: earlier.file,
+                bytes: record.downloaded_bytes,
+                hasher: earlier.hasher,
+                source: validator.map(|validator| Source { validator, total: record.total_bytes }),
+                keep: Some(keep(store)),
+                earlier_run: true,
+            }
+        }
+        _ => {
+            let path = match store {
+                Some(store) => {
+                    store.remove(url);
+                    store.part_path(url).map_err(|e| DownloadFailure::disk(&e))?
+                }
+                None => dest_path.with_file_name(format!("{file_name}.part")),
+            };
+            let file = File::create(&path).map_err(|e| DownloadFailure::disk(&e))?;
+            let (hasher, keep) = (Sha256::new(), store.map(keep));
+            Partial { path, file, bytes: 0, hasher, source: None, keep, earlier_run: false }
+        }
     };
-    if finished.is_err() {
-        let _ = fs::remove_file(&path);
+
+    loop {
+        let result = request.run(&mut partial).await;
+        // 이전 실행에서 받던 내용과 새로 받은 내용이 맞지 않으면 배포 파일이 아니라 보관한 내용의 문제일 수 있다.
+        // 한 번만 처음부터 다시 받아 확인한다.
+        if result.is_ok()
+            && partial.earlier_run
+            && let Some(expected) = expected_sha256
+            && !hex::encode(partial.hasher.clone().finalize()).eq_ignore_ascii_case(expected)
+        {
+            partial.restart(None).map_err(|e| DownloadFailure::disk(&e))?;
+            continue;
+        }
+        if let Err(failure) = &result
+            && matches!(failure.kind, FailureKind::Cancelled | FailureKind::Network | FailureKind::Http(408 | 429 | 500..))
+        {
+            partial.save();
+        }
+        let Partial { path, file, bytes, source, keep, .. } = partial;
+        drop(file);
+        let finished = match result {
+            Ok(final_url) => finish(&path, dest_path)
+                .await
+                .map(|sha256| DownloadResult { file_path: dest_path.to_path_buf(), bytes, sha256, final_url }),
+            Err(failure) => Err(failure),
+        };
+        let resumable = keep.is_some()
+            && source.is_some()
+            && bytes > 0
+            && finished.as_ref().is_err_and(|f| {
+                matches!(f.kind, FailureKind::Cancelled | FailureKind::Network | FailureKind::Http(408 | 429 | 500..))
+            });
+        match store {
+            Some(store) if !resumable => store.remove(url),
+            None if finished.is_err() => drop(fs::remove_file(&path)),
+            _ => {}
+        }
+        return finished;
     }
-    finished
 }
 
 async fn finish(part: &Path, dest: &Path) -> Result<String, DownloadFailure> {
@@ -221,7 +375,7 @@ impl Request<'_> {
         }
     }
 
-    async fn run(&self, partial: &mut Partial) -> Result<String, DownloadFailure> {
+    async fn run(&self, partial: &mut Partial<'_>) -> Result<String, DownloadFailure> {
         let mut attempt = 0;
         loop {
             let (failure, asked) = match self.attempt(partial).await {
@@ -248,14 +402,26 @@ impl Request<'_> {
     }
 
     /// 리다이렉트된 주소는 서명이 곧 만료되므로 시도할 때마다 원래 주소부터 다시 따라간다.
-    async fn attempt(&self, partial: &mut Partial) -> Result<String, Interrupted> {
+    async fn attempt(&self, partial: &mut Partial<'_>) -> Result<String, Interrupted> {
         let invalid = |message| Interrupted::Stop(DownloadFailure::new(FailureKind::Invalid, message));
         let resume = partial.source.clone().filter(|_| partial.bytes > 0);
+        if partial.earlier_run && resume.as_ref().is_some_and(|source| source.total == partial.bytes) {
+            // 이미 다 받았다. 해시가 정해져 있으면 부른 쪽이 파일 전체를 확인하고, 없으면 처음부터 다시 받는다.
+            if partial.keep.as_ref().is_some_and(|keep| keep.expected_sha256.is_some()) {
+                self.emit(DownloadEvent::Resumed { from: partial.bytes, earlier_run: true });
+                self.emit(DownloadEvent::Progress { bytes: partial.bytes, total: Some(partial.bytes) });
+                return Ok(self.first.to_string());
+            }
+            partial.restart(None).map_err(|e| Interrupted::Stop(DownloadFailure::disk(&e)))?;
+            return Box::pin(self.attempt(partial)).await;
+        }
         let mut current = self.first.clone();
         for _ in 0..=MAX_REDIRECTS {
             let mut request = self.client.get(current.as_str()).header(USER_AGENT, crate::product::USER_AGENT);
-            if let Some((etag, _)) = &resume {
-                request = request.header(RANGE, format!("bytes={}-", partial.bytes)).header(IF_RANGE, etag);
+            if let Some(source) = &resume {
+                request = request
+                    .header(RANGE, format!("bytes={}-", partial.bytes))
+                    .header(IF_RANGE, source.validator.value());
             }
             let response = self
                 .within_stall(request.send())
@@ -279,8 +445,8 @@ impl Request<'_> {
     async fn receive(
         &self,
         mut response: Response,
-        partial: &mut Partial,
-        resume: Option<&(String, u64)>,
+        partial: &mut Partial<'_>,
+        resume: Option<&Source>,
     ) -> Result<(), Interrupted> {
         let disk = |e: std::io::Error| Interrupted::Stop(DownloadFailure::disk(&e));
         let status = response.status();
@@ -291,15 +457,13 @@ impl Request<'_> {
         let total = match status {
             StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => {
                 let headers = response.headers();
-                let source = strong_etag(headers).zip(content_range(headers).map(|(_, total)| total));
                 match content_range(headers) {
                     Some((start, total))
                         if status == StatusCode::PARTIAL_CONTENT
-                            && resume.is_some()
-                            && source.as_ref() == resume
+                            && resume.is_some_and(|source| source.total == total && source.validator.matches(headers))
                             && start == partial.bytes =>
                     {
-                        self.emit(DownloadEvent::Resumed { from: start });
+                        self.emit(DownloadEvent::Resumed { from: start, earlier_run: partial.earlier_run });
                         Some(total)
                     }
                     // 위치나 전체 크기가 다르거나 같은 파일이라고 확인되지 않으면 섞지 않고 처음부터 다시 받는다.
@@ -312,7 +476,8 @@ impl Request<'_> {
             StatusCode::OK => {
                 // 이어받기를 요청했어도 200이면 파일이 바뀌었거나 이어받기를 지원하지 않는 것이다.
                 let total = response.content_length();
-                partial.restart(strong_etag(response.headers()).zip(total)).map_err(disk)?;
+                let source = Validator::of(response.headers()).zip(total).map(|(validator, total)| Source { validator, total });
+                partial.restart(source).map_err(disk)?;
                 total
             }
             StatusCode::REQUEST_TIMEOUT
@@ -326,6 +491,7 @@ impl Request<'_> {
             _ => return Err(Interrupted::Stop(http)),
         };
         let mut told: Option<Instant> = None;
+        let mut saved = Instant::now();
         loop {
             let chunk = self
                 .within_stall(response.chunk())
@@ -333,7 +499,12 @@ impl Request<'_> {
                 .map_err(|e| network(msg!(DownloadInterrupted, detail = without_url(e))))?;
             let Some(chunk) = chunk else { break };
             partial.file.write_all(&chunk).map_err(disk)?;
+            partial.hasher.update(&chunk);
             partial.bytes += chunk.len() as u64;
+            if saved.elapsed() >= SAVE_INTERVAL {
+                partial.save();
+                saved = Instant::now();
+            }
             if told.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL) || total == Some(partial.bytes) {
                 self.emit(DownloadEvent::Progress { bytes: partial.bytes, total });
                 told = Some(Instant::now());

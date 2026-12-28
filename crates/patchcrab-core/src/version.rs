@@ -444,6 +444,12 @@ pub fn compare_versions(installed: &str, latest: &str) -> VersionCompare {
     }
 }
 
+/// `v2.0`과 `2.0`처럼 표기만 다른 같은 버전인지. 버전으로 읽을 수 없는 값은 글자가 같을 때만 같다.
+/// 한 버전을 `2.0 -> v2.0`처럼 두 번 보여 주지 않을 때 쓴다.
+pub fn same_version(a: &str, b: &str) -> bool {
+    a.trim() == b.trim() || compare_versions(tag_version(a), tag_version(b)) == VersionCompare::Equal
+}
+
 /// 설치된 버전이 목표 버전 이상인지. 설치한 뒤 새 버전이 들어갔는지 확인할 때만 쓴다.
 /// 앞뒤를 정하는 비교([`compare_versions`])와 달리 연도의 표기만 다른 같은 버전도 받아들인다.
 pub fn reaches(installed: &str, target: &str) -> bool {
@@ -484,6 +490,16 @@ pub fn calendar_month(raw: &str) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spelling_alone_does_not_make_another_version() {
+        for (a, b) in [("v2.0", "2.0"), ("2.0", "2.0.0"), ("release-1.4.2", "1.4.2"), ("tool@1.2.0", "v1.2.0"), ("nightly", "nightly ")] {
+            assert!(same_version(a, b), "{a} {b}");
+        }
+        for (a, b) in [("2.0", "2.0.1"), ("2.0-beta.1", "2.0"), ("nightly", "stable"), ("", "1.0"), ("26.4.1", "2026.4.1")] {
+            assert!(!same_version(a, b), "{a} {b}");
+        }
+    }
 
     #[test]
     fn parses_common_prefixes_and_dot_variants() {

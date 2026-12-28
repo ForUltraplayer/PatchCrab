@@ -33,6 +33,8 @@ use crate::update::backup::{
 use crate::update::close::{self, ClosePhase, CloseProgress};
 use crate::update::closed::{self, ClosedProcess};
 use crate::update::download::{self, DownloadEvent, DownloadPolicy, FailureKind};
+use crate::update::failure::{self, InstallFailure};
+use crate::update::resume::ResumeStore;
 use crate::update::drivers::{self, DriverService, DriverState, ReadDrivers, ReadPendingFiles};
 use crate::update::host::{self, KeepAwake};
 use crate::update::installer_zip;
@@ -626,6 +628,9 @@ pub struct UpdateProgressEvent {
     pub downloaded_bytes: u64,
     /// 이 항목의 전체 크기. 모르면 `None`이고, 그때 `downloaded_bytes`가 0이면 받은 크기도 모르는 것이다.
     pub total_bytes: Option<u64>,
+    /// 앱을 다시 켠 뒤 이전 실행에서 받던 것을 이어받았으면 그때까지 받아 둔 크기. 처음부터 받았으면 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<u64>,
     /// 이번 실행의 모든 항목에서 받은 크기와 전체 크기. winget이 받는 크기는 그 항목을 받기 시작해야 알 수 있어 그때 더한다.
     #[serde(default)]
     pub run_downloaded_bytes: u64,
@@ -674,6 +679,9 @@ pub struct UpdateItemResult {
     /// winget이 실행한 설치 파일이나 제거 프로그램의 종료 코드
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer_exit_code: Option<String>,
+    /// 종료 코드와 설치 로그에서 찾은 이유. 찾지 못하면 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<InstallFailure>,
     /// 서버에 연결하지 못하거나 연결이 끊겨 실패함
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network_failed: bool,
@@ -810,6 +818,8 @@ pub struct UpdateRuntime {
     pub mock_other_account: Option<bool>,
     /// winget이 로그를 쓰는 폴더. 가짜 winget을 쓰면서 지정하지 않으면 로그를 찾지 않는다.
     pub winget_log_dir: Option<PathBuf>,
+    /// 설치 파일이 로그를 쓰는 임시 폴더. 가짜 설치 파일을 쓰면서 지정하지 않으면 로그를 찾지 않는다.
+    pub installer_log_dir: Option<PathBuf>,
     /// winget이 받는 파일의 크기 대신 읽을 값
     pub read_transfer: Option<ReadTransfer>,
     /// 느린 다운로드로 볼 때까지의 시간
@@ -877,6 +887,11 @@ impl UpdateRuntime {
         self.services.as_deref().or_else(|| services::system())
     }
 
+    /// 설치 파일이 로그를 쓰는 폴더. 가짜 설치 파일이면 이 PC의 임시 폴더를 읽지 않는다.
+    pub(crate) fn installer_logs(&self) -> Option<PathBuf> {
+        self.installer_log_dir.clone().or_else(|| self.mock_installer_command_override.is_none().then(std::env::temp_dir))
+    }
+
     pub(crate) fn system(&self) -> SystemRunner {
         self.system.clone().unwrap_or_default()
     }
@@ -897,6 +912,9 @@ impl UpdateRuntime {
         self.mock_internet_lost.unwrap_or_else(host::internet_lost)
     }
 }
+
+/// 받은 MSI를 실행할 때 임시 폴더에 남기는 로그의 이름
+const MSI_LOG: &str = "windows-installer.log";
 
 pub struct PlanStore(PathBuf);
 
@@ -1647,6 +1665,7 @@ pub(crate) async fn refresh_after(
             cancellable: false,
             downloaded_bytes: 0,
             total_bytes: None,
+            resumed_from: None,
             run_downloaded_bytes: 0,
             run_total_bytes: 0,
             run_total_incomplete: false,
@@ -1744,6 +1763,7 @@ pub(crate) async fn run_plan(
         }
         let completed = OutcomeCounts::of(&results);
         let elevation_needed = item.requires_admin && !running_as_admin;
+        let resumed_from = AtomicU64::new(0);
         // winget이 받는 동안에는 받는 방법과 멈춘 시간까지 함께 알린다.
         let send = |stage: &str, cancellable: bool, dl: u64, total: Option<u64>, winget: Option<&Reading>, msg: Message| {
             rec.stage(&item.app_id, stage);
@@ -1785,6 +1805,7 @@ pub(crate) async fn run_plan(
                     cancellable,
                     downloaded_bytes: dl,
                     total_bytes: total,
+                    resumed_from: Some(resumed_from.load(Ordering::Relaxed)).filter(|bytes| *bytes > 0),
                     run_downloaded_bytes: run.received,
                     run_total_bytes: run.total,
                     run_total_incomplete: run.incomplete,
@@ -2050,7 +2071,7 @@ pub(crate) async fn run_plan(
                 first
             }
             UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable | UpdateMethod::GithubDeb => {
-                Box::pin(run_github_update(paths, &rec, item, &scope, &known_entries, cancel.clone(), options, runtime, &emit)).await
+                Box::pin(run_github_update(paths, &rec, item, &scope, &known_entries, cancel.clone(), options, runtime, &emit, &resumed_from)).await
             }
         };
 
@@ -3367,6 +3388,13 @@ where
         Some(found) => installed_separately(attempt, settled.basis, found),
         None => conclude(item, scope.app, attempt, settled, watch.program_dir.as_deref()),
     };
+    let concluded = match concluded.outcome {
+        HistoryOutcome::Failed => {
+            let found = failure::explain(installer_exit, &logs.installer_texts(pkg_id), rec.log.redactor());
+            failure::apply(concluded, found)
+        }
+        _ => concluded,
+    };
     let winget_log = match concluded.outcome {
         // 설치는 끝났다는데 버전을 확인하지 못했을 때도 winget이 무엇을 했는지 남긴다.
         HistoryOutcome::NeedsVerification => concluded.winget_log.clone().or_else(save_log),
@@ -3461,6 +3489,7 @@ async fn run_github_update<F>(
     options: &UpdateExecuteOptions,
     runtime: &UpdateRuntime,
     emit: &F,
+    resumed_from: &AtomicU64,
 ) -> UpdateItemResult
 where
     F: Fn(&str, bool, u64, Option<u64>, Message) + Sync,
@@ -3556,15 +3585,24 @@ where
             );
             emit("download", true, kept, Some(sel.size), message);
         }
-        DownloadEvent::Resumed { .. } => drop(resumed.fetch_add(1, Ordering::Relaxed)),
+        DownloadEvent::Resumed { from, earlier_run } => {
+            resumed.fetch_add(1, Ordering::Relaxed);
+            if earlier_run {
+                resumed_from.store(from, Ordering::Relaxed);
+            }
+        }
     };
-    let downloaded = download::download_file_with_sha256(
+    // 관리자 권한이면 일반 권한의 프로그램이 바꿀 수 있는 폴더의 내용을 이어 쓰지 않는다.
+    let store = (!running_as_admin).then(|| ResumeStore::new(paths));
+    let downloaded = download::download_resumable(
         &sel.download_url,
         &download_path,
         runtime.allow_insecure_localhost,
         cancel.clone(),
         &runtime.download,
         Some(&on_event),
+        store.as_ref(),
+        item.verification.expected_sha256.as_deref(),
     )
     .await;
     rec.log.write(&Event::Download {
@@ -4153,7 +4191,7 @@ where
             let tell_open = || emit("apply", false, dl.bytes, Some(dl.bytes), msg!(ProgressInstallerOpen));
             tell_open();
 
-            let started = Instant::now();
+            let (started, began) = (Instant::now(), std::time::SystemTime::now());
             let mut watch = RunWatch::start(scope, known_entries, runtime, rec);
             // 받은 파일은 실행한 뒤 지우므로 버전을 미리 읽는다.
             let file_version = crate::detect::pe_version::read_pe_metadata(&installer)
@@ -4177,7 +4215,9 @@ where
                 } else {
                     installer.clone()
                 };
-                let params_for_exec = is_msi.then(|| format!("/i \"{}\"", installer.display()));
+                // 실패하면 이유를 읽도록 로그를 남긴다. 임시 폴더와 함께 지워진다.
+                let params_for_exec =
+                    is_msi.then(|| format!("/i \"{}\" /L*V \"{}\"", installer.display(), staging_root.join(MSI_LOG).display()));
                 let hidden = runtime.mock_shell_exec_show_hidden;
                 let mut processes = std::mem::replace(&mut watch.processes, ProcessWatch::start(None));
                 let (launched, mut on_launched) = tokio::sync::oneshot::channel();
@@ -4201,6 +4241,14 @@ where
                     }
                     Err(e) => ShellExecOutcome::Failed(msg!(InstallerTaskFailed, detail = e)),
                 }
+            };
+            let failed_logs = match exec_outcome {
+                ShellExecOutcome::Exited(code) if code != 0 => {
+                    let own = failure::read_log(&staging_root.join(MSI_LOG));
+                    let temp = runtime.installer_logs();
+                    own.into_iter().chain(temp.map(|dir| failure::temp_logs(&dir, began, &sel.name)).unwrap_or_default()).collect()
+                }
+                _ => Vec::new(),
             };
             let _ = fs::remove_dir_all(&staging_root);
 
@@ -4309,6 +4357,12 @@ where
             let attempt = UpdateItemResult { exit_code, ..attempt };
             let concluded = conclude(item, app, attempt, settled, watch.program_dir.as_deref());
             let concluded = UpdateItemResult { scope_change: watch.scope_change(app, runtime), ..concluded };
+            let concluded = match concluded.outcome {
+                HistoryOutcome::Failed => {
+                    failure::apply(concluded, failure::explain(exit_code, &failed_logs, rec.log.redactor()))
+                }
+                _ => concluded,
+            };
             explain_unchanged_version(concluded, app, file_version.as_deref(), || watch.install_sign(app, known_entries, runtime))
         }
         UpdateMethod::GithubDeb => {
@@ -4927,6 +4981,7 @@ fn make_result(
         state_basis: None,
         exit_code: None,
         installer_exit_code: None,
+        failure: None,
         network_failed: false,
         scope_change: None,
         separate_install: None,
@@ -4991,6 +5046,7 @@ fn record_history_nonfatal(
         winget_log: res.winget_log.clone(),
         separate_install: res.separate_install.clone(),
         install_sign: res.install_sign,
+        failure: res.failure.clone(),
     }) {
         Ok(Some(corrupt_path)) => warnings.push(msg!(HistoryCorruptPreserved, path = corrupt_path)),
         Ok(None) => {}
@@ -5319,6 +5375,7 @@ fn finish_rollback(paths: &AppPaths, backup: BackupRecord) -> RollbackOutcome {
         winget_log: None,
         separate_install: None,
         install_sign: None,
+        failure: None,
     }) {
         Ok(Some(corrupt)) => Some(msg!(HistoryCorruptPreserved, path = corrupt)),
         Ok(None) => None,

@@ -47,6 +47,7 @@ import {
   runtimeCount,
   safeHttpsUrl,
 } from "../format.ts";
+import { sameVersion } from "../version.ts";
 import { currentLanguage, messageText, t } from "../i18n.ts";
 import { canSkipVersion, filesMissing, isRuntimeBundle, isSystemManager, wingetActions, type SelectBlock } from "../selection.ts";
 import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../types.ts";
@@ -421,7 +422,7 @@ export function DetailPane({
                 {t("version.from_file")}
               </div>
             )}
-            {app.status !== "untracked" && !fileVersion && installedRawText !== latestRawText && (
+            {app.status !== "untracked" && !fileVersion && !sameVersion(installedRawText, latestRawText) && (
               <>
                 <span style={{ color: "var(--a-ink-subtle)" }}> → </span>
                 <span
