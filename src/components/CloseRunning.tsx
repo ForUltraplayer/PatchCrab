@@ -4,8 +4,9 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { closeRunningApp, forceCloseApp, getQaExtras, listenCloseProgress, stopCloseWait } from "../api.ts";
-import { errorText, t } from "../i18n.ts";
+import { errorText, messageText, t } from "../i18n.ts";
 import type { CloseBlock, CloseOutcome, ClosePhase, RunningProcess } from "../types.ts";
+import { restarters } from "../updateRun.ts";
 import { ActionButton } from "./DialogParts.tsx";
 
 /** 닫기 단추를 누른 프로그램의 상태. 닫힌 프로그램은 목록에서 빠진다. */
@@ -151,19 +152,42 @@ export function CloseControl({
 }) {
   const { app_id: id, app_name: name } = target;
   const view = closer.views[id];
-  if (view?.step === "refused") return <p className="m-0">{t(`close_block.${view.block}`)}</p>;
-  if (target.close_block) {
+  const { parents, services } = restarters([...(target.running ?? []), ...(view && "remaining" in view ? view.remaining : [])]);
+  // 창을 닫아서는 끝나지 않는 이유는 닫기 단추보다 먼저 읽혀야 한다.
+  const guidance = (
+    <>
+      {services && (
+        <p data-testid="close-service" data-warning className="m-0 break-words">
+          {t("close.service", { service: services })}
+        </p>
+      )}
+      {parents && (
+        <p data-testid="close-parent" data-warning className="m-0 break-words">
+          {messageText({ code: "next_close_parent", params: { parent: parents } })}
+        </p>
+      )}
+    </>
+  );
+  if (view?.step === "refused" || target.close_block) {
+    const block = view?.step === "refused" ? view.block : target.close_block!;
     const users = [...new Set(target.running?.flatMap((p) => p.started_by ?? []))];
     return (
-      <p className="m-0">
-        {t(`close_block.${target.close_block}`)}
-        {users.length > 0 && ` ${t("close_used_by", { names: users.join(", ") })}`}
-      </p>
+      <div className="flex flex-col gap-1.5">
+        {guidance}
+        {/* 서비스라서 닫지 않는다는 말은 위의 문장에 서비스 이름과 함께 있다. */}
+        {!(block === "service" && services) && (
+          <p className="m-0">
+            {t(`close_block.${block}`)}
+            {users.length > 0 && ` ${t("close_used_by", { names: users.join(", ") })}`}
+          </p>
+        )}
+      </div>
     );
   }
   if (!view || view.step === "error") {
     return (
       <div className="flex flex-col items-start gap-1.5">
+        {guidance}
         {view && (
           <p role="alert" className="m-0 break-words" style={{ color: "var(--a-check)" }}>
             {view.text}
@@ -187,6 +211,7 @@ export function CloseControl({
             : t("close.still_open");
   return (
     <div className="flex flex-col gap-1.5">
+      {guidance}
       {view.step === "closing" && <progress aria-label={t("close.waiting_label", { name })} className="ak-progress h-1.5 w-full" />}
       <p
         role={view.step === "confirm" ? "alert" : "status"}

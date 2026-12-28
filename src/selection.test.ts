@@ -9,11 +9,13 @@ import {
   canUpdate,
   countHidden,
   countImpacts,
+  filesMissing,
   impactOf,
   isRuntimeBundle,
   isSystemManager,
   keepSelectable,
   matchesImpact,
+  newerEntry,
   pickDetail,
   rollbackCapable,
   runBarHint,
@@ -22,6 +24,7 @@ import {
   selectBlock,
   selectionAfterRun,
   toggleSelectAll,
+  wingetActions,
 } from "./selection.ts";
 import type { AppEntry, UpdateRiskInfo } from "./types.ts";
 
@@ -209,4 +212,26 @@ test("only the flatpak runtime entry is a bundle", () => {
   assert.equal(isRuntimeBundle(system("flatpak", "runtimes")), true);
   assert.equal(isRuntimeBundle(system("flatpak", "org.demo.App")), false);
   assert.equal(isRuntimeBundle(system("apt", "runtimes")), false);
+});
+
+test("winget can be unlinked and linked again only on entries that can be matched back", () => {
+  const linked = { registry_arp_id: "arp", winget: { package_id: "Sample.App" } as AppEntry["winget"] };
+  assert.deepEqual(wingetActions(app("a", "low", linked)), { linked: "Sample.App", restore: null });
+  assert.deepEqual(wingetActions(app("b", "low", { ...linked, registry_arp_id: null })), { linked: null, restore: null });
+  const unlinked = { registry_arp_id: "arp", winget_unlinked: true, unlinked_winget_id: "Sample.App" };
+  assert.deepEqual(wingetActions(app("c", "low", unlinked)), { linked: null, restore: "Sample.App" });
+  assert.deepEqual(wingetActions(app("d", "low", { ...unlinked, unlinked_winget_id: null })), { linked: null, restore: null });
+});
+
+test("only a confirmed absence of files is flagged", () => {
+  assert.equal(filesMissing(app("a", "low", { install_health: { missing_files: true, missing: [] } })), true);
+  assert.equal(filesMissing(app("b", "low", { install_health: { missing_files: false, missing: [{ role: "uninstaller", path: "x" }] } })), false);
+  assert.equal(filesMissing(app("c", "low")), false);
+});
+
+test("the newer separate entry is found only while it is listed", () => {
+  const apps = [app("old", "low", { superseded_by: { app_id: "new", name: "New", version: "2" } }), app("new", "low")];
+  assert.equal(newerEntry(apps[0]!, apps)?.id, "new");
+  assert.equal(newerEntry(apps[0]!, [apps[0]!]), null);
+  assert.equal(newerEntry(apps[1]!, apps), null);
 });

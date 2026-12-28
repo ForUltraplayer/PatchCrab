@@ -111,7 +111,8 @@ function PlanDetails({ plan }: { plan: UninstallPlan }) {
 }
 
 /** 상세 맨 아래의 삭제 단추. 삭제할 수 없으면 누르기 전에 이유를 표시한다. */
-export function UninstallAction({ app, busy, onOpen }: { app: AppEntry; busy: boolean; onOpen: () => void }) {
+/** `bare`는 다른 구분선 바로 아래에 둘 때 선을 긋지 않는다. */
+export function UninstallAction({ app, busy, onOpen, bare = false }: { app: AppEntry; busy: boolean; onOpen: () => void; bare?: boolean }) {
   const [preview, setPreview] = useState<UninstallPlan | null>(null);
 
   useEffect(() => {
@@ -135,8 +136,8 @@ export function UninstallAction({ app, busy, onOpen }: { app: AppEntry; busy: bo
   return (
     <section
       aria-label={t("uninstall.section")}
-      className="mt-5 pt-4"
-      style={{ borderTop: "1px solid var(--a-border)", fontSize: 13 }}
+      className={bare ? "mt-3" : "mt-5 pt-4"}
+      style={{ borderTop: bare ? undefined : "1px solid var(--a-border)", fontSize: 13 }}
     >
       <button
         type="button"

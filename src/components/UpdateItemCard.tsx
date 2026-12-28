@@ -9,7 +9,7 @@ import { formatDisplayVersionForUi, getAppRisk, riskReasonText, riskTierColors, 
 import { messageText, t } from "../i18n.ts";
 import { isSystemManager } from "../selection.ts";
 import type { UpdatePlanItem } from "../types.ts";
-import { SEVERE_CHECKS, isToolItem, type StartBox } from "../updateRun.ts";
+import { SEVERE_CHECKS, isToolItem, removalRows, type StartBox } from "../updateRun.ts";
 import { CloseControl, type Closer } from "./CloseRunning.tsx";
 import { CommandText } from "./CopyCommand.tsx";
 import { RiskGlyph } from "./DetailPane.tsx";
@@ -221,7 +221,7 @@ export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, elevated
       </div>
       {!folded && (
         <div id={`${id}-body`} className="flex flex-col gap-2.5">
-          <ItemFacts item={item} rollbackOff={rollbackOff} backupBytes={backupBytes} elevated={elevated} busy={busy} closer={closer} />
+          <ItemFacts item={item} boxes={boxes} rollbackOff={rollbackOff} backupBytes={backupBytes} elevated={elevated} busy={busy} closer={closer} />
           <ItemWarnings item={item} busy={busy} onPickAsset={onPickAsset} onProtect={onProtect} />
           <CheckRows boxes={boxes} checked={checked} onCheck={onCheck} busy={busy} describedBy={nameId} />
         </div>
@@ -230,8 +230,9 @@ export function UpdateItemCard({ item, rollbackOff, backupBytes, badge, elevated
   );
 }
 
-function ItemFacts({ item, rollbackOff, backupBytes, elevated, busy, closer }: Pick<UpdateItemCardProps, "item" | "rollbackOff" | "backupBytes" | "elevated" | "busy" | "closer">) {
+function ItemFacts({ item, boxes, rollbackOff, backupBytes, elevated, busy, closer }: Pick<UpdateItemCardProps, "item" | "boxes" | "rollbackOff" | "backupBytes" | "elevated" | "busy" | "closer">) {
   const risk = getAppRisk(item);
+  const removal = removalRows(item, boxes);
   const muted = { color: "var(--a-ink-muted)" };
   const behavior = item.upgrade_behavior && t(`upgrade_behavior.${item.upgrade_behavior}`);
   const facts: [string, ReactNode, string?][] = [
@@ -241,7 +242,7 @@ function ItemFacts({ item, rollbackOff, backupBytes, elevated, busy, closer }: P
       <span className="flex flex-wrap items-center gap-2">
         <RiskBadge item={item} />
         {risk.source === "user" && <span className="ak-tag">{t("common.set_by_user")}</span>}
-        <span style={muted}>{riskReasonText(risk)}</span>
+        {removal.riskReason && <span style={muted}>{riskReasonText(risk)}</span>}
       </span>,
     ],
     [item.command ? t("update.tool_command") : t("update.target"), targetText(item)],
@@ -280,7 +281,7 @@ function ItemFacts({ item, rollbackOff, backupBytes, elevated, busy, closer }: P
       </>,
       "item-scope",
     ],
-    ...(behavior
+    ...(behavior && removal.behavior
       ? [[t("update.behavior"), item.upgrade_behavior === "install" ? <span style={muted}>{behavior}</span> : <Alert>{behavior}</Alert>] as [string, ReactNode]]
       : []),
     [

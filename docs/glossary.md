@@ -22,6 +22,8 @@
 - 화면 문구에는 CLI 옵션 이름을 쓰지 않고 화면에서 할 일을 적음
 - 서비스에는 "닫기"를 쓰지 않고 "멈추기"와 "다시 켜기"를 씀
 - "삭제"는 프로그램을 PC에서 없애는 동작에만 쓰고, 목록에서만 빼는 동작은 "등록 해제"로 씀
+- 실패하면 프로그램 · 설정 · 저장하지 않은 내용을 잃는 경고에는 "없어질 수 있음"을 씀(영어 lost)
+- 업데이트에 쓸 파일을 고르는 문구는 "받을 파일"이 아니라 "배포 파일"로 씀
 - "설치 범위"는 누가 쓸 수 있게 설치했는지만 뜻하며, 설치하거나 실행할 때 필요한 권한은 "관리자 권한"으로 씀
 - "진단 파일"은 제보에 붙이는 ZIP 파일, "문제 정보"는 복사해 붙이는 짧은 글, "로그"는 PC에 계속 남는 기록 파일에만 씀
 - 저장소 소개, 릴리스 노트, 보안 공지 제목, winget 출력은 번역하지 않고 원문으로 표시함
@@ -109,6 +111,9 @@
 | 후보 | match | 候補 |
 | 유력한 후보 | likely match | 有力候補 |
 | 배포 파일 | release file | 配布ファイル |
+| 전체 다운로드 | All downloads | 全体のダウンロード |
+| 다운로드 크기 | Download size | ダウンロード合計 |
+| 파일 없음 | Files missing | ファイルなし |
 | 무설치 | portable | ポータブル |
 | 백업 | backup | バックアップ |
 | 기록 | History | 履歴 |
@@ -165,9 +170,13 @@
 | 업데이트 확인 | Check for updates | 更新を確認 |
 | 선택한 프로그램 업데이트 | Review updates | 更新内容を確認 |
 | 이 프로그램 업데이트 | Update this app | このアプリを更新 |
-| n개 제외하고 계속 | Leave out n apps and continue | n 件を除外して続行 |
+| 업데이트할 수 없는 n개 제외 | Leave out n unavailable apps | 更新できない n 件を除外 |
+| 실행 중인 n개 제외 | Leave out n running apps | 実行中の n 件を除外 |
+| 관리자 권한 필요 n개 제외 | Leave out n apps that need admin | 管理者権限が必要な n 件を除外 |
 | 연결 | Link | リンク |
 | 연결 해제 | Unlink | リンクを解除 |
+| winget 다시 사용 | Use winget again | winget を再び使う |
+| 이전 버전 삭제 | Uninstall old version | 古いバージョンをアンインストール |
 | 직접 등록 | Add app | 手動登録 |
 | 등록 해제 | Remove from list | 登録を解除 |
 | 삭제 | Uninstall | アンインストール |

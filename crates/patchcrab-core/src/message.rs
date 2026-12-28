@@ -336,7 +336,7 @@ message_codes! {
     AssetStateNotRunnable => "이 배포 파일은 현재 실행할 수 없는 상태입니다.",
     AssetNotRunnableDownload => "선택한 파일은 직접 실행할 수 없는 형식입니다. 릴리스 페이지에서 직접 받아 설치하세요.",
     AssetNotFound => "지정한 배포 파일을 찾지 못했습니다: {file}",
-    ReleaseUnread => "GitHub 릴리스를 읽지 못해 받을 파일이 있는지 알 수 없습니다. {reason}",
+    ReleaseUnread => "GitHub 릴리스를 읽지 못해 배포 파일이 있는지 알 수 없습니다. {reason}",
     OnlyArchivesDownload => "직접 실행할 수 있는 설치 파일(.exe/.msi)이 없고 압축 파일만 제공됩니다. 릴리스 페이지에서 직접 받아 설치하세요.",
     NoWindowsAssetCheck => "받을 수 있는 Windows 배포 파일이 없습니다. 릴리스 페이지에서 직접 확인하세요.",
     NoWindowsAsset => "받을 수 있는 Windows 배포 파일이 없습니다.",

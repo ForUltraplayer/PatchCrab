@@ -12,6 +12,8 @@
 - 등록만 남고 파일이 없는 프로그램을 업데이트 대상에서 뺍니다.
 - 새 버전을 확인하지 못한 항목에도 winget 로그를 남깁니다.
 - `pcrab unlink --winget`이 winget의 자동 연결까지 끊습니다.
+- 프로그램 상세에서 winget 연결을 해제하고 다시 쓸 수 있습니다.
+- 파일이 없는 프로그램을 목록에 표시합니다. 새 버전이 따로 설치되면 새 항목으로 이동하거나 이전 버전을 삭제할 수 있습니다.
 
 - Confirms updates that install the new version as a separate entry, such as Slicer and Unity Hub, and tells you when the old version is still there.
 - Confirms new versions that write the year with two digits (`26.4.1.0` and `2026.4.1`).
@@ -21,6 +23,8 @@
 - Stops offering updates for apps that are registered but whose files are gone.
 - Keeps the winget log for updates it couldn't confirm.
 - `pcrab unlink --winget` now also turns off automatic winget matches.
+- You can unlink winget, or use it again, from an app's details.
+- Marks apps whose files are missing. After a separate install, you can jump to the new entry or uninstall the old version.
 
 ## [0.1.0]
 

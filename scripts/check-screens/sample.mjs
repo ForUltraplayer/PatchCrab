@@ -621,11 +621,83 @@ const ARCHIVE = {
   has_update: true,
 };
 
+/** 실사용 의견의 진행 상태. winget의 다운로드는 전체 크기를 모르는 채로 멈춘 듯할 수 있다. */
+const slowProgress = (extra = {}) =>
+  progress({
+    stage: "download",
+    cancellable: true,
+    downloaded_bytes: 1258291,
+    total_bytes: null,
+    run_downloaded_bytes: 62000000,
+    run_total_bytes: 345120000,
+    run_total_incomplete: true,
+    elevation_needed: true,
+    download_slow: true,
+    stalled_secs: 45,
+    downloader: "delivery_optimization",
+    downloader_hint: "wininet",
+    message_i18n: message("progress_winget_download_slow", { package_id: "Example.App03", seconds: 45 }),
+    ...extra,
+  });
+const mixedTools = plan([item("app-3", "Sample App 03"), item("scripts", "sample-scripts", { method: "npm", management: "npm", command: "npm install -g sample-scripts@1.5.0" })]);
+
+const serviceProcess = (name, extra = {}) => ({ pid: 1200, started_at: "1", name, path: `C:\\Sample\\${name}`, ...extra });
+const VM = serviceProcess("sample-vm.exe", { is_service: true, service_name: "SampleVMService", service_display_name: "Sample VM Service", close_block: "service" });
+const HELPER = serviceProcess("sample-helper.exe", { respawned: true, parent_name: "Sample Desktop", parent_pid: 900 });
+
+/** 새 버전이 따로 설치된 것, 백신이 막은 것, 닫아서는 끝나지 않는 프로세스 때문에 시작하지 못한 것 */
+const feedbackResults = run([
+  result("notes", "Sample Notes", "succeeded", message("result_installed_separately", { name: "Sample Notes 2", version: "2.0.0" }), {
+    verified_version: "2.0.0",
+    separate_install: { name: "Sample Notes 2", version: "2.0.0", identifier: "arp", package_id: "Example.notes", previous_remains: true },
+    ...next("next_remove_old_version", { name: "Sample Notes" }),
+  }),
+  result("antivirus", "Sample Guarded", "failed", message("result_antivirus_blocked", { code: "0x800700E1" }), { block_code: "antivirus_blocked", retry_recommended: false, install_state: "kept", ...next("next_check_antivirus") }),
+  result("tool", "Sample Tool", "failed", message("result_winget_failed", { exit_code: -1978335000, code: "8A1500E8" }), { install_state: "kept", retry_recommended: true, ...next("next_unknown_code") }),
+  result("assistant", "Sample Assistant", "failed", message("result_service_process_running", { processes: "sample-vm.exe", service: "Sample VM Service" }), { block_code: "running_process", blocking_processes: [VM], ...next("next_stop_service", { service: "Sample VM Service" }) }),
+  result("desktop", "Sample Desktop App", "failed", message("result_process_reopened", { processes: "sample-helper.exe", parent: "Sample Desktop" }), { block_code: "running_process", blocking_processes: [HELPER, VM], ...next("next_close_parent", { parent: "Sample Desktop" }) }),
+]);
+
+/** 닫아서는 끝나지 않는 프로세스가 있는 확인 창 */
+const restartItems = [
+  item("assistant", "Sample Assistant", { running_processes: ["sample-vm.exe"], running: [VM], close_block: "service" }),
+  item("desktop", "Sample Desktop App", { running_processes: ["sample-helper.exe"], running: [serviceProcess("sample-helper.exe")] }),
+];
+
+/** 파일이 없는 항목, 새 버전이 따로 설치된 항목, winget 연결을 끊은 항목 */
+const HEALTH_APPS = [
+  app("broken", "Sample Broken", "1.0", "1.0", {
+    status: "needs_check",
+    status_reason_i18n: message("install_files_missing", { path: "C:\\Sample\\broken\\broken.exe" }),
+    install_health: { missing_files: true, missing: [{ role: "uninstaller", path: "C:\\Sample\\broken\\uninstall.exe" }] },
+  }),
+  app("old", "Sample Old", "1.0", null, {
+    status: "untracked",
+    status_reason_i18n: message("superseded_by_separate", { name: "Sample New", version: "2.0" }),
+    superseded_by: { app_id: "new", name: "Sample New", version: "2.0" },
+    install_health: { missing_files: false, missing: [{ role: "display_icon", path: "C:\\Sample\\old\\old.ico" }] },
+  }),
+  app("new", "Sample New", "2.0", "2.0", { status: "up_to_date", status_reason_i18n: message("winget_up_to_date") }),
+  app("unlinked", "Sample Unlinked", "1.0", null, { status: "untracked", status_reason_i18n: message("no_update_source"), management: "unmanaged", sources: ["registry"], winget: null, winget_unlinked: true, unlinked_winget_id: "Example.unlinked" }),
+];
+
 /** 주소의 `qaData=/sample-<이름>.json`으로 불러오는 자료 */
 /** 저장소 소유자가 바뀌어 확인란이 하나 필요한 항목 */
 const owned = (id, name, extra = {}) => item(id, name, { owner_changed: true, owner_change_detail: "old-org → new-org", ...extra });
 
 export const SAMPLES = {
+  slow: { ...base, qaPlan: mixedTools, qaProgress: slowProgress() },
+  // 이미 다른 방식으로 받는 중이라 권할 것이 없음
+  slownohint: { ...base, qaPlan: mixedTools, qaProgress: slowProgress({ downloader: "wininet", downloader_hint: null, total_bytes: 45120000, run_total_incomplete: false }) },
+  preparing: { ...base, qaPlan: mixedTools, qaProgress: progress({ stage: "prepare", cancellable: true, message_i18n: message("progress_winget_prepare", { package_id: "Example.App03" }) }) },
+  feedback: { ...base, qaPlan: plan([item("notes", "Sample Notes")]), qaRun: feedbackResults, qaUninstall: { notes: { ...uninstall.player, app_id: "notes", app_name: "Sample Notes", running_processes: [] } } },
+  restarters: { ...base, qaPlan: plan(restartItems), qaClose: { desktop: { step: "open", phase: "not_responding", remaining: [HELPER] } } },
+  health: {
+    ...base,
+    snapshot: { ...base.snapshot, apps: [...APPS, ...HEALTH_APPS] },
+    summary: { ...base.summary, ...counted([...APPS, ...HEALTH_APPS]) },
+    qaUninstall: { broken: { ...uninstall.player, app_id: "broken", app_name: "Sample Broken", command: null, block_code: "no_uninstaller", blocked_reason: "x", blocked_reason_i18n: message("uninstall_uninstaller_missing"), running_processes: [] } },
+  },
   onecheck: { ...base, qaPlan: plan([owned("notes", "Sample Notes")]) },
   severalchecks: { ...base, qaPlan: plan([owned("studio", "Sample Studio", { protected: true, driver: true, upgrade_behavior: "uninstall_previous", update_risk: REMOVES_FIRST })]) },
   // 같은 확인이 필요한 프로그램 넷과 경고만 있는 것, 없는 것

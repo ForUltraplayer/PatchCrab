@@ -14,6 +14,7 @@ import {
   changesOthers,
   countAdmin,
   countAttention,
+  downloadState,
   executeOptions,
   finishedCounts,
   finishedTotal,
@@ -22,10 +23,14 @@ import {
   nextCard,
   outOfView,
   retryable,
+  runControls,
+  slowDownload,
   splitForReview,
+  stageKey,
   startBlock,
   startBoxes,
   topCards,
+  uncountedTools,
   type Rollbacks,
   type StartBox,
 } from "../updateRun.ts";
@@ -74,6 +79,8 @@ interface UpdateModalProps {
   onContinueAsAdmin: (appIds: string[], assetOverrides: Record<string, string>, restIds: string[]) => Promise<void>;
   reportsOpen: boolean;
   onDiagnose: (appId: string) => void;
+  /** 새 버전이 따로 설치되어 남은 기존 항목의 삭제 창을 연다. */
+  onUninstall: (app: AppEntry) => void;
 }
 
 function shortExcludeReason(item: UpdatePlanItem): string | null {
@@ -92,26 +99,6 @@ function shortExcludeReason(item: UpdatePlanItem): string | null {
 /** 0이면 "크기 확인 안 됨"이 아니라 아직 받지 않았거나 다 받은 것이다. */
 function receivedText(bytes: number): string {
   return bytes > 0 ? formatBytes(bytes) : "0 MB";
-}
-
-function stageLabel(stage: string): string {
-  switch (stage) {
-    case "preflight":
-    case "download":
-    case "verify":
-    case "backup":
-    case "apply":
-    case "post_verify":
-    case "close":
-    case "stop_services":
-    case "start_services":
-    case "wait_finish":
-    case "wait_prompt":
-    case "refresh":
-      return t(`stage.${stage}`);
-    default:
-      return t("update.stage_other");
-  }
 }
 
 export function UpdateModal({
@@ -141,6 +128,7 @@ export function UpdateModal({
   linux,
   reportsOpen,
   onDiagnose,
+  onUninstall,
 }: UpdateModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -242,8 +230,10 @@ export function UpdateModal({
     changingOthers,
   );
   const retryIds = runResult ? retryable(runResult).filter((id) => !adminIds.includes(id)) : [];
-  const runBytes = { done: progress?.run_downloaded_bytes ?? 0, total: progress?.run_total_bytes ?? 0 };
-  const isLastItem = progress !== null && progress.item_index >= progress.item_total;
+  const download = downloadState(progress);
+  const slow = slowDownload(progress);
+  const controls = runControls(progress, cancelling);
+  const uncounted = uncountedTools(items);
 
   const changeStop = async (stop: boolean) => {
     setStopping(stop);
@@ -312,7 +302,7 @@ export function UpdateModal({
     void onContinueAsAdmin(adminIds, overrides, others.filter((id) => !adminIds.includes(id)));
   };
 
-  const excludeButton = (blocked: UpdatePlanItem[]) => (
+  const excludeButton = (blocked: UpdatePlanItem[], label: "update.exclude_blocked" | "update.exclude_running" | "update.exclude_admin") => (
     <ActionButton
       disabled={busy || items.length === blocked.length}
       onClick={() =>
@@ -322,7 +312,7 @@ export function UpdateModal({
         )
       }
     >
-      {t("update.exclude_blocked", { count: blocked.length })}
+      {t(label, { count: blocked.length })}
     </ActionButton>
   );
 
@@ -337,7 +327,7 @@ export function UpdateModal({
           <ActionButton disabled={busy} onClick={continueAsAdmin}>
             {t("update.admin_continue", { count: adminIds.length })}
           </ActionButton>
-          {stage === "confirm" && excludeButton(groups.admin)}
+          {stage === "confirm" && excludeButton(groups.admin, "update.exclude_admin")}
         </>
       }
     >
@@ -464,7 +454,6 @@ export function UpdateModal({
         </h1>
       </div>
 
-      <DialogError error={error} onDismiss={onDismissError} testId="update-error" />
 
       {/* 창의 높이는 내용에 맞춰진다. flex-1은 WebKitGTK에서 내용의 높이를 0으로 계산해 창이 접힌다. */}
       <div ref={bodyRef} data-testid="update-body" className="app-scroll min-h-0 flex-auto overflow-y-auto px-5 py-4">
@@ -552,7 +541,7 @@ export function UpdateModal({
             {adminBanner}
 
             {groups.other.length > 0 && (
-              <Banner tone="error" role="status" data-testid="blocked-banner" data-block-banner tabIndex={-1} actions={excludeButton(groups.other)}>
+              <Banner tone="error" role="status" data-testid="blocked-banner" data-block-banner tabIndex={-1} actions={excludeButton(groups.other, "update.exclude_blocked")}>
                 {t("update.blocked_banner", { count: groups.other.length })}{" "}
                 <NameLinks apps={groups.other} onShow={showItem} />
               </Banner>
@@ -576,7 +565,7 @@ export function UpdateModal({
                         {t("close.all", { count: closable.length })}
                       </ActionButton>
                     )}
-                    {excludeButton(closable)}
+                    {excludeButton(closable, "update.exclude_running")}
                   </>
                 }
               >
@@ -713,7 +702,10 @@ export function UpdateModal({
                         ? t("update.starting")
                         : refreshing
                           ? messageText(progress.message_i18n, progress.message)
-                          : `${stageLabel(progress.stage)} · ${messageText(progress.message_i18n, progress.message)}`}
+                          : slow
+                            ? // 지연 문장은 아래 배너에 적으므로 여기서는 단계만 적는다.
+                              t(stageKey(progress.stage))
+                            : `${t(stageKey(progress.stage))}\u00a0· ${messageText(progress.message_i18n, progress.message)}`}
                     </div>
                   </div>
                   {!cancelling && !refreshing && !progress?.cancellable && (
@@ -730,35 +722,46 @@ export function UpdateModal({
                   {t(`update.waiting.${progress.waiting_for}`)}
                 </Banner>
               )}
+              {slow && progress && (
+                <Banner data-testid="slow-download">
+                  {messageText(progress.message_i18n, progress.message)}
+                  {slow.tip && ` ${t("update.slow_hint")}`}
+                </Banner>
+              )}
               </div>
               <progress
-                aria-label={progress ? stageLabel(progress.stage) : t("update.preparing")}
-                value={progress?.stage === "download" && progress.total_bytes ? progress.downloaded_bytes : undefined}
-                max={progress?.total_bytes || 1}
+                aria-label={progress ? t(stageKey(progress.stage)) : t("update.preparing")}
+                value={download.bar?.value}
+                max={download.bar?.max}
                 className="ak-progress h-2 w-full"
               />
-              {progress?.stage === "download" && progress.downloaded_bytes > 0 && (
-                <div className="tabular-nums text-right" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
-                  {progress.total_bytes
-                    ? t("update.item_bytes", {
-                        done: formatBytes(progress.downloaded_bytes),
-                        total: formatBytes(progress.total_bytes),
-                        left: receivedText(progress.total_bytes - progress.downloaded_bytes),
-                      })
-                    : formatBytes(progress.downloaded_bytes)}
+              {download.item && (
+                <div data-testid="item-bytes" className="tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
+                  {download.item.total === null
+                    ? t("update.item_bytes_unknown", { done: formatBytes(download.item.done) })
+                    : t("update.item_bytes", {
+                        done: formatBytes(download.item.done),
+                        total: formatBytes(download.item.total),
+                        left: receivedText(download.item.left ?? 0),
+                      })}
                 </div>
               )}
             </div>
-            {/* 위의 막대는 개수, 이 줄은 크기라서 비율이 다르다. 막대 옆에 두지 않는다. */}
-            {runBytes.total > 0 && !refreshing && (
+            {/* 위의 막대는 개수와 이번 항목이고 이 줄은 실행 전체의 크기라서 비율이 다르다. 카드 밖에 둔다. */}
+            {download.run && !refreshing && (
               <p data-testid="run-bytes" className="ak-note tabular-nums">
                 <Download aria-hidden="true" size={15} className="mt-0.5 shrink-0" />
                 <span>
-                  {t("update.run_bytes", {
-                    done: receivedText(runBytes.done),
-                    total: formatBytes(runBytes.total),
-                    left: receivedText(runBytes.total - runBytes.done),
-                  })}
+                  <span className="block">
+                    {download.run.left === null
+                      ? t("update.run_bytes_at_least", { done: receivedText(download.run.done), total: formatBytes(download.run.total) })
+                      : t("update.run_bytes", {
+                          done: receivedText(download.run.done),
+                          total: formatBytes(download.run.total),
+                          left: receivedText(download.run.left),
+                        })}
+                  </span>
+                  {uncounted && <span className="block">{t("update.run_excluded", { tools: uncounted })}</span>}
                 </span>
               </p>
             )}
@@ -782,9 +785,13 @@ export function UpdateModal({
             }}
             reportsOpen={reportsOpen}
             onDiagnose={onDiagnose}
+            apps={apps}
+            onUninstall={onUninstall}
           />
         )}
       </div>
+
+      <DialogError error={error} onDismiss={onDismissError} testId="update-error" />
 
       <div className="ak-dialog-foot">
         {stage === "confirm" && (
@@ -832,7 +839,7 @@ export function UpdateModal({
         {stage === "running" && (
           <>
             <div className="ak-foot-actions">
-              {(progress?.cancellable || cancelling) && !refreshing && (
+              {controls.cancel && (
                 <ActionButton
                   disabled={cancelling}
                   onClick={() => {
@@ -844,7 +851,7 @@ export function UpdateModal({
                 </ActionButton>
               )}
               {/* 마지막 항목이나 목록 갱신 단계에서는 멈출 것이 없고, 취소는 되돌릴 수 없어 취소한 뒤에도 고를 수 없다. */}
-              {progress && !isLastItem && !refreshing && !cancelling && (
+              {controls.stopAfter && (
                 <ActionButton data-testid="stop-after" onClick={() => void changeStop(!stopping)}>
                   {stopping ? t("update.stop_undo") : t("update.stop_after")}
                 </ActionButton>

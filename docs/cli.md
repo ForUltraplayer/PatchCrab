@@ -339,7 +339,7 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 | `elevation_missing` | 권한이 없어 설치 파일이 끝까지 실행되지 못함 | 관리자 권한 터미널에서 다시 실행함 |
 | `service_not_stopped` | 서비스를 멈추지 못했거나 스스로 다시 켜져 업데이트하지 않음 | `reason`의 서비스를 쓰는 프로그램을 끝낸 뒤 다시 실행함 |
 | `reboot_required_before_install` | 이전 드라이버의 삭제가 예약되어 있거나 이전 설치가 끝나지 않음 | PC를 다시 시작한 뒤 다시 실행함 |
-| `release_unread` | GitHub 요청 한도나 네트워크 문제로 릴리스를 읽지 못해 받을 파일이 있는지 모름 | `reason`의 원인을 해결하고 `check --id <ID> --force`를 실행한 뒤 다시 계획을 만듦 |
+| `release_unread` | GitHub 요청 한도나 네트워크 문제로 릴리스를 읽지 못해 배포 파일이 있는지 모름 | `reason`의 원인을 해결하고 `check --id <ID> --force`를 실행한 뒤 다시 계획을 만듦 |
 | `no_executable_asset` | 릴리스에 이 PC에서 쓸 수 있는 파일이 없음 | 릴리스 페이지를 확인함 |
 | `unsupported_asset_format` | 실행할 수 없는 형식만 있거나, 받은 ZIP에 실행할 수 있는 파일이 둘 이상이거나 설치 파일이 없음 | 릴리스 페이지에서 직접 받아 설치함 |
 | `disk_space_low` | 받거나 설치할 공간이 모자람 | `download.shortages`의 드라이브에 공간을 만든 뒤 다시 실행함 |

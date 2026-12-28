@@ -48,7 +48,7 @@ import {
   safeHttpsUrl,
 } from "../format.ts";
 import { currentLanguage, messageText, t } from "../i18n.ts";
-import { canSkipVersion, isRuntimeBundle, isSystemManager, type SelectBlock } from "../selection.ts";
+import { canSkipVersion, filesMissing, isRuntimeBundle, isSystemManager, wingetActions, type SelectBlock } from "../selection.ts";
 import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../types.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { PackageCommand } from "./PackageCommand.tsx";
@@ -101,6 +101,8 @@ interface DetailPaneProps {
   onSetWingetId: (packageId: string | null) => void;
   onRefreshIndex: () => void;
   onUninstall: () => void;
+  /** 새 버전이 따로 설치된 항목. 목록에 없으면 `null`이다. */
+  newer: AppEntry | null;
   qaFindWinget?: boolean;
 }
 
@@ -246,6 +248,7 @@ export function DetailPane({
   onRefreshIndex,
   onUninstall,
   qaFindWinget,
+  newer,
 }: DetailPaneProps) {
   const noteInputRef = useRef<HTMLInputElement>(null);
   const [noteDraft, setNoteDraft] = useState(app.note ?? "");
@@ -377,10 +380,20 @@ export function DetailPane({
           <div className="flex items-center gap-1.5" style={{ fontSize: 13, fontWeight: 600 }}>
             <StatusGlyph status={app.status} />
             <span>{t(`status.${app.status}`)}</span>
+            {filesMissing(app) && (
+              <span data-testid="detail-missing-files" className="ak-tag" style={{ color: "var(--a-check)", borderColor: "var(--a-error-border)" }}>
+                {t("row.badge.missing_files")}
+              </span>
+            )}
           </div>
           <p className="m-0" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
             {formatStatusReason(app)}
           </p>
+          {newer && (
+            <ActionButton small data-testid="open-newer" onClick={() => onOpenProgram(newer.id)}>
+              {t("detail.open_newer")}
+            </ActionButton>
+          )}
           {app.earlier_result_at && (
             <p data-testid="earlier-result" className="m-0" style={{ fontSize: 13, color: "var(--a-recent)" }}>
               {t("earlier_result_detail", { time: formatDateTime(app.earlier_result_at) })}
@@ -433,6 +446,9 @@ export function DetailPane({
           )}
         </div>
       </div>
+
+      {/* 파일이 없는 항목은 할 수 있는 일이 삭제라서 위에 둔다. */}
+      {filesMissing(app) && !app.received_file && <UninstallAction app={app} busy={busy} onOpen={onUninstall} bare />}
 
       {block && (
         <div
@@ -1168,7 +1184,7 @@ export function DetailPane({
         <ReceivedFiles app={app} busy={busy} onSetShown={onSetReceivedShown} onOpenProgram={onOpenProgram} />
       )}
 
-      {canLinkWinget(app) && (
+      {(canLinkWinget(app) || wingetActions(app).linked || wingetActions(app).restore) && (
         <WingetLink key={app.id} app={app} busy={busy} autoFind={qaFindWinget} onSetWingetId={onSetWingetId} />
       )}
 
@@ -1425,7 +1441,7 @@ export function DetailPane({
         </div>
       )}
 
-      {!app.received_file && <UninstallAction app={app} busy={busy} onOpen={onUninstall} />}
+      {!app.received_file && !filesMissing(app) && <UninstallAction app={app} busy={busy} onOpen={onUninstall} />}
     </aside>
   );
 }

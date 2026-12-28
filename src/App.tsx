@@ -118,8 +118,10 @@ import {
   isRuntimeBundle,
   isSystemManager,
   isUpdateRow,
+  filesMissing,
   keepSelectable,
   matchesImpact,
+  newerEntry,
   pickDetail,
   removesPrevious,
   runBarHint,
@@ -2610,6 +2612,11 @@ export function App() {
                                       {t("row.badge.manual")}
                                     </span>
                                   )}
+                                  {filesMissing(item) && (
+                                    <span data-testid="missing-files-badge" className="ak-tag" style={{ color: "var(--a-check)", borderColor: "var(--a-error-border)" }}>
+                                      {t("row.badge.missing_files")}
+                                    </span>
+                                  )}
                                   {removesPrevious(previousFirst) && (
                                     <span data-testid="removes-first-badge" title={t("group.removes_first_reason")} className="ak-tag">
                                       {t(previousFirst === "uninstall_previous" ? "row.badge.removes_first" : "row.badge.may_remove_first")}
@@ -3041,6 +3048,7 @@ export function App() {
                 )
               }
               onRefreshIndex={() => void handleRefreshIndex()}
+              newer={newerEntry(selected, apps)}
               onUninstall={() => setUninstallApp(selected)}
               qaFindWinget={params.get("qaWinget") === "1"}
             />
@@ -3171,6 +3179,7 @@ export function App() {
         }
         reportsOpen={reportsOpen}
         onDiagnose={(appId) => setDiagnosticsTarget({ appId })}
+        onUninstall={setUninstallApp}
       />
 
       <UninstallDialog

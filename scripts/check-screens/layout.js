@@ -1,6 +1,6 @@
 /**
  * @file layout.js
- * @brief 열린 화면에서 잘린 글자 · 겹침 · 가로 넘침 · 번역되지 않은 문구 · 모자란 명암비를 찾는 식(브라우저 안에서 실행)
+ * @brief 열린 화면에서 잘린 글자 · 겹침 · 가로 넘침 · 번역되지 않은 문구 · 모자란 명암비 · 줄 앞 가운뎃점을 찾는 식(브라우저 안에서 실행)
  */
 (() => {
   const isVisible = (el) => {
@@ -8,7 +8,7 @@
     return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== "hidden" && !el.closest(".sr-only");
   };
   const root = document.querySelector("dialog[open]") ?? document.body;
-  const found = { clipped: [], spill: [], placeholder: [], untranslated: [], overlap: [], squeezed: [], contrast: [], orphan: [] };
+  const found = { clipped: [], spill: [], placeholder: [], untranslated: [], overlap: [], squeezed: [], contrast: [], orphan: [], leading: [] };
   // `light-dark`와 `color-mix`의 결과까지 읽도록 실제로 칠한 점의 색을 쓴다.
   const dot = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
   const read = new Map();
@@ -104,6 +104,30 @@
     if (glyphs.length > 1 && glyphs.filter((r) => r.top > lowest - r.height / 2).length === 1) {
       found.orphan.push(block.innerText.slice(-40));
     }
+  });
+  // 가운뎃점으로 이은 글은 줄이 바뀔 때 점이 앞 줄 끝에 남아야 한다.
+  lines.forEach((nodes, block) => {
+    const range = document.createRange();
+    let previous = null;
+    nodes.forEach((node) => {
+      Array.from(node.data).forEach((char, i) => {
+        if (/\s/u.test(char) || i >= node.length) return;
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const rect = [...range.getClientRects()].find((r) => r.width > 0);
+        if (!rect) return;
+        if (char === "·" && previous && rect.top > previous.top + previous.height / 2) found.leading.push(block.innerText.slice(0, 70));
+        previous = rect;
+      });
+    });
+  });
+  // 배너의 색 바탕에서는 쓸 수 없는 단추도 글자(6:1)와 테두리(3:1)가 보여야 한다.
+  [...root.querySelectorAll(".ak-banner button:is(:disabled, [aria-disabled=true])")].filter(isVisible).forEach((button) => {
+    const under = behind(button.parentElement);
+    const style = getComputedStyle(button);
+    const text = ratio(over(rgba(style.color), under), under);
+    const border = ratio(over(rgba(style.borderTopColor), under), under);
+    if (text < 6 || border < 3) found.contrast.push(`쓸 수 없는 단추 글자 ${text.toFixed(2)} 테두리 ${border.toFixed(2)} ${button.innerText}`);
   });
   // 진행 막대의 채움과 바탕은 3:1 이상이어야 한다.
   [...root.querySelectorAll("progress.ak-progress")].filter(isVisible).forEach((bar) => {

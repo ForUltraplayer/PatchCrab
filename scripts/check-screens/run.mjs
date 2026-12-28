@@ -41,7 +41,7 @@ if (os.getPriority() < PRIORITY_BELOW_NORMAL) os.setPriority(PRIORITY_BELOW_NORM
 
 if (!process.env.SCREENS_JOB) {
   const jobs = langArg.split(",").flatMap((lang) => [
-    ...["light-1280", "light-900", "light-560", "dark-1280"].flatMap((screen) => [`${lang}-${screen}-confirm`, `${lang}-${screen}-rest`]),
+    ...["light-1280", "light-900", "light-560", "dark-1280", "dark-560"].flatMap((screen) => [`${lang}-${screen}-confirm`, `${lang}-${screen}-rest`, `${lang}-${screen}-feedback`]),
     ...SIZES.map(([width]) => `${lang}-linux-${width}`),
   ]);
   const outputs = [];
@@ -1118,6 +1118,110 @@ async function checkRest(lang, theme, size) {
   await capture(name("uninstall-running"));
 }
 
+/** 실사용 의견으로 더한 상태와, 확인 창에서 뒤로 미뤘던 다듬기 */
+async function checkFeedback(lang, theme, size) {
+  const name = (scene) => `${prefix}-${lang}-${scene}-${size[0]}${theme === "dark" ? "-dark" : ""}`;
+  const go = (sample, query) => open(sample, lang, theme, size, query);
+  const t = (key, params = {}) => Object.entries(params).reduce((s, [k, v]) => s.replace(`{${k}}`, v), TEXTS[lang][key] ?? SHARED[lang][key]);
+  const FOOT = "dialog[open] .ak-foot-actions button";
+  const foot = () => evaluate(`[...document.querySelectorAll("${FOOT}")].map((e) => e.innerText.trim()).join("|")`);
+  const controls = `${t("update.cancel_download")}|${t("update.stop_after")}`;
+
+  await go("slow", "&qaUpdate=running");
+  await capture(name("running-slow"));
+  const slow = await text("[data-testid=slow-download]");
+  expect(name("running-slow"), slow.includes("45") && slow.includes(t("update.slow_hint")), `느린 다운로드 안내나 다른 방식의 권장이 없음: ${slow}`);
+  expect(name("running-slow"), !(await text("[data-testid=current-item]")).includes("45"), "지연 문장이 두 번 보임");
+  expect(name("running-slow"), (await count("[data-testid=update-waiting]")) === 0, "내려받는 중에 관리자 확인 안내가 보임");
+  expect(name("running-slow"), await barMoves(), "전체 크기를 모르는데 막대가 비율을 그림");
+  expect(name("running-slow"), (await text("[data-testid=item-bytes]")) === t("update.item_bytes_unknown", { done: "1.2 MB" }), "이번 항목에서 받은 크기가 없음");
+  const atLeast = await text("[data-testid=run-bytes]");
+  expect(name("running-slow"), atLeast.includes(t("update.run_bytes_at_least", { done: "59.1 MB", total: "329.1 MB" })) && atLeast.includes(t("update.run_excluded", { tools: "npm" })), `전체 크기의 최솟값이나 빠진 도구가 없음: ${atLeast}`);
+  expect(name("running-slow"), (await foot()) === controls, `winget 다운로드를 취소할 수 없음: ${await foot()}`);
+  await answer({ cancel_update_run: null });
+  await click(FOOT);
+  expect(name("running-slow"), (await sent("cancel_update_run")).length === 1, "취소 요청을 보내지 않음");
+
+  await go("slownohint", "&qaUpdate=running");
+  await capture(name("running-slow-nohint"));
+  expect(name("running-slow-nohint"), !(await text("[data-testid=slow-download]")).includes("wininet"), "권할 것이 없는데 다른 방식을 권함");
+  expect(name("running-slow-nohint"), (await evaluate("document.querySelectorAll('dialog[open] progress:indeterminate').length")) === 0, "크기를 아는데 막대가 비율을 그리지 않음");
+  expect(name("running-slow-nohint"), (await text("[data-testid=item-bytes]")) === t("update.item_bytes", { done: "1.2 MB", total: "43.0 MB", left: "41.8 MB" }), await text("[data-testid=item-bytes]"));
+
+  await go("preparing", "&qaUpdate=running");
+  await capture(name("running-prepare"));
+  expect(name("running-prepare"), (await text("[data-testid=current-item]")).includes(SHARED[lang]["stage.prepare"]) && (await foot()) === controls, "준비 단계의 이름이나 취소 단추가 없음");
+
+  await go("feedback", "&qaUpdate=result");
+  await capture(name("result-feedback"));
+  const retry = await text("[data-testid=retry-failed]");
+  expect(name("result-feedback"), retry.includes(t("update.failed_title_partly", { total: 4, count: 3 })), `백신이 막은 항목을 다시 할 항목에서 빼지 않음: ${retry}`);
+  expect(name("result-feedback"), (await count("[data-testid=blocking-service]")) === 1 && (await text("#update-result-desktop")).includes(t("update.blocking_service", { service: "Sample VM Service" })), "결과 문장에 없는 서비스 이름을 적지 않음");
+  expect(name("result-feedback"), (await count("[data-testid=remove-previous]")) === 1 && (await count("dialog[open]")) === 1, "이전 버전 삭제 단추가 없거나 저절로 삭제 창이 열림");
+  await click("[data-testid=remove-previous]");
+  await sleep(200);
+  await capture(name("result-remove-previous"));
+  expect(name("result-remove-previous"), (await count("dialog[open]")) === 2, "이전 버전의 삭제 창이 열리지 않음");
+
+  await go("restarters", "&qaUpdate=confirm");
+  await capture(name("restarters"));
+  const service = await text("#update-item-assistant");
+  expect(name("restarters"), service.includes(t("close.service", { service: "Sample VM Service" })) && !service.includes(SHARED[lang]["close_block.service"]), `서비스 안내가 없거나 두 번 보임: ${service}`);
+  expect(name("restarters"), (await text("#update-item-desktop [data-testid=close-parent]")).includes("Sample Desktop"), "먼저 닫을 프로그램을 알리지 않음");
+
+  // 좁은 화면에서는 줄을 눌러야 상세가 열린다.
+  const detail = async (id) => {
+    await go("health", `&select=${id}`);
+    if (size[0] < 700) await click(`[data-app-id="${id}"]`);
+  };
+  await go("health", "");
+  await capture(name("health-list"));
+  expect(name("health-list"), (await count("[data-testid=missing-files-badge]")) === 1, "파일이 없는 항목만 목록에 표시하지 않음");
+  await detail("broken");
+  await capture(name("health-missing"));
+  expect(name("health-missing"), (await count("[data-testid=detail-missing-files]")) === 1 && (await evaluate(`document.querySelector('.ak-detail-pane section[aria-label=${JSON.stringify(t("uninstall.section"))}]')?.nextElementSibling !== null`)), "파일 없음 표시나 위쪽의 삭제 단추가 없음");
+  await detail("old");
+  expect(name("health-old"), (await count("[data-testid=detail-missing-files]")) === 0, "일부 파일만 없는 항목을 파일 없음으로 표시함");
+  await capture(name("health-superseded"));
+  await click("[data-testid=open-newer]");
+  expect(name("health-superseded"), (await text(".ak-detail-pane h2")) === "Sample New", "새 버전 항목으로 이동하지 않음");
+  const wingetButton = () => evaluate(`document.querySelector('.ak-detail-pane section[aria-label=${JSON.stringify(t("winget.title"))}] button')?.innerText.trim()`);
+  for (const [id, label, packageId] of [["unlinked", "winget.restore", "Example.unlinked"], ["notes", "winget.unlink", null]]) {
+    await detail(id);
+    await evaluate(`document.querySelector('.ak-detail-pane section[aria-label=${JSON.stringify(t("winget.title"))}]').scrollIntoView({ block: "center" })`);
+    await capture(name(`winget-${id}`));
+    expect(name(`winget-${id}`), (await wingetButton()) === t(label), `winget 단추가 다름: ${await wingetButton()}`);
+    await answer({ set_winget_id: { error: { code: "core_sample_unreadable" } } });
+    await click(`.ak-detail-pane section[aria-label=${JSON.stringify(t("winget.title"))}] button`);
+    const [args] = await sent("set_winget_id");
+    expect(name(`winget-${id}`), args?.appId === id && args?.packageId === packageId, `보낸 값이 다름: ${JSON.stringify(args)}`);
+  }
+
+  // 배너의 제외 단추는 무엇을 빼는지에 따라 이름이 다르다.
+  for (const sample of ["mixed", "warnings"]) {
+    await go(sample, "&qaUpdate=confirm");
+    const labels = await evaluate("[...document.querySelectorAll('dialog[open] .ak-banner-actions button')].map((e) => e.innerText.trim())");
+    expect(name(`${sample}-exclude`), labels.length > 1 && new Set(labels).size === labels.length, `배너의 단추 이름이 겹침: ${labels}`);
+  }
+  // 기존 버전을 먼저 지운다는 말은 카드에 한 번만 적는다. 막힌 카드에는 확인란이 없어 "기존 버전 처리" 줄에 남는다.
+  const statements = async (card) => {
+    const body = await text(card);
+    return [SHARED[lang]["core.risk_removes_first"], SHARED[lang]["upgrade_behavior.uninstall_previous"], t("update.check.allow_uninstall_previous")].map((s) => Number(body.includes(s))).join("");
+  };
+  await go("severalchecks", "&qaUpdate=confirm");
+  expect(name("removal-once"), (await statements("#update-item-studio")) === "001", await statements("#update-item-studio"));
+  await go("risky", "&qaUpdate=confirm");
+  expect(name("removal-once-blocked"), (await statements("#update-item-snake3")) === "010", await statements("#update-item-snake3"));
+
+  // 실행 오류는 단추 곁에 두어 본문의 윗줄을 밀거나 가리지 않는다.
+  await go("severalchecks", "&qaUpdate=confirm");
+  for (const box of await evaluate(`[...document.querySelectorAll("${BOXES}")].map((_, i) => i)`)) await evaluate(`document.querySelectorAll("${BOXES}")[${box}].click()`);
+  await click(RUN);
+  await capture(name("error-position"));
+  const placed = await evaluate(`(() => { const e = document.querySelector("[data-testid=update-error]")?.getBoundingClientRect(); const b = document.querySelector("${BODY}").getBoundingClientRect(); return e ? e.top >= b.bottom - 1 : false; })()`);
+  expect(name("error-position"), placed, "오류 알림이 본문 위에 있음");
+}
+
 async function checkLinux(lang, size) {
   const name = (scene) => `${prefix}-${lang}-linux-${scene}-${size[0]}`;
   const go = (query) => open("linux", lang, "light", size, query);
@@ -1192,7 +1296,7 @@ async function checkLinux(lang, size) {
 try {
   const [lang, kind, width, part] = process.env.SCREENS_JOB.split("-");
   const size = SIZES.find(([w]) => w === Number(width));
-  await (kind === "linux" ? checkLinux(lang, size) : kind === "preview" ? takePreview(lang, size) : (part === "confirm" ? checkConfirm : checkRest)(lang, kind, size));
+  await (kind === "linux" ? checkLinux(lang, size) : kind === "preview" ? takePreview(lang, size) : part === "confirm" ? checkConfirm(lang, kind, size) : part === "feedback" ? checkFeedback(lang, kind, size) : checkRest(lang, kind, size));
   // 사용자의 확장이 연 탭일 수 있으므로 주소는 적지 않는다.
   const pages = (await openPages()).length;
   expect(process.env.SCREENS_JOB, pages === 1, `점검하지 않는 탭이 ${pages - 1}개 열림. 브라우저가 계정에 로그인했거나 확장을 설치했는지 확인`);

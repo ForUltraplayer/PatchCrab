@@ -1,11 +1,12 @@
 /**
  * @file WingetLink.tsx
- * @brief winget이 스스로 연결하지 못한 프로그램의 후보 ID 찾기 · 확정 · 취소
+ * @brief winget 연결 끊기 · 다시 쓰기와, 스스로 연결하지 못한 프로그램의 후보 ID 찾기 · 확정
  */
 import { useEffect, useState } from "react";
 import { AlertTriangle, Search } from "lucide-react";
 import { findWingetCandidates } from "../api.ts";
 import { errorText, t } from "../i18n.ts";
+import { wingetActions } from "../selection.ts";
 import type { AppEntry, WingetCandidate, WingetCandidateReport } from "../types.ts";
 
 /** 제거 목록에 등록되어 있으나 winget이 스스로 연결하지 않은 프로그램만 ID를 확정할 수 있다. */
@@ -116,7 +117,7 @@ export function WingetLink({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const confirmed = app.winget?.confirmed_match ? app.winget : null;
+  const { linked, restore } = wingetActions(app);
   const others = report?.candidates.filter((c) => c.match === "not_matched") ?? [];
   const listed = report?.candidates.filter((c) => c.match !== "not_matched") ?? [];
   return (
@@ -133,7 +134,7 @@ export function WingetLink({
           <button
             type="button"
             disabled={busy || finding}
-            onClick={() => (confirmed ? onSetWingetId(null) : void find())}
+            onClick={() => (linked ? onSetWingetId(null) : restore ? onSetWingetId(restore) : void find())}
             className="ak-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 disabled:opacity-50"
             style={{
               fontSize: 13,
@@ -142,16 +143,26 @@ export function WingetLink({
               color: "var(--a-ink)",
             }}
           >
-            {!confirmed && <Search aria-hidden="true" size={13} />}
+            {!linked && !restore && <Search aria-hidden="true" size={13} />}
             <span>
-              {confirmed ? t("winget.remove") : finding ? t("winget.finding") : t("winget.find")}
+              {linked ? t("winget.unlink") : restore ? t("winget.restore") : finding ? t("winget.finding") : t("winget.find")}
             </span>
           </button>
         </div>
-        {confirmed ? (
+        {linked ? (
+          <>
+            <p className="m-0 mt-1 break-all">
+              {app.winget?.confirmed_match ? `${t("winget.confirmed")}: ` : ""}
+              <strong>{linked}</strong>
+              {app.winget?.confirmed_match && `\u00a0· ${t(`winget_match.${app.winget.confirmed_match}`)}`}
+            </p>
+            <p className="m-0 mt-1" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
+              {t("winget.unlink_hint")}
+            </p>
+          </>
+        ) : restore ? (
           <p className="m-0 mt-1 break-all">
-            {t("winget.confirmed")}: <strong>{confirmed.package_id}</strong>
-            {confirmed.confirmed_match && ` · ${t(`winget_match.${confirmed.confirmed_match}`)}`}
+            {t("winget.unlinked")} <strong>{restore}</strong>
           </p>
         ) : (
           <p className="m-0 mt-1" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
@@ -163,13 +174,13 @@ export function WingetLink({
             {error}
           </p>
         )}
-        {report && !confirmed && listed.length === 0 && (
+        {report && !linked && listed.length === 0 && (
           <p role="status" className="m-0 mt-1.5">
             {t("winget.none")}
           </p>
         )}
       </div>
-      {report && !confirmed && (
+      {report && !linked && (
         <>
           <ul className="m-0 list-none p-0">
             {listed.map((candidate) => (

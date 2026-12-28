@@ -4,15 +4,18 @@
  */
 import { impactOf, isSystemManager, removesPrevious } from "./selection.ts";
 import type {
+  AppEntry,
   HistoryRecord,
   ItemConsent,
   Message,
   OutcomeCounts,
+  RunningProcess,
   StoredBackup,
   UpdateExecuteOptions,
   UpdateItemResult,
   UpdatePlan,
   UpdatePlanItem,
+  UpdateProgressEvent,
   UpdateRunSummary,
 } from "./types.ts";
 
@@ -140,7 +143,7 @@ export const SEVERE_CHECKS: readonly StartCheck[] = [
 export interface BlockGroups {
   /** 관리자 권한으로 이어서 할 수 있음 */
   admin: UpdatePlanItem[];
-  /** 받을 파일을 골라야 함 */
+  /** 배포 파일을 골라야 함 */
   pick: UpdatePlanItem[];
   /** 앱에서 닫을 수 있음 */
   close: UpdatePlanItem[];
@@ -377,10 +380,10 @@ export type ResultKind =
   | "rolled_back"
   | "not_run";
 
-/** 다시 할 수 있는 실패 항목. 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하고, 이 앱 자신은 다시 해도 막히므로 뺀다. */
+/** 다시 할 수 있는 실패 항목. 삭제된 프로그램은 업데이트가 아니라 다시 설치해야 하고, 이 앱 자신과 백신이 막은 항목은 다시 해도 막히므로 뺀다. */
 export function retryable(run: Pick<UpdateRunSummary, "results">): string[] {
   return run.results
-    .filter((r) => r.outcome === "failed" && r.install_state !== "removed" && r.block_code !== "own_app" && !notStartedForAdmin(r))
+    .filter((r) => r.outcome === "failed" && r.install_state !== "removed" && r.block_code !== "own_app" && r.retry_recommended !== false && !notStartedForAdmin(r))
     .map((r) => r.app_id);
 }
 
@@ -397,4 +400,79 @@ export function leftoverFolder(next: Message | null | undefined): string | null 
 /** 모든 항목이 관리자 권한을 기다리면 일반 권한 계획에서 실행할 것이 없으므로 관리자 권한 계획을 바로 확인받는다. */
 export function adminOnly(linux: boolean, plan: Pick<UpdatePlan, "for_admin" | "running_as_admin" | "items">): boolean {
   return plan.items.length > 0 && adminContinuable(linux, plan, plan.items).length === plan.items.length;
+}
+
+const STAGES = ["prepare", "preflight", "download", "verify", "backup", "apply", "post_verify", "close", "stop_services", "start_services", "wait_finish", "wait_prompt", "refresh"] as const;
+
+/** 진행 단계의 문구 키. 모르는 단계는 일반 문구를 쓴다. */
+export function stageKey(stage: string) {
+  const known = STAGES.find((s) => s === stage);
+  return known ? (`stage.${known}` as const) : ("update.stage_other" as const);
+}
+
+/**
+ * 지금 항목의 막대와 받은 크기, 이번 실행 전체의 크기. 크기를 모르면 비율과 남은 크기를 만들지 않는다.
+ * winget은 전체 크기를 알려 주기 전까지 `total_bytes`가 없다.
+ */
+export function downloadState(progress: UpdateProgressEvent | null) {
+  const downloading = progress?.stage === "download";
+  const total = (downloading && progress.total_bytes) || null;
+  const done = progress?.downloaded_bytes ?? 0;
+  const runDone = progress?.run_downloaded_bytes ?? 0;
+  const runTotal = progress?.run_total_bytes ?? 0;
+  return {
+    bar: total === null ? null : { value: done, max: total },
+    item: downloading && done > 0 ? { done, total, left: total === null ? null : Math.max(0, total - done) } : null,
+    run: runTotal > 0 ? { done: runDone, total: runTotal, left: progress?.run_total_incomplete ? null : Math.max(0, runTotal - runDone) } : null,
+  };
+}
+
+/** 실행 전체의 크기에 들지 않는 도구. 각 도구가 직접 받는다. */
+export function uncountedTools(items: readonly Pick<UpdatePlanItem, "method">[]): string {
+  return [...new Set(items.filter((i) => isToolItem(i) || isSystemManager(i.method)).map((i) => i.method))].join(", ");
+}
+
+/** winget의 다운로드가 거의 진행되지 않을 때의 안내. `tip`은 다른 내려받기 방식을 권하는 경우이다. */
+export function slowDownload(progress: UpdateProgressEvent | null) {
+  return progress?.download_slow ? { tip: progress.downloader_hint === "wininet" } : null;
+}
+
+/** 진행 창의 단추. 취소할 수 없는 설치 단계에서는 이번 항목까지만 하고 멈추는 것만 남는다. */
+export function runControls(progress: UpdateProgressEvent | null, cancelling: boolean) {
+  const refreshing = progress?.stage === "refresh";
+  return {
+    cancel: Boolean(progress?.cancellable || cancelling) && !refreshing,
+    stopAfter: progress !== null && progress.item_index < progress.item_total && !refreshing && !cancelling,
+  };
+}
+
+/** 창을 닫아서는 끝나지 않는 프로세스에서 먼저 닫을 프로그램과 멈출 서비스의 이름 */
+export function restarters(processes: readonly RunningProcess[]) {
+  const names = (values: (string | null | undefined)[]) => [...new Set(values.filter((v): v is string => Boolean(v)))].join(", ");
+  return {
+    parents: names(processes.filter((p) => p.respawned).map((p) => p.parent_name)),
+    services: names(processes.filter((p) => p.is_service).map((p) => p.service_display_name || p.service_name)),
+  };
+}
+
+/** 결과 문장에 서비스 이름이 없을 때만 따로 적을 서비스 */
+export function unnamedServices(result: Pick<UpdateItemResult, "blocking_processes" | "reason_i18n">): string {
+  return result.reason_i18n?.code === "result_service_process_running" ? "" : restarters(result.blocking_processes ?? []).services;
+}
+
+/** 새 버전이 따로 설치되어 남은 기존 항목. 목록에 있어야 삭제 창을 열 수 있다. */
+export function previousEntry(result: Pick<UpdateItemResult, "app_id" | "separate_install">, apps: readonly AppEntry[]): AppEntry | null {
+  return result.separate_install?.previous_remains ? (apps.find((a) => a.id === result.app_id) ?? null) : null;
+}
+
+/**
+ * 기존 버전을 먼저 지운다는 말을 카드에 되풀이하지 않는다. 확인란과 "기존 버전 처리" 줄이 이미 말한다.
+ * 지울 "수도" 있는 항목은 그 구분이 줄에만 있으므로 줄을 남긴다.
+ */
+export function removalRows(item: Pick<UpdatePlanItem, "upgrade_behavior" | "update_risk">, boxes: readonly StartBox[]) {
+  const code = item.update_risk?.reason_i18n?.code;
+  return {
+    riskReason: !(removesPrevious(item.upgrade_behavior) && (code === "risk_removes_first" || code === "risk_may_remove_first")),
+    behavior: !(item.upgrade_behavior === "uninstall_previous" && boxes.some((b) => b.check === "allow_uninstall_previous")),
+  };
 }

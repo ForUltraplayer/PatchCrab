@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { removesPrevious } from "./selection.ts";
-import type { UpdatePlanItem, UpdateRunSummary } from "./types.ts";
+import type { AppEntry, RunningProcess, UpdatePlanItem, UpdateProgressEvent, UpdateRunSummary } from "./types.ts";
 import {
   adminContinuable,
   adminOnly,
@@ -13,6 +13,7 @@ import {
   changesOthers,
   countAdmin,
   countAttention,
+  downloadState,
   executeOptions,
   finishedCounts,
   finishedTotal,
@@ -24,16 +25,24 @@ import {
   notStartedForAdmin,
   outOfView,
   PLAN_CARD,
+  previousEntry,
+  removalRows,
   recordNotStartedForAdmin,
   resultCounts,
+  restarters,
   retryable,
+  runControls,
   SEVERE_CHECKS,
+  slowDownload,
   splitForReview,
+  stageKey,
   startBlock,
   startBoxes,
   type StartCheck,
   stoppedServices,
   topCards,
+  uncountedTools,
+  unnamedServices,
 } from "./updateRun.ts";
 
 test("deleting backups names only the apps left without one", () => {
@@ -559,4 +568,99 @@ test("a card that is already fully visible is not scrolled", () => {
   assert.equal(outOfView({ top: 80, bottom: 500 }, view), true);
   assert.equal(outOfView({ top: 400, bottom: 900 }, view), true);
   assert.equal(outOfView({ top: 120, bottom: 900 }, view), true);
+});
+
+function progress(extra: Partial<UpdateProgressEvent> = {}): UpdateProgressEvent {
+  return { stage: "download", item_index: 1, item_total: 2, cancellable: true, downloaded_bytes: 10, total_bytes: 40, run_downloaded_bytes: 30, run_total_bytes: 100, ...extra } as UpdateProgressEvent;
+}
+
+test("a failure that must not be retried is left out of the retry list", () => {
+  const failed = (app_id: string, extra: object = {}) => ({ app_id, outcome: "failed", ...extra });
+  const results = [failed("plain"), failed("blocked", { retry_recommended: false }), failed("asked", { retry_recommended: true })] as unknown as UpdateRunSummary["results"];
+  assert.deepEqual(retryable({ results }), ["plain", "asked"]);
+});
+
+test("every stage has a label, the winget preparation included", () => {
+  assert.equal(stageKey("prepare"), "stage.prepare");
+  assert.equal(stageKey("download"), "stage.download");
+  assert.equal(stageKey("something_new"), "update.stage_other");
+});
+
+test("the bar and the amounts left are drawn only from known sizes", () => {
+  assert.deepEqual(downloadState(progress()), {
+    bar: { value: 10, max: 40 },
+    item: { done: 10, total: 40, left: 30 },
+    run: { done: 30, total: 100, left: 70 },
+  });
+  const unknown = downloadState(progress({ total_bytes: null }));
+  assert.equal(unknown.bar, null);
+  assert.deepEqual(unknown.item, { done: 10, total: null, left: null });
+  assert.equal(downloadState(progress({ total_bytes: null, downloaded_bytes: 0 })).item, null);
+  assert.deepEqual(downloadState(progress({ run_total_incomplete: true })).run, { done: 30, total: 100, left: null });
+  const applying = downloadState(progress({ stage: "apply" }));
+  assert.deepEqual([applying.bar, applying.item], [null, null]);
+  assert.equal(downloadState(progress({ run_total_bytes: 0 })).run, null);
+  assert.equal(downloadState(null).run, null);
+});
+
+test("the WinINet tip is shown only when the backend suggests it", () => {
+  assert.equal(slowDownload(progress()), null);
+  assert.equal(slowDownload(progress({ download_slow: true, downloader_hint: null }))?.tip, false);
+  assert.equal(slowDownload(progress({ download_slow: true, downloader_hint: "wininet" }))?.tip, true);
+});
+
+test("a winget download can be canceled and an install only stops after it", () => {
+  assert.deepEqual(runControls(progress(), false), { cancel: true, stopAfter: true });
+  assert.deepEqual(runControls(progress({ stage: "verify" }), false), { cancel: true, stopAfter: true });
+  assert.deepEqual(runControls(progress({ stage: "apply", cancellable: false }), false), { cancel: false, stopAfter: true });
+  assert.deepEqual(runControls(progress({ stage: "apply", cancellable: false, item_index: 2 }), false), { cancel: false, stopAfter: false });
+  assert.deepEqual(runControls(progress({ stage: "refresh" }), false), { cancel: false, stopAfter: false });
+  assert.deepEqual(runControls(progress(), true), { cancel: true, stopAfter: false });
+  assert.deepEqual(runControls(null, false), { cancel: false, stopAfter: false });
+});
+
+test("the run total names the tools it leaves out", () => {
+  assert.equal(uncountedTools([item("a", { method: "winget" }), item("b", { method: "npm" }), item("c", { method: "npm" }), item("d", { method: "uv" })]), "npm, uv");
+  assert.equal(uncountedTools([item("a", { method: "github_portable" })]), "");
+});
+
+const process = (name: string, extra: Partial<RunningProcess> = {}) => ({ pid: 1, started_at: null, name, path: name, ...extra }) as RunningProcess;
+
+test("processes that closing windows cannot end name what to stop", () => {
+  assert.deepEqual(restarters([process("plain.exe", { parent_name: "shell.exe" })]), { parents: "", services: "" });
+  const found = restarters([
+    process("vm.exe", { is_service: true, service_name: "vm", service_display_name: "Sample VM Service" }),
+    process("vm2.exe", { is_service: true, service_name: "vm", service_display_name: "Sample VM Service" }),
+    process("bare.exe", { is_service: true, service_name: "baresvc", service_display_name: null }),
+    process("helper.exe", { respawned: true, parent_name: "Sample Desktop" }),
+  ]);
+  assert.deepEqual(found, { parents: "Sample Desktop", services: "Sample VM Service, baresvc" });
+});
+
+test("a result names the service only when its own message does not", () => {
+  const blocking_processes = [process("vm.exe", { is_service: true, service_display_name: "Sample VM Service" })];
+  assert.equal(unnamedServices({ blocking_processes, reason_i18n: { code: "result_service_process_running" } }), "");
+  assert.equal(unnamedServices({ blocking_processes, reason_i18n: { code: "result_process_reopened" } }), "Sample VM Service");
+  assert.equal(unnamedServices({ reason_i18n: null }), "");
+});
+
+test("only a remaining old entry that is still listed can be uninstalled", () => {
+  const apps = [{ id: "old" }] as AppEntry[];
+  const separate = { name: "New", version: "2", identifier: "x", package_id: "Sample.New", previous_remains: true };
+  assert.equal(previousEntry({ app_id: "old", separate_install: separate }, apps)?.id, "old");
+  assert.equal(previousEntry({ app_id: "old", separate_install: { ...separate, previous_remains: false } }, apps), null);
+  assert.equal(previousEntry({ app_id: "gone", separate_install: separate }, apps), null);
+  assert.equal(previousEntry({ app_id: "old" }, apps), null);
+});
+
+test("removing the old version is not repeated on a card", () => {
+  const risk = { tier: "when_needed", reason: "", reason_i18n: { code: "risk_removes_first" }, source: "auto" } as UpdatePlanItem["update_risk"];
+  const removes = item("a", { upgrade_behavior: "uninstall_previous", update_risk: risk });
+  assert.deepEqual(removalRows(removes, startBoxes([removes], [])), { riskReason: false, behavior: false });
+  const blocked = { ...removes, blocked_reason: "x" };
+  assert.deepEqual(removalRows(blocked, startBoxes([blocked], [])), { riskReason: false, behavior: true });
+  const may = item("b", { upgrade_behavior: "may_uninstall_previous", update_risk: risk });
+  assert.deepEqual(removalRows(may, startBoxes([may], [])), { riskReason: false, behavior: true });
+  const plain = item("c", { upgrade_behavior: "install", update_risk: risk });
+  assert.deepEqual(removalRows(plain, []), { riskReason: true, behavior: true });
 });

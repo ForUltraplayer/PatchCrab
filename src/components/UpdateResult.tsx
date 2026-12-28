@@ -7,13 +7,15 @@ import { AlertTriangle, CheckCircle2, RotateCcw, RotateCw, Shield, XCircle } fro
 import { reopenApp } from "../api.ts";
 import { formatDisplayVersionForUi, outcomeLabel } from "../format.ts";
 import { errorText, messageText, outcomeText, t } from "../i18n.ts";
-import type { UpdateItemResult, UpdateRunSummary } from "../types.ts";
+import type { AppEntry, UpdateItemResult, UpdateRunSummary } from "../types.ts";
 import {
   leftoverFolder,
   notStartedForAdmin,
+  previousEntry,
   resultCounts,
   rollbackOf,
   stoppedServices,
+  unnamedServices,
   type ResultKind,
   type Rollbacks,
   type RollbackState,
@@ -37,6 +39,8 @@ interface UpdateResultProps {
   onResume: (appIds: string[]) => Promise<void>;
   reportsOpen: boolean;
   onDiagnose: (appId: string) => void;
+  apps: readonly AppEntry[];
+  onUninstall: (app: AppEntry) => void;
 }
 
 const cardId = (appId: string) => `update-result-${appId}`;
@@ -61,6 +65,8 @@ export function UpdateResult({
   onResume,
   reportsOpen,
   onDiagnose,
+  apps,
+  onUninstall,
 }: UpdateResultProps) {
   const [reopenError, setReopenError] = useState<string | null>(null);
   const removed = run.results.filter((r) => r.install_state === "removed");
@@ -162,9 +168,12 @@ export function UpdateResult({
           data-testid="retry-failed"
           actions={resume(retryIds, t("update.retry_failed", { count: retryIds.length }))}
         >
-          {removed.length > 0
-            ? t("update.failed_title_without_removed", { total: retryIds.length + removed.length, removed: removed.length, count: retryIds.length })
-            : t("update.failed_title", { count: retryIds.length })}
+          {/* 백신이 막은 항목처럼 다시 해도 소용없는 실패가 있으면 전체 실패 수를 함께 적는다. */}
+          {run.results.some((r) => r.retry_recommended === false && r.outcome === "failed")
+            ? t("update.failed_title_partly", { total: run.results.filter((r) => r.outcome === "failed" && !notStartedForAdmin(r)).length, count: retryIds.length })
+            : removed.length > 0
+              ? t("update.failed_title_without_removed", { total: retryIds.length + removed.length, removed: removed.length, count: retryIds.length })
+              : t("update.failed_title", { count: retryIds.length })}
         </Banner>
       )}
 
@@ -198,6 +207,8 @@ export function UpdateResult({
             rollback={rollbackOf(r, rollbacks)}
             reportsOpen={reportsOpen}
             onDiagnose={onDiagnose}
+            previous={previousEntry(r, apps)}
+            onUninstall={onUninstall}
           />
         ))}
       </ul>
@@ -213,7 +224,14 @@ function ResultCard({
   rollback,
   reportsOpen,
   onDiagnose,
-}: Pick<UpdateResultProps, "busy" | "onRollback" | "reportsOpen" | "onDiagnose"> & { result: UpdateItemResult; onReopen: (() => void) | null; rollback: RollbackState | undefined }) {
+  previous,
+  onUninstall,
+}: Pick<UpdateResultProps, "busy" | "onRollback" | "reportsOpen" | "onDiagnose" | "onUninstall"> & {
+  result: UpdateItemResult;
+  onReopen: (() => void) | null;
+  rollback: RollbackState | undefined;
+  previous: AppEntry | null;
+}) {
   const needsAdmin = notStartedForAdmin(r);
   const stopped = stoppedServices(r);
   const { label, color } = rollback
@@ -264,6 +282,19 @@ function ResultCard({
       </div>
       {/* 되돌린 뒤에는 업데이트의 결과와 다음 조치가 더 맞지 않는다. */}
       {rollback !== "done" && <ResultDetails result={r} reportsOpen={reportsOpen} onDiagnose={onDiagnose} />}
+      {/* 기존 항목은 저절로 지우지 않는다. 삭제 창에서 확인한 뒤에만 지운다. */}
+      {previous && (
+        <ActionButton
+          small
+          data-testid="remove-previous"
+          className="self-start"
+          disabled={busy}
+          aria-label={t("update.remove_previous_label", { name: r.app_name })}
+          onClick={() => onUninstall(previous)}
+        >
+          {t("update.remove_previous")}
+        </ActionButton>
+      )}
     </li>
   );
 }
@@ -272,6 +303,7 @@ function ResultDetails({ result: r, reportsOpen, onDiagnose }: Pick<UpdateResult
   const needsAdmin = notStartedForAdmin(r);
   const stopped = stoppedServices(r);
   const folder = leftoverFolder(r.next_action_i18n);
+  const services = unnamedServices(r);
   return (
     <>
       {r.install_state && r.install_state !== "removed" && (
@@ -294,6 +326,11 @@ function ResultDetails({ result: r, reportsOpen, onDiagnose }: Pick<UpdateResult
             {s.restore === "not_started" && <CopyCommand command={`sc start ${s.name}`} />}
           </div>
         ))}
+      {services && (
+        <div data-testid="blocking-service" className="break-words" style={{ fontSize: 13 }}>
+          {t("update.blocking_service", { service: services })}
+        </div>
+      )}
       {r.next_action && (
         <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
           {t("common.next_action", { action: messageText(r.next_action_i18n, r.next_action) })}

@@ -168,3 +168,22 @@ export function pickDetail(
 ): AppEntry | null {
   return listed.find((a) => a.id === selectedId) ?? visible[0] ?? null;
 }
+
+/** winget 연결을 끊거나 다시 쓸 수 있는 ID. 다시 대조할 근거(`registry_arp_id`)가 없으면 끊지 않는다. */
+export function wingetActions(app: AppEntry) {
+  const known = Boolean(app.registry_arp_id);
+  return {
+    linked: (known && app.winget?.package_id) || null,
+    restore: (known && app.winget_unlinked && app.unlinked_winget_id) || null,
+  };
+}
+
+/** 등록만 남고 파일이 없는 것으로 확인된 항목 */
+export function filesMissing(app: AppEntry): boolean {
+  return app.install_health?.missing_files === true;
+}
+
+/** 새 버전이 따로 설치된 항목 */
+export function newerEntry(app: AppEntry, apps: readonly AppEntry[]): AppEntry | null {
+  return (app.superseded_by && apps.find((a) => a.id === app.superseded_by?.app_id)) || null;
+}
