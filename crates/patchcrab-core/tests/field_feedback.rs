@@ -125,19 +125,20 @@ async fn a_short_year_confirms_the_version_and_an_unconfirmed_one_keeps_its_log(
 }
 
 /// 프로그램 폴더 밖(`Common Files`)에 있는 간편 실행 서비스
-struct ClickToRun(String);
+struct ClickToRun(String, &'static [&'static str]);
 
 impl ServiceControl for ClickToRun {
     fn list(&self) -> Option<Vec<ServiceInfo>> {
-        Some(vec![ServiceInfo {
-            name: "ClickToRunSvc".into(),
+        let service = |name: &&str| ServiceInfo {
+            name: name.to_string(),
             display_name: "Microsoft Office Click-to-Run Service".into(),
             image: Some(self.0.clone().into()),
             state: ServiceState::Running,
             pid: 999_999_999,
             accepts_stop: true,
             auto_start: true,
-        }])
+        };
+        Some(self.1.iter().map(service).collect())
     }
     fn has_dependents(&self, _: &str) -> Option<bool> {
         Some(false)
@@ -165,7 +166,7 @@ async fn a_service_outside_the_folder_is_named_before_and_after() {
     let admin = UpdateRuntime {
         mock_running_processes: None,
         mock_running_as_admin: Some(true),
-        services: Some(Arc::new(ClickToRun(exe))),
+        services: Some(Arc::new(ClickToRun(exe, &["ClickToRunSvc"]))),
         ..pc.runtime("exit /b 0")
     };
     let normal = UpdateRuntime { mock_running_as_admin: Some(false), ..admin.clone() };
@@ -180,6 +181,24 @@ async fn a_service_outside_the_folder_is_named_before_and_after() {
     assert_eq!(codes(&result), (HistoryOutcome::Failed, Some(MessageCode::ResultServiceProcessRunning), Some(MessageCode::NextStopService)));
     assert_eq!(result.block_code, Some(BlockCode::RunningProcess));
     assert_eq!(result.blocking_processes[0].service_name.as_deref(), Some("ClickToRunSvc"));
+}
+
+/// 프로그램 폴더 안의 한 프로세스가 서비스 둘을 실행해도, 멈출 수 있는 서비스를 닫을 수 없는 프로세스로 보지 않는다.
+#[tokio::test]
+async fn services_sharing_a_process_are_stopped_not_blocked() {
+    let pc = Pc::new();
+    let mut app = pc.install("Shared");
+    app.install_location = Some(pc.path("Shared").to_string_lossy().into());
+    let exe = pc.path(r"Shared\svc.exe").to_string_lossy().into_owned();
+    let runtime = UpdateRuntime {
+        mock_running_processes: None,
+        mock_running_as_admin: Some(true),
+        services: Some(Arc::new(ClickToRun(exe, &["First", "Second"]))),
+        ..pc.runtime("exit /b 0")
+    };
+    let plan = pc.plan(vec![app], &runtime).await;
+    assert_eq!(plan.items[0].running, []);
+    assert_eq!(plan.items[0].services.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
 }
 
 #[tokio::test]

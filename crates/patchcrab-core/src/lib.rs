@@ -1642,6 +1642,17 @@ pub async fn set_winget_id(
     package_id: Option<&str>,
     dry_run: bool,
 ) -> Result<(AppEntry, Option<String>, Option<String>)> {
+    set_winget_id_with(paths, app_id, package_id, dry_run, detect::winget::resolve_winget_exe()).await
+}
+
+/// 시험에서 실제 winget 대신 `exe`를 실행한다.
+async fn set_winget_id_with(
+    paths: &AppPaths,
+    app_id: &str,
+    package_id: Option<&str>,
+    dry_run: bool,
+    exe: String,
+) -> Result<(AppEntry, Option<String>, Option<String>)> {
     let app = load_app(paths, app_id)?;
     let info = match package_id {
         Some(id) => {
@@ -1651,7 +1662,7 @@ pub async fn set_winget_id(
             if !winget_link::is_linkable(&app) {
                 return Err(PatchCrabError::InvalidInput(msg!(WingetIdNotLinkable, name = &app.name)));
             }
-            let results = winget_link::query_installed_ids([id.to_string()].into()).await;
+            let results = winget_link::query_installed_ids_with(exe, [id.to_string()].into()).await;
             let result = results
                 .get(id)
                 .ok_or_else(|| PatchCrabError::Command(msg!(WingetIdCheckFailed, package_id = id)))?;
@@ -2061,6 +2072,50 @@ mod tests {
             winget_unlinked: false,
             unlinked_winget_id: None,
             check_meta: CheckMeta::default(),
+        }
+    }
+
+    /// 연결을 끊은 프로그램을 다시 연결한다. 제거 목록에 없는 스토어 프로그램은 ID를 확정하지 않고 자동 연결로 되돌린다.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn linking_winget_again_turns_it_back_on() {
+        let msix = r"MSIX\Acme.Hub_2.0.0.0_x64__acme";
+        let cases = [(r"ARP\User\X64\Hub", SourceKind::Registry, Some("Acme.Hub")), (msix, SourceKind::Winget, None)];
+        for (entry, source, pinned) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let paths = AppPaths::from_root(tmp.path().join("data"));
+            let exe = tmp.path().join("winget.cmd");
+            let listed = format!(
+                "Hub [Acme.Hub]\r\nVersion: 1.0\r\nLocal Identifier: {entry}\r\nInstaller Category: exe\r\nOrigin Source: winget\r\nAvailable Upgrades:\r\n  winget [2.0]\r\n"
+            );
+            std::fs::write(tmp.path().join("list.txt"), listed).unwrap();
+            std::fs::write(&exe, "@type \"%~dp0list.txt\"\r\n").unwrap();
+            let mut app = untracked_entry("hub-1", "Hub", "Acme", "1.0");
+            (app.registry_arp_id, app.sources) = (Some(entry.into()), vec![source]);
+            app.winget = Some(WingetInfo { package_id: "Acme.Hub".into(), available_version: Some("2.0".into()), ..Default::default() });
+            let key = app.canonical_key.clone();
+            let snapshot: InventorySnapshot = serde_json::from_value(serde_json::json!({
+                "schema_version": SCHEMA_VERSION, "scanned_at": "2026-12-28T00:00:00Z", "checked_at": null,
+                "min_release_age_days": 3, "winget_error": null, "warnings": [], "apps": [app]
+            }))
+            .unwrap();
+            InventoryStore::new(paths.inventory_path()).save(&snapshot).unwrap();
+            let set = async |id: Option<&str>| {
+                set_winget_id_with(&paths, "hub-1", id, false, exe.to_string_lossy().into()).await.map(|(app, ..)| app)
+            };
+
+            let off = set(None).await.unwrap();
+            assert_eq!((off.winget.is_none(), off.winget_unlinked, off.status), (true, true, AppStatus::Untracked), "{entry}");
+            // 설치된 프로그램과 맞지 않는 ID로는 연결을 되살리지 않는다.
+            assert!(set(Some("Acme.Other")).await.is_err());
+            assert!(load_config(&paths).unwrap().unlinked_winget.contains(&key));
+
+            let on = set(off.unlinked_winget_id.as_deref()).await.unwrap();
+            assert_eq!((on.winget_unlinked, on.unlinked_winget_id.is_none(), on.status), (false, true, AppStatus::Outdated), "{entry}");
+            assert_eq!(on.winget.unwrap().package_id, "Acme.Hub");
+            let config = load_config(&paths).unwrap();
+            assert!(config.unlinked_winget.is_empty());
+            assert_eq!(config.winget_ids.get(&key).map(String::as_str), pinned);
         }
     }
 

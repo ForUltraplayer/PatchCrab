@@ -494,6 +494,12 @@ mod tests {
         assert_eq!((downloading.received.map(|r| r.bytes), downloading.stalled, downloading.can_cancel()), (Some(100), None, true));
         std::thread::sleep(Duration::from_millis(60));
         assert!(watch.read("").stalled.is_some());
+        // 받은 크기를 읽지 못하면 느린 것인지 알 수 없으므로 느리다고 하지 않는다.
+        let mut unread = WingetWatch::new(&before, "GoLang.Go", Some(Arc::new(|_| None)), Some(Duration::from_millis(50)));
+        unread.read("");
+        std::thread::sleep(Duration::from_millis(60));
+        let unknown = unread.read("");
+        assert_eq!((unknown.can_cancel(), unknown.received, unknown.stalled), (true, None, None));
         // 받는 방법이 바뀌면 처음부터 다시 잰다.
         std::fs::write(&log, upto("2026-12-26 05:03:07.730")).unwrap();
         let switched = watch.read("");

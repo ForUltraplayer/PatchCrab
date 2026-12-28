@@ -585,7 +585,7 @@ async fn run_exe_with_code(exe: &str, args: &[&str]) -> Result<WingetOutput, Mes
     })
 }
 
-pub(super) fn resolve_winget_exe() -> String {
+pub(crate) fn resolve_winget_exe() -> String {
     #[cfg(test)]
     if let Some(exe) = tests::FAKE_WINGET.with(|exe| exe.borrow().clone()) {
         return exe;

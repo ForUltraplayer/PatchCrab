@@ -123,8 +123,12 @@ pub fn match_installed(app: &AppEntry, package_id: &str, result: &WingetQueryRes
 
 /// 확정한 ID들을 `--id --exact`로 조회한다. 실패한 조회는 한 번만 다시 시도한다.
 pub async fn query_installed_ids(ids: BTreeSet<String>) -> HashMap<String, WingetQueryResult> {
+    query_installed_ids_with(winget::resolve_winget_exe(), ids).await
+}
+
+/// 시험에서 실제 winget 대신 `exe`를 실행한다.
+pub(crate) async fn query_installed_ids_with(exe: String, ids: BTreeSet<String>) -> HashMap<String, WingetQueryResult> {
     let sem = Arc::new(Semaphore::new(WINGET_QUERY_CONCURRENCY));
-    let exe = winget::resolve_winget_exe();
     let handles: Vec<_> = ids
         .into_iter()
         .map(|id| {

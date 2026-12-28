@@ -236,7 +236,8 @@ impl RunningScope<'_> {
         });
         let known = |p: &RunningProcess| {
             check.processes.iter().any(|other| other.pid == p.pid)
-                || check.services.iter().any(|s| p.service_name.as_deref() == Some(s.name.as_str()))
+                // 한 프로세스에 서비스가 여럿이면 이름이 이어 적혀 있다.
+                || p.service_name.iter().flat_map(|names| names.split(", ")).all(|name| check.services.iter().any(|s| s.name == name))
         };
         let new: Vec<_> = found.into_iter().filter(|p| !known(p)).collect();
         check.processes.extend(new);

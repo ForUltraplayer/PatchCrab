@@ -2347,16 +2347,17 @@ fn running_reason(processes: &[RunningProcess]) -> (Message, Message) {
         names.dedup();
         names.join(", ")
     };
-    let names = list(processes.iter().map(|p| p.name.as_str()).collect());
+    // 막힌 이유에 해당하는 프로세스의 이름만 적는다. 나머지는 `blocking_processes`에 있다.
+    let names = |of: fn(&RunningProcess) -> bool| list(processes.iter().filter(|p| of(p)).map(|p| p.name.as_str()).collect());
     let parents = list(processes.iter().filter(|p| p.respawned).filter_map(|p| p.parent_name.as_deref()).collect());
     if !parents.is_empty() {
-        return (msg!(ResultProcessReopened, processes = names, parent = &parents), msg!(NextCloseParent, parent = parents));
+        return (msg!(ResultProcessReopened, processes = names(|p| p.respawned), parent = &parents), msg!(NextCloseParent, parent = parents));
     }
     let services = list(processes.iter().filter_map(|p| p.service_display_name.as_deref()).collect());
     if !services.is_empty() {
-        return (msg!(ResultServiceProcessRunning, processes = names, service = &services), msg!(NextStopService, service = services));
+        return (msg!(ResultServiceProcessRunning, processes = names(|p| p.is_service), service = &services), msg!(NextStopService, service = services));
     }
-    (msg!(ResultAppRunning, processes = names), msg!(NextCloseApp))
+    (msg!(ResultAppRunning, processes = names(|_| true)), msg!(NextCloseApp))
 }
 
 fn check_safety_gates(
