@@ -9,6 +9,7 @@
   "core.progress_installer_open": "Opening the installer...",
   "core.service_not_restored": "Couldn't restart service: {name}. Restart your PC, or run the command below as admin. (Windows error {code})",
   "core.next_select_asset": "Choose a release file when reviewing the update.",
+  "core.next_confirm_options": "Check the new boxes, then run it again.",
   "core.next_allow_uninstall_previous": "Back up your settings and environments first; if it fails, the app may be lost. Retry with the box checked under \"Before you update\".",
   "core.next_allow_driver_update": "Have the driver installer ready in case you need to reinstall. Retry with the box checked under \"Before you update\".",
   "core.next_allow_locale_change": "Run the update again to review it.",

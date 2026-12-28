@@ -905,6 +905,25 @@ const stage2History = {
       can_rollback: false,
       failure,
     },
+    {
+      history_id: "f2",
+      app_id: "snake3",
+      app_name: "Snake3 2025.12-1",
+      timestamp: "2026-12-26T04:40:00Z",
+      method: "github_installer",
+      from_version: "2025.12-1",
+      to_version: "2026.07-1",
+      artifact_name: "snake3-2026.07-1-setup.exe",
+      sha256: null,
+      outcome: "failed",
+      message: "x",
+      message_i18n: message("result_version_not_confirmed"),
+      next_action: "x",
+      next_action_i18n: message("next_check_installed_yourself"),
+      backup_id: null,
+      can_rollback: false,
+      failure,
+    },
   ],
   backups_by_app: {},
 };
@@ -914,9 +933,10 @@ const stage2 = {
   snapshot: { ...base.snapshot, apps: STAGE2_APPS },
   summary: { ...base.summary, ...counted(STAGE2_APPS) },
   qaHistory: stage2History,
-  qaPlan: plan([item("notes", "Sample Notes")]),
+  qaPlan: plan([item("notes", "Sample Notes"), item("snake3", "Snake3 2025.12-1")]),
   qaRun: run([
     result("notes", "Sample Notes", "failed", failure.message_i18n, { failure, next_action: "x", next_action_i18n: failure.next_action_i18n }),
+    result("snake3", "Snake3 2025.12-1", "failed", message("result_version_not_confirmed"), { failure, ...next("next_check_installed_yourself") }),
   ]),
 };
 

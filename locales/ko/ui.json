@@ -9,6 +9,7 @@
   "core.progress_installer_open": "설치 파일을 실행하는 중...",
   "core.service_not_restored": "서비스를 다시 켜지 못했습니다: {name}. PC를 다시 시작하거나 관리자 권한으로 아래 명령을 실행하세요. (Windows 오류 {code})",
   "core.next_select_asset": "업데이트 확인 창에서 배포 파일을 선택하세요.",
+  "core.next_confirm_options": "새 확인 항목을 선택한 뒤 다시 실행하세요.",
   "core.next_allow_uninstall_previous": "실패하면 프로그램이 없어질 수 있으니 환경과 설정을 먼저 백업하세요. 다시 실행할 때 '업데이트 전 확인'에서 선택하세요.",
   "core.next_allow_driver_update": "다시 설치할 드라이버 파일을 먼저 준비하세요. 다시 실행할 때 '업데이트 전 확인'에서 선택하세요.",
   "core.next_allow_locale_change": "업데이트를 다시 실행해 내용을 확인하세요.",

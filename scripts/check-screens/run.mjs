@@ -1462,10 +1462,10 @@ async function checkAdded(lang, theme, size) {
 
   // 기록과 결과의 설치 실패 이유
   await go("stage2", "&qaHistory=1");
-  await shot("history-failure", (await count("dialog[open] [data-testid=failure-component]")) === 1, "기록에 실패 이유가 없음");
+  await shot("history-failure", (await count("dialog[open] [data-testid=failure-component]")) === 2, "기록에 실패 이유가 없음");
   await go("stage2", "&qaUpdate=result");
   await reveal("dialog[open] [data-testid=failure]");
-  await shot("result-failure", (await count("dialog[open] [data-testid=failure-component]")) === 1, "결과에 실패 이유가 없음");
+  await shot("result-failure", (await count("dialog[open] [data-testid=failure-component]")) === 2, "결과에 실패 이유가 없음");
   await go("stage2resume", "&qaUpdate=running");
   await shot("running-resumed", (await count("dialog[open] [data-testid=resumed]")) === 1, "이어받기 표시가 없음");
 }

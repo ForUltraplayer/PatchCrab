@@ -9,6 +9,7 @@
   "core.progress_installer_open": "インストーラーを起動中...",
   "core.service_not_restored": "サービスを再開できませんでした: {name}。PC を再起動するか、管理者として下のコマンドを実行してください。(Windows エラー {code})",
   "core.next_select_asset": "更新内容の確認画面で配布ファイルを選んでください。",
+  "core.next_confirm_options": "新しい確認項目を選択してから、もう一度実行してください。",
   "core.next_allow_uninstall_previous": "失敗するとアプリがなくなることがあります。先に環境と設定をバックアップし、再実行時に「更新前の確認」で選択してください。",
   "core.next_allow_driver_update": "再インストール用のドライバーを用意してください。再実行時に「更新前の確認」で選択してください。",
   "core.next_allow_locale_change": "もう一度更新を実行して内容を確認してください。",
