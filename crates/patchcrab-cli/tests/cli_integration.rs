@@ -1523,8 +1523,7 @@ echo "$@" >> "$here/calls.log"
 name=${3%@*}
 echo "{\"name\":\"$name\",\"version\":\"${3##*@}\"}" > "$here/../prefix/lib/node_modules/$name/package.json"
 "#;
-    std::fs::write(path, script).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    program::write_script(path, script);
 }
 
 fn backup_ids(dir: &std::path::Path) -> Vec<String> {
@@ -1610,7 +1609,7 @@ fn cli_rereads_the_real_version_when_a_tool_update_fails() {
 
     // 이 도구를 실행 중인 node가 있으면 끝내지 않고 제외한다. 셸을 `node`라는 이름으로 복사해 대신한다.
     let node = npm.dir.path().join("bin").join(program::exe_name("node"));
-    std::fs::copy(if cfg!(windows) { r"C:\Windows\System32\cmd.exe" } else { "/bin/sh" }, &node).unwrap();
+    program::copy_program(if cfg!(windows) { r"C:\Windows\System32\cmd.exe" } else { "/bin/sh" }, &node);
     let script = npm.package_dir("demo-cli").join("cli.js");
     std::fs::write(&script, "read line\n").unwrap();
     let mut running = Command::new(&node)
