@@ -14,7 +14,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { SAMPLES } from "./sample.mjs";
+import { SAMPLES, STAGE2 } from "./sample.mjs";
 
 const [outDir, langArg = "ko,en,ja", prefix = "screen"] = process.argv.slice(2);
 const DIST = path.resolve(process.env.SCREENS_DIST ?? path.join(import.meta.dirname, "../../dist"));
@@ -41,7 +41,7 @@ if (os.getPriority() < PRIORITY_BELOW_NORMAL) os.setPriority(PRIORITY_BELOW_NORM
 
 if (!process.env.SCREENS_JOB) {
   const jobs = langArg.split(",").flatMap((lang) => [
-    ...["light-1280", "light-900", "light-560", "dark-1280", "dark-560"].flatMap((screen) => [`${lang}-${screen}-confirm`, `${lang}-${screen}-rest`, `${lang}-${screen}-feedback`]),
+    ...["light-1280", "light-900", "light-560", "dark-1280", "dark-560"].flatMap((screen) => [`${lang}-${screen}-confirm`, `${lang}-${screen}-rest`, `${lang}-${screen}-feedback`, `${lang}-${screen}-added`]),
     ...SIZES.map(([width]) => `${lang}-linux-${width}`),
   ]);
   const outputs = [];
@@ -1239,6 +1239,237 @@ async function checkFeedback(lang, theme, size) {
   expect(name("error-position"), placed, "오류 알림이 본문 위에 있음");
 }
 
+/** 0.2.0에서 더한 화면: 목록 정렬, 설정 기록, GitHub 링크 설치, 자체 업데이트, 주기적 확인, 설치 실패 이유 */
+async function checkAdded(lang, theme, size) {
+  const name = (scene) => `${prefix}-${lang}-${scene}-${size[0]}${theme === "dark" ? "-dark" : ""}`;
+  const go = (sample, query) => open(sample, lang, theme, size, query);
+  const t = (key, params = {}) => Object.entries(params).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, v), TEXTS[lang][key] ?? SHARED[lang][key]);
+  const shot = async (scene, condition, detail = "") => {
+    await capture(name(scene));
+    expect(name(scene), condition, detail);
+  };
+  /** 화면을 여는 동안 저절로 보내는 조회 */
+  const quiet = {
+    get_app_icons: {},
+    list_backups: { total_bytes: 0, keep_backups: true, max_count: 3, max_mb: 1024, over_limit: false, backups: [] },
+    estimate_backup_sizes: {},
+    preview_uninstall: { error: { code: "core_sample_unreadable" } },
+    load_update_history: { entries: [], backups_by_app: {} },
+  };
+  const mock = (answers = {}) => answer({ ...quiet, ...answers });
+  const choose = async (selector, value) => {
+    await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), "value").set.call(e, ${JSON.stringify(value)}); e.dispatchEvent(new Event(e.tagName === "SELECT" ? "change" : "input", { bubbles: true })); })()`);
+    await sleep(150);
+  };
+  const disabled = (selector) => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.disabled)`);
+  const reveal = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: "nearest" })`);
+  const consents = () => evaluate(`[...document.querySelectorAll("dialog[open] input[data-consent]")].map((e) => e.dataset.consent + ":" + Number(e.checked)).join()`);
+  const tick = (kind) => click(`dialog[open] input[data-consent=${kind}]`);
+  const rows = () => evaluate("[...document.querySelectorAll('.ak-row[data-app-id], [data-app-id].ak-row, [data-app-id]')].map((e) => e.dataset.appId)");
+
+  // 목록 정렬
+  await go("stage2", "");
+  await shot("added-list", (await count("[data-testid=open-install]")) === 1 && (await count("[data-testid=sort]")) === 1, "설치 단추나 정렬 선택이 없음");
+  await choose("[data-testid=sort]", "name");
+  const names = await rows();
+  await shot("sort-name", names.length === 10 && names.indexOf("canvas") === 0, `이름순이 아님: ${names}`);
+  await choose("[data-testid=sort]", "date");
+  const dated = await rows();
+  await shot("sort-date", dated.slice(0, 3).join() === "fresh,canvas,patchcrab", `날짜순이 아님: ${dated}`);
+  await choose("#patchcrab-search", "Canvas");
+  expect(name("sort-search"), (await rows()).join() === "canvas", `정렬한 목록에서 검색이 되지 않음: ${await rows()}`);
+  await choose("#patchcrab-search", "");
+  await choose("[data-testid=sort]", "status");
+
+  // 상세의 설치 기록
+  const detail = async (id) => {
+    await go("stage2", `&select=${id}`);
+    if (size[0] < 700) await click(`[data-app-id="${id}"]`);
+  };
+  await go("stage2", "");
+  for (const id of ["notes", "snake3", "player", "notes"]) await click(`[data-app-id="${id}"]`);
+  expect(name("detail-switch"), (await count("[data-testid=setup]")) === 1, `다른 프로그램을 고르면 설정 기록 영역이 겹쳐 쌓임: ${await count("[data-testid=setup]")}`);
+  await detail("same");
+  const sameDetail = await text("[data-testid=detail-version]");
+  expect(name("version-same"), sameDetail.includes("2.0") && !sameDetail.includes("→"), `2.0과 v2.0을 화살표로 이음: ${sameDetail}`);
+  await detail("canvas");
+  await reveal("[data-testid=found-location]");
+  await shot("detail-found", (await text("[data-testid=found-location]")).includes("canvas-note"), "찾은 설치 위치가 없음");
+  await click("[data-testid=setup-installed] summary");
+  await reveal("[data-testid=setup-add]");
+  await shot("detail-setup", (await count("[data-testid=setup-step]")) === 2 && (await text("[data-testid=setup-reason]")).includes("Diagrams"), "설치 이유나 설정 기록이 없음");
+  await mock({ record_setup_step: STAGE2.inventory, remove_setup_step: STAGE2.inventory, set_install_reason: { error: { code: "origin_save_failed", params: { detail: "access denied" } } } });
+  await click("[data-testid=setup-add]");
+  await choose("[data-testid=setup-text]", "PATH += D:\\Tools\\canvas");
+  await reveal("[data-testid=setup-save]");
+  await shot("detail-step-form", !(await disabled("[data-testid=setup-save]")), "기록을 저장할 수 없음");
+  await click("[data-testid=setup-save]");
+  const [recorded] = await sent("record_setup_step");
+  expect(name("detail-step-form"), recorded?.appId === "canvas" && recorded.step.kind === "config", `보낸 값이 다름: ${JSON.stringify(recorded)}`);
+  await click("[data-testid=setup-remove]");
+  expect(name("detail-remove"), (await sent("remove_setup_step")).length === 0 && (await text("[data-testid=setup-remove]")) === t("setup.remove_confirm"), "한 번 눌러 바로 지움");
+  await click("[data-testid=setup-remove]");
+  expect(name("detail-remove"), (await sent("remove_setup_step"))[0]?.stepId === "s1", "두 번째에 지우지 않음");
+  await click("[data-testid=setup-reason-edit]");
+  await click("[data-testid=setup-reason-save]");
+  await reveal("[data-testid=setup-error]");
+  await shot("detail-reason-error", (await count("[data-testid=setup-error]")) === 1 && (await count("[data-testid=setup-reason-input]")) === 1, "저장 오류가 없거나 입력이 닫힘");
+
+  // GitHub 링크로 설치
+  const flow = (execute, extra = {}) =>
+    mock({ inspect_repo: STAGE2.inspection, prepare_install_plan: STAGE2.installPlan, execute_install_plan: execute, cancel_update_run: true, ...extra });
+  const payload = (result) => ({ result, ...STAGE2.inventory });
+  const toFindings = async () => {
+    await choose("[data-testid=install-repo]", "example-labs/canvas-note");
+    await click("[data-testid=install-check]");
+    await sleep(120);
+  };
+  const toPlan = async () => {
+    await click("[data-testid=install-review]");
+    await sleep(120);
+  };
+
+  await go("stage2running", "");
+  await flow({ held: payload(STAGE2.install.confirm) });
+  await click("[data-testid=open-install]");
+  await shot("install-empty", await disabled("[data-testid=install-check]"), "주소 없이 확인할 수 있음");
+  await toFindings();
+  await shot("install-findings", (await text("[data-testid=finding-release]")).includes("v1.4.0") && (await count("[data-testid=installed-match]")) === 1 && (await count("[data-testid=cautions]")) === 1, "확인한 결과가 빠짐");
+  await reveal("[data-testid=install-reason]");
+  await choose("[data-testid=install-reason]", "Diagrams for meeting notes");
+  await shot("install-options", (await count("[data-testid=install-folder]")) === 1 && (await count("[data-testid=install-asset]")) === 1, "파일이나 폴더를 고를 수 없음");
+  await toPlan();
+  expect(name("install-plan"), (await consents()) === "recent:0,unverified:0", `확인란이 비어 있지 않음: ${await consents()}`);
+  await shot("install-plan", (await disabled("[data-testid=install-run]")) && (await count("[data-testid=plan-folder]")) === 1, "확인 없이 설치할 수 있거나 설치 폴더가 없음");
+  await tick("recent");
+  await tick("unverified");
+  await click("[data-testid=install-run]");
+  await shot("install-progress", (await count("[data-testid=resumed]")) === 1 && (await count("[data-testid=item-bytes]")) === 1 && (await count("[data-testid=install-cancel]")) === 1, "이어받기, 받은 크기, 취소 단추 중 없는 것이 있음");
+  await press("Escape");
+  expect(name("install-progress"), (await count("[data-testid=run-progress]")) === 1, "실행 중에 Esc로 창이 닫힘");
+  await click("[data-testid=install-cancel]");
+  expect(name("install-progress"), (await sent("cancel_update_run")).length === 1, "취소 요청을 보내지 않음");
+  await release();
+  await reveal("[data-testid=consents]");
+  expect(name("install-confirm"), (await consents()) === "recent:1,unverified:1,unsigned:0", `받은 뒤의 확인란이 다름: ${await consents()}`);
+  await shot("install-confirm", (await disabled("[data-testid=install-run]")) && (await count("[data-testid=install-downloaded]")) === 1, "받은 뒤의 확인 없이 설치할 수 있음");
+  await flow(payload(STAGE2.install.failed));
+  await tick("unsigned");
+  await click("[data-testid=install-run]");
+  await sleep(150);
+  const [again] = await sent("execute_install_plan");
+  expect(name("install-failed"), again?.planId === "install-sample" && again.consent.allow_unsigned === true, `같은 계획에 확인을 더해 보내지 않음: ${JSON.stringify(again)}`);
+  await shot("install-failed", (await count("[data-testid=install-result][data-outcome=failed]")) === 1 && (await count("[data-testid=failure-component]")) === 1, "실패 이유나 받을 곳이 없음");
+  await click("[data-testid=install-retry]");
+  await flow(payload(STAGE2.install.done));
+  await toPlan();
+  await tick("recent");
+  await tick("unverified");
+  await click("[data-testid=install-run]");
+  await sleep(150);
+  await shot("install-done", (await count("[data-testid=install-result][data-outcome=succeeded]")) === 1 && (await count("[data-testid=install-show]")) === 1, "성공 화면이나 목록에서 보기 단추가 없음");
+  await click("[data-testid=install-show]");
+  await sleep(200);
+  expect(name("install-done"), (await count("dialog[open]")) === 0 && (await text(".ak-detail-pane h2")) === "Sample Notes", "설치한 프로그램으로 이동하지 않음");
+
+  await go("stage2installing", "");
+  await flow({ held: payload(STAGE2.install.done) });
+  await click("[data-testid=open-install]");
+  await toFindings();
+  await toPlan();
+  await tick("recent");
+  await tick("unverified");
+  await click("[data-testid=install-run]");
+  await shot("install-applying", (await count("[data-testid=install-cancel]")) === 0 && (await text("[data-testid=install-dialog]")).includes(t("update.not_cancellable")), "설치 중에 취소 단추가 보임");
+
+  await go("stage2", "");
+  await flow(payload(STAGE2.install.done), { prepare_install_plan: STAGE2.blockedPlan });
+  await click("[data-testid=open-install]");
+  await toFindings();
+  await toPlan();
+  await shot("install-blocked", (await count("[data-testid=install-blocked]")) === 1 && (await count("[data-testid=install-run]")) === 0, "막힌 계획을 실행할 수 있음");
+  await go("stage2", "");
+  await flow(payload(STAGE2.install.done), { inspect_repo: { error: { code: "repo_not_found" } } });
+  await click("[data-testid=open-install]");
+  await toFindings();
+  await shot("install-error", (await count("[data-testid=install-dialog-error]")) === 1, "확인 오류가 창 안에 없음");
+
+  // 자체 업데이트
+  const self = async (sample, answers) => {
+    await go(sample, "");
+    await mock({ background_status: STAGE2.background.off, prepare_self_update: STAGE2.selfPlan, finish_self_update: null, cancel_update_run: true, ...answers });
+    await click("[data-testid=open-settings]");
+    await click("[data-testid=open-self-update]");
+    await sleep(200);
+  };
+  await self("stage2running", { execute_self_update: { held: STAGE2.self.updated } });
+  await shot("self-plan", (await text("[data-testid=self-version]")).includes("0.2.0") && (await disabled("[data-testid=self-run]")), "새 버전이 없거나 확인 없이 업데이트할 수 있음");
+  await tick("recent");
+  await click("[data-testid=self-run]");
+  await shot("self-progress", (await count("[data-testid=run-progress]")) === 1 && (await count("[data-testid=self-cancel]")) === 1, "진행 화면이나 취소 단추가 없음");
+  await release();
+  expect(name("self-restart"), (await sent("finish_self_update")).length === 0, "묻기 전에 다시 시작함");
+  await shot("self-restart", (await count("[data-testid=self-finish]")) === 1 && (await count("[data-testid=self-later]")) === 1, "다시 시작을 묻지 않음");
+  await click("[data-testid=self-finish]");
+  expect(name("self-restart"), (await sent("finish_self_update")).length === 1, "누른 뒤에 다시 시작하지 않음");
+  for (const [scene, result, finishes] of [["self-install", STAGE2.self.ready, 1], ["self-failed", STAGE2.self.failed, 0]]) {
+    await self("stage2", { execute_self_update: result });
+    await tick("recent");
+    await click("[data-testid=self-run]");
+    await sleep(150);
+    await shot(scene, (await count("[data-testid=self-finish]")) === finishes && (await sent("finish_self_update")).length === 0, "결과의 단추가 다름");
+  }
+  await self("stage2", { prepare_self_update: STAGE2.self.upToDate });
+  await shot("self-current", (await count("[data-testid=self-blocked]")) === 1 && (await count("[data-testid=self-run]")) === 0, "최신인데 업데이트할 수 있음");
+  await go("stage2", "&select=patchcrab");
+  if (size[0] < 700) await click('[data-app-id="patchcrab"]');
+  await mock({ prepare_self_update: STAGE2.selfPlan });
+  await click("[data-testid=update-this]");
+  await sleep(150);
+  expect(name("self-detail"), (await count("[data-testid=self-dialog][open]")) === 1, "상세의 업데이트 단추가 자체 업데이트 창을 열지 않음");
+  for (const [sample, scene] of [["stage2settled", "self-settled"], ["stage2unsettled", "self-unsettled"]]) {
+    await go(sample, "");
+    await shot(scene, (await text("[data-testid=settled-banner]")).includes("0.2.0"), "지난 업데이트의 결과가 없음");
+  }
+
+  // 주기적 확인
+  const background = async (state, answers = {}) => {
+    await go("stage2", "");
+    await mock({ background_status: STAGE2.background[state], ...answers });
+    await click("[data-testid=open-settings]");
+    await sleep(150);
+    await reveal("[data-testid=open-self-update]");
+  };
+  await background("off", { set_background_check: STAGE2.background.on });
+  await shot("background-off", !(await evaluate("document.querySelector('[data-testid=background-toggle]').checked")) && (await count("#background-interval")) === 0, "처음부터 켜져 있음");
+  await click("[data-testid=background-toggle]");
+  await sleep(150);
+  await reveal("[data-testid=open-self-update]");
+  const [set] = await sent("set_background_check");
+  expect(name("background-on"), set?.enabled === true && set.intervalHours === 24 && (await sent("update_settings")).length === 0, `보낸 값이 다름: ${JSON.stringify(set)}`);
+  await shot("background-on", (await count("#background-interval")) === 1 && (await count("[data-testid=background-last]")) === 1, "간격이나 지난 확인이 없음");
+  for (const state of ["missing", "moved", "leftover"]) {
+    await background(state);
+    await shot(`background-${state}`, (await count("[data-testid=background-repair]")) === 1, "고치는 단추가 없음");
+  }
+  await background("unsupported");
+  await shot("background-unsupported", (await disabled("[data-testid=background-toggle]")) && (await count("[data-testid=background-unsupported]")) === 1, "지원하지 않는 이유가 없음");
+  await background("off", { set_background_check: { error: { code: "background_register_failed", params: { detail: "access denied" } } } });
+  await click("[data-testid=background-toggle]");
+  await sleep(150);
+  await reveal("[data-testid=open-self-update]");
+  await shot("background-error", (await count("[data-testid=background-error]")) === 1, "등록 오류가 없음");
+
+  // 기록과 결과의 설치 실패 이유
+  await go("stage2", "&qaHistory=1");
+  await shot("history-failure", (await count("dialog[open] [data-testid=failure-component]")) === 1, "기록에 실패 이유가 없음");
+  await go("stage2", "&qaUpdate=result");
+  await reveal("dialog[open] [data-testid=failure]");
+  await shot("result-failure", (await count("dialog[open] [data-testid=failure-component]")) === 1, "결과에 실패 이유가 없음");
+  await go("stage2resume", "&qaUpdate=running");
+  await shot("running-resumed", (await count("dialog[open] [data-testid=resumed]")) === 1, "이어받기 표시가 없음");
+}
+
 async function checkLinux(lang, size) {
   const name = (scene) => `${prefix}-${lang}-linux-${scene}-${size[0]}`;
   const go = (query) => open("linux", lang, "light", size, query);
@@ -1313,7 +1544,7 @@ async function checkLinux(lang, size) {
 try {
   const [lang, kind, width, part] = process.env.SCREENS_JOB.split("-");
   const size = SIZES.find(([w]) => w === Number(width));
-  await (kind === "linux" ? checkLinux(lang, size) : kind === "preview" ? takePreview(lang, size) : part === "confirm" ? checkConfirm(lang, kind, size) : part === "feedback" ? checkFeedback(lang, kind, size) : checkRest(lang, kind, size));
+  await (kind === "linux" ? checkLinux(lang, size) : kind === "preview" ? takePreview(lang, size) : part === "confirm" ? checkConfirm(lang, kind, size) : part === "feedback" ? checkFeedback(lang, kind, size) : part === "added" ? checkAdded(lang, kind, size) : checkRest(lang, kind, size));
   // 사용자의 확장이 연 탭일 수 있으므로 주소는 적지 않는다.
   const pages = (await openPages()).length;
   expect(process.env.SCREENS_JOB, pages === 1, `점검하지 않는 탭이 ${pages - 1}개 열림. 브라우저가 계정에 로그인했거나 확장을 설치했는지 확인`);

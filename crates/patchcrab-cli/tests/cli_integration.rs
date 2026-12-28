@@ -1770,7 +1770,7 @@ fn cli_shows_the_file_version_when_it_proves_the_app_is_current() {
     }
 }
 
-/// 화면처럼 자신의 새 버전은 릴리스 페이지에서 받게 안내하고, 권한이 없어 시작하지 않은 기록을 실패와 나눈다.
+/// 화면처럼 자신의 새 버전은 자체 업데이트로 안내하고, 권한이 없어 시작하지 않은 기록을 실패와 나눈다.
 #[test]
 fn cli_says_the_same_as_the_app_about_itself_and_admin_rights() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1794,11 +1794,11 @@ fn cli_says_the_same_as_the_app_about_itself_and_admin_rights() {
     let history = ko(&["history"]);
     assert!(history.contains("| 관리자 권한 필요 — ") && !history.contains("실패"), "{history}");
     let list = ko(&["list"]);
-    assert!(list.contains("[릴리스 페이지에서 직접 설치]"), "{list}");
+    assert!(list.contains("[자체 업데이트]"), "{list}");
     let shown = ko(&["show", &id]);
-    assert!(shown.contains("릴리스 페이지에서 새 버전을 받은 뒤") && shown.contains(&page), "{shown}");
+    assert!(shown.contains("pcrab self-update") && shown.contains(&page), "{shown}");
     let plan = ko(&["update", &id]);
-    assert!(plan.contains("릴리스 페이지에서 새 버전을 받은 뒤") && plan.contains(&page) && !plan.contains("실행하려면"), "{plan}");
+    assert!(plan.contains("pcrab self-update") && plan.contains(&page) && !plan.contains("실행하려면"), "{plan}");
 }
 
 #[test]

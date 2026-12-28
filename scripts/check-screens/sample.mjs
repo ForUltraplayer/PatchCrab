@@ -697,7 +697,339 @@ const HEALTH_APPS = [
 /** 저장소 소유자가 바뀌어 확인란이 하나 필요한 항목 */
 const owned = (id, name, extra = {}) => item(id, name, { owner_changed: true, owner_change_detail: "old-org → new-org", ...extra });
 
+
+/* 0.2.0의 화면: GitHub 링크 설치, 설정 기록, 정렬, 자체 업데이트, 주기적 확인 */
+
+const RELEASE = {
+  tag_name: "v1.4.0",
+  display_version: "1.4.0",
+  name: "Canvas Note 1.4.0",
+  published_at: "2026-12-25T03:00:00Z",
+  age_days: 1,
+  prerelease: false,
+  html_url: "https://github.com/example-labs/canvas-note/releases/tag/v1.4.0",
+  release_notes: null,
+};
+const consent = (kind, code, params) => ({ kind, option: `--allow-${kind}`, message: "x", message_i18n: message(code, params) });
+const caution = (code, key, params) => ({ code, message: "x", message_i18n: message(key, params) });
+const ZIP = "canvas-note-1.4.0-windows-x86_64.zip";
+
+const inspection = {
+  schema_version: "2.0",
+  inspected_at: "2026-12-26T03:00:00Z",
+  repo: {
+    full_name: "example-labs/canvas-note",
+    html_url: "https://github.com/example-labs/canvas-note",
+    description: { untrusted: true, warning: "", source: "github_repo_description", content: "Offline diagram scratchpad with plain SVG export." },
+    stars: 1284,
+    license: "MIT",
+    archived: false,
+    disabled: false,
+    fork: false,
+    private: false,
+    created_at: "2025-01-01T00:00:00Z",
+    pushed_at: "2026-12-25T00:00:00Z",
+    default_branch: "main",
+  },
+  release: RELEASE,
+  packages: [],
+  is_recent: true,
+  min_release_age_days: 3,
+  os: "windows",
+  arch: "x86_64",
+  assets: [
+    { name: ZIP, size: 23400000, kind: "portable_zip", usable: true, recommended: true, elevation: "not_needed" },
+    { name: "canvas-note-1.4.0-windows-x86_64-setup.exe", size: 31200000, kind: "installer_exe", usable: true, recommended: false, elevation: "possible" },
+  ],
+  recommended_asset: ZIP,
+  install_form: "portable",
+  needs_asset_selection: false,
+  verification: { kind: "none", expected_sha256: null, checksum_asset_name: null, warning: null },
+  signature_files: [],
+  installed: [{ app_id: "notes", name: "Sample Notes", version: "1.4.0", location: null, matched_by: "name", files_missing: false }],
+  cautions: [caution("recent_release", "caution_recent_release", { age: 1 }), caution("unverified", "caution_unverified"), caution("fork", "caution_fork")],
+  installable: true,
+  readme_url: "https://github.com/example-labs/canvas-note#readme",
+  next_command: null,
+  next_steps: [],
+};
+
+const installPlan = {
+  schema_version: "2.0",
+  plan_id: "install-sample",
+  created_at: "2026-12-26T03:00:00Z",
+  repo: "example-labs/canvas-note",
+  repo_url: inspection.repo.html_url,
+  package: null,
+  name: "canvas-note",
+  version: "1.4.0",
+  release: RELEASE,
+  form: "portable",
+  asset: { name: ZIP, size: 23400000, download_url: "", digest: null, kind: "portable_zip", score: 50, reason: "" },
+  asset_candidates: [],
+  needs_asset_selection: false,
+  verification: inspection.verification,
+  elevation: "not_needed",
+  target_dir: "C:\\Users\\sample\\AppData\\Local\\Programs\\canvas-note",
+  reason: "Diagrams for meeting notes",
+  cautions: inspection.cautions,
+  required_options: [consent("recent", "confirm_recent", { age: 1 }), consent("unverified", "confirm_unverified")],
+  possible_options: ["--allow-unsigned"],
+  installed: inspection.installed,
+  block_code: null,
+  blocked_reason: null,
+  blocked_reason_i18n: null,
+  next_action: null,
+  next_action_i18n: null,
+  readme_url: inspection.readme_url,
+  next_command: null,
+  next_steps: [],
+};
+
+const installResult = (fields) => ({
+  schema_version: "2.0",
+  plan_id: "install-sample",
+  run_id: "run-sample",
+  repo: "example-labs/canvas-note",
+  name: "canvas-note",
+  version: "1.4.0",
+  outcome: "failed",
+  block_code: null,
+  required_options: [],
+  reason: "x",
+  reason_i18n: message("install_needs_consent"),
+  next_action: null,
+  next_action_i18n: null,
+  failure: null,
+  exit_code: null,
+  artifact_name: ZIP,
+  sha256: null,
+  signature: null,
+  app_id: null,
+  installed_version: null,
+  location: null,
+  executable_path: null,
+  warnings: [],
+  next_command: null,
+  next_steps: [],
+  ...fields,
+});
+
+const RUNTIME = ".NET 11 Desktop Runtime (x64)";
+const failure = {
+  code: "missing_component",
+  component: RUNTIME,
+  component_url: "https://dotnet.microsoft.com/download/dotnet/11.0",
+  detail: "[0A1C:2F30] You must install or update .NET to run this application. Framework: 'Microsoft.WindowsDesktop.App', version '11.0.0' (x64)",
+  source: "installer_log",
+  message: "x",
+  message_i18n: message("failure_needs_component", { component: RUNTIME }),
+  next_action: "x",
+  next_action_i18n: message("next_install_component", { component: RUNTIME }),
+};
+
+const INSTALL_ANSWERS = {
+  confirm: installResult({
+    block_code: "confirmation_required",
+    required_options: [consent("unsigned", "confirm_unsigned")],
+    next_action: "x",
+    next_action_i18n: message("next_confirm_options"),
+  }),
+  done: installResult({
+    outcome: "succeeded",
+    reason_i18n: message("install_done", { name: "canvas-note", version: "1.4.0" }),
+    app_id: "notes",
+    location: installPlan.target_dir,
+  }),
+  failed: installResult({ reason_i18n: failure.message_i18n, next_action: "x", next_action_i18n: failure.next_action_i18n, failure }),
+};
+
+const STAGE2_APPS = [
+  app("patchcrab", "PatchCrab", "0.1.0", "0.2.0", {
+    itself: true,
+    management: "github",
+    winget: null,
+    status_reason_i18n: message("github_new_version"),
+    installed_at: "2026-12-20T03:00:00Z",
+  }),
+  ...APPS.map((a, i) => ({ ...a, installed_at: i === 0 ? null : `2026-1${i % 3}-0${i + 1}T03:00:00Z` })),
+  app("canvas", "Canvas Note", "1.4.0", "1.4.0", {
+    status: "up_to_date",
+    status_reason_i18n: message("winget_up_to_date"),
+    management: "github",
+    sources: ["portable"],
+    winget: null,
+    install_location: null,
+    installed_at: "2026-12-25T03:00:00Z",
+    found_location: { path: "C:\\Users\\sample\\AppData\\Local\\Programs\\canvas-note", source: "start_menu" },
+    setup: {
+      reason: "Diagrams for meeting notes",
+      installed: {
+        repo: "example-labs/canvas-note",
+        tag: "v1.4.0",
+        version: "1.4.0",
+        asset: ZIP,
+        asset_pattern: "canvas-note-*-windows-x86_64.zip",
+        kind: "portable_zip",
+        location: "C:\\Users\\sample\\AppData\\Local\\Programs\\canvas-note",
+        installed_at: "2026-12-25T03:00:00Z",
+      },
+      steps: [
+        { id: "s1", recorded_at: "2026-12-25T03:10:00Z", kind: "environment", text: "CANVAS_HOME=D:\\Notes\\diagrams", how_to_revert: "Delete the CANVAS_HOME variable.", source_url: "https://github.com/example-labs/canvas-note#readme" },
+        { id: "s2", recorded_at: "2026-12-25T03:12:00Z", kind: "startup", text: "Added a shortcut to shell:startup so it opens at sign-in." },
+      ],
+    },
+  }),
+  app("same", "Sample Same", "2.0", "v2.0", { status: "up_to_date", status_reason_i18n: message("winget_up_to_date") }),
+  app("fresh", "Sample Fresh", "3.0.0", "3.1.0", { status: "recent", status_reason_i18n: message("release_too_recent", { age: 1, min_days: 3 }), first_seen_at: "2026-12-26T03:00:00Z" }),
+];
+
+const stage2History = {
+  entries: [
+    {
+      history_id: "f1",
+      app_id: "notes",
+      app_name: "Sample Notes",
+      timestamp: "2026-12-26T04:55:06Z",
+      method: "github_installer",
+      from_version: "1.4.0",
+      to_version: "1.5.0",
+      artifact_name: "sample-notes-1.5.0-setup.exe",
+      sha256: null,
+      outcome: "failed",
+      message: "x",
+      message_i18n: failure.message_i18n,
+      next_action: "x",
+      next_action_i18n: failure.next_action_i18n,
+      backup_id: null,
+      can_rollback: false,
+      failure,
+    },
+  ],
+  backups_by_app: {},
+};
+
+const stage2 = {
+  ...base,
+  snapshot: { ...base.snapshot, apps: STAGE2_APPS },
+  summary: { ...base.summary, ...counted(STAGE2_APPS) },
+  qaHistory: stage2History,
+  qaPlan: plan([item("notes", "Sample Notes")]),
+  qaRun: run([
+    result("notes", "Sample Notes", "failed", failure.message_i18n, { failure, next_action: "x", next_action_i18n: failure.next_action_i18n }),
+  ]),
+};
+
+const downloading = (extra) =>
+  progress({
+    app_id: "canvas-note",
+    app_name: "canvas-note",
+    item_index: 1,
+    item_total: 1,
+    stage: "download",
+    cancellable: true,
+    downloaded_bytes: 14 * MB,
+    total_bytes: 23400000,
+    message_i18n: message("progress_download", { file: ZIP }),
+    resumed_from: 9 * MB,
+    ...extra,
+  });
+
+const selfPlan = {
+  schema_version: "2.0",
+  plan_id: "self-sample",
+  created_at: "2026-12-26T03:00:00Z",
+  form: "windows_portable",
+  location: "C:\\Tools\\PatchCrab",
+  current_version: "0.1.0",
+  latest_version: "0.2.0",
+  update_available: true,
+  release: { ...RELEASE, tag_name: "v0.2.0", html_url: "https://github.com/example-labs/patchcrab/releases/tag/v0.2.0" },
+  asset: { name: "PatchCrab_0.2.0_windows_x64_portable.zip", size: 12400000, download_url: "", sha256: "0".repeat(64) },
+  is_recent: true,
+  required_options: [consent("recent", "confirm_recent", { age: 1 })],
+  block_code: null,
+  blocked_reason: null,
+  blocked_reason_i18n: null,
+  next_action: null,
+  next_action_i18n: null,
+  next_command: null,
+  next_steps: [],
+};
+
+const selfResult = (fields) => ({
+  schema_version: "2.0",
+  plan_id: "self-sample",
+  form: "windows_portable",
+  from_version: "0.1.0",
+  to_version: "0.2.0",
+  outcome: "updated",
+  block_code: null,
+  required_options: [],
+  reason: "x",
+  reason_i18n: message("self_updated", { version: "0.2.0" }),
+  next_action: null,
+  next_action_i18n: null,
+  artifact_name: selfPlan.asset.name,
+  sha256: null,
+  restart_required: true,
+  next_command: null,
+  next_steps: [],
+  ...fields,
+});
+
+const SELF_ANSWERS = {
+  updated: selfResult({ next_action: "x", next_action_i18n: message("next_self_restart") }),
+  ready: selfResult({ form: "windows_installer", outcome: "ready_to_install", reason_i18n: message("self_ready_to_install"), next_action: "x", next_action_i18n: message("next_self_installer_runs") }),
+  failed: selfResult({ outcome: "failed", reason_i18n: message("self_app_running"), next_action: "x", next_action_i18n: message("next_self_close_app"), restart_required: false }),
+  upToDate: { ...selfPlan, latest_version: "0.1.0", update_available: false, asset: null, required_options: [], block_code: "up_to_date", blocked_reason: "x", blocked_reason_i18n: message("self_up_to_date") },
+};
+
+const BACKGROUND = {
+  enabled: false,
+  interval_hours: 24,
+  supported: true,
+  unsupported_reason: null,
+  unsupported_reason_i18n: null,
+  registered: false,
+  app_moved: false,
+  last_run_at: null,
+  last_outcome: null,
+};
+
+export const STAGE2 = {
+  inspection,
+  installPlan,
+  blockedPlan: {
+    ...installPlan,
+    required_options: [],
+    block_code: "folder_not_empty",
+    blocked_reason: "x",
+    blocked_reason_i18n: message("install_folder_in_use", { path: installPlan.target_dir }),
+    next_action: "x",
+    next_action_i18n: message("next_choose_empty_folder", { path: `${installPlan.target_dir}-2` }),
+  },
+  install: INSTALL_ANSWERS,
+  selfPlan,
+  self: SELF_ANSWERS,
+  background: {
+    off: BACKGROUND,
+    on: { ...BACKGROUND, enabled: true, registered: true, last_run_at: "2026-12-26T01:00:00Z", last_outcome: "nothing_new" },
+    missing: { ...BACKGROUND, enabled: true, registered: false },
+    moved: { ...BACKGROUND, enabled: true, registered: true, app_moved: true },
+    leftover: { ...BACKGROUND, registered: true },
+    unsupported: { ...BACKGROUND, supported: false, unsupported_reason: "x", unsupported_reason_i18n: message("background_unsupported") },
+  },
+  inventory: { snapshot: stage2.snapshot, summary: stage2.summary },
+};
+
 export const SAMPLES = {
+  stage2,
+  stage2resume: { ...stage2, qaProgress: downloading({ app_id: "notes", app_name: "Sample Notes" }) },
+  stage2running: { ...stage2, qaInstallProgress: downloading() },
+  stage2installing: { ...stage2, qaInstallProgress: downloading({ stage: "apply", cancellable: false, message_i18n: message("progress_installer_open"), resumed_from: null }) },
+  stage2settled: { ...stage2, qaSettled: { from_version: "0.1.0", to_version: "0.2.0", updated: true, message: "x", message_i18n: message("self_updated", { version: "0.2.0" }) } },
+  stage2unsettled: { ...stage2, qaSettled: { from_version: "0.1.0", to_version: "0.2.0", updated: false, message: "x", message_i18n: message("self_not_updated", { version: "0.2.0" }) } },
   slow: { ...base, qaPlan: mixedTools, qaProgress: slowProgress() },
   // 이미 다른 방식으로 받는 중이라 권할 것이 없음
   slownohint: { ...base, qaPlan: mixedTools, qaProgress: slowProgress({ downloader: "wininet", downloader_hint: null, total_bytes: 45120000, run_total_incomplete: false }) },

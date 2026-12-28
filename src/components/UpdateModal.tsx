@@ -746,6 +746,11 @@ export function UpdateModal({
                       })}
                 </div>
               )}
+              {(progress?.resumed_from ?? 0) > 0 && (
+                <div data-testid="resumed" className="tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>
+                  {t("progress.resumed", { size: formatBytes(progress?.resumed_from) })}
+                </div>
+              )}
             </div>
             {/* 위의 막대는 개수와 이번 항목이고 이 줄은 실행 전체의 크기라서 비율이 다르다. 카드 밖에 둔다. */}
             {download.run && !refreshing && (

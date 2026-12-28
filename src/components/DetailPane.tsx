@@ -1196,7 +1196,7 @@ export function DetailPane({
         </dl>
       </section>
 
-      {!app.received_file && <SetupSection key={app.id} app={app} busy={busy} actions={setupActions} />}
+      {!app.received_file && <SetupSection key={`setup-${app.id}`} app={app} busy={busy} actions={setupActions} />}
 
       {!app.received_file && (
         <ReceivedFiles app={app} busy={busy} onSetShown={onSetReceivedShown} onOpenProgram={onOpenProgram} />

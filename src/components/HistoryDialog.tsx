@@ -10,6 +10,7 @@ import type { BackupRecord, HistoryRecord } from "../types.ts";
 import { leftoverFolder, recordNotStartedForAdmin, type Rollbacks } from "../updateRun.ts";
 import { CopyCommand } from "./CopyCommand.tsx";
 import { ActionButton, CloseButton, DialogError, OpenFolderButton, PathText } from "./DialogParts.tsx";
+import { FailureDetails } from "./FlowParts.tsx";
 import { ProblemActions } from "./ProblemActions.tsx";
 
 interface HistoryDialogProps {
@@ -155,6 +156,7 @@ export function HistoryDialog({
                         {t("update.install_state", { state: t(`install_state.${entry.install_state}`) })}
                       </div>
                     )}
+                    {entry.failure && <FailureDetails failure={entry.failure} reason={entry.message_i18n} next={entry.next_action_i18n} />}
                     {entry.next_action && (
                       <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
                         {t("common.next_action", {

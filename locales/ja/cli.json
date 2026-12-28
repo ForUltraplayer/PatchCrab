@@ -12,7 +12,7 @@
   "line.owner_changed": "所有者が変更",
   "line.repo_renamed": "リポジトリ名が変更",
   "line.received": "ダウンロード済みファイル",
-  "line.own_release": "リリースページから手動でインストール",
+  "line.own_release": "セルフ更新",
   "line.version_from_file": "{version} (実行ファイルの値)",
   "line.risk": "影響: {tier} ({reason})",
   "line.risk_user": "影響: {tier} · 手動指定 ({reason})",

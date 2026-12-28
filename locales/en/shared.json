@@ -908,7 +908,11 @@
   "core.caution_no_release": "There's no release to install.",
   "core.caution_tag_not_found": "Release {tag} wasn't found.",
   "core.caution_choose_package": "This repository releases each package separately. Choose one: {packages}",
-  "core.caution_recent_release": "This release is {age} days old, so problems may not be known yet.",
+  "core.caution_recent_release": {
+    "one": "This release is {age} day old, so problems may not be known yet.",
+    "other": "This release is {age} days old, so problems may not be known yet.",
+    "by": "age"
+  },
   "core.caution_no_asset": "There's no file that can be installed on this PC.",
   "core.caution_choose_asset": "The right file isn't clear. Choose one yourself.",
   "core.caution_unverified": "There's no SHA-256 value to check the file against.",
@@ -935,7 +939,11 @@
   "core.install_folder_in_use": "The install folder isn't empty: {path}",
   "core.install_folder_not_allowed": "Can't install into this folder: {path}",
   "core.install_needs_consent": "Something needs your confirmation before this can run.",
-  "core.confirm_recent": "Install a release that is {age} days old",
+  "core.confirm_recent": {
+    "one": "Install a release that is {age} day old",
+    "other": "Install a release that is {age} days old",
+    "by": "age"
+  },
   "core.confirm_unverified": "Install a file that can't be checked with SHA-256",
   "core.confirm_unsigned": "Run a file that isn't signed",
   "core.confirm_elevated": "Install with administrator rights",

@@ -852,11 +852,9 @@
   "install.signature_later": "Checked after download",
   "install.signature_file": "Signature file in the release",
   "install.signature_none": "None",
-  "install.license": "License",
   "install.pushed": "Last push",
   "install.installed": "Already installed",
   "install.same_name": "Same name",
-  "install.show": "Show",
   "install.package": "Package",
   "install.pick": "Choose...",
   "install.file": "File",
@@ -923,8 +921,6 @@
   "background.turn_on_again": "Turn on again",
   "background.remove_schedule": "Remove schedule",
   "background.last_run": "Last run: {time} · {outcome}",
-  "install.release_age": {"one":"{version} · {count} day ago","other":"{version} · {count} days ago"},
   "progress.admin_prompt": "Respond to the permission prompt. Check the taskbar if it's hidden.",
-  "install.release_age": {"one":"{version} · {count} day ago","other":"{version} · {count} days ago"},
   "sort.count": {"one":"{count} app","other":"{count} apps"}
 }

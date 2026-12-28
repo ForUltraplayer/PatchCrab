@@ -17,20 +17,20 @@ const APPS = [
 ];
 const ids = (list: { id: string }[]) => list.map((a) => a.id).join();
 
-test("상태순은 받은 순서를 그대로 둔다", () => {
+test("status sort keeps the given order", () => {
   assert.equal(sortApps(APPS, "status", "en"), APPS);
 });
 
-test("이름순은 대소문자를 가리지 않고 숫자를 크기로 비교한다", () => {
+test("name sort ignores case and compares numbers by value", () => {
   assert.equal(ids(sortApps(APPS, "name", "en")), "a,b9,b10,c,n");
 });
 
-test("설치일순은 최근 것부터이고 날짜가 없는 것은 맨 뒤이다", () => {
+test("date sort puts the newest first and undated apps last", () => {
   assert.equal(ids(sortApps(APPS, "date", "en")), "a,b9,b10,c,n");
   assert.equal(ids(sortApps([APPS[2], APPS[0], APPS[1]], "date", "en")), "a,c,n");
 });
 
-test("저장된 값이 없거나 모르는 값이면 상태순이다", () => {
+test("falls back to status for a missing or unknown saved value", () => {
   assert.equal(parseSort("date"), "date");
   assert.equal(parseSort("size"), "status");
   assert.equal(parseSort(null), "status");

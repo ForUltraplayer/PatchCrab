@@ -33,6 +33,7 @@ GitHub downloads, unzipped portable apps, and npm or uv tools have no single pla
 - **Finds where an app came from.** Install records and download marks link it to a GitHub repository or winget package. Look-alike names stay candidates.
 - **Warns before it runs anything.** It flags updates that remove the current version first, need administrator rights, involve a running app or a service that must stop, or use a file it can't verify.
 - **Rolls back where it can.** Portable apps from a backup, npm and uv tools by reinstalling the previous version. Installer and winget updates can't be rolled back, and you're told before you start.
+- **Installs from a GitHub link.** Paste a repository address, check the file for this PC, how it is verified, and its risks, then install. Your reason is kept with the app.
 - **Same jobs in the app and the CLI.** `pcrab` has JSON output and a plan-then-confirm flow, so AI agents can use it.
 
 PatchCrab is available in English, Korean, and Japanese. On Linux (Ubuntu-focused, preview), it lists apt, flatpak, and snap packages instead of winget.
@@ -54,7 +55,8 @@ Download one file for your PC from the [releases page](https://github.com/ForUlt
 ARM64 and Linux are previews. See [what has and hasn't been checked](docs/guide.en.md#what-was-checked-in-the-previews).
 
 - **CLI & WebView2**: The Windows installer offers to add `pcrab` to PATH (the `.deb` installs `/usr/bin/pcrab`) and downloads WebView2 only if it's missing (Windows 11 and most Windows 10 PCs have it).
-- **Updating & uninstalling**: PatchCrab doesn't update itself, so run the new installer from the releases page. Uninstalling keeps settings, history, and backups unless you choose to delete them.
+- **Updating**: From 0.2.0, use `Check for PatchCrab updates` in Settings or run `pcrab self-update`. On 0.1.0, get the new file from the releases page.
+- **Uninstalling**: Uninstalling keeps settings, history, and backups unless you choose to delete them.
 
 Timings and memory are medians of 5 runs on Windows 11 x64 (Ryzen 7 9800X3D, 234 apps).
 
@@ -101,17 +103,17 @@ pcrab check                      # look for new versions
 pcrab list --outdated            # apps with an update
 pcrab update <ID>                # shows a plan, runs nothing
 pcrab update <ID> --plan <plan ID> --yes
+pcrab install <owner/repo>        # shows an install plan, runs nothing
 ```
 
 All commands and the steps for AI agents are in the [CLI documentation](docs/cli.md) (Korean). The [user guide](docs/guide.en.md#command-line) has more examples in English.
 
 ## What it doesn't do
 
-- **No automatic updates.** No scheduled runs or background services; closing the window ends everything.
+- **No automatic updates.** Nothing is scheduled by default, and closing the window ends everything. Turn on `Check for updates in the background` in Settings to check every 6 to 168 hours. It only notifies you, and no process stays running.
 - **No telemetry or full app-list uploads.** There is no PatchCrab server. Each service gets only what its lookup needs, such as a repository or package name.
 - **Not antivirus software.** `Security fix` appears only when an available update resolves a confirmed vulnerability. No label doesn't mean no vulnerabilities.
 - **Leaves games alone.** Games, apps with anti-cheat, and Windows components are never closed.
-- **Doesn't install new apps.** It manages only apps already on your PC.
 
 PatchCrab never reads your browser's download or browsing history, and keeps the `gh` token in memory only. For what is sent to each service and when, see [security data and outbound values](docs/security-data.en.md).
 
@@ -143,7 +145,7 @@ Based on each tool's official docs and source code on 2026-12-26; we didn't inst
 
 | Tool (version checked) | Better choice for | Difference from PatchCrab |
 |---|---|---|
-| [Komi Store](https://github.com/komi-store/komi-store) 1.9.4 (formerly GitHub Store) | New apps from GitHub, Codeberg, or Forgejo<br>Android or macOS | Tracks installed apps only on Android<br>Desktop hands installers to the OS, keeps no record<br>No winget/npm support or CLI |
+| [Komi Store](https://github.com/komi-store/komi-store) 1.9.4 (formerly GitHub Store) | Browsing and installing new apps from GitHub, Codeberg, or Forgejo<br>Android or macOS | Tracks installed apps only on Android<br>Desktop hands installers to the OS, keeps no record<br>No winget/npm support or CLI |
 | [UniGetUI](https://github.com/Devolutions/UniGetUI) 2027.1.0 | New apps from winget, Scoop, Chocolatey, and more<br>Scheduled updates, moving your list to a new PC | No GitHub linking for portable apps outside package managers |
 | [winget](https://github.com/microsoft/winget-cli) 1.30.320 | One command for winget packages<br>PC setup from a file, company policies | Updates only winget packages (PatchCrab updates those through winget too) |
 | [Topgrade](https://github.com/topgrade-rs/topgrade) 18.0.0 | One command for the OS, firmware, and developer tools<br>macOS or BSD | Runs each package manager's update command<br>No per-app list or source linking |

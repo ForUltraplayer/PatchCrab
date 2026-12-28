@@ -12,7 +12,7 @@
   "line.owner_changed": "소유자 변경됨",
   "line.repo_renamed": "저장소 이름 변경됨",
   "line.received": "다운로드 파일",
-  "line.own_release": "릴리스 페이지에서 직접 설치",
+  "line.own_release": "자체 업데이트",
   "line.version_from_file": "{version} (실행 파일 기준)",
   "line.risk": "영향: {tier} ({reason})",
   "line.risk_user": "영향: {tier} · 직접 지정 ({reason})",

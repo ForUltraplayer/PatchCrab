@@ -196,8 +196,8 @@ async fn the_installed_app_is_listed_once_and_does_not_update_itself() {
     let runtime = UpdateRuntime::default();
     let plan = pc.plan(vec![app], &runtime).await;
     assert_eq!(plan.items[0].block_code, Some(BlockCode::OwnApp));
-    assert_eq!(plan.items[0].blocked_reason.as_deref(), Some(format!("{0}의 새 버전은 {0}에서 설치할 수 없습니다.", product::NAME).as_str()));
+    assert_eq!(plan.items[0].blocked_reason.as_deref(), Some(format!("{} 새 버전은 자체 업데이트로 설치합니다.", product::NAME).as_str()));
     let run = pc.run(&plan, &UpdateExecuteOptions::default(), &runtime).await;
     assert_eq!((run.results[0].outcome, run.results[0].block_code), (HistoryOutcome::Failed, Some(BlockCode::OwnApp)));
-    assert!(run.results[0].next_action.as_deref().unwrap().starts_with("릴리스 페이지에서"), "{:?}", run.results[0].next_action);
+    assert_eq!(run.results[0].next_action.as_deref(), Some(format!("{} 자체 업데이트를 실행하세요.", product::NAME).as_str()));
 }

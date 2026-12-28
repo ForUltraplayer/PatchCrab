@@ -9,7 +9,7 @@ import type { Caution, ConsentKind, InstallFailure, RequiredConsent } from "./ty
 
 const consent = (kind: ConsentKind, message = kind): RequiredConsent => ({ kind, option: `--allow-${kind}`, message, message_i18n: { code: message } });
 
-test("보여 주고 고른 확인만 보낸다", () => {
+test("sends only the consents that were shown and ticked", () => {
   const required = [consent("recent"), consent("unverified")];
   assert.deepEqual(consentFor(required, new Set<ConsentKind>(["recent", "unsigned"])), { allow_recent: true });
   assert.equal(allConfirmed(required, new Set<ConsentKind>(["recent"])), false);
@@ -17,7 +17,7 @@ test("보여 주고 고른 확인만 보낸다", () => {
   assert.equal(allConfirmed([], new Set()), true);
 });
 
-test("받은 뒤의 확인을 더해도 앞서 고른 확인은 남는다", () => {
+test("keeps earlier consents when the download adds another", () => {
   const merged = mergeRequired([consent("recent"), consent("elevated")], [consent("unsigned")]);
   assert.deepEqual(merged.map((r) => r.kind), ["recent", "elevated", "unsigned"]);
   assert.deepEqual(consentFor(merged, new Set<ConsentKind>(["recent", "elevated", "unsigned"])), {
@@ -27,7 +27,7 @@ test("받은 뒤의 확인을 더해도 앞서 고른 확인은 남는다", () =
   });
 });
 
-test("확인이 필요한 결과와 자체 업데이트의 마무리 방법", () => {
+test("detects a pending confirmation and how a self-update finishes", () => {
   assert.equal(needsConfirmation({ block_code: "confirmation_required" }), true);
   assert.equal(needsConfirmation({ block_code: null }), false);
   assert.equal(selfFinish({ outcome: "updated" }), "restart");
@@ -36,14 +36,14 @@ test("확인이 필요한 결과와 자체 업데이트의 마무리 방법", ()
   assert.equal(selfFinish({ outcome: "user_cancelled" }), null);
 });
 
-test("다른 자리에서 말하는 주의는 다시 적지 않는다", () => {
+test("drops cautions that another part of the screen already states", () => {
   const caution = (code: Caution["code"]): Caution => ({ code, message: code, message_i18n: { code } });
   const all = (["archived", "already_installed", "unverified", "recent_release", "may_elevate"] as const).map(caution);
   assert.deepEqual(findingCautions(all).map((c) => c.code), ["archived", "recent_release"]);
   assert.deepEqual(planCautions(all).map((c) => c.code), ["archived"]);
 });
 
-test("결과가 이미 말한 실패 이유와 다음 조치는 다시 적지 않는다", () => {
+test("does not repeat the failure reason and next action", () => {
   const failure: InstallFailure = {
     code: "missing_component",
     source: "installer_log",

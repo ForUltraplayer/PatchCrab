@@ -18,7 +18,7 @@
   "line.owner_changed": "Owner changed",
   "line.repo_renamed": "Repository renamed",
   "line.received": "Downloaded file",
-  "line.own_release": "Install from the release page",
+  "line.own_release": "Self-update",
   "line.version_from_file": "{version} (from the .exe file)",
   "line.risk": "Impact: {tier} ({reason})",
   "line.risk_user": "Impact: {tier} · set by you ({reason})",

@@ -2470,7 +2470,7 @@ fn version_change(lang: Lang, app: &AppEntry, installed: Option<&str>, latest: O
     }
 }
 
-/// 새 버전이 있지만 이 프로그램 자신이라 릴리스 페이지에서 받아 설치해야 하는 항목
+/// 새 버전이 있지만 이 프로그램 자신이라 `self-update`로 업데이트해야 하는 항목
 fn waits_for_own_release(app: &AppEntry) -> bool {
     app.itself && matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
 }
