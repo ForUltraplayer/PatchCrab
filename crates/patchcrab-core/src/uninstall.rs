@@ -285,6 +285,7 @@ pub async fn execute_uninstall_with(
         state_basis: None,
         exit_code: rec.exit_code(),
         version_after: None,
+        winget_log: None,
         reason: Some(&reason),
     }));
     let history_warning = record_history(paths, &app, method, outcome, &reason, next.as_ref(), &rec);
@@ -544,6 +545,7 @@ fn winget_target(app: &AppEntry, plan: &mut UninstallPlan) -> std::result::Resul
         .winget
         .as_ref()
         .map(|w| w.package_id.clone())
+        .or_else(|| app.unlinked_winget_id.clone())
         // 옵션으로 읽히거나 와일드카드가 되는 값은 넘기지 않는다.
         .filter(|id| winget::is_catalog_package_id(id) && id.starts_with(char::is_alphanumeric))
         .ok_or_else(|| (UninstallBlock::NoUninstaller, msg!(UninstallNoUninstaller)))?;
@@ -1023,6 +1025,7 @@ fn record_history(
         version_after: None,
         target_version: None,
         winget_log: None,
+        separate_install: None,
         install_sign: None,
     });
     match saved {

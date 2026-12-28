@@ -64,7 +64,7 @@ pub enum CloseBlock {
 }
 
 /// 닫을 때 다시 대조할 프로세스. ID는 다시 쓰일 수 있어 시작 시각까지 같아야 같은 프로세스로 본다.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningProcess {
     pub pid: u32,
     /// 100나노초 단위 시작 시각. 화면의 숫자 형식으로는 정확히 담을 수 없어 문자열로 둔다.
@@ -76,6 +76,23 @@ pub struct RunningProcess {
     pub started_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_block: Option<CloseBlock>,
+    /// Windows 서비스의 프로세스. 창을 닫아서는 끝나지 않으며, 자동 시작이면 PC를 다시 시작해도 켜진다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_service: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub service_auto_start: bool,
+    /// 이 프로세스를 실행한 다른 프로그램. Windows의 구성 요소(바탕 화면 등)가 실행했거나 이미 끝났으면 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_name: Option<String>,
+    /// 닫은 뒤 그 프로그램이 곧바로 다시 실행함. 그 프로그램을 먼저 닫아야 한다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub respawned: bool,
 }
 
 impl RunningProcess {
@@ -96,14 +113,7 @@ pub struct RunningCheck {
 impl RunningCheck {
     /// 시험에서 이름만 정한다.
     pub(crate) fn named(names: &[String]) -> Self {
-        let process = |name: &String| RunningProcess {
-            pid: 0,
-            started_at: None,
-            name: name.clone(),
-            path: String::new(),
-            started_by: None,
-            close_block: None,
-        };
+        let process = |name: &String| RunningProcess { name: name.clone(), ..RunningProcess::default() };
         Self { processes: names.iter().map(process).collect(), ..Self::default() }
     }
 
@@ -180,10 +190,11 @@ impl RunningScope<'_> {
             return RunningCheck { unknown: true, ..RunningCheck::default() };
         }
         let prefix = dir.as_deref().map(|dir| folder_key(&real_path(&dir.to_string_lossy())));
-        let mut processes = sys::running_processes_where(|path| {
+        let is_own = |path: &str| {
             let path = normalize_exe_path_key(path);
             exe.as_deref() == Some(path.as_str()) || prefix.as_deref().is_some_and(|dir| path.starts_with(dir))
-        });
+        };
+        let mut processes = sys::running_processes_where(is_own);
         if let Some(dir) = self.app.install_location.as_deref()
             && self.app.package.as_ref().is_some_and(|p| p.manager == PackageManager::Npm || cfg!(not(windows)))
         {
@@ -201,8 +212,34 @@ impl RunningScope<'_> {
             services::set_apart(&mut processes, &own, &sys::parent_ids());
             services::describe(&own)
         });
-        self.mark_blocks(&mut processes, dir.as_deref(), sys::service_process_ids());
+        let service_ids = sys::service_process_ids();
+        if processes.iter().any(|p| service_ids.as_ref().is_some_and(|ids| ids.contains(&p.pid)))
+            && let Some(control) = self.services.or_else(|| services::system())
+        {
+            services::name_processes(&mut processes, &control.list().unwrap_or_default());
+        }
+        self.mark_blocks(&mut processes, dir.as_deref(), service_ids);
+        sys::name_parents(&mut processes);
         RunningCheck { processes, services, unknown: false }
+    }
+
+    /// 일반 권한에서는 보이지 않는 이 프로그램의 서비스를 서비스 목록에서 찾아 더한다.
+    /// 관리자 권한으로 실행하면 막히는 것을 권한을 요청하기 전에 알려 주는 데 쓴다. 멈출 수 있는 서비스는 `check.services`에 이미 있다.
+    pub(crate) fn add_services(&self, check: &mut RunningCheck) {
+        let Some(control) = self.services else { return };
+        let dir = self.program_dir();
+        let own_dir = dir.as_deref().map(inside);
+        let own_exe = self.app.executable_path.as_deref().filter(|p| !p.trim().is_empty()).map(normalize_exe_path_key);
+        let found = services::running_processes(&control.list().unwrap_or_default(), &|image| {
+            own_exe.as_deref() == Some(image)
+                || own_dir.as_deref().is_some_and(|dir| image.starts_with(dir)) && !self.belongs_to_other(image, dir.as_deref())
+        });
+        let known = |p: &RunningProcess| {
+            check.processes.iter().any(|other| other.pid == p.pid)
+                || check.services.iter().any(|s| p.service_name.as_deref() == Some(s.name.as_str()))
+        };
+        let new: Vec<_> = found.into_iter().filter(|p| !known(p)).collect();
+        check.processes.extend(new);
     }
 
     /// 프로그램 전체를 닫지 않는 이유

@@ -630,6 +630,26 @@ impl ProcessWatch {
         self.family.update(&new, process_started_at);
     }
 
+    /// 지금까지 추적한 프로세스를 모두 끝낸다. 설치가 시작되기 전에만 부른다.
+    pub(crate) fn terminate(&self) {
+        #[cfg(windows)]
+        for (pid, started_at) in &self.family.0 {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess};
+            unsafe {
+                let handle = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, *pid);
+                if handle.is_null() {
+                    continue;
+                }
+                // 그사이 ID가 다시 쓰였으면 다른 프로그램이다.
+                if started_at.is_some() && started_at_of(handle) == *started_at {
+                    TerminateProcess(handle, 1);
+                }
+                CloseHandle(handle);
+            }
+        }
+    }
+
     /// 제거 · 설치 프로그램이 아직 실행 중인지 확인한다. 설치가 끝난 뒤 실행된 프로그램 자신은 세지 않는다.
     pub fn is_busy(&self) -> bool {
         self.family.0.keys().any(|pid| {
@@ -748,8 +768,7 @@ fn describe_process(image: ProcessImage) -> RunningProcess {
         started_at: process_started_at(image.pid).map(|at| at.to_string()),
         name: file_name_of(&image.image_path).to_string(),
         path: image.image_path,
-        started_by: None,
-        close_block: None,
+        ..RunningProcess::default()
     }
 }
 
@@ -786,6 +805,46 @@ pub fn parent_process_name(pid: u32) -> Option<String> {
     let in_order = process_started_at(parent)? <= process_started_at(pid)?;
     let path = process_image_path(parent).filter(|_| in_order)?;
     Some(file_name_of(&path).to_string())
+}
+
+/// 이 프로세스들을 실행한 다른 프로그램을 적는다. 브라우저 확장의 보조 프로그램은 `cmd.exe`를 거쳐 실행되므로 그 위를 본다.
+/// 바탕 화면처럼 Windows가 실행한 것은 먼저 닫을 프로그램이 없으므로 적지 않는다.
+pub(crate) fn name_parents(processes: &mut [RunningProcess]) {
+    if !cfg!(windows) || processes.is_empty() {
+        return;
+    }
+    let own: HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+    let windows = std::env::var("SystemRoot").map(|root| folder_key(&root)).unwrap_or_default();
+    let parents = parent_ids();
+    for process in processes {
+        let found = find_parent(process.pid, &own, &parents, &windows, &process_started_at, &process_image_path);
+        (process.parent_pid, process.parent_name) = found.unzip();
+    }
+}
+
+fn find_parent(
+    pid: u32,
+    own: &HashSet<u32>,
+    parents: &HashMap<u32, u32>,
+    windows: &str,
+    started_at: &dyn Fn(u32) -> Option<u64>,
+    image_of: &dyn Fn(u32) -> Option<String>,
+) -> Option<(u32, String)> {
+    let mut child = pid;
+    // 부모가 끝난 뒤 그 ID를 다른 프로그램이 다시 썼으면 더 늦게 시작했다. 이때는 고리가 생길 수 있어 횟수도 제한한다.
+    for _ in 0..16 {
+        let parent = *parents.get(&child).filter(|parent| parents.contains_key(parent))?;
+        if started_at(parent)? > started_at(child)? {
+            return None;
+        }
+        let image = image_of(parent)?;
+        let name = file_name_of(&image).to_string();
+        if !own.contains(&parent) && !name.eq_ignore_ascii_case("cmd.exe") {
+            return (!key(&image).starts_with(windows)).then_some((parent, name));
+        }
+        child = parent;
+    }
+    None
 }
 
 /// 실행 중인 Windows 서비스의 프로세스 ID. 목록을 읽지 못하면 `None`이다.
@@ -1098,6 +1157,35 @@ mod tests {
             handle.join().unwrap(),
             (ShellExecOutcome::Exited(0), ShellExecOutcome::Exited(9))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_the_program_that_started_a_helper() {
+        let (chrome, helper) = (r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\ChatGPT\extension-host.exe");
+        // (프로세스, 부모, 시작한 순서, 실행 파일)
+        let all = [
+            (4, 0, 1, r"C:\Windows\explorer.exe"),
+            (10, 4, 2, chrome),
+            (11, 10, 3, r"C:\Windows\System32\cmd.exe"),
+            (12, 11, 4, helper),
+            (13, 12, 5, helper),
+            (20, 4, 6, helper),
+            (30, 40, 7, helper),
+            (40, 4, 8, chrome),
+            (50, 60, 9, helper),
+        ];
+        let parents = all.iter().map(|(pid, parent, ..)| (*pid, *parent)).collect();
+        let row = |pid: u32| all.iter().find(|(id, ..)| *id == pid);
+        let found = |pid: u32| {
+            let own = HashSet::from([12, 13, 20, 30, 50]);
+            let started = |pid| row(pid).map(|r| r.2);
+            find_parent(pid, &own, &parents, &folder_key(r"C:\Windows"), &started, &|pid| row(pid).map(|r| r.3.to_string()))
+        };
+        assert_eq!(found(12), Some((10, "chrome.exe".into())));
+        assert_eq!(found(13), Some((10, "chrome.exe".into())));
+        // 바탕 화면에서 연 것, ID가 다시 쓰인 부모, 이미 끝난 부모
+        assert_eq!([found(20), found(30), found(50)], [None, None, None]);
     }
 
     #[test]

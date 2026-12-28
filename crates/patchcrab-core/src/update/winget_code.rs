@@ -47,6 +47,21 @@ pub fn explain(code: i32) -> Option<(Message, Message)> {
     })
 }
 
+/// Windows가 바이러스나 원하지 않는 프로그램으로 보고 파일을 열거나 실행하지 못하게 한 오류(`ERROR_VIRUS_INFECTED`)
+pub const VIRUS_INFECTED: i32 = 225;
+/// 같은 이유로 파일을 지운 오류(`ERROR_VIRUS_DELETED`)
+pub const VIRUS_DELETED: i32 = 226;
+
+/// 백신이 막은 것을 나타내는 오류 번호나 HRESULT. winget은 설치 파일을 시작하지 못하면 이 번호를 설치 파일의 종료 코드로 알린다.
+pub fn is_antivirus_block(code: i32) -> bool {
+    matches!(code, VIRUS_INFECTED | VIRUS_DELETED) || matches!(code as u32, 0x8007_00E1 | 0x8007_00E2)
+}
+
+/// HRESULT는 16진수로, 작은 번호는 그대로 적는다.
+pub fn display(code: i32) -> String {
+    if code < 0 { format!("0x{:08X}", code as u32) } else { code.to_string() }
+}
+
 /// 설치 파일이나 패키지 목록을 받지 못한 코드. 네트워크가 실제로 끊겼는지는 따로 확인한다.
 pub fn is_network_failure(code: i32) -> bool {
     matches!(

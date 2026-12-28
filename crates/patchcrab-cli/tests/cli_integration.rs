@@ -121,6 +121,10 @@ fn sample_snapshot() -> InventorySnapshot {
             installed_release: None,
             own_version: None,
             install_scope: Default::default(),
+            install_health: None,
+            superseded_by: None,
+            winget_unlinked: false,
+            unlinked_winget_id: None,
             check_meta: CheckMeta::default(),
         },
         AppEntry {
@@ -183,6 +187,10 @@ fn sample_snapshot() -> InventorySnapshot {
             installed_release: None,
             own_version: None,
             install_scope: Default::default(),
+            install_health: None,
+            superseded_by: None,
+            winget_unlinked: false,
+            unlinked_winget_id: None,
             check_meta: CheckMeta::default(),
         }],
     }
@@ -334,6 +342,10 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
         installed_release: None,
         own_version: None,
         install_scope: Default::default(),
+        install_health: None,
+        superseded_by: None,
+        winget_unlinked: false,
+        unlinked_winget_id: None,
         check_meta: CheckMeta::default(),
     });
     InventoryStore::new(tmp.path().join("inventory.json"))

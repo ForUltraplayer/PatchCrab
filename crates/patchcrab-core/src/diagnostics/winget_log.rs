@@ -1,7 +1,7 @@
 //! @file winget_log.rs
 //! @brief 실행한 winget 명령의 로그를 찾아 필요한 줄만 가린 사본으로 보관
 //!
-//! winget은 로그를 7일 또는 128MB까지만 둔다. 나중에 원인을 찾을 수 있도록 실패한 때 바로 옮겨 적는다.
+//! winget은 로그를 7일 또는 128MB까지만 둔다. 나중에 원인을 찾을 수 있도록 실패했거나 결과를 확인하지 못한 때 바로 옮겨 적는다.
 
 use super::log::log_dir;
 use super::redact::Redactor;
@@ -43,8 +43,28 @@ impl Before {
         Self { dir, names }
     }
 
-    /// 새로 생긴 로그 가운데 이 명령(`verb`)과 패키지의 것을 골라 사본을 만들고 파일 이름을 돌려준다.
+    /// 새로 생긴 로그 가운데 이 명령(`verb`)과 패키지의 것을 고른다.
     /// 같은 때 실행된 `winget list`의 로그도 섞여 있어 내용으로 고른다.
+    pub fn find(&self, verb: &str, package_id: &str) -> Option<PathBuf> {
+        let dir = self.dir.as_deref()?;
+        let (verb, package) = (format!("'{verb}'"), format!("'{package_id}'"));
+        log_names(dir)
+            .filter(|n| !self.names.contains(n))
+            .map(|n| dir.join(n))
+            .find(|path| {
+                read(path).is_some_and(|text| {
+                    let invoked = text.lines().find(|l| l.contains("WinGet invoked with arguments:"));
+                    invoked.is_some_and(|l| l.contains(&verb) && l.contains(&package))
+                })
+            })
+    }
+
+    /// 이 명령의 로그 전체
+    pub fn text(&self, verb: &str, package_id: &str) -> Option<String> {
+        read(&self.find(verb, package_id)?)
+    }
+
+    /// 이 명령의 로그에서 필요한 줄만 옮긴 사본을 만들고 파일 이름을 돌려준다.
     pub fn save_excerpt(
         &self,
         paths: &AppPaths,
@@ -53,19 +73,7 @@ impl Before {
         verb: &str,
         package_id: &str,
     ) -> Option<String> {
-        let dir = self.dir.as_deref()?;
-        let invoked = |text: &str| {
-            text.lines()
-                .find(|l| l.contains("WinGet invoked with arguments:"))
-                .is_some_and(|l| l.contains(&format!("'{verb}'")) && l.contains(&format!("'{package_id}'")))
-        };
-        let text = log_names(dir)
-            .filter(|n| !self.names.contains(n))
-            .map(|n| dir.join(n))
-            .filter(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= MAX_SOURCE_BYTES))
-            .filter_map(|p| fs::read(p).ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .find(|text| invoked(text))?;
+        let text = self.text(verb, package_id)?;
         let lines: Vec<&str> = text.lines().filter(|l| useful(l)).collect();
         let kept: Vec<&str> = if lines.len() > HEAD_LINES + TAIL_LINES {
             let (head, tail) = (&lines[..HEAD_LINES], &lines[lines.len() - TAIL_LINES..]);
@@ -82,9 +90,36 @@ impl Before {
     }
 }
 
+fn read(path: &Path) -> Option<String> {
+    fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= MAX_SOURCE_BYTES)?;
+    Some(String::from_utf8_lossy(&fs::read(path).ok()?).into_owned())
+}
+
+/// winget이 설치한 뒤 이 패키지의 것으로 정한 제거 목록의 항목
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Associated {
+    pub name: String,
+    pub publisher: Option<String>,
+}
+
+/// `The entry determined to be associated with the package is '3D Slicer 5.12.4', with publisher '...'`를 읽는다.
+/// 스토어 형식으로 설치했거나 항목을 하나로 정하지 못했으면 이 줄이 없다.
+pub fn associated_entry(log: &str) -> Option<Associated> {
+    let mark = "The entry determined to be associated with the package is '";
+    let rest = log.lines().rev().find_map(|line| Some(line.split_once(mark)?.1.trim_end()))?;
+    let (name, publisher) = match rest.rsplit_once("', with publisher '") {
+        Some((name, publisher)) => (name, publisher.strip_suffix('\'')),
+        None => (rest.strip_suffix('\'')?, None),
+    };
+    let publisher = publisher.map(str::to_string).filter(|p| !p.is_empty());
+    (!name.is_empty()).then(|| Associated { name: name.to_string(), publisher })
+}
+
 /// 설치 판단과 결과는 `[CLI ]`에, 원인은 경고와 오류에 있다. 목록 조회 내용인 `[REPO]`의 일반 줄은 뺀다.
+/// 스토어 형식의 설치는 `[CORE]`에만 적힌다.
 fn useful(line: &str) -> bool {
     line.contains("[CLI ]")
+        || (line.contains("[CORE] Starting ") && line.contains("Package"))
         || ["<W>", "<E>", "<C>", "[FAIL]"].iter().any(|mark| line.contains(mark))
         || line.contains("WinGet, version")
         || line.contains("downloading from url")
@@ -101,6 +136,17 @@ fn prune(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_entry_that_winget_associated() {
+        let line = |text: &str| associated_entry(&format!("1 <I> [CLI ] Installer hash verified\r\n2 <I> [CLI ] {text}\r\n3 <I> [CLI ] Done\r\n"));
+        let start = "The entry determined to be associated with the package is";
+        let found = |name: &str, publisher: Option<&str>| Some(Associated { name: name.into(), publisher: publisher.map(Into::into) });
+        assert_eq!(line(&format!("{start} '3D Slicer 5.12.4', with publisher 'Slicer Community'")), found("3D Slicer 5.12.4", Some("Slicer Community")));
+        assert_eq!(line(&format!("{start} '3D Slicer 5.12.4'")), found("3D Slicer 5.12.4", None));
+        assert_eq!(line(&format!("{start} 'Tom's Tool', with publisher ''")), found("Tom's Tool", None));
+        assert_eq!(line("No single entry was determined to be associated with the package"), None);
+    }
 
     #[test]
     fn picks_the_log_of_this_command_and_keeps_the_cause() {

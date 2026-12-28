@@ -444,6 +444,30 @@ pub fn compare_versions(installed: &str, latest: &str) -> VersionCompare {
     }
 }
 
+/// 설치된 버전이 목표 버전 이상인지. 설치한 뒤 새 버전이 들어갔는지 확인할 때만 쓴다.
+/// 앞뒤를 정하는 비교([`compare_versions`])와 달리 연도의 표기만 다른 같은 버전도 받아들인다.
+pub fn reaches(installed: &str, target: &str) -> bool {
+    matches!(compare_versions(installed, target), VersionCompare::Equal | VersionCompare::Newer)
+        || same_with_short_year(installed, target)
+}
+
+/// `26.4.1.0`과 `2026.4.1`처럼 연도를 두 자리로 줄인 것 말고는 같은 버전인지 확인한다.
+/// `6.4.1`과 `2006.4.1`처럼 우연히 맞는 번호를 받지 않도록 연도로 볼 수 있는 범위를 좁히고, 뒤의 번호까지 모두 같아야 한다.
+fn same_with_short_year(a: &str, b: &str) -> bool {
+    let (Ok(a), Ok(b)) = (parse_version(a), parse_version(b)) else { return false };
+    let (short, long) = if a.segments[0] < b.segments[0] { (&a, &b) } else { (&b, &a) };
+    let rest = |v: &ParsedVersion| {
+        let end = v.segments.iter().rposition(|n| *n != 0).map_or(0, |last| last + 1);
+        v.segments.get(1..end).unwrap_or_default().to_vec()
+    };
+    (2015..=2049).contains(&long.segments[0])
+        && short.segments[0] + 2000 == long.segments[0]
+        && !rest(long).is_empty()
+        && rest(short) == rest(long)
+        && short.revision == long.revision
+        && short.prerelease == long.prerelease
+}
+
 /// `26.12.154.2`나 `2026.12.3`처럼 연도와 달로 시작하는 버전이 나온 달의 첫날. 그런 번호가 아니면 `None`이다.
 pub fn calendar_month(raw: &str) -> Option<NaiveDate> {
     let numbers: Vec<u32> =
@@ -503,6 +527,31 @@ mod tests {
         assert_eq!(compare_versions("1.0.0", "1.0.0rc1"), VersionCompare::Newer);
         assert!(is_prerelease_tag("v2.0.0-beta.1"));
         assert!(!is_prerelease_tag("release-5.3.2"));
+    }
+
+    #[test]
+    fn a_short_year_reaches_the_same_version_only() {
+        // Nsight Compute는 제거 목록에 26.4.1.0, winget에 2026.4.1로 적혀 있다.
+        assert!(reaches("26.4.1.0", "2026.4.1"));
+        assert!(reaches("2026.4.1", "26.4.1"));
+        assert!(reaches("26.4", "2026.4.0"));
+        assert!(reaches("2.0", "1.9"));
+        for (installed, target) in [
+            ("26.4.0.26265", "2026.4.1"),
+            ("26.3.1.0", "2026.4.1"),
+            ("25.4.1.0", "2026.4.1"),
+            ("6.4.1", "2006.4.1"),
+            ("14.4.1", "2014.4.1"),
+            ("26", "2026"),
+            ("26.0", "2026.0"),
+            ("26.4.1-beta", "2026.4.1"),
+            ("26.4.1", "2026.4.1-2"),
+            ("Unknown", "2026.4.1"),
+        ] {
+            assert!(!reaches(installed, target), "{installed} {target}");
+        }
+        // 목록에서 새 버전인지 정하는 비교는 바뀌지 않는다.
+        assert_eq!(compare_versions("26.4.1.0", "2026.4.1"), VersionCompare::Older);
     }
 
     #[test]

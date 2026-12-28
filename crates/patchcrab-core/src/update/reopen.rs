@@ -224,11 +224,8 @@ mod tests {
     fn prefers_the_registered_command_with_its_arguments() {
         let process = |path: &str| RunningProcess {
             pid: 1,
-            started_at: None,
-            name: String::new(),
             path: path.into(),
-            started_by: None,
-            close_block: None,
+            ..RunningProcess::default()
         };
         let (explorer, ping) = (r"C:\Windows\explorer.exe", r"C:\Windows\System32\ping.exe");
         let running = [process(ping), process(explorer)];

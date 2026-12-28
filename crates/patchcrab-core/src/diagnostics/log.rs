@@ -106,6 +106,8 @@ pub struct ItemFinished<'a> {
     pub state_basis: Option<StateBasis>,
     pub exit_code: Option<i32>,
     pub version_after: Option<&'a str>,
+    /// 보관한 winget 로그 사본의 파일 이름
+    pub winget_log: Option<&'a str>,
     pub reason: Option<&'a Message>,
 }
 
@@ -120,6 +122,7 @@ impl<'a> From<&'a UpdateItemResult> for ItemFinished<'a> {
             state_basis: r.state_basis,
             exit_code: r.exit_code,
             version_after: r.verified_version.as_deref(),
+            winget_log: r.winget_log.as_deref(),
             reason: r.reason_i18n.as_ref(),
         }
     }

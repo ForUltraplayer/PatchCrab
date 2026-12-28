@@ -6,6 +6,7 @@ pub mod archive;
 pub mod asset;
 pub mod backup;
 pub mod close;
+pub mod closed;
 pub mod download;
 pub mod drivers;
 pub mod handoff;
@@ -20,6 +21,7 @@ pub mod run_lock;
 pub mod run_slot;
 pub mod runner;
 pub mod running;
+pub mod separate_install;
 pub mod services;
 pub mod space;
 pub mod staging;
@@ -29,6 +31,7 @@ pub mod system;
 pub mod tool;
 pub mod verify;
 pub mod winget_code;
+pub mod winget_watch;
 
 pub use backup::{
     BackupRecord, HistoryLoadResult, HistoryOutcome, HistoryRecord, HistoryStore, OverlayError,
@@ -47,6 +50,7 @@ pub use reopen::ReopenTarget;
 pub use run_lock::RunLock;
 pub use system::refresh_package_index;
 pub use run_slot::{RunGuard, RunSlot};
+pub use separate_install::SeparateInstall;
 pub use space::{DiskShortage, DownloadEstimate};
 pub use running::{CloseBlock, RunningProcess, started_by};
 pub use verify::SignerComparison;

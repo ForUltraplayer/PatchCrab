@@ -240,8 +240,11 @@ async fn scan_inventory_with(
             attach_confirmed_winget(app, winget_link::match_installed(app, package_id, result), now);
         }
     }
+    let history = update::HistoryStore::new(paths.history_path()).load().unwrap_or_default();
+    detect::superseded::mark(&mut apps, &history, config);
     detect::received::apply(&mut apps, config);
     detect::pe_version::read_executable_versions(&mut apps);
+    detect::install_health::check(&mut apps);
     let release_digests = CacheStore::new(paths.cache_path())
         .load()
         .unwrap_or_default()
@@ -423,6 +426,7 @@ async fn run_check(
         detect::received::apply(&mut snap.apps, config);
         // 프로그램이 그사이 스스로 업데이트했을 수 있다.
         detect::pe_version::read_executable_versions(&mut snap.apps);
+        detect::install_health::check(&mut snap.apps);
         (snap, Vec::new())
     };
 
@@ -1630,7 +1634,7 @@ pub async fn find_winget_candidates(paths: &AppPaths, app_id: &str) -> Result<(A
     Ok((app, report))
 }
 
-/// winget ID를 설치본과 대조한 뒤 확정하거나, `None`이면 확정을 취소한다.
+/// winget ID를 설치본과 대조한 뒤 확정하거나, `None`이면 확정을 취소하고 winget이 스스로 연결한 패키지도 쓰지 않는다.
 /// 바뀌기 전 ID, 바뀐 ID, 저장한 뒤의 항목을 돌려준다.
 pub async fn set_winget_id(
     paths: &AppPaths,
@@ -1665,21 +1669,23 @@ pub async fn set_winget_id(
 
     // winget 응답을 기다리는 동안 끝난 다른 저장을 덮어쓰지 않도록 다시 읽는다.
     let mut config = load_config(paths)?;
-    let before = config.winget_ids.get(&app.canonical_key).cloned();
+    let before = config.winget_ids.get(&app.canonical_key).cloned().or_else(|| Some(app.winget.as_ref()?.package_id.clone()));
     let after = info.as_ref().map(|i| i.package_id.clone());
     if dry_run {
         return Ok((app, before, after));
     }
-    match &after {
-        Some(id) => config.winget_ids.insert(app.canonical_key.clone(), id.clone()),
-        None => config.winget_ids.remove(&app.canonical_key),
-    };
+    config.set_winget_link(&app.canonical_key, after.clone());
+    if !app.sources.contains(&SourceKind::Registry) {
+        // 제거 목록에 없는 프로그램은 winget 목록에서 찾은 것이라, 끊은 연결을 되돌리면 ID를 확정하지 않아도 다시 이어진다.
+        config.winget_ids.remove(&app.canonical_key);
+    }
     let inv_store = InventoryStore::new(paths.inventory_path());
     if let Some(info) = info
         && let Some(mut snap) = inv_store.load()?
         && let Some(target) = snap.apps.iter_mut().find(|a| a.id == app_id)
     {
-        attach_confirmed_winget(target, info, Utc::now());
+        let confirmed_match = info.confirmed_match.filter(|_| target.sources.contains(&SourceKind::Registry));
+        attach_confirmed_winget(target, WingetInfo { confirmed_match, ..info }, Utc::now());
         inv_store.save(&snap)?;
     }
     save_config_and_refresh(paths, &config)?;
@@ -2050,6 +2056,10 @@ mod tests {
             installed_release: None,
             own_version: None,
             install_scope: Default::default(),
+            install_health: None,
+            superseded_by: None,
+            winget_unlinked: false,
+            unlinked_winget_id: None,
             check_meta: CheckMeta::default(),
         }
     }

@@ -234,11 +234,14 @@ pub fn combine_winget_lists(
     all_entries: Vec<WingetRawEntry>,
     upgrade_entries: Vec<WingetRawEntry>,
 ) -> Vec<WingetRawEntry> {
-    // 모든 사용자용과 현재 사용자용이 함께 설치되어 있으면 ID가 같은 두 항목이 나온다.
+    // 모든 사용자용과 현재 사용자용이 함께 설치되어 있거나, 버전마다 따로 등록하는 프로그램이면 ID가 같은 항목이 여럿 나온다.
+    // 하나로 합치면 뒤에 나온 이전 버전이 새 버전의 연결을 지우므로 제거 목록의 등록까지 같을 때만 같은 항목으로 본다.
     let key_of = |e: &WingetRawEntry| {
-        (e.id.to_ascii_lowercase(), e.installed_scope.as_deref().unwrap_or_default().to_ascii_lowercase())
+        let lower = |text: &Option<String>| text.as_deref().unwrap_or_default().to_ascii_lowercase();
+        let entry = lower(&e.local_identifier);
+        (e.id.to_ascii_lowercase(), lower(&e.installed_scope), if entry.starts_with(r"arp\") { entry } else { String::new() })
     };
-    let mut by_id: HashMap<(String, String), WingetRawEntry> = HashMap::new();
+    let mut by_id: HashMap<(String, String, String), WingetRawEntry> = HashMap::new();
     let mut order = Vec::new();
     for mut entry in all_entries {
         entry.available_version = None;
@@ -251,10 +254,12 @@ pub fn combine_winget_lists(
     }
     for up in upgrade_entries {
         let mut key = key_of(&up);
-        // 한쪽 조회에만 설치 범위가 없으면 ID가 같은 항목이 하나일 때만 같은 것으로 본다.
+        // 한쪽 조회에만 설치 범위나 등록이 없으면 ID가 같은 항목이 하나일 때만 같은 것으로 본다.
+        let compatible = |a: &str, b: &str| a == b || a.is_empty() || b.is_empty();
         if !by_id.contains_key(&key)
-            && let [only] = order.iter().filter(|(id, _)| *id == key.0).collect::<Vec<_>>().as_slice()
-            && (key.1.is_empty() || only.1.is_empty())
+            && let [only] = order.iter().filter(|(id, ..)| *id == key.0).collect::<Vec<_>>().as_slice()
+            && compatible(&key.1, &only.1)
+            && compatible(&key.2, &only.2)
         {
             key = (*only).clone();
         }

@@ -7,6 +7,7 @@ use crate::state::write_json_atomic;
 use crate::update::host;
 use crate::update::install_sign::InstallSign;
 use crate::update::install_state::{InstallState, StateBasis};
+use crate::update::separate_install::SeparateInstall;
 use crate::update::system::SystemRevert;
 use crate::update::tool::ToolReinstall;
 use crate::{PatchCrabError, Result};
@@ -184,6 +185,9 @@ pub struct HistoryRecord {
     /// 보관한 winget 로그 사본의 파일 이름(`logs\winget` 아래)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winget_log: Option<String>,
+    /// 새 버전이 기존 등록을 바꾸지 않고 다른 항목으로 설치됨
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separate_install: Option<SeparateInstall>,
 }
 
 /// 기록에는 막힌 이유의 코드가 없어 문장의 코드로 구분한다. 화면이 쓰는 `src/updateRun.ts`의 `ADMIN_REASONS`와 같아야 한다(`tests/product.rs`가 확인).
@@ -1685,6 +1689,7 @@ pub(crate) mod tests {
                 version_after: None,
                 target_version: None,
                 winget_log: None,
+                separate_install: None,
                 install_sign: None,
             })
             .unwrap();

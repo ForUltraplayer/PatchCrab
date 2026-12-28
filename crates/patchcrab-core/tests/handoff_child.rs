@@ -156,6 +156,7 @@ mod windows {
                 // 이 번호의 프로세스는 없다. 프로세스는 번호가 4의 배수이다.
                 pid: 999_999_999,
                 accepts_stop: true,
+                auto_start: true,
             }])
         }
 

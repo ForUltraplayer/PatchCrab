@@ -297,6 +297,15 @@ pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
         app.status_code = None;
         app.set_status_reason(reason);
     }
+    // 파일이 없는 프로그램을 업데이트하면 백신이 막은 것을 다시 받거나, 지운 프로그램을 다시 설치하게 된다.
+    if matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
+        && let Some(health) = app.install_health.as_ref().filter(|h| h.missing_files)
+    {
+        let reason = msg!(InstallFilesMissing, path = health.missing.first().map_or("-", |m| m.path.as_str()));
+        app.status = AppStatus::NeedsCheck;
+        app.status_code = None;
+        app.set_status_reason(reason);
+    }
     app.itself = product::is_itself(app);
     app.no_update_file = matches!(app.status, AppStatus::Outdated | AppStatus::Recent)
         && matches!(
@@ -448,6 +457,16 @@ fn evaluate_sources(app: &mut AppEntry, min_release_age_days: u32, now: DateTime
     if is_windows_upgrade_tool(app) {
         app.status = AppStatus::Untracked;
         app.set_status_reason(msg!(WindowsUpgradeTool));
+        app.suggest_eligible = false;
+        app.latest_version_raw = None;
+        app.latest_version_display = None;
+        return;
+    }
+
+    // 새 버전은 다른 항목에 설치되어 있다. 이 항목을 최신이나 업데이트 대상으로 보여 주지 않는다.
+    if let Some(newer) = app.superseded_by.clone().filter(|_| app.management == ManagementChannel::Unmanaged) {
+        app.status = AppStatus::Untracked;
+        app.set_status_reason(msg!(SupersededBySeparate, name = newer.name, version = newer.version.unwrap_or_else(|| "-".into())));
         app.suggest_eligible = false;
         app.latest_version_raw = None;
         app.latest_version_display = None;
@@ -941,6 +960,10 @@ pub(crate) mod tests {
             installed_release: None,
             own_version: None,
             install_scope: Default::default(),
+            install_health: None,
+            superseded_by: None,
+            winget_unlinked: false,
+            unlinked_winget_id: None,
             check_meta: CheckMeta::default(),
         }
     }

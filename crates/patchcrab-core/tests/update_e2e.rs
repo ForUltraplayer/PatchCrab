@@ -205,6 +205,10 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         installed_release: None,
         own_version: None,
         install_scope: Default::default(),
+        install_health: None,
+        superseded_by: None,
+        winget_unlinked: false,
+        unlinked_winget_id: None,
         check_meta: CheckMeta::default(),
     }
 }
@@ -527,6 +531,10 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         installed_release: None,
         own_version: None,
         install_scope: Default::default(),
+        install_health: None,
+        superseded_by: None,
+        winget_unlinked: false,
+        unlinked_winget_id: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -958,6 +966,10 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         installed_release: None,
         own_version: None,
         install_scope: Default::default(),
+        install_health: None,
+        superseded_by: None,
+        winget_unlinked: false,
+        unlinked_winget_id: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![wg_app]);
@@ -1854,6 +1866,10 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         installed_release: None,
         own_version: None,
         install_scope: Default::default(),
+        install_health: None,
+        superseded_by: None,
+        winget_unlinked: false,
+        unlinked_winget_id: None,
         check_meta: CheckMeta::default(),
     };
     save_snap(&paths, vec![app]);
@@ -2006,6 +2022,10 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         installed_release: None,
         own_version: None,
         install_scope: Default::default(),
+        install_health: None,
+        superseded_by: None,
+        winget_unlinked: false,
+        unlinked_winget_id: None,
         check_meta: CheckMeta::default(),
     };
 
@@ -2538,7 +2558,7 @@ Available Upgrades:
     save_snap(&paths, apps);
 
     let fake_winget = tmp.path().join("winget.cmd");
-    fs::write(&fake_winget, "@echo off\r\necho %* | findstr Broken >nul && exit /b 1\r\nexit /b 0\r\n").unwrap();
+    fs::write(&fake_winget, "@echo off\r\necho Starting package install...\r\necho %* | findstr Broken >nul && exit /b 1\r\nexit /b 0\r\n").unwrap();
     let fake_setup = tmp.path().join("setup.cmd");
     fs::write(&fake_setup, "@exit /b 0\r\n").unwrap();
     let run = |admin: bool| {

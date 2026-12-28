@@ -14,7 +14,7 @@ use crate::security::cache::SecurityCacheStore;
 use crate::state::{AppPaths, ConfigStore, InventoryStore};
 use crate::update::HistoryStore;
 use crate::update::install_state::{Registered, find_registered};
-use crate::{PatchCrabError, Result, dedup_warnings, load_config, same_repo, security, sort_apps, upsert_description};
+use crate::{detect, PatchCrabError, Result, dedup_warnings, load_config, same_repo, security, sort_apps, upsert_description};
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -77,6 +77,8 @@ pub async fn rescan(
     carry_over(&mut snapshot, previous, &renames);
     // 상태는 이어받기 전에 정한 것이므로 다시 정한다.
     let history = HistoryStore::new(paths.history_path()).load().unwrap_or_default();
+    // 기록은 이어받은 ID로 적혀 있다.
+    detect::superseded::mark(&mut snapshot.apps, &history, config);
     crate::status::mark_unchanged(&mut snapshot.apps, &history);
     InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now, registry::written_at);
     let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
@@ -181,6 +183,7 @@ fn move_member(set: &mut BTreeSet<String>, old: &str, new: &str) -> bool {
 fn move_settings(config: &mut AppConfig, renames: &[(String, String)]) -> bool {
     renames.iter().fold(false, |changed, (old, new)| {
         // 새 등록에서 연결하거나 연결을 끊었으면 그 결정을 따르고, 이전 등록의 연결에 관한 설정은 옮기지 않는다.
+        let winget_decided = config.winget_ids.contains_key(new) || config.unlinked_winget.contains(new);
         let decided = config.links.contains_key(new) || config.unlinked.contains(new);
         let moved = [
             !decided && move_entry(&mut config.links, old, new),
@@ -189,7 +192,8 @@ fn move_settings(config: &mut AppConfig, renames: &[(String, String)]) -> bool {
             move_entry(&mut config.skipped_versions, old, new),
             move_entry(&mut config.risk_overrides, old, new),
             move_entry(&mut config.notes, old, new),
-            move_entry(&mut config.winget_ids, old, new),
+            !winget_decided && move_entry(&mut config.winget_ids, old, new),
+            !winget_decided && move_member(&mut config.unlinked_winget, old, new),
             move_member(&mut config.ignored, old, new),
             move_member(&mut config.protected, old, new),
             move_member(&mut config.origin_hidden, old, new),
@@ -286,8 +290,12 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
                 curr.found_by_id = curr.found_by_id.or(old_winget.found_by_id);
             }
         }
+        if app.winget_unlinked && app.unlinked_winget_id.is_none() {
+            app.unlinked_winget_id = old.unlinked_winget_id.clone();
+        }
         if winget_list_failed
             && app.winget.is_none()
+            && !app.winget_unlinked
             && let Some(before) = old.winget.as_ref().filter(|w| w.confirmed_match.is_none())
         {
             app.winget = Some(earlier_winget(before, before, &old.installed_version_raw, &app.installed_version_raw, &listed_at));

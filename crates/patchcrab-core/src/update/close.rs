@@ -9,6 +9,7 @@ use crate::message::Message;
 use crate::state::{AppPaths, InventoryStore};
 use crate::update::sys;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
+use crate::update::closed;
 use crate::update::reopen::{self, ReopenTarget};
 use crate::update::services;
 use crate::{PatchCrabError, Result, load_config};
@@ -58,6 +59,9 @@ pub struct CloseOutcome {
     pub remaining: Vec<RunningProcess>,
     /// "다시 열기"로 열 대상. 닫혔을 때만 쓴다.
     pub reopen: Option<ReopenTarget>,
+    /// 이번에 끝난 프로세스. 다른 프로그램이 곧바로 다시 실행하는지 알아보는 데만 쓴다.
+    #[serde(skip)]
+    pub ended: Vec<RunningProcess>,
 }
 
 impl CloseOutcome {
@@ -111,7 +115,8 @@ pub(crate) fn request_or_force(
     if outcome.closed || outcome.close_block.is_some() || !force || give_up() {
         return outcome;
     }
-    force_close(scope, &outcome.remaining)
+    let forced = force_close(scope, &outcome.remaining);
+    CloseOutcome { ended: [outcome.ended, forced.ended.clone()].concat(), ..forced }
 }
 
 /// 사용자가 확인한 프로세스만 강제로 끝낸다. 그사이 바뀐 프로세스는 건드리지 않는다.
@@ -126,6 +131,7 @@ pub fn force_close_app(
 
 fn logged(paths: &AppPaths, forced: bool, outcome: Result<CloseOutcome>) -> Result<CloseOutcome> {
     if let Ok(outcome) = &outcome {
+        closed::record(paths, outcome);
         Log::new(paths).write(&outcome.log_event(forced));
     }
     outcome
@@ -158,7 +164,15 @@ fn outcome(scope: &RunningScope<'_>, check: RunningCheck) -> CloseOutcome {
         phase: None,
         remaining: check.processes,
         reopen: None,
+        ended: Vec::new(),
     }
+}
+
+/// 요청한 뒤의 결과. `before`에 있던 프로세스가 끝났는지, 다시 실행되었는지 대조한다.
+fn outcome_since(scope: &RunningScope<'_>, mut check: RunningCheck, before: &[RunningProcess]) -> CloseOutcome {
+    closed::mark_since(&mut check.processes, before);
+    let ended = before.iter().filter(|p| !check.processes.iter().any(|now| now.is_same(p))).cloned().collect();
+    CloseOutcome { ended, ..outcome(scope, check) }
 }
 
 pub fn request_close(
@@ -185,7 +199,7 @@ pub fn request_close(
         std::thread::sleep(POLL);
         let now = scope.check();
         if now.processes.is_empty() {
-            return CloseOutcome { reopen, ..outcome(scope, now) };
+            return CloseOutcome { reopen, ..outcome_since(scope, now, &first.processes) };
         }
         let phase = windows::phase(&now.processes, &before);
         on_progress(CloseProgress {
@@ -201,7 +215,7 @@ pub fn request_close(
         }
         windowless = if phase == ClosePhase::NoWindow { windowless + elapsed } else { Duration::ZERO };
         if waited >= limit || windowless >= TRAY_GRACE || stop() {
-            return CloseOutcome { phase: Some(phase), reopen, ..outcome(scope, now) };
+            return CloseOutcome { phase: Some(phase), reopen, ..outcome_since(scope, now, &first.processes) };
         }
     }
 }
@@ -221,7 +235,7 @@ pub fn force_close(scope: &RunningScope<'_>, confirmed: &[RunningProcess]) -> Cl
         .for_each(windows::terminate);
     let now = scope.check();
     let phase = (!now.processes.is_empty()).then_some(ClosePhase::Waiting);
-    CloseOutcome { phase, reopen, ..outcome(scope, now) }
+    CloseOutcome { phase, reopen, ..outcome_since(scope, now, &first.processes) }
 }
 
 #[cfg(windows)]

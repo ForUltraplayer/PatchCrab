@@ -34,7 +34,8 @@ pub fn is_valid_package_id(raw: &str) -> bool {
 
 /// 레지스트리에는 있으나 winget이 스스로 연결하지 않은 프로그램만 ID를 확정할 수 있다.
 pub fn is_linkable(app: &AppEntry) -> bool {
-    app.sources.contains(&SourceKind::Registry)
+    // 연결을 끊은 스토어 프로그램은 winget이 알려 준 식별자로 대조할 수 있다.
+    (app.sources.contains(&SourceKind::Registry) || app.winget_unlinked)
         && app.registry_arp_id.is_some()
         && app
             .winget

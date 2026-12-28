@@ -16,7 +16,7 @@ use crate::update::runner::{OutcomeCounts, UpdateRuntime, winget_reinstall_comma
 use crate::update::services::{self, ProgramService, ServiceOutcome};
 use crate::update::{staging, stored_backups, sys};
 use crate::load_config;
-use crate::version::{self, VersionCompare};
+use crate::version;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -320,7 +320,9 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
 
     let snapshot = InventoryStore::new(paths.inventory_path()).load().ok().flatten();
     let app = snapshot.as_ref().and_then(|s| s.apps.iter().find(|a| a.id == marked.id));
-    let applied = !matches!(marker.stage.as_str(), "preflight" | "close" | "stop_services" | "download" | "verify" | "backup" | "wait_prompt");
+    // winget은 PatchCrab이 꺼져도 혼자 계속 받아 설치하므로, 받는 중에 꺼졌어도 설치 상태를 다시 읽는다.
+    let winget_download = marked.method == "winget" && marker.stage == "download";
+    let applied = winget_download || !matches!(marker.stage.as_str(), "preflight" | "close" | "stop_services" | "download" | "verify" | "backup" | "wait_prompt");
     let (state, basis, version) = match app {
         Some(app) if applied => probe(app, snapshot.as_ref().map_or(&[], |s| s.apps.as_slice()), &marked, runtime).await,
         _ if applied => (InstallState::Unknown, None, None),
@@ -329,7 +331,7 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
     let reached = matches!(
         (version.as_deref(), marked.to_version.as_deref()),
         (Some(now), Some(target))
-            if matches!(version::compare_versions(now, target), VersionCompare::Equal | VersionCompare::Newer)
+            if version::reaches(now, target)
     );
     let (outcome, reason, next) = match marker.kind {
         _ if !applied => (HistoryOutcome::Failed, msg!(InterruptedBeforeApply), None),
@@ -370,6 +372,7 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
         state_basis: basis,
         exit_code: None,
         version_after: version.as_deref(),
+        winget_log: None,
         reason: Some(&reason),
     }));
     let now = Utc::now();
@@ -401,6 +404,7 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
         version_after: version,
         target_version: marked.to_version.clone(),
         winget_log: None,
+        separate_install: None,
         install_sign: None,
     });
     let _ = fs::remove_file(&path);

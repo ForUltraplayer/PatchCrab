@@ -1218,14 +1218,15 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             ..
         } => {
             let (app, before, after) = set_winget_id(&paths, &id, Some(&package_id), dry_run).await?;
+            let was_unlinked = config.unlinked_winget.contains(&app.canonical_key);
             output_mutation(
                 lang,
                 cli.json,
                 "link_winget",
                 dry_run,
                 Some(app.id),
-                serde_json::json!({ "winget_id": before }),
-                serde_json::json!({ "winget_id": after }),
+                serde_json::json!({ "winget_id": before, "winget_unlinked": was_unlinked }),
+                serde_json::json!({ "winget_id": after, "winget_unlinked": false }),
             )?;
             Ok(EXIT_OK)
         }
@@ -1292,14 +1293,15 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             ..
         } => {
             let (app, before, after) = set_winget_id(&paths, &id, None, dry_run).await?;
+            let was_unlinked = config.unlinked_winget.contains(&app.canonical_key);
             output_mutation(
                 lang,
                 cli.json,
                 "unlink_winget",
                 dry_run,
                 Some(app.id),
-                serde_json::json!({ "winget_id": before }),
-                serde_json::json!({ "winget_id": after }),
+                serde_json::json!({ "winget_id": before, "winget_unlinked": was_unlinked }),
+                serde_json::json!({ "winget_id": after, "winget_unlinked": true }),
             )?;
             Ok(EXIT_OK)
         }
@@ -1795,6 +1797,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                                 }
                             );
                             text::print_used_by(lang, &it.running);
+                            text::print_restarters(lang, &it.running);
                         } else if it.running_unknown {
                             println!("    {}", tr!(lang, "update.running_unknown"));
                         }
@@ -1850,6 +1853,11 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                         eprintln!("{line}");
                     }
                 } else {
+                    // 멈춘 시간은 1초마다 바뀌므로, 느려진 것을 처음 알릴 때만 적는다.
+                    let slow_line = format!("{} {} slow", ev.item_index, ev.stage);
+                    if ev.download_slow && last_line.lock().is_ok_and(|last| *last == slow_line) {
+                        return;
+                    }
                     let line = format!(
                         "[{}/{} · {} · {}] {}",
                         ev.item_index,
@@ -1863,7 +1871,10 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                         && *last != line
                     {
                         eprintln!("{line}");
-                        *last = line;
+                        if ev.downloader_hint.is_some() {
+                            eprintln!("  {}", tr!(lang, "update.winget_slow_hint"));
+                        }
+                        *last = if ev.download_slow { slow_line } else { line };
                     }
                 }
             };
@@ -1965,6 +1976,8 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                     .iter()
                     .filter(|r| r.outcome == HistoryOutcome::Failed && r.install_state != Some(InstallState::Removed))
                     .filter(|r| !r.not_started_for_admin() && r.block_code != Some(BlockCode::OwnApp))
+                    // 백신이 막은 파일은 그대로 다시 받아도 또 막힌다.
+                    .filter(|r| r.retry_recommended)
                     .filter(|r| run.admin_command.is_none() || r.block_code != Some(BlockCode::AdminRequired))
                     .map(|r| r.app_id.as_str())
                     .collect();
@@ -2611,6 +2624,12 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
         if let Some(result) = &wg.confirmed_match {
             println!("  {}", tr!(lang, "detail.winget_confirmed", result = label(lang, "winget_match", result)));
         }
+    }
+    if app.winget_unlinked {
+        println!("{}", tr!(lang, "detail.winget_unlinked", id = app.unlinked_winget_id.as_deref().unwrap_or("-")));
+    }
+    for missing in app.install_health.iter().flat_map(|h| &h.missing) {
+        println!("{}", tr!(lang, "detail.missing_file", path = &missing.path));
     }
     if let Some(rel) = &app.release {
         let date = rel.published_at.as_deref().unwrap_or("-");

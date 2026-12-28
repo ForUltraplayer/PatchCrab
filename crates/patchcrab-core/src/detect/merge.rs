@@ -143,6 +143,10 @@ pub fn merge_sources(
             installed_release: None,
             own_version: None,
             install_scope: Default::default(),
+            install_health: None,
+            superseded_by: None,
+            winget_unlinked: false,
+            unlinked_winget_id: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -290,6 +294,10 @@ pub fn merge_sources(
                 installed_release: None,
                 own_version: None,
                 install_scope: Default::default(),
+                install_health: None,
+                superseded_by: None,
+                winget_unlinked: false,
+                unlinked_winget_id: None,
                 check_meta: CheckMeta::default(),
             });
         }
@@ -459,6 +467,10 @@ pub fn merge_sources(
             installed_release: None,
             own_version: None,
             install_scope: Default::default(),
+            install_health: None,
+            superseded_by: None,
+            winget_unlinked: false,
+            unlinked_winget_id: None,
             check_meta: CheckMeta::default(),
         });
     }
@@ -571,6 +583,10 @@ fn new_entry(name: &str, canonical_key: String, source: SourceKind) -> AppEntry 
         installed_release: None,
         own_version: None,
         install_scope: Default::default(),
+        install_health: None,
+        superseded_by: None,
+        winget_unlinked: false,
+        unlinked_winget_id: None,
         check_meta: CheckMeta::default(),
     }
 }
@@ -815,13 +831,18 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
         app.installed_version_raw = None;
         app.installed_version_display = None;
     }
-    // 확정을 취소했거나 다른 ID로 바꾼 경우 이전 조회 결과를 지운다.
+    // 연결을 끊었거나, 확정을 취소했거나, 다른 ID로 바꾼 경우 winget의 조회 결과를 지운다.
+    app.winget_unlinked = config.unlinked_winget.contains(&app.canonical_key);
     if app.winget.as_ref().is_some_and(|w| {
-        w.confirmed_match.is_some() && config.winget_ids.get(&app.canonical_key) != Some(&w.package_id)
+        app.winget_unlinked
+            || w.confirmed_match.is_some() && config.winget_ids.get(&app.canonical_key) != Some(&w.package_id)
     }) {
-        app.winget = None;
+        let removed = app.winget.take();
+        app.unlinked_winget_id = removed.map(|w| w.package_id).filter(|id| !id.is_empty());
         app.descriptions.retain(|d| d.source != "winget_package_description");
     }
+
+    app.unlinked_winget_id = app.unlinked_winget_id.take().filter(|_| app.winget_unlinked);
 
     app.ignored = config.ignored.contains(&app.canonical_key);
     app.protected = config.protected.contains(&app.canonical_key);

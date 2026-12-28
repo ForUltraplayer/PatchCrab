@@ -115,7 +115,7 @@ impl Pc {
 
     pub fn winget(&self, upgrade: &str) -> PathBuf {
         let path = self.path("winget.cmd");
-        let body = format!("@echo off\r\nif \"%1\"==\"list\" exit /b -1978335212\r\n{upgrade}\r\n");
+        let body = format!("@echo off\r\nif \"%1\"==\"list\" exit /b -1978335212\r\necho Starting package install...\r\n{upgrade}\r\n");
         fs::write(&path, body).unwrap();
         path
     }

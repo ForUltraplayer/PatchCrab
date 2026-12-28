@@ -8,7 +8,8 @@ use crate::message::Message;
 use crate::model::sentence;
 use crate::paths::folder_key;
 use crate::state::normalize_exe_path_key;
-use crate::update::running::RunningProcess;
+use crate::update::running::{CloseBlock, RunningProcess};
+use crate::update::sys;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,8 @@ pub struct ServiceInfo {
     pub state: ServiceState,
     pub pid: u32,
     pub accepts_stop: bool,
+    /// Windows를 시작할 때 저절로 켜짐
+    pub auto_start: bool,
 }
 
 /// 서비스를 읽고 바꾸는 방법. 시험에서는 실제 서비스 대신 가짜를 쓴다. 오류는 Windows 오류 코드이다.
@@ -98,6 +101,38 @@ pub(crate) fn stoppable_in(dir: &Path, control: &dyn ServiceControl, others: &dy
         .filter(|s| all.iter().filter(|other| other.pid == s.pid).all(stoppable))
         .cloned()
         .collect()
+}
+
+/// 프로세스에 서비스의 이름을 적는다. 한 프로세스에 서비스가 여럿이면 이름을 이어 적는다.
+pub(crate) fn name_processes(processes: &mut [RunningProcess], all: &[ServiceInfo]) {
+    for process in processes {
+        let own: Vec<&ServiceInfo> = all.iter().filter(|s| s.pid != 0 && s.pid == process.pid && s.state != ServiceState::Stopped).collect();
+        let join = |name: fn(&ServiceInfo) -> &str| own.iter().map(|s| name(s)).collect::<Vec<_>>().join(", ");
+        process.is_service = !own.is_empty();
+        process.service_name = process.is_service.then(|| join(|s| &s.name));
+        process.service_display_name = process.is_service.then(|| join(|s| if s.display_name.is_empty() { &s.name } else { &s.display_name }));
+        process.service_auto_start = own.iter().any(|s| s.auto_start);
+    }
+}
+
+/// 등록된 실행 파일이 `is_own`인, 켜져 있는 서비스의 프로세스. 프로세스를 열 권한이 없어도 찾을 수 있다.
+pub(crate) fn running_processes(all: &[ServiceInfo], is_own: &dyn Fn(&str) -> bool) -> Vec<RunningProcess> {
+    let mut found: Vec<RunningProcess> = Vec::new();
+    for service in all.iter().filter(|s| s.state != ServiceState::Stopped && s.pid != 0) {
+        let Some(image) = service.image.as_deref().filter(|image| is_own(&image_key(image))) else { continue };
+        if found.iter().all(|p| p.pid != service.pid) {
+            found.push(RunningProcess {
+                pid: service.pid,
+                started_at: sys::process_started_at(service.pid).map(|at| at.to_string()),
+                name: file_name(image),
+                path: image.to_string_lossy().into_owned(),
+                close_block: Some(CloseBlock::Service),
+                ..RunningProcess::default()
+            });
+        }
+    }
+    name_processes(&mut found, all);
+    found
 }
 
 fn image_key(path: &Path) -> String {

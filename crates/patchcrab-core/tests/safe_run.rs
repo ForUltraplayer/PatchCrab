@@ -478,6 +478,7 @@ impl ServiceControl for SwitchedServices {
                 // 이 번호의 프로세스는 없다. 프로세스는 번호가 4의 배수이다.
                 pid: if on { 999_999_999 - 4 * index as u32 } else { 0 },
                 accepts_stop: true,
+                auto_start: true,
             }
         };
         Some(self.0.iter().enumerate().map(info).collect())

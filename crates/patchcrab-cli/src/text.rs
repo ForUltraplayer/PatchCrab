@@ -356,6 +356,24 @@ pub fn print_used_by(lang: Lang, processes: &[RunningProcess]) {
     }
 }
 
+/// 창을 닫는 것만으로는 끝나지 않는 프로세스에서, 먼저 멈춰야 할 프로그램이나 서비스를 적는다.
+pub fn print_restarters(lang: Lang, processes: &[RunningProcess]) {
+    let names = |pick: fn(&RunningProcess) -> Option<&String>| {
+        let mut names: Vec<&str> = processes.iter().filter_map(pick).map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        names.join(", ")
+    };
+    let parents = names(|p| p.parent_name.as_ref().filter(|_| p.respawned));
+    let services = names(|p| p.service_display_name.as_ref());
+    if !parents.is_empty() {
+        println!("    {}", tr!(lang, "core.next_close_parent", parent = parents));
+    }
+    if !services.is_empty() {
+        println!("    {}", tr!(lang, "core.next_stop_service", service = services));
+    }
+}
+
 fn print_autostart(lang: Lang, heading: &str, entries: &[AutostartEntry]) {
     if entries.is_empty() {
         return;

@@ -1,6 +1,7 @@
 //! @file model.rs
 //! @brief PatchCrab 공용 데이터 모델 · 스키마 버전 · 안정적 프로그램 ID 생성
 
+use crate::detect::install_health::InstallHealth;
 use crate::installed_release::InstalledRelease;
 use crate::message::Message;
 use chrono::NaiveDate;
@@ -914,6 +915,20 @@ impl AppConfig {
         self.unlinked.insert(canonical_key.to_string());
     }
 
+    /// winget ID를 확정한다. `None`이면 확정을 취소하고 winget이 스스로 연결한 패키지도 쓰지 않는다.
+    pub fn set_winget_link(&mut self, canonical_key: &str, package_id: Option<String>) {
+        match package_id {
+            Some(id) => {
+                self.unlinked_winget.remove(canonical_key);
+                self.winget_ids.insert(canonical_key.to_string(), id);
+            }
+            None => {
+                self.winget_ids.remove(canonical_key);
+                self.unlinked_winget.insert(canonical_key.to_string());
+            }
+        }
+    }
+
     pub fn set_link_package(&mut self, canonical_key: &str, package: Option<String>) {
         match package {
             Some(package) => self.link_packages.insert(canonical_key.to_string(), package),
@@ -1272,6 +1287,14 @@ impl CheckMeta {
     }
 }
 
+/// 같은 winget 패키지의 새 버전이 따로 설치되어 있을 때 그 항목
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupersededBy {
+    pub app_id: String,
+    pub name: String,
+    pub version: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppEntry {
     pub id: String,
@@ -1381,6 +1404,18 @@ pub struct AppEntry {
     pub own_version: Option<String>,
     #[serde(default)]
     pub install_scope: InstallScopeInfo,
+    /// 등록된 실행 파일이나 제거 프로그램 가운데 없는 것이 있음
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_health: Option<InstallHealth>,
+    /// 새 버전이 다른 항목으로 설치되어 있음. winget 연결은 그 항목에만 둔다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<SupersededBy>,
+    /// 사용자가 winget 연결을 끊음. winget이 알려 준 패키지를 쓰지 않는다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub winget_unlinked: bool,
+    /// 연결을 끊기 전의 winget 패키지. 다시 연결할 때와, winget으로만 삭제할 수 있는 프로그램을 삭제할 때 쓴다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlinked_winget_id: Option<String>,
     pub check_meta: CheckMeta,
 }
 
@@ -1528,6 +1563,9 @@ pub struct AppConfig {
     /// canonical_key -> 사용자가 확정한 winget 패키지 ID
     #[serde(default)]
     pub winget_ids: BTreeMap<String, String>,
+    /// winget이 스스로 연결한 패키지까지 쓰지 않을 canonical_key 목록
+    #[serde(default)]
+    pub unlinked_winget: BTreeSet<String>,
     /// canonical_key -> 연결한 저장소에서 버전을 비교할 패키지 이름
     #[serde(default)]
     pub link_packages: BTreeMap<String, String>,
@@ -1572,6 +1610,7 @@ impl Default for AppConfig {
             origin_hidden: BTreeSet::new(),
             manual_apps: Vec::new(),
             winget_ids: BTreeMap::new(),
+            unlinked_winget: BTreeSet::new(),
             link_packages: BTreeMap::new(),
             received_shown: BTreeSet::new(),
             language: LanguageSetting::System,

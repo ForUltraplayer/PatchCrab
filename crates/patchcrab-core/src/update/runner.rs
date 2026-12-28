@@ -7,6 +7,7 @@ use crate::diagnostics::winget_log;
 use crate::github::GitHubClient;
 use crate::installed_release::release_file_sha256;
 use crate::message::{Message, MessageCode, Param};
+use crate::detect::install_health::InstallHealth;
 use crate::detect::portable_entry::{self, EntryDetails, ModifiedPortable, ReadDetails};
 use crate::detect::registry::{self, RegistryRawEntry};
 use crate::detect::scope::{self, KnownFolders};
@@ -30,6 +31,7 @@ use crate::update::backup::{
     PreservedConfigFile,
 };
 use crate::update::close::{self, ClosePhase, CloseProgress};
+use crate::update::closed::{self, ClosedProcess};
 use crate::update::download::{self, DownloadEvent, DownloadPolicy, FailureKind};
 use crate::update::drivers::{self, DriverService, DriverState, ReadDrivers, ReadPendingFiles};
 use crate::update::host::{self, KeepAwake};
@@ -41,6 +43,7 @@ use crate::update::privilege::{self, InstallerProfile};
 use crate::update::reopen::ReopenTarget;
 use crate::update::run_lock::RunLock;
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
+use crate::update::separate_install::{self, EntryVersions, Ran, SeparateInstall};
 use crate::update::services::{self, ProgramService, ServiceControl, ServiceOutcome, ServiceRestore, Stopped};
 use crate::update::space::{self, DownloadEstimate};
 use crate::update::stored_backups;
@@ -48,6 +51,7 @@ use crate::update::staging::{self, MakeProtected, Staging};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
 use crate::update::system::{self, NoRoot, SystemRevert, SystemRunner};
 use crate::update::winget_code;
+use crate::update::winget_watch::{Downloader, ReadTransfer, Reading, Received, Step, WingetWatch};
 use crate::update::tool;
 use crate::update::verify::{self, SignerComparison, ZipLimits};
 use crate::{PatchCrabError, DEFAULT_CACHE_TTL_SECS, Result, detect, load_config, paths, product, refresh, version};
@@ -57,7 +61,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -72,6 +76,8 @@ const WATCH_POLL: Duration = Duration::from_millis(100);
 const LEFTOVER_LIMIT: Duration = Duration::from_secs(2 * 60);
 /// 설치 파일의 프로세스가 이만큼 생기지 않으면 Windows의 확인 창을 찾아보라고 안내한다.
 const PROMPT_LIMIT: Duration = Duration::from_secs(10);
+/// winget의 로그도 출력도 이만큼 읽지 못하면 단계를 모르는 것으로 보고, 멈출 수 없는 설치 중으로 알린다.
+const WINGET_STEP_LIMIT: Duration = Duration::from_secs(5);
 /// 설치가 정상으로 끝난 뒤 등록 정보가 바뀌기를 기다리는 시간
 const SETTLE_GRACE: Duration = Duration::from_secs(5);
 
@@ -165,6 +171,8 @@ pub enum BlockCode {
     SystemConflict,
     /// 다른 프로그램이 apt를 쓰고 있음
     SystemLocked,
+    /// 백신이 설치 파일을 막음. 같은 파일로 다시 시도해도 막힌다.
+    AntivirusBlocked,
 }
 
 impl BlockCode {
@@ -326,6 +334,9 @@ pub struct UpdatePlanItem {
     /// 닫기를 요청할 때 대조할 프로세스
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<RunningProcess>,
+    /// 등록된 실행 파일이나 제거 프로그램 가운데 없는 것이 있음
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_health: Option<InstallHealth>,
     /// 프로그램 폴더를 몰라 실행 중인지 확인하지 못함
     #[serde(default)]
     pub running_unknown: bool,
@@ -570,6 +581,34 @@ pub enum ProgressWait {
     WindowsPrompt,
 }
 
+/// `stage`를 묶은 단계. 새 `stage`가 생겨도 이 값은 다섯 가지뿐이다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressPhase {
+    /// 조건을 확인하고 프로그램이나 서비스를 멈추는 중
+    #[default]
+    Preparing,
+    Downloading,
+    /// 받은 파일의 해시와 서명을 확인하는 중. winget이 확인하는 것은 `installing`에 들어 있다.
+    Verifying,
+    /// 설치하거나 파일을 바꾸는 중. 권한 확인과 설치 창의 대답을 기다리는 때도 여기이다.
+    Installing,
+    /// 설치된 버전을 확인하고 서비스와 목록을 되돌리는 중
+    Finishing,
+}
+
+impl ProgressPhase {
+    pub fn of(stage: &str) -> Self {
+        match stage {
+            "download" => Self::Downloading,
+            "verify" => Self::Verifying,
+            "backup" | "apply" | "wait_prompt" | "wait_finish" => Self::Installing,
+            "post_verify" | "start_services" | "refresh" => Self::Finishing,
+            _ => Self::Preparing,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateProgressEvent {
     pub app_id: String,
@@ -580,14 +619,36 @@ pub struct UpdateProgressEvent {
     pub completed: OutcomeCounts,
     pub waiting_for: Option<ProgressWait>,
     pub stage: String,
+    #[serde(default)]
+    pub phase: ProgressPhase,
     pub cancellable: bool,
+    /// 이 항목에서 받은 크기
     pub downloaded_bytes: u64,
+    /// 이 항목의 전체 크기. 모르면 `None`이고, 그때 `downloaded_bytes`가 0이면 받은 크기도 모르는 것이다.
     pub total_bytes: Option<u64>,
-    /// 이번 실행에서 PatchCrab이 직접 받는 파일의 받은 크기와 전체 크기. winget · npm · uv가 받는 크기는 들어 있지 않다.
+    /// 이번 실행의 모든 항목에서 받은 크기와 전체 크기. winget이 받는 크기는 그 항목을 받기 시작해야 알 수 있어 그때 더한다.
     #[serde(default)]
     pub run_downloaded_bytes: u64,
     #[serde(default)]
     pub run_total_bytes: u64,
+    /// 크기를 아직 모르는 항목이 남아 있어 `run_total_bytes`가 실제보다 작음
+    #[serde(default)]
+    pub run_total_incomplete: bool,
+    /// 이 항목은 관리자 권한이 필요할 수 있고 지금은 그 권한이 없음. 실제로 기다리는 중인지는 `waiting_for`로 구분한다.
+    #[serde(default)]
+    pub elevation_needed: bool,
+    /// winget의 다운로드가 거의 진행되지 않음
+    #[serde(default)]
+    pub download_slow: bool,
+    /// 거의 받지 못한 채 지난 시간(초). `download_slow`일 때만 있다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled_secs: Option<u64>,
+    /// winget이 지금 받는 방법
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloader: Option<Downloader>,
+    /// 느릴 때 winget 설정의 `network.downloader`에 넣어 볼 값
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloader_hint: Option<Downloader>,
     pub message: String,
     pub message_i18n: Message,
 }
@@ -618,6 +679,15 @@ pub struct UpdateItemResult {
     pub network_failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_change: Option<ScopeChange>,
+    /// 새 버전이 기존 등록을 바꾸지 않고 다른 항목으로 설치됨
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separate_install: Option<SeparateInstall>,
+    /// 실행 중이라 시작하지 못한 항목에서, 막은 프로세스
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocking_processes: Vec<RunningProcess>,
+    /// 실패한 항목을 한꺼번에 다시 시도할 때 넣을지. 다시 해도 같은 이유로 막히는 항목은 거짓이다.
+    #[serde(default = "yes")]
+    pub retry_recommended: bool,
     /// 보관한 winget 로그 사본의 파일 이름
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winget_log: Option<String>,
@@ -651,6 +721,10 @@ pub struct UpdateItemResult {
     /// 이전 업데이트에서 넣었지만 새 버전에는 없는 파일. 지우지 않고 이름만 알린다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leftover_files: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl UpdateItemResult {
@@ -724,6 +798,8 @@ pub struct UpdateRuntime {
     pub fail_portable_on_rel: Option<String>,
     pub fail_rollback_on_rel: Option<String>,
     pub mock_running_processes: Option<Vec<String>>,
+    /// 실행 중인 프로세스를 이름뿐 아니라 서비스와 부모까지 정한다.
+    pub mock_running: Option<Vec<RunningProcess>>,
     pub mock_reprobed_version: Option<String>,
     pub mock_installer_command_override: Option<String>,
     pub mock_free_disk_bytes: Option<u64>,
@@ -734,6 +810,10 @@ pub struct UpdateRuntime {
     pub mock_other_account: Option<bool>,
     /// winget이 로그를 쓰는 폴더. 가짜 winget을 쓰면서 지정하지 않으면 로그를 찾지 않는다.
     pub winget_log_dir: Option<PathBuf>,
+    /// winget이 받는 파일의 크기 대신 읽을 값
+    pub read_transfer: Option<ReadTransfer>,
+    /// 느린 다운로드로 볼 때까지의 시간
+    pub slow_after: Option<Duration>,
     pub zip_limits: Option<ZipLimits>,
     /// 실제 제거 목록 대신 읽을 값
     pub read_registry: Option<ReadRegistry>,
@@ -994,6 +1074,7 @@ async fn prepare_plan(
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(ScanRequired)))?;
 
     let config = load_config(paths).unwrap_or_default();
+    let closed = closed::load(paths);
     let running_as_admin = for_admin || runtime.map_or_else(sys::is_process_elevated, UpdateRuntime::running_as_admin);
     let other_account = runtime.map_or_else(sys::is_other_account, UpdateRuntime::other_account);
     let service_control = runtime.map_or_else(|| services::system(), UpdateRuntime::services);
@@ -1256,7 +1337,7 @@ async fn prepare_plan(
 
         let scope = RunningScope { app, apps: &snapshot.apps, config: &config, services: service_control };
         let own_handling = installer_stops_services(app, method, facts, selected_asset.as_ref(), running_as_admin);
-        let running = check_running(&scope, runtime, own_handling);
+        let running = check_running(&scope, runtime, own_handling, running_as_admin, &closed);
         if block_code.is_none() && !running_as_admin && !running.services.is_empty() {
             block_code = Some(BlockCode::AdminRequired);
             blocked_reason = Some(service_needs_admin(&running.services));
@@ -1341,6 +1422,7 @@ async fn prepare_plan(
                 _ => app.package.as_ref().filter(|_| method.is_tool()).and_then(|p| p.update_command.clone()),
             },
             install_location: app.install_location.clone(),
+            install_health: app.install_health.clone(),
             selected_asset,
             asset_candidates,
             needs_asset_selection,
@@ -1561,11 +1643,18 @@ pub(crate) async fn refresh_after(
             completed: OutcomeCounts::of(&summary.results),
             waiting_for: None,
             stage: "refresh".into(),
+            phase: ProgressPhase::Finishing,
             cancellable: false,
             downloaded_bytes: 0,
             total_bytes: None,
             run_downloaded_bytes: 0,
             run_total_bytes: 0,
+            run_total_incomplete: false,
+            elevation_needed: false,
+            download_slow: false,
+            stalled_secs: None,
+            downloader: None,
+            downloader_hint: None,
             message: message.to_string(),
             message_i18n: message,
         });
@@ -1628,6 +1717,7 @@ pub(crate) async fn run_plan(
     // 한 명령으로 함께 실행한 배포판 패키지의 결과. 차례가 된 항목부터 꺼내 쓴다.
     let service_control = runtime.services();
     let mut system_results: HashMap<String, UpdateItemResult> = HashMap::new();
+    let transfers = Mutex::new(RunTransfers::new(&plan.items));
     for (index, item) in plan.items.iter().enumerate() {
         if let Some(res) = system_results.remove(&item.app_id) {
             record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
@@ -1653,11 +1743,20 @@ pub(crate) async fn run_plan(
             break;
         }
         let completed = OutcomeCounts::of(&results);
-        let sizes = |items: &[UpdatePlanItem]| -> u64 { items.iter().filter_map(|i| i.selected_asset.as_ref()).map(|a| a.size).sum() };
-        let (received_before, run_total_bytes) = (sizes(&plan.items[..index]), sizes(&plan.items));
-        let emit = |stage: &str, cancellable: bool, dl: u64, total: Option<u64>, msg: Message| {
+        let elevation_needed = item.requires_admin && !running_as_admin;
+        // winget이 받는 동안에는 받는 방법과 멈춘 시간까지 함께 알린다.
+        let send = |stage: &str, cancellable: bool, dl: u64, total: Option<u64>, winget: Option<&Reading>, msg: Message| {
             rec.stage(&item.app_id, stage);
+            let run = {
+                let mut transfers = transfers.lock().unwrap_or_else(|e| e.into_inner());
+                if stage == "download" {
+                    transfers.update(index, dl, total);
+                }
+                transfers.sum(index)
+            };
             if let Some(cb) = on_progress {
+                let stalled = winget.and_then(|w| w.stalled);
+                let downloader = winget.and_then(Reading::downloader);
                 cb(UpdateProgressEvent {
                     app_id: item.app_id.clone(),
                     app_name: item.app_name.clone(),
@@ -1675,23 +1774,31 @@ pub(crate) async fn run_plan(
                         | UpdateMethod::Flatpak
                         | UpdateMethod::Snap
                         | UpdateMethod::GithubDeb
-                            if item.requires_admin && !running_as_admin =>
+                            if elevation_needed =>
                         {
                             Some(ProgressWait::AdminApproval)
                         }
                         _ => None,
                     },
                     stage: stage.to_string(),
+                    phase: ProgressPhase::of(stage),
                     cancellable,
                     downloaded_bytes: dl,
                     total_bytes: total,
-                    run_downloaded_bytes: (received_before + dl).min(run_total_bytes),
-                    run_total_bytes,
+                    run_downloaded_bytes: run.received,
+                    run_total_bytes: run.total,
+                    run_total_incomplete: run.incomplete,
+                    elevation_needed,
+                    download_slow: stalled.is_some(),
+                    stalled_secs: stalled.map(|s| s.as_secs()),
+                    downloader,
+                    downloader_hint: stalled.and(Some(Downloader::Wininet)).filter(|hint| downloader != Some(*hint)),
                     message: msg.to_string(),
                     message_i18n: msg,
                 });
             }
         };
+        let emit = |stage: &str, cancellable: bool, dl: u64, total: Option<u64>, msg: Message| send(stage, cancellable, dl, total, None, msg);
 
         let Some(app_idx) = snapshot.apps.iter().position(|a| a.id == item.app_id) else {
             results.push(make_result(
@@ -1815,7 +1922,7 @@ pub(crate) async fn run_plan(
 
         // 안전 게이트 확인 (우회 불가 차단 먼저 검사)
         let scope = RunningScope { app: &app, apps: &snapshot.apps, config: &config, services: service_control };
-        let mut gate = check_safety_gates(item, &scope, options, runtime);
+        let mut gate = check_safety_gates(item, &scope, options, runtime, &closed::load(paths));
         let mut reopen_command = None;
         if options.close_running && gate.as_ref().is_some_and(|(code, ..)| *code == BlockCode::RunningProcess) {
             emit("close", false, 0, None, msg!(ProgressClosing, name = &app.name));
@@ -1830,18 +1937,27 @@ pub(crate) async fn run_plan(
             let closed =
                 close::request_or_force(&scope, options.force_close, close::CLI_TOTAL_LIMIT, &stopped, &on_wait);
             rec.log.write(&closed.log_event(options.force_close));
+            closed::record(paths, &closed);
             reopen_command = closed.reopen.as_ref().filter(|_| closed.closed).map(ReopenTarget::command);
-            gate = check_safety_gates(item, &scope, options, runtime);
+            gate = check_safety_gates(item, &scope, options, runtime, &closed::load(paths));
         }
         // 멈출 서비스는 여기서 한 번만 읽는다. 위의 확인을 거친 뒤에 켜진 서비스도 같은 조건으로 다시 본다.
         let own_handling =
             installer_stops_services(&app, item.method, item.installer, item.selected_asset.as_ref(), running_as_admin);
         let services = match gate {
             Some(_) => Vec::new(),
-            None => check_running(&scope, Some(runtime), own_handling).services,
+            None => check_running(&scope, Some(runtime), own_handling, running_as_admin, &[]).services,
         };
         let gate = gate.or_else(|| service_gate(&services, item, options, running_as_admin));
-        if let Some((code, msg, next)) = gate {
+        if let Some((code, mut msg, mut next)) = gate {
+            let mut blocking_processes = Vec::new();
+            if code == BlockCode::RunningProcess {
+                blocking_processes = check_running(&scope, Some(runtime), own_handling, running_as_admin, &closed::load(paths)).processes;
+                // 막은 뒤 그사이에 끝났으면 처음에 읽은 이유를 그대로 알린다.
+                if !blocking_processes.is_empty() {
+                    (msg, next) = running_reason(&blocking_processes);
+                }
+            }
             let blocked = make_result(
                 item,
                 HistoryOutcome::Failed,
@@ -1855,7 +1971,7 @@ pub(crate) async fn run_plan(
                 None,
                 Vec::new(),
             );
-            let res = UpdateItemResult { reopen_command, ..blocked };
+            let res = UpdateItemResult { reopen_command, blocking_processes, ..blocked };
             record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
             results.push(res);
             continue;
@@ -1871,7 +1987,7 @@ pub(crate) async fn run_plan(
                 emit("stop_services", false, 0, None, msg!(ProgressStopServices, services = service_names(&services)));
                 rec.services(&services);
                 let gone = || {
-                    let check = check_running(&scope, Some(runtime), own_handling);
+                    let check = check_running(&scope, Some(runtime), own_handling, running_as_admin, &[]);
                     check.processes.is_empty() && check.services.is_empty()
                 };
                 match Stopped::stop(control, &services, &gone) {
@@ -1901,7 +2017,7 @@ pub(crate) async fn run_plan(
         };
 
         let res = match item.method {
-            UpdateMethod::Winget => run_winget_update(paths, &rec, item, &scope, &known_entries, options, runtime, &emit).await,
+            UpdateMethod::Winget => run_winget_update(paths, &rec, item, &scope, &known_entries, &cancel, options, runtime, &send).await,
             UpdateMethod::Npm | UpdateMethod::Uv => Box::pin(run_tool_update(paths, &rec, &config, item, &app, &emit)).await,
             UpdateMethod::Apt | UpdateMethod::Flatpak | UpdateMethod::Snap => {
                 let mut batch = vec![(item, &app)];
@@ -1916,7 +2032,7 @@ pub(crate) async fn run_plan(
                     // 조건에 막힌 항목은 차례가 되었을 때 그 이유를 결과로 남긴다.
                     if same_command
                         && other_app.latest_version_raw == other.to_version
-                        && check_safety_gates(other, &scope, &given, runtime).is_none()
+                        && check_safety_gates(other, &scope, &given, runtime, &[]).is_none()
                     {
                         batch.push((other, other_app));
                     }
@@ -1938,7 +2054,7 @@ pub(crate) async fn run_plan(
             }
         };
 
-        let res = with_install_state(res, &app, &known_entries, runtime).await;
+        let res = blame_antivirus(with_install_state(res, &app, &known_entries, runtime).await);
         let mut res = match &driver_before {
             Some(before) => judge_driver(res, &app, before, &runtime.driver_state()),
             None => res,
@@ -2105,9 +2221,11 @@ fn is_user_portable_winget(app: &AppEntry) -> bool {
 fn apply_verified_version(app: &mut AppEntry, res: &UpdateItemResult, paths: &AppPaths, config: &AppConfig) -> bool {
     // npm · uv와 배포판 패키지는 실패해도 다시 읽은 버전이 실제 상태이다.
     let reread = res.method.is_tool() || app.system_package.is_some();
+    // 새 버전은 다른 항목이므로 이 항목의 버전은 그대로이다. 목록은 실행을 마친 뒤 다시 읽는다.
     let Some(new_ver) = res
         .verified_version
         .as_ref()
+        .filter(|_| res.separate_install.is_none())
         .filter(|_| reread || matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired))
     else {
         return false;
@@ -2172,11 +2290,26 @@ async fn with_install_state(
 
 /// 폴더를 몰라 확인하지 못한 것은 막지 않고 계획에 표시만 한다.
 /// `installer_stops_services`이면 일반 권한에서는 서비스를 설치 파일에 맡기고 묻거나 막지 않는다.
-fn check_running(scope: &RunningScope<'_>, runtime: Option<&UpdateRuntime>, installer_stops_services: bool) -> RunningCheck {
-    let mut check = match runtime.and_then(|r| r.mock_running_processes.as_ref()) {
-        Some(names) => RunningCheck::named(names),
-        None => scope.check(),
+/// `as_admin`이면 일반 권한에서는 보이지 않는 서비스까지 찾는다. 관리자 권한으로 이어서 실행할 계획도 실제로 실행할 때와 같게 판정한다.
+fn check_running(
+    scope: &RunningScope<'_>,
+    runtime: Option<&UpdateRuntime>,
+    installer_stops_services: bool,
+    as_admin: bool,
+    closed: &[ClosedProcess],
+) -> RunningCheck {
+    let mut check = match runtime.map(|r| (&r.mock_running, &r.mock_running_processes)) {
+        Some((Some(processes), _)) => RunningCheck { processes: processes.clone(), ..RunningCheck::default() },
+        Some((None, Some(names))) => RunningCheck::named(names),
+        _ => {
+            let mut check = scope.check();
+            if as_admin {
+                scope.add_services(&mut check);
+            }
+            check
+        }
     };
+    closed::mark(&mut check.processes, &scope.app.id, closed);
     if installer_stops_services {
         check.services.clear();
     }
@@ -2206,11 +2339,32 @@ fn installer_stops_services(
     windows_installer && !running_as_admin
 }
 
+/// 실행 중인 프로세스 때문에 막은 이유와 다음 행동. 창을 닫아도 소용없는 프로세스는 무엇을 멈춰야 하는지 알린다.
+fn running_reason(processes: &[RunningProcess]) -> (Message, Message) {
+    let list = |names: Vec<&str>| {
+        let mut names = names;
+        names.sort_unstable();
+        names.dedup();
+        names.join(", ")
+    };
+    let names = list(processes.iter().map(|p| p.name.as_str()).collect());
+    let parents = list(processes.iter().filter(|p| p.respawned).filter_map(|p| p.parent_name.as_deref()).collect());
+    if !parents.is_empty() {
+        return (msg!(ResultProcessReopened, processes = names, parent = &parents), msg!(NextCloseParent, parent = parents));
+    }
+    let services = list(processes.iter().filter_map(|p| p.service_display_name.as_deref()).collect());
+    if !services.is_empty() {
+        return (msg!(ResultServiceProcessRunning, processes = names, service = &services), msg!(NextStopService, service = services));
+    }
+    (msg!(ResultAppRunning, processes = names), msg!(NextCloseApp))
+}
+
 fn check_safety_gates(
     item: &UpdatePlanItem,
     scope: &RunningScope<'_>,
     options: &UpdateExecuteOptions,
     runtime: &UpdateRuntime,
+    closed: &[ClosedProcess],
 ) -> Option<(BlockCode, Message, Message)> {
     let app = scope.app;
     let running_as_admin = runtime.running_as_admin();
@@ -2388,14 +2542,10 @@ fn check_safety_gates(
     }
     let own_handling =
         installer_stops_services(app, item.method, item.installer, item.selected_asset.as_ref(), running_as_admin);
-    let check = check_running(scope, Some(runtime), own_handling);
-    let running = check.names();
-    if !running.is_empty() {
-        return Some((
-            BlockCode::RunningProcess,
-            msg!(ResultAppRunning, processes = running.join(", ")),
-            msg!(NextCloseApp),
-        ));
+    let check = check_running(scope, Some(runtime), own_handling, running_as_admin, closed);
+    if !check.processes.is_empty() {
+        let (reason, next) = running_reason(&check.processes);
+        return Some((BlockCode::RunningProcess, reason, next));
     }
     service_gate(&check.services, item, options, running_as_admin)
 }
@@ -2958,18 +3108,20 @@ async fn verify_earlier_winget(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_winget_update<F>(
     paths: &AppPaths,
     rec: &Arc<Recorder>,
     item: &UpdatePlanItem,
     scope: &RunningScope<'_>,
     known_entries: &HashSet<String>,
+    cancel: &AtomicBool,
     options: &UpdateExecuteOptions,
     runtime: &UpdateRuntime,
-    emit: &F,
+    send: &F,
 ) -> UpdateItemResult
 where
-    F: Fn(&str, bool, u64, Option<u64>, Message) + Sync,
+    F: Fn(&str, bool, u64, Option<u64>, Option<&Reading>, Message) + Sync,
 {
     let result = |outcome, block_code, reason, next| {
         make_result(
@@ -2989,13 +3141,7 @@ where
     let Some(pkg_id) = item.winget_id.as_deref().filter(|s| !s.is_empty()) else {
         return result(HistoryOutcome::Failed, None, msg!(ResultWingetIdMissing), Some(msg!(NextRefreshList)));
     };
-    emit(
-        "apply",
-        false,
-        0,
-        None,
-        msg!(ProgressWingetRun, package_id = pkg_id),
-    );
+    send("prepare", false, 0, None, None, msg!(ProgressWingetPrepare, package_id = pkg_id));
     let mut cmd = Command::new(runtime.winget_exe());
     cmd.args(["upgrade", "--id", pkg_id, "--exact"]);
     if let Some(src) = item.winget_source.as_deref() {
@@ -3036,8 +3182,35 @@ where
     let logs = winget_log::Before::read(log_dir);
     let started = Instant::now();
     let mut watch = RunWatch::start(scope, known_entries, runtime, rec);
-    let (code, output) = match run_watched(cmd, &mut watch.processes).await {
-        Ok(done) => done,
+    let mut winget = WingetWatch::new(&logs, pkg_id, runtime.read_transfer.clone(), runtime.slow_after);
+    let mut received = Received::default();
+    let mut told = Some(("prepare", received, None));
+    let mut follow = |output: &str| {
+        let reading = winget.read(output);
+        received = reading.received.unwrap_or(received);
+        let stalled = reading.stalled.map(|s| s.as_secs());
+        let (stage, message) = match &reading.step {
+            Some(Step::Downloading(_)) => ("download", match stalled {
+                Some(seconds) => msg!(ProgressWingetDownloadSlow, package_id = pkg_id, seconds = seconds as usize),
+                None => msg!(ProgressWingetDownload, package_id = pkg_id),
+            }),
+            Some(Step::Preparing) => ("prepare", msg!(ProgressWingetPrepare, package_id = pkg_id)),
+            None if started.elapsed() < WINGET_STEP_LIMIT => ("prepare", msg!(ProgressWingetPrepare, package_id = pkg_id)),
+            Some(Step::Installing) | None => ("apply", msg!(ProgressWingetRun, package_id = pkg_id)),
+        };
+        if told.replace((stage, received, stalled)) != Some((stage, received, stalled)) {
+            send(stage, reading.can_cancel(), received.bytes, received.total, Some(&reading), message);
+        }
+        cancel.load(Ordering::Relaxed) && reading.can_cancel()
+    };
+    let (code, output, stopped) = match run_watched(cmd, &mut watch.processes, &mut follow).await {
+        Ok(done) => {
+            // 마지막으로 읽은 뒤에 적힌 단계까지 알린다.
+            if !done.2 {
+                follow(&done.1);
+            }
+            done
+        }
         Err(e) => {
             return result(
                 HistoryOutcome::Failed,
@@ -3052,14 +3225,13 @@ where
     let kind = sys::classify_winget_exit_code(code);
     let installer_exit_code = winget_code::installer_exit_code(&output);
     let log_name = format!("{}-{}", rec.run_id, app_file_name(pkg_id));
-    let winget_log = (code != 0)
-        .then(|| logs.save_excerpt(paths, rec.log.redactor(), &log_name, "upgrade", pkg_id))
-        .flatten();
+    let save_log = || logs.save_excerpt(paths, rec.log.redactor(), &log_name, "upgrade", pkg_id);
+    let winget_log = if code == 0 { None } else { save_log() };
     rec.log.write(&Event::Command {
         app_id: &item.app_id,
         program: "winget",
         args: &args,
-        exit_code: Some(code),
+        exit_code: Some(code).filter(|_| !stopped),
         elapsed_ms: started.elapsed().as_millis() as u64,
         installer_exit_code: installer_exit_code.as_deref(),
         winget_log: winget_log.as_deref(),
@@ -3075,7 +3247,14 @@ where
             Some(msg!(NextApproveAdmin)),
         )
     };
+    let antivirus = [Some(code), installer_exit].into_iter().flatten().find(|c| winget_code::is_antivirus_block(*c));
     let attempt = match kind {
+        _ if stopped => result(HistoryOutcome::UserCancelled, Some(BlockCode::UserCancelled), msg!(ResultDownloadCancelled), None),
+        _ if let Some(code) = antivirus => failed(
+            Some(BlockCode::AntivirusBlocked),
+            msg!(ResultAntivirusBlocked, code = winget_code::display(code)),
+            msg!(NextCheckAntivirus),
+        ),
         WingetExitKind::Success => result(
             HistoryOutcome::NeedsVerification,
             None,
@@ -3154,24 +3333,62 @@ where
         },
     };
 
-    emit(
-        "post_verify",
-        false,
-        0,
-        None,
-        msg!(ProgressPostVerify),
-    );
-    let ended_well = matches!(kind, WingetExitKind::Success);
+    let emit = |stage: &str, cancellable: bool, _: u64, _: Option<u64>, message: Message| {
+        send(stage, cancellable, received.bytes, received.total, None, message);
+    };
+    emit("post_verify", false, 0, None, msg!(ProgressPostVerify));
+    let ended_well = matches!(kind, WingetExitKind::Success) && !stopped;
     let attempt = UpdateItemResult {
-        exit_code: Some(code),
+        exit_code: Some(code).filter(|_| !stopped),
         installer_exit_code,
         network_failed: winget_code::is_network_failure(code),
         winget_log,
         ..attempt
     };
-    let settled = settle(item, scope.app, known_entries, runtime, &mut watch, ended_well, emit).await;
-    let concluded = conclude(item, scope.app, attempt, settled, watch.program_dir.as_deref());
-    UpdateItemResult { scope_change: watch.scope_change(scope.app, runtime), ..concluded }
+    let settled = settle(item, scope.app, known_entries, runtime, &mut watch, ended_well, &emit).await;
+    let separate = match watch.entries_before.as_ref().zip(item.to_version.as_deref()) {
+        Some((before, target)) if ended_well && !settled.still_running && !reached_target(item, settled.probe.version()) => {
+            let associated = logs.text("upgrade", pkg_id).and_then(|text| winget_log::associated_entry(&text));
+            let ran = Ran { app: scope.app, package_id: pkg_id, target, before, associated: associated.as_ref() };
+            let after = runtime.registry();
+            match ran.in_registry(&after) {
+                Some(found) => Some(found),
+                None => winget::query_installed_id_with(&runtime.winget_exe(), pkg_id, item.winget_source.as_deref())
+                    .await
+                    .ok()
+                    .and_then(|listed| ran.in_store_packages(&listed, &after)),
+            }
+        }
+        _ => None,
+    };
+    let concluded = match separate {
+        Some(found) => installed_separately(attempt, settled.basis, found),
+        None => conclude(item, scope.app, attempt, settled, watch.program_dir.as_deref()),
+    };
+    let winget_log = match concluded.outcome {
+        // 설치는 끝났다는데 버전을 확인하지 못했을 때도 winget이 무엇을 했는지 남긴다.
+        HistoryOutcome::NeedsVerification => concluded.winget_log.clone().or_else(save_log),
+        _ => concluded.winget_log.clone(),
+    };
+    UpdateItemResult { scope_change: watch.scope_change(scope.app, runtime), winget_log, ..concluded }
+}
+
+/// 새 버전이 다른 항목으로 설치된 것을 확인한 결과. 기존 항목이 남아 있으면 사용자가 지우도록 안내한다.
+fn installed_separately(attempt: UpdateItemResult, basis: StateBasis, found: SeparateInstall) -> UpdateItemResult {
+    let reason = msg!(ResultInstalledSeparately, name = &found.name, version = found.version.as_deref().unwrap_or("-"));
+    let (next_action, next_action_i18n) = sentence(found.previous_remains.then(|| msg!(NextRemoveOldVersion, name = &attempt.app_name)));
+    UpdateItemResult {
+        outcome: HistoryOutcome::Succeeded,
+        state_basis: Some(basis),
+        verified_version: found.version.clone(),
+        block_code: None,
+        reason: reason.to_string(),
+        reason_i18n: Some(reason),
+        next_action,
+        next_action_i18n,
+        separate_install: Some(found),
+        ..attempt
+    }
 }
 
 /// 새 버전의 설치 파일에 모두 언어가 정해져 있으면 그 언어들
@@ -3182,7 +3399,12 @@ fn only_locales(app: &AppEntry) -> Option<String> {
 
 /// 명령을 실행하는 동안 하위 프로세스를 추적하고, 명령이 끝나면 종료 코드와 출력을 돌려준다.
 /// 하위 프로세스가 출력 연결을 물려받을 수 있으므로 출력이 닫히기를 끝까지 기다리지 않는다.
-async fn run_watched(mut cmd: Command, watch: &mut ProcessWatch) -> std::io::Result<(i32, String)> {
+/// `on_tick`은 지금까지의 출력을 받고, 참을 돌려주면 명령과 하위 프로세스를 끝낸다. 끝냈는지를 함께 돌려준다.
+async fn run_watched(
+    mut cmd: Command,
+    watch: &mut ProcessWatch,
+    on_tick: &mut (dyn FnMut(&str) -> bool + Send),
+) -> std::io::Result<(i32, String, bool)> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -3192,8 +3414,10 @@ async fn run_watched(mut cmd: Command, watch: &mut ProcessWatch) -> std::io::Res
         watch.add_root(pid);
     }
     let stdout = child.stdout.take();
+    let output: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let so_far = || String::from_utf8_lossy(&output.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    let into = output.clone();
     let read = tokio::spawn(async move {
-        let mut buf = Vec::new();
         if let Some(mut stdout) = stdout {
             let mut chunk = [0u8; 4096];
             // 2초 동안 새 출력이 없고 명령이 끝났으면 호출한 쪽이 이 작업을 버린다.
@@ -3201,23 +3425,27 @@ async fn run_watched(mut cmd: Command, watch: &mut ProcessWatch) -> std::io::Res
                 if n == 0 {
                     break;
                 }
-                buf.extend_from_slice(&chunk[..n]);
+                into.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
             }
         }
-        buf
     });
+    let mut stopped = false;
     let status = loop {
         tokio::select! {
             status = child.wait() => break status?,
-            () = tokio::time::sleep(WATCH_POLL) => watch.refresh(),
+            () = tokio::time::sleep(WATCH_POLL) => {
+                watch.refresh();
+                if !stopped && on_tick(&so_far()) {
+                    stopped = true;
+                    // 이미 끝났으면 위에서 종료 코드를 읽는다.
+                    let _ = child.start_kill();
+                    watch.terminate();
+                }
+            }
         }
     };
-    let output = tokio::time::timeout(Duration::from_secs(2), read)
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .unwrap_or_default();
-    Ok((status.code().unwrap_or(-1), String::from_utf8_lossy(&output).into_owned()))
+    let _ = tokio::time::timeout(Duration::from_secs(2), read).await;
+    Ok((status.code().unwrap_or(-1), so_far(), stopped))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3936,8 +4164,8 @@ where
                 cmd.arg(&installer);
                 #[cfg(windows)]
                 cmd.creation_flags(CREATE_NO_WINDOW);
-                match run_watched(cmd, &mut watch.processes).await {
-                    Ok((code, _)) => ShellExecOutcome::Exited(code),
+                match run_watched(cmd, &mut watch.processes, &mut |_| false).await {
+                    Ok((code, ..)) => ShellExecOutcome::Exited(code),
                     Err(e) => ShellExecOutcome::Failed(msg!(InstallerLaunchFailed, detail = e)),
                 }
             } else {
@@ -4030,6 +4258,15 @@ where
                     return result(HistoryOutcome::Failed, None, reason, Some(msg!(NextCheckAdminApproval)));
                 }
                 ShellExecOutcome::Exited(code) if sys::is_user_cancelled_code(code) => (cancelled(), false),
+                ShellExecOutcome::Exited(code) if winget_code::is_antivirus_block(code) => (
+                    result(
+                        HistoryOutcome::Failed,
+                        Some(BlockCode::AntivirusBlocked),
+                        msg!(ResultAntivirusBlocked, code = winget_code::display(code)),
+                        Some(msg!(NextCheckAntivirus)),
+                    ),
+                    false,
+                ),
                 ShellExecOutcome::Exited(code) if sys::is_reboot_required_code(code) => (
                     result(
                         HistoryOutcome::RebootRequired,
@@ -4107,6 +4344,58 @@ fn replacement_of(stage: &Path, target: &Path, installed: Option<&Path>) -> Opti
         .or_else(|| backup::find_replacement_exe_in_dir(stage, &name).ok())
 }
 
+/// 이번 실행의 모든 항목에서 받은 크기와 전체 크기. winget은 받기 시작해야 크기를 알려 준다.
+struct RunTransfers(Vec<(u64, Option<u64>)>);
+
+struct RunBytes {
+    received: u64,
+    total: u64,
+    incomplete: bool,
+}
+
+impl RunTransfers {
+    fn new(items: &[UpdatePlanItem]) -> Self {
+        Self(items.iter().map(|i| (0, i.selected_asset.as_ref().map(|a| a.size))).collect())
+    }
+
+    fn update(&mut self, index: usize, received: u64, total: Option<u64>) {
+        let item = &mut self.0[index];
+        *item = (received, item.1.or(total));
+    }
+
+    /// 끝난 항목은 받다가 멈췄어도 전체를 받은 것으로 세어 진행률이 뒤로 가지 않게 한다.
+    fn sum(&self, index: usize) -> RunBytes {
+        let size = |(received, total): &(u64, Option<u64>)| total.unwrap_or(*received);
+        let total: u64 = self.0.iter().map(size).sum();
+        RunBytes {
+            received: (self.0[..index].iter().map(size).sum::<u64>() + self.0[index].0).min(total),
+            total,
+            incomplete: self.0[index..].iter().any(|(_, total)| total.is_none()),
+        }
+    }
+}
+
+/// 받은 파일을 읽거나 옮기거나 실행하지 못한 이유가 백신이면 그렇게 알린다.
+/// 이 오류는 여러 단계에서 Windows의 문장으로 돌아오며, 문장의 언어와 관계없이 끝에 오류 번호가 붙는다.
+fn blame_antivirus(res: UpdateItemResult) -> UpdateItemResult {
+    let code = [winget_code::VIRUS_INFECTED, winget_code::VIRUS_DELETED].into_iter().find(|code| {
+        res.reason.contains(&format!("(os error {code})"))
+            || res.reason_i18n.as_ref().is_some_and(|m| *m == msg!(InstallerLaunchFailedCode, code = *code as u32))
+    });
+    let Some(code) = code.filter(|_| res.outcome == HistoryOutcome::Failed && res.block_code.is_none()) else { return res };
+    let reason = msg!(ResultAntivirusBlocked, code = winget_code::display(code));
+    let (next_action, next_action_i18n) = sentence(Some(msg!(NextCheckAntivirus)));
+    UpdateItemResult {
+        block_code: Some(BlockCode::AntivirusBlocked),
+        retry_recommended: false,
+        reason: reason.to_string(),
+        reason_i18n: Some(reason),
+        next_action,
+        next_action_i18n,
+        ..res
+    }
+}
+
 /// 명령을 실행하기 직전의 상태와 추적할 하위 프로세스.
 struct RunWatch {
     processes: ProcessWatch,
@@ -4114,8 +4403,8 @@ struct RunWatch {
     program_dir: Option<PathBuf>,
     /// 실행하기 전부터 없던 프로그램을 업데이트가 지운 것으로 보지 않는다.
     missing_before: bool,
-    /// 실행하기 직전의 제거 목록 등록 이름(소문자). 대신 넣은 버전을 쓰는 시험에서는 비교하지 않는다.
-    entries_before: Option<HashSet<String>>,
+    /// 실행하기 직전의 제거 목록 등록 이름(소문자)과 버전. 대신 넣은 버전을 쓰는 시험에서는 비교하지 않는다.
+    entries_before: Option<EntryVersions>,
     traces_before: Traces,
 }
 
@@ -4139,7 +4428,7 @@ impl RunWatch {
             program_dir,
             missing_before,
             traces_before: Traces::read(scope.app, known_entries, entries.as_deref(), runtime),
-            entries_before: entries.map(|e| e.iter().map(|e| e.arp_id.to_ascii_lowercase()).collect()),
+            entries_before: entries.map(|e| separate_install::versions(&e)),
         }
     }
 
@@ -4157,7 +4446,7 @@ impl RunWatch {
         let after = runtime.registry();
         let to = after
             .iter()
-            .filter(|e| !before.contains(&e.arp_id.to_ascii_lowercase()))
+            .filter(|e| !before.contains_key(&e.arp_id.to_ascii_lowercase()))
             .filter(|e| zone::same_program_name(&e.display_name, &app.name))
             .filter_map(|e| scope::of_entry(&e.arp_id))
             .find(|scope| *scope != from)?;
@@ -4182,13 +4471,7 @@ struct Settled {
 
 fn reached_target(item: &UpdatePlanItem, version: Option<&str>) -> bool {
     let target = item.to_version.as_deref().unwrap_or("");
-    !target.is_empty()
-        && version.is_some_and(|v| {
-            matches!(
-                version::compare_versions(v, target),
-                version::VersionCompare::Equal | version::VersionCompare::Newer
-            )
-        })
+    !target.is_empty() && version.is_some_and(|v| version::reaches(v, target))
 }
 
 /// 제거 프로그램의 복사본이 아직 지우는 중이면 "그대로 있음"으로 잘못 읽는다. 하위 프로세스가 모두 끝난 뒤 판정한다.
@@ -4530,16 +4813,7 @@ fn classify_post_verify(
     backup_id: Option<String>,
     preserved_config_files: Vec<PreservedConfigFile>,
 ) -> UpdateItemResult {
-    let target = item.to_version.as_deref().unwrap_or("");
-    let version_advanced = new_ver.as_deref().is_some_and(|nv| {
-        if target.is_empty() {
-            return false;
-        }
-        matches!(
-            version::compare_versions(nv, target),
-            version::VersionCompare::Equal | version::VersionCompare::Newer
-        )
-    });
+    let version_advanced = reached_target(item, new_ver.as_deref());
 
     if sys::is_reboot_required_code(exit_code) {
         return make_result(
@@ -4653,6 +4927,9 @@ fn make_result(
         installer_exit_code: None,
         network_failed: false,
         scope_change: None,
+        separate_install: None,
+        blocking_processes: Vec::new(),
+        retry_recommended: block_code != Some(BlockCode::AntivirusBlocked),
         winget_log: None,
         install_sign: None,
         reinstall_command: None,
@@ -4710,6 +4987,7 @@ fn record_history_nonfatal(
         version_after: res.verified_version.clone(),
         target_version: res.to_version.clone(),
         winget_log: res.winget_log.clone(),
+        separate_install: res.separate_install.clone(),
         install_sign: res.install_sign,
     }) {
         Ok(Some(corrupt_path)) => warnings.push(msg!(HistoryCorruptPreserved, path = corrupt_path)),
@@ -4753,6 +5031,7 @@ pub async fn rollback_any(
         state_basis: None,
         exit_code: None,
         version_after: None,
+        winget_log: None,
         reason: Some(&reason),
     }));
     rec.finish(None, 0);
@@ -5036,6 +5315,7 @@ fn finish_rollback(paths: &AppPaths, backup: BackupRecord) -> RollbackOutcome {
         version_after: None,
         target_version: None,
         winget_log: None,
+        separate_install: None,
         install_sign: None,
     }) {
         Ok(Some(corrupt)) => Some(msg!(HistoryCorruptPreserved, path = corrupt)),
@@ -5066,6 +5346,7 @@ mod tests {
             winget_source: None,
             release_url: None,
             command: None,
+            install_health: None,
             install_location: None,
             selected_asset: None,
             asset_candidates: vec![],

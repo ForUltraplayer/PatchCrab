@@ -28,6 +28,7 @@ fn service(name: &str, image: &str, pid: u32) -> ServiceInfo {
         state: ServiceState::Running,
         pid,
         accepts_stop: true,
+        auto_start: true,
     }
 }
 
@@ -83,8 +84,7 @@ fn process(pid: u32, path: &str) -> RunningProcess {
         started_at: Some("1".into()),
         name: file_name(Path::new(path)),
         path: path.into(),
-        started_by: None,
-        close_block: None,
+        ..RunningProcess::default()
     }
 }
 

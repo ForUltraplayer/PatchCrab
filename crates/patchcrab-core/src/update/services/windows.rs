@@ -7,7 +7,7 @@ use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SERVICE_DOES_NOT_EXI
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ControlService, ENUM_SERVICE_STATUS_PROCESSW, EnumDependentServicesW, EnumServicesStatusExW,
     OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatus, SC_ENUM_PROCESS_INFO,
-    SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_STOP,
+    SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACCEPT_STOP, SERVICE_AUTO_START, SERVICE_CONTROL_STOP,
     SERVICE_ENUMERATE_DEPENDENTS, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START,
     SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_WIN32, StartServiceW,
 };
@@ -67,7 +67,8 @@ pub(super) fn image_of(command: &str) -> Option<PathBuf> {
     Some(PathBuf::from(crate::uninstall::expand_env(path))).filter(|p| p.is_absolute())
 }
 
-fn image(service: &Handle) -> Option<PathBuf> {
+/// 등록된 실행 파일과, 저절로 켜지는지
+fn config(service: &Handle) -> Option<(Option<PathBuf>, bool)> {
     let mut needed = 0u32;
     unsafe { QueryServiceConfigW(service.0, std::ptr::null_mut(), 0, &mut needed) };
     let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
@@ -76,7 +77,8 @@ fn image(service: &Handle) -> Option<PathBuf> {
     if buf.is_empty() || ok == 0 {
         return None;
     }
-    image_of(&unsafe { read((*config).lpBinaryPathName) })
+    let (command, start_type) = unsafe { (read((*config).lpBinaryPathName), (*config).dwStartType) };
+    Some((image_of(&command), start_type == SERVICE_AUTO_START))
 }
 
 impl ServiceControl for System {
@@ -115,7 +117,7 @@ impl ServiceControl for System {
                 let entry = &*entries.add(i);
                 (read(entry.lpServiceName), read(entry.lpDisplayName), entry.ServiceStatusProcess)
             };
-            let image = open(&name, SERVICE_QUERY_CONFIG).ok().and_then(|service| image(&service));
+            let (image, auto_start) = open(&name, SERVICE_QUERY_CONFIG).ok().and_then(|service| config(&service)).unwrap_or_default();
             ServiceInfo {
                 name,
                 display_name,
@@ -123,6 +125,7 @@ impl ServiceControl for System {
                 state: state_of(status.dwCurrentState),
                 pid: status.dwProcessId,
                 accepts_stop: status.dwControlsAccepted & SERVICE_ACCEPT_STOP != 0,
+                auto_start,
             }
         });
         Some(services.collect())

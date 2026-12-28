@@ -221,20 +221,21 @@ async fn tells_what_happened_to_a_run_that_was_cut_off() {
     pc.save(vec![app.clone()]);
     let runtime = pc.runtime("exit /b 0");
     let history = || HistoryStore::new(pc.paths.history_path()).load().unwrap();
-    let cut_off = |kind: RunKind, stage: &str, child: Option<(u32, u64)>| {
+    let cut_off_by = |method: &str, kind: RunKind, stage: &str, child: Option<(u32, u64)>| {
         let rec = Recorder::start(&pc.paths, kind, 1, None);
-        rec.item(&app, "winget", Some("2.0.0"));
+        rec.item(&app, method, Some("2.0.0"));
         rec.stage(&id, stage);
         if let Some((pid, at)) = child {
             rec.child(pid, Some(at));
         }
         std::mem::forget(rec);
     };
+    let cut_off = |kind, stage: &str, child| cut_off_by("winget", kind, stage, child);
     assert_eq!(recover_with(&pc.paths, &runtime).await, None);
 
     // Windows의 확인 창이 열려 있을 때까지는 설치 파일이 시작되지 않았다.
     for (i, stage) in ["wait_prompt", "download"].into_iter().enumerate() {
-        cut_off(RunKind::Update, stage, None);
+        cut_off_by("githubinstaller", RunKind::Update, stage, None);
         let found = recover_with(&pc.paths, &runtime).await.unwrap();
         assert_eq!((found.install_state, found.still_running), (Some(InstallState::Kept), false));
         assert_eq!((history().len(), history()[0].outcome), (i + 1, HistoryOutcome::Failed), "{stage}");
@@ -253,6 +254,10 @@ async fn tells_what_happened_to_a_run_that_was_cut_off() {
     assert_eq!(found.install_state, Some(InstallState::Changed));
     assert_eq!((history()[0].outcome, history()[0].version_after.as_deref()), (HistoryOutcome::Succeeded, Some("2.0.0")));
     assert_eq!(history()[0].run_id.as_deref(), Some(found.run_id.as_str()));
+    // winget은 PatchCrab이 꺼진 뒤에도 혼자 받아 설치하므로, 받는 중에 꺼졌어도 설치된 버전을 다시 읽는다.
+    cut_off(RunKind::Update, "download", None);
+    let found = recover_with(&pc.paths, &runtime).await.unwrap();
+    assert_eq!((found.install_state, history()[0].outcome), (Some(InstallState::Changed), HistoryOutcome::Succeeded));
 
     // 기존 버전만 지워진 채로 꺼졌다.
     fs::remove_file(pc.path("arp").join("한글 도구")).unwrap();

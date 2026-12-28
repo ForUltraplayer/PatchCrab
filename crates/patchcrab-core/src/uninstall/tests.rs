@@ -185,10 +185,12 @@ fn moves_only_the_file_or_a_folder_that_belongs_to_the_program() {
     };
     #[cfg(not(windows))]
     let shared = [PathBuf::from("/opt"), PathBuf::from("/usr"), PathBuf::from("/etc")];
+    let own_exe = std::env::current_exe().unwrap();
     for dir in shared {
         assert_eq!(
             block(&sandbox, portable("Sample", &dir.join("sample.exe"), Some(&dir)), vec![]),
-            Some(UninstallBlock::ProtectedFolder),
+            // 저장소가 C 드라이브에 있으면 `C:\`에는 이 시험의 실행 파일도 들어 있다.
+            Some(if own_exe.starts_with(&dir) { UninstallBlock::ThisApp } else { UninstallBlock::ProtectedFolder }),
             "{}",
             dir.display()
         );

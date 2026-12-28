@@ -296,6 +296,7 @@ impl ServiceControl for FakeService {
             state: if pid.is_some() { ServiceState::Running } else { ServiceState::Stopped },
             pid: pid.unwrap_or(0),
             accepts_stop: true,
+            auto_start: true,
         }])
     }
 
