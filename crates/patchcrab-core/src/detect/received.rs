@@ -49,6 +49,11 @@ fn file_kind(exe_path: &Path, pe: Option<&PeMetadata>) -> DownloadsFileKind {
     }
 }
 
+/// 바로 실행하는 프로그램이 아니라 설치 파일인지. 파일 이름과 파일에 적힌 정보로 본다.
+pub(crate) fn is_installer(path: &Path, pe: Option<&PeMetadata>) -> bool {
+    file_kind(path, pe) == DownloadsFileKind::Installer
+}
+
 /// 목록 전체를 보고 "받은 파일"을 다시 정한다. 저장소 연결이나 설정이 바뀔 때마다 부른다.
 ///
 /// 다른 위치에 설치본이 없고 설치 파일도 아닌 프로그램은 Downloads에서 직접 쓰는 것으로 보고 그대로 둔다.

@@ -2,6 +2,7 @@
 //! @brief PatchCrab AI 에이전트용 CLI (세 언어 표시 · JSON 스키마 버전 · 안정적 ID · dry-run)
 
 mod help;
+mod install;
 mod text;
 #[cfg(windows)]
 mod user_path;
@@ -187,6 +188,15 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+
+    /// 설치하기 전에 GitHub 저장소를 확인한다. 아무것도 받거나 바꾸지 않는다.
+    Inspect(install::PickArgs),
+
+    Install(install::InstallArgs),
+
+    SetupLog(install::SetupLogArgs),
+
+    AgentGuide,
 
     Update {
         #[arg(required = true)]
@@ -655,14 +665,9 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             | Commands::Uninstall { yes: true, .. }
             | Commands::Rollback { dry_run: false, .. }
     );
-    let tell_interrupted = |found: Option<Interruption>| {
-        if let Some(found) = found {
-            let reason = message(lang, &found.message_i18n);
-            eprintln!("{}", tr!(lang, "interrupted.notice", name = &found.app_name, message = reason));
-        }
-    };
+    let changes = changes || matches!(&cli.command, Commands::Install(args) if args.runs());
     if changes {
-        tell_interrupted(recover(&paths).await);
+        tell_interrupted(lang, recover(&paths).await);
     }
     let mut config = match load_config(&paths) {
         // 설정이 손상되어도 설치하고 제거할 때 PATH는 바꿀 수 있어야 한다.
@@ -932,7 +937,10 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                             .map(|w| w.package_id.to_lowercase())
                             .unwrap_or_default();
                         let hay_note = app.note.as_deref().unwrap_or("").to_lowercase();
+                        let hay_reason =
+                            app.setup.as_ref().and_then(|s| s.reason.as_deref()).unwrap_or("").to_lowercase();
                         if !hay_name.contains(q)
+                            && !hay_reason.contains(q)
                             && !hay_pub.contains(q)
                             && !hay_repo.contains(q)
                             && !hay_wg.contains(q)
@@ -1509,7 +1517,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
 
         Commands::Uninstall { id, plan: Some(plan_id), yes: true, close_running, force_close } => {
             let (lock, interrupted) = RunLock::acquire(&paths).await?;
-            tell_interrupted(interrupted);
+            tell_interrupted(lang, interrupted);
             // Ctrl+C는 제거 프로그램을 끝내지 않고 기다리기만 멈춘다.
             let stop = Arc::new(AtomicBool::new(false));
             let stop_sig = Arc::clone(&stop);
@@ -1819,67 +1827,14 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             let req_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
             let plan_set: HashSet<&str> = loaded_plan.items.iter().map(|i| i.app_id.as_str()).collect();
             if req_set != plan_set {
-                let error_i18n = msg!(CliPlanMismatch, plan_id = plan_id);
-                eprintln!("{}", tr!(lang, "error_prefix", message = message(lang, &error_i18n)));
-                if cli.json {
-                    print_json(&ErrorOutput {
-                        schema_version: SCHEMA_VERSION,
-                        error: error_i18n.to_string(),
-                        error_i18n,
-                        code: EXIT_CONFIRM_REQUIRED,
-                    })?;
-                }
-                return Ok(EXIT_CONFIRM_REQUIRED);
+                return confirm_required(lang, cli.json, msg!(CliPlanMismatch, plan_id = plan_id));
             }
 
-            // winget과 설치 명령은 별도 콘솔(CREATE_NO_WINDOW)에서 실행되어 Ctrl+C를 받지 않는다.
-            // 그래서 한 번은 지금 항목을 마친 뒤 멈추고, 두 번째는 내려받는 중일 때 바로 취소한다.
             let control = RunControl::default();
-            let signals = control.clone();
-            let sig_task = tokio::spawn(async move {
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    signals.stop_after_current.store(true, Ordering::Relaxed);
-                    eprintln!("{}", tr!(lang, "update.stopping"));
-                }
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    signals.cancel.store(true, Ordering::Relaxed);
-                    eprintln!("{}", tr!(lang, "update.cancelling"));
-                }
-            });
-            let last_line = std::sync::Mutex::new(String::new());
-            let progress = move |ev: UpdateProgressEvent| {
-                if progress_json {
-                    if let Ok(line) = serde_json::to_string(&ev) {
-                        eprintln!("{line}");
-                    }
-                } else {
-                    // 멈춘 시간은 1초마다 바뀌므로, 느려진 것을 처음 알릴 때만 적는다.
-                    let slow_line = format!("{} {} slow", ev.item_index, ev.stage);
-                    if ev.download_slow && last_line.lock().is_ok_and(|last| *last == slow_line) {
-                        return;
-                    }
-                    let line = format!(
-                        "[{}/{} · {} · {}] {}",
-                        ev.item_index,
-                        ev.item_total,
-                        ev.app_name,
-                        label(lang, "stage", &ev.stage),
-                        message(lang, &ev.message_i18n)
-                    );
-                    // 받은 크기만 바뀐 알림은 같은 줄이므로 다시 적지 않는다.
-                    if let Ok(mut last) = last_line.lock()
-                        && *last != line
-                    {
-                        eprintln!("{line}");
-                        if ev.downloader_hint.is_some() {
-                            eprintln!("  {}", tr!(lang, "update.winget_slow_hint"));
-                        }
-                        *last = if ev.download_slow { slow_line } else { line };
-                    }
-                }
-            };
+            let sig_task = stop_on_ctrl_c(lang, control.clone());
+            let progress = progress_printer(lang, progress_json);
             let (lock, interrupted) = RunLock::acquire(&paths).await?;
-            tell_interrupted(interrupted);
+            tell_interrupted(lang, interrupted);
             let run = execute_update_plan(
                 &lock,
                 &paths,
@@ -2019,6 +1974,14 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             Ok(exit_code)
         }
 
+        Commands::Inspect(args) => install::run_inspect(&paths, lang, cli.json, args).await,
+        Commands::Install(args) => install::run_install(&paths, lang, cli.json, args).await,
+        Commands::AgentGuide => {
+            print!("{}", include_str!("../../../skills/patchcrab/SKILL.md"));
+            Ok(EXIT_OK)
+        }
+        Commands::SetupLog(args) => install::run_setup_log(&paths, lang, cli.json, args),
+
         #[cfg(windows)]
         Commands::InstallerPath { action, folder } => Ok(user_path::run(action, folder)),
 
@@ -2092,7 +2055,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             }
 
             let (lock, interrupted) = RunLock::acquire(&paths).await?;
-            tell_interrupted(interrupted);
+            tell_interrupted(lang, interrupted);
             let outcome = rollback_any(&lock, &paths, &id, backup.as_deref(), &SystemRunner::default()).await?;
             if cli.json {
                 print_json(&RollbackOutput {
@@ -2148,7 +2111,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                 }
                 let failed = if yes {
                     let (lock, interrupted) = RunLock::acquire(&paths).await?;
-                    tell_interrupted(interrupted);
+                    tell_interrupted(lang, interrupted);
                     stored_backups::remove_stored(&lock, &paths, &ids).failed
                 } else {
                     Vec::new()
@@ -2332,6 +2295,78 @@ fn preview_tag(lang: Lang, dry_run: bool) -> String {
 
 fn print_warning(lang: Lang, text: String) {
     eprintln!("{}", tr!(lang, "warning_prefix", message = text));
+}
+
+fn tell_interrupted(lang: Lang, found: Option<Interruption>) {
+    if let Some(found) = found {
+        let reason = message(lang, &found.message_i18n);
+        eprintln!("{}", tr!(lang, "interrupted.notice", name = &found.app_name, message = reason));
+    }
+}
+
+/// 지정한 계획이 요청과 달라 실행하지 않음
+fn confirm_required(lang: Lang, json: bool, error_i18n: Message) -> patchcrab_core::Result<u8> {
+    eprintln!("{}", tr!(lang, "error_prefix", message = message(lang, &error_i18n)));
+    if json {
+        print_json(&ErrorOutput {
+            schema_version: SCHEMA_VERSION,
+            error: error_i18n.to_string(),
+            error_i18n,
+            code: EXIT_CONFIRM_REQUIRED,
+        })?;
+    }
+    Ok(EXIT_CONFIRM_REQUIRED)
+}
+
+/// winget과 설치 명령은 별도 콘솔(CREATE_NO_WINDOW)에서 실행되어 Ctrl+C를 받지 않는다.
+/// 그래서 한 번은 지금 항목을 마친 뒤 멈추고, 두 번째는 내려받는 중일 때 바로 취소한다.
+fn stop_on_ctrl_c(lang: Lang, control: RunControl) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            control.stop_after_current.store(true, Ordering::Relaxed);
+            eprintln!("{}", tr!(lang, "update.stopping"));
+        }
+        if tokio::signal::ctrl_c().await.is_ok() {
+            control.cancel.store(true, Ordering::Relaxed);
+            eprintln!("{}", tr!(lang, "update.cancelling"));
+        }
+    })
+}
+
+/// 진행 상황을 표준 오류에 적는다.
+fn progress_printer(lang: Lang, progress_json: bool) -> impl Fn(UpdateProgressEvent) + Send + Sync {
+    let last_line = std::sync::Mutex::new(String::new());
+    move |ev: UpdateProgressEvent| {
+        if progress_json {
+            if let Ok(line) = serde_json::to_string(&ev) {
+                eprintln!("{line}");
+            }
+            return;
+        }
+        // 멈춘 시간은 1초마다 바뀌므로, 느려진 것을 처음 알릴 때만 적는다.
+        let slow_line = format!("{} {} slow", ev.item_index, ev.stage);
+        if ev.download_slow && last_line.lock().is_ok_and(|last| *last == slow_line) {
+            return;
+        }
+        let line = format!(
+            "[{}/{} · {} · {}] {}",
+            ev.item_index,
+            ev.item_total,
+            ev.app_name,
+            label(lang, "stage", &ev.stage),
+            message(lang, &ev.message_i18n)
+        );
+        // 받은 크기만 바뀐 알림은 같은 줄이므로 다시 적지 않는다.
+        if let Ok(mut last) = last_line.lock()
+            && *last != line
+        {
+            eprintln!("{line}");
+            if ev.downloader_hint.is_some() {
+                eprintln!("  {}", tr!(lang, "update.winget_slow_hint"));
+            }
+            *last = if ev.download_slow { slow_line } else { line };
+        }
+    }
 }
 
 fn output_mutation(
@@ -2591,6 +2626,9 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
     println!("{}", tr!(lang, "detail.first_seen", date = first_seen));
     if let Some(note) = &app.note {
         println!("{}", tr!(lang, "detail.note", note = note));
+    }
+    if let Some(setup) = &app.setup {
+        install::print_setup(lang, setup);
     }
     if !app.origin_candidates.is_empty() {
         println!("{}", tr!(lang, "detail.candidates"));

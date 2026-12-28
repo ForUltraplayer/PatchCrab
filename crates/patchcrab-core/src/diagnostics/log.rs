@@ -31,6 +31,7 @@ pub enum RunKind {
     Update,
     Uninstall,
     Rollback,
+    Install,
 }
 
 #[derive(Debug, Serialize)]

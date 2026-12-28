@@ -73,3 +73,22 @@ pub async fn reply(mut sock: tokio::net::TcpStream, response: &[u8]) {
     let rest = async { while sock.read(&mut [0u8; 256]).await.is_ok_and(|n| n > 0) {} };
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rest).await;
 }
+
+/// 경로를 받아 상태 코드와 본문을 정하는 가짜 서버. 주소를 돌려준다.
+pub async fn serve(answer: impl Fn(&str) -> (u16, Vec<u8>) + Send + Sync + 'static) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let answer = std::sync::Arc::new(answer);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let Some(request) = read_request(&mut sock).await else { return };
+                let (status, body) = answer(request.split_whitespace().nth(1).unwrap_or("/"));
+                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                reply(sock, &[head.as_bytes(), &body].concat()).await;
+            });
+        }
+    });
+    base
+}

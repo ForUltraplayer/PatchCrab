@@ -2067,3 +2067,104 @@ fn installer_path_works_with_damaged_settings() {
     // 설정을 쓰는 명령은 그대로 오류를 알린다.
     assert_eq!(exit(&["list"]), Some(1));
 }
+
+/// 확인이 필요한 설치 계획. 확인을 받지 않으면 아무것도 받지 않고 멈춘다.
+fn waiting_install_plan() -> serde_json::Value {
+    let message = |code: &str| serde_json::json!({ "code": code, "params": {} });
+    serde_json::json!({
+        "schema_version": SCHEMA_VERSION, "plan_id": "install-20260101000000000-1", "created_at": "2026-01-01T00:00:00Z",
+        "repo": "acme/sample", "repo_url": "https://github.com/acme/sample", "name": "sample", "version": "1.2.0", "form": "portable",
+        "asset": {
+            "name": "sample.zip", "size": 10, "download_url": "https://github.com/acme/sample/releases/download/v1.2.0/sample.zip",
+            "kind": "portable_zip", "score": 0, "reason": "",
+        },
+        "asset_candidates": [], "needs_asset_selection": false, "target_dir": std::env::temp_dir().join("pcrab-never-made"),
+        "cautions": [], "possible_options": [], "installed": [], "readme_url": "https://github.com/acme/sample#readme", "next_steps": [],
+        "required_options": [{
+            "kind": "unverified", "option": "--allow-unverified", "message": "-", "message_i18n": message("confirm_unverified"),
+        }],
+    })
+}
+
+#[test]
+fn cli_installs_only_a_confirmed_plan_of_the_same_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&sample_snapshot()).unwrap();
+    let id = "install-20260101000000000-1";
+    let plans = patchcrab_core::state::AppPaths::from_root(tmp.path().into()).plans_dir();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(plans.join(format!("{id}.json")), waiting_install_plan().to_string()).unwrap();
+
+    let usage: [&[&str]; 4] = [
+        &["install", "acme/sample", "--yes"],
+        &["install", "acme/sample", "--plan", id],
+        &["install", "acme/sample", "--plan", id, "--yes", "--asset", "other.zip"],
+        &["inspect", "acme/sample", "--as", "msi"],
+    ];
+    usage.iter().for_each(|args| assert_eq!(run_in(tmp.path(), args).0, Some(2), "{args:?}"));
+    assert_eq!(run_in(tmp.path(), &["inspect", "https://example.com/acme/sample"]).0, Some(1), "GitHub가 아닌 주소");
+    assert_eq!(run_in(tmp.path(), &["install", "acme/sample", "--plan", "install-1", "--yes"]).0, Some(3));
+
+    let (code, out) = run_in(tmp.path(), &["install", "acme/other", "--plan", id, "--yes", "--json"]);
+    let other: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &other["error_i18n"]["code"]), (Some(11), &serde_json::json!("cli_install_plan_mismatch")), "{other}");
+
+    let (code, out) = run_in(tmp.path(), &["install", "https://github.com/acme/sample", "--plan", id, "--yes", "--json"]);
+    let asked: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &asked["block_code"]), (Some(11), &serde_json::json!("confirmation_required")), "{asked}");
+    assert_eq!(asked["required_options"][0]["option"], "--allow-unverified");
+    assert!(!asked["next_command"].to_string().contains("--allow"), "받지 않은 확인을 명령에 넣지 않는다: {asked}");
+    let (code, text) = run_in(tmp.path(), &["--lang", "en", "install", "acme/sample", "--plan", id, "--yes"]);
+    assert!(code == Some(11) && text.contains("--allow-unverified") && !has_hangul(&text), "{text}");
+}
+
+#[test]
+fn cli_setup_log_keeps_what_was_changed_with_the_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&sample_snapshot()).unwrap();
+    let id = "alpha-tool-11223344";
+    let json = |args: &[&str]| {
+        let (code, out) = run_in(tmp.path(), &[args, &["--json"]].concat());
+        assert_eq!(code, Some(0), "{args:?}: {out}");
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()
+    };
+    assert_eq!(json(&["setup-log", id])["setup"], serde_json::json!({}));
+
+    let first = ["setup-log", id, "Theme set to dark", "--kind", "config", "--source", "https://github.com/acme/alpha#setup", "--how-to-revert", "Delete theme"];
+    assert_eq!(json(&[&first[..], &["--dry-run"]].concat())["after"]["step"]["id"], "1");
+    assert_eq!(json(&["setup-log", id])["setup"], serde_json::json!({}), "미리 보기는 저장하지 않는다.");
+    json(&first);
+    json(&["setup-log", id, "--reason", "Compare frame times"]);
+
+    let shown = &json(&["show", id])["app"]["setup"];
+    assert_eq!((&shown["reason"], &shown["steps"][0]["kind"]), (&serde_json::json!("Compare frame times"), &serde_json::json!("config")));
+    assert_eq!(json(&["list", "--query", "frame times"])["apps"][0]["id"], id, "설치한 이유로도 찾는다.");
+    let (_, text) = run_in(tmp.path(), &["--lang", "en", "show", id]);
+    assert!(text.contains("Theme set to dark") && text.contains("Delete theme") && text.contains("Compare frame times"), "{text}");
+
+    let secret = run_in(tmp.path(), &["setup-log", id, "api_key=abcdef1234567890", "--json"]);
+    assert_eq!(secret.0, Some(1));
+    assert!(!secret.1.contains("abcdef1234567890"), "거절한 값도 다시 보여 주지 않는다: {}", secret.1);
+    assert_eq!(run_in(tmp.path(), &["setup-log", id, "x", "--source", "file:///c:/x"]).0, Some(1));
+    assert_eq!(run_in(tmp.path(), &["setup-log", id, "--remove", "9"]).0, Some(3));
+    json(&["setup-log", id, "--remove", "1"]);
+    json(&["setup-log", id, "--clear-reason"]);
+    assert_eq!(json(&["show", id])["app"].get("setup").filter(|s| !s.is_null()), None);
+}
+
+/// 안내에 적은 명령과 옵션이 실제로 있는지 확인한다.
+#[test]
+fn cli_agent_guide_names_only_real_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (code, guide) = run_in(tmp.path(), &["agent-guide"]);
+    assert_eq!(code, Some(0));
+    let lines: Vec<&str> = guide.lines().map(str::trim).filter(|l| l.starts_with("pcrab ")).collect();
+    assert!(lines.len() >= 8, "{lines:?}");
+    for line in lines {
+        let name = line.split_whitespace().nth(1).unwrap();
+        let (code, help) = run_in(tmp.path(), &[name, "--help"]);
+        assert_eq!(code, Some(0), "{line}");
+        let missing: Vec<&str> = line.split_whitespace().filter(|w| w.starts_with("--") && !help.contains(w)).collect();
+        assert!(missing.is_empty(), "{line}: {missing:?}");
+    }
+}

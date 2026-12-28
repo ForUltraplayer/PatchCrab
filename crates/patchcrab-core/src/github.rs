@@ -259,6 +259,56 @@ struct ApiRepoResponse {
     archived: bool,
     #[serde(default)]
     private: Option<bool>,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    fork: bool,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    pushed_at: Option<String>,
+    #[serde(default)]
+    license: Option<ApiLicense>,
+    #[serde(default)]
+    default_branch: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiLicense {
+    #[serde(default)]
+    spdx_id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// 설치하기 전에 확인하는 저장소의 정보
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoFacts {
+    pub full_name: String,
+    pub html_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<UntrustedText>,
+    pub stars: u64,
+    /// SPDX 식별자. 없거나 GitHub가 알아보지 못했으면 `None`이다.
+    pub license: Option<String>,
+    pub archived: bool,
+    pub disabled: bool,
+    pub fork: bool,
+    pub private: bool,
+    pub created_at: Option<String>,
+    /// 마지막으로 코드가 올라온 시각
+    pub pushed_at: Option<String>,
+    pub default_branch: Option<String>,
+}
+
+/// 태그나 정식 릴리스를 찾은 결과
+#[derive(Debug, Clone, Default)]
+pub struct FoundRelease {
+    pub release: Option<ReleaseInfo>,
+    /// 정식 릴리스가 없어 시험판을 골랐음
+    pub prerelease_only: bool,
+    /// 패키지마다 릴리스가 따로 있는 저장소의 패키지 이름. 둘 이상이면 골라야 한다.
+    pub packages: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1381,6 +1431,60 @@ impl GitHubClient {
         Ok(None)
     }
 
+    /// 저장소의 정보. 이름이 바뀐 저장소는 지금 이름으로 돌려준다.
+    pub async fn repo_facts(&self, owner: &str, repo: &str) -> Result<RepoFacts, Message> {
+        let url = format!("{}/repos/{owner}/{repo}", self.api_base);
+        let body = match self.get_json_with_redirects(&url, None).await {
+            Ok(HttpFetchResult::Ok { body, .. }) => body,
+            Ok(HttpFetchResult::NotModified { .. }) | Err(HttpFetchError::NotFound) => return Err(msg!(RepoNotFound)),
+            Err(e) => return Err(fetch_message(e)),
+        };
+        let parsed: ApiRepoResponse = serde_json::from_str(&body).map_err(|e| msg!(ErrorJson, detail = e))?;
+        let license = parsed.license.and_then(|l| l.spdx_id.filter(|id| id != "NOASSERTION").or(l.name));
+        Ok(RepoFacts {
+            html_url: sanitize_html_url(&parsed.html_url, &parsed.full_name),
+            full_name: parsed.full_name,
+            description: parsed.description.filter(|d| !d.trim().is_empty()).map(UntrustedText::github_repo_description),
+            stars: parsed.stargazers_count,
+            license,
+            archived: parsed.archived,
+            disabled: parsed.disabled,
+            fork: parsed.fork,
+            private: parsed.private.unwrap_or(false),
+            created_at: parsed.created_at,
+            pushed_at: parsed.pushed_at,
+            default_branch: parsed.default_branch,
+        })
+    }
+
+    /// 새로 설치할 릴리스를 찾는다. `tag`가 있으면 그 릴리스만 찾고, 없으면 최신 정식 릴리스, 최신 시험판 순으로 찾는다.
+    pub async fn find_release(&self, owner: &str, repo: &str, tag: Option<&str>, package: Option<&str>, include_prerelease: bool) -> Result<FoundRelease, Message> {
+        if let Some(tag) = tag {
+            let encoded = tag.replace('%', "%25").replace('@', "%40").replace('/', "%2F").replace('#', "%23").replace('?', "%3F");
+            let release = self.fetch_release_by_tag(owner, repo, None, &encoded).await?;
+            return Ok(FoundRelease { release, ..FoundRelease::default() });
+        }
+        let checked = self.fetch_repo_and_release(owner, repo, package, include_prerelease, true).await;
+        if checked.stale_due_to_rate_limit || (checked.error.is_none() && checked.rate_limit_reset_at.is_some()) {
+            return Err(match checked.rate_limit_reset_at {
+                Some(reset) => msg!(GithubRateLimitedReset, reset_at = reset),
+                None => msg!(GithubRateLimited),
+            });
+        }
+        if let Some(error) = checked.error {
+            return Err(error);
+        }
+        if checked.release.is_some() || checked.tag_packages.len() > 1 || package.is_some() {
+            return Ok(FoundRelease { release: checked.release, prerelease_only: false, packages: checked.tag_packages });
+        }
+        let release = match self.fetch_from_releases_list(owner, repo, true, Utc::now()).await {
+            Ok(release) => release,
+            Err(HttpFetchError::NotFound) => None,
+            Err(e) => return Err(fetch_message(e)),
+        };
+        Ok(FoundRelease { prerelease_only: release.is_some(), release, packages: Vec::new() })
+    }
+
     /// HTTPS 텍스트 파일(체크섬 목록 등)을 최대 바이트 상한 내에서 읽는다.
     pub async fn fetch_text_https(&self, url: &str, max_bytes: usize) -> Result<String, Message> {
         let mut current = self.validate_url(url)?;
@@ -1668,6 +1772,15 @@ fn error_with_optional_cache(
             error: Some(error),
             ..RepoCheckOutcome::default()
         }
+    }
+}
+
+fn fetch_message(error: HttpFetchError) -> Message {
+    match error {
+        HttpFetchError::RateLimited { reset_at: Some(reset) } => msg!(GithubRateLimitedReset, reset_at = reset),
+        HttpFetchError::RateLimited { reset_at: None } => msg!(GithubRateLimited),
+        HttpFetchError::NotFound => msg!(RepoNotFound),
+        HttpFetchError::Other(message) => message,
     }
 }
 

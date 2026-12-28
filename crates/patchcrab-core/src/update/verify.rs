@@ -266,11 +266,21 @@ pub fn read_authenticode_signer(_path: &Path) -> SignerInfo {
     }
 }
 
-/// 실행 파일의 Authenticode 서명 상태를 `valid` / `unsigned` / `unchecked` 코드로 구분한다.
-/// 서명 검증은 만든 곳을 확인하는 정보이며 네트워크 조회 없이 로컬 캐시만 사용한다.
+/// 서명한 뒤에 내용이 바뀐 파일인지. 신뢰하지 않는 인증서로 서명한 것과 구분한다.
 #[cfg(windows)]
-pub fn inspect_authenticode_signature(path: Option<&Path>) -> crate::model::SignatureInfo {
-    use crate::model::{SignatureInfo, SignatureReasonCode, SignatureStatus};
+pub(crate) fn is_changed_after_signing(path: &Path) -> bool {
+    const TRUST_E_BAD_DIGEST: u32 = 0x8009_6010;
+    path.is_file() && trust_status(path).0 as u32 == TRUST_E_BAD_DIGEST
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_changed_after_signing(_path: &Path) -> bool {
+    false
+}
+
+/// `WinVerifyTrust`의 결과와 그때의 마지막 오류 번호
+#[cfg(windows)]
+fn trust_status(path: &Path) -> (i32, u32) {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::GetLastError;
@@ -279,30 +289,10 @@ pub fn inspect_authenticode_signature(path: Option<&Path>) -> crate::model::Sign
         WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
         WTD_UI_NONE, WinVerifyTrust,
     };
-
-    const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100u32 as i32;
-    const TRUST_E_SUBJECT_FORM_UNKNOWN: u32 = 0x800B_0003;
-    const TRUST_E_PROVIDER_UNKNOWN: u32 = 0x800B_0001;
-    const TRUST_E_ACTION_UNKNOWN: u32 = 0x800B_0002;
     const WTD_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x0000_1000;
 
-    let Some(path) = path else {
-        return SignatureInfo {
-            status: SignatureStatus::Unchecked,
-            signer: None,
-            reason_code: Some(SignatureReasonCode::NoExecutable),
-        };
-    };
-    if !path.is_file() {
-        return SignatureInfo {
-            status: SignatureStatus::Unchecked,
-            signer: None,
-            reason_code: Some(SignatureReasonCode::FileMissing),
-        };
-    }
-
     let wide: Vec<u16> = OsStr::new(path).encode_wide().chain([0]).collect();
-    let (status, last_err) = unsafe {
+    unsafe {
         let mut file_info = WINTRUST_FILE_INFO {
             cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
             pcwszFilePath: wide.as_ptr(),
@@ -335,7 +325,35 @@ pub fn inspect_authenticode_signature(path: Option<&Path>) -> crate::model::Sign
             (&mut data as *mut WINTRUST_DATA).cast(),
         );
         (st, err)
+    }
+}
+
+/// 실행 파일의 Authenticode 서명 상태를 `valid` / `unsigned` / `unchecked` 코드로 구분한다.
+/// 서명 검증은 만든 곳을 확인하는 정보이며 네트워크 조회 없이 로컬 캐시만 사용한다.
+#[cfg(windows)]
+pub fn inspect_authenticode_signature(path: Option<&Path>) -> crate::model::SignatureInfo {
+    use crate::model::{SignatureInfo, SignatureReasonCode, SignatureStatus};
+    const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100u32 as i32;
+    const TRUST_E_SUBJECT_FORM_UNKNOWN: u32 = 0x800B_0003;
+    const TRUST_E_PROVIDER_UNKNOWN: u32 = 0x800B_0001;
+    const TRUST_E_ACTION_UNKNOWN: u32 = 0x800B_0002;
+
+    let Some(path) = path else {
+        return SignatureInfo {
+            status: SignatureStatus::Unchecked,
+            signer: None,
+            reason_code: Some(SignatureReasonCode::NoExecutable),
+        };
     };
+    if !path.is_file() {
+        return SignatureInfo {
+            status: SignatureStatus::Unchecked,
+            signer: None,
+            reason_code: Some(SignatureReasonCode::FileMissing),
+        };
+    }
+
+    let (status, last_err) = trust_status(path);
 
     if status == 0 {
         let signer = read_authenticode_signer_subject_only(path);

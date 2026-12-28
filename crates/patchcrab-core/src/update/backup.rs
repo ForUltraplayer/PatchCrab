@@ -1360,6 +1360,11 @@ fn measure_dir_size_strict(root: &Path, dir: &Path, skipped: &mut Vec<String>) -
     Ok(bytes)
 }
 
+/// 폴더의 내용을 새 폴더로 복사한다.
+pub(crate) fn copy_folder(from: &Path, to: &Path) -> Result<()> {
+    copy_dir_recursive_strict(from, from, to, &mut Vec::new()).map(|_| ())
+}
+
 fn copy_dir_recursive_strict(
     root: &Path,
     src: &Path,

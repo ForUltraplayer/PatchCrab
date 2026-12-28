@@ -1,7 +1,7 @@
 //! @file linux.rs
 //! @brief Linux 배포 파일의 형식, CPU, C 라이브러리 판정과 이 PC의 설치본에 맞는 파일 선택
 
-use super::{AssetChoice, AssetKind, finish_choices, is_checksum_file_name, is_debug_file, names_the_program, parse_sha256_digest};
+use super::{AssetChoice, AssetKind, InstallForm, NewChoice, finish_choices, is_checksum_file_name, is_debug_file, names_the_program, parse_sha256_digest};
 use crate::message::Message;
 use crate::model::ReleaseAsset;
 use regex::Regex;
@@ -190,6 +190,31 @@ pub fn select(names: &[String], assets: &[ReleaseAsset], host: LinuxHost<'_>) ->
     (picked, choices, needs)
 }
 
+/// 새로 설치할 파일을 고른다. 권한이 필요 없는 AppImage와 압축 파일을 먼저 찾고, 없을 때만 apt로 설치하는 `.deb`를 고른다.
+pub fn select_new(name: &str, assets: &[ReleaseAsset], host: LinuxHost<'_>, has_apt: bool, wanted: Option<InstallForm>) -> Option<NewChoice> {
+    let names = [name.to_string()];
+    let choose = |form, installed| {
+        let (picked, candidates, needs_selection) = select(&names, assets, LinuxHost { form: installed, ..host });
+        Some(NewChoice { form, picked: picked?, candidates, needs_selection })
+    };
+    let portable = || {
+        choose(InstallForm::Portable, InstalledForm::AppImage).or_else(|| choose(InstallForm::Portable, InstalledForm::SingleFile))
+    };
+    let deb = || has_apt.then(|| choose(InstallForm::Deb, InstalledForm::Deb)).flatten();
+    match wanted {
+        Some(InstallForm::Portable) => portable(),
+        Some(InstallForm::Deb) => deb(),
+        Some(InstallForm::Installer) => None,
+        None => portable().or_else(deb),
+    }
+}
+
+/// 배포 파일의 형식. Linux용이 아니면 `None`이다.
+pub fn kind(lower: &str) -> Option<AssetKind> {
+    let words = words(lower);
+    (!is_checksum_file_name(lower) && !is_other_platform(lower, &words)).then(|| kind_of(lower, &words)).flatten()
+}
+
 /// 이 프로그램에 쓸 수 없는 형식의 파일만 있는지 확인한다.
 pub fn has_only_unsupported(assets: &[ReleaseAsset], arch: &str) -> bool {
     assets.iter().any(|asset| {
@@ -230,6 +255,23 @@ mod tests {
         assert_eq!((best.unwrap().name.as_str(), list.len(), needs), ("jq-linux-amd64", 3, false));
         files[0] = file("jq-linux64", 'b');
         assert!(select(&own_names(&app), &files, host).2);
+    }
+
+    #[test]
+    fn a_new_install_prefers_files_that_need_no_rights() {
+        let host = LinuxHost { arch: "x86_64", form: InstalledForm::Folder, musl_only: false, is_static: false };
+        let pick = |files: &[&str], apt, wanted| {
+            let assets: Vec<_> = files.iter().map(|f| ReleaseAsset { digest: None, ..asset(f) }).collect();
+            select_new("Sample", &assets, host, apt, wanted).map(|c| (c.picked.name, c.form))
+        };
+        let all = ["Sample-1.2.AppImage", "sample_1.2_amd64.deb", "sample-1.2-linux-x64.tar.gz", "Sample-Setup.exe"];
+        let some = |name: &str, form| Some((name.to_string(), form));
+        assert_eq!(pick(&all, true, None), some(all[0], InstallForm::Portable));
+        assert_eq!(pick(&all, true, Some(InstallForm::Deb)), some(all[1], InstallForm::Deb));
+        assert_eq!(pick(&all[1..], true, None), some(all[2], InstallForm::Portable));
+        assert_eq!(pick(&all[1..2], true, None), some(all[1], InstallForm::Deb));
+        assert_eq!(pick(&all[1..2], false, None), None);
+        assert_eq!(pick(&all[3..], true, None), None);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 - 같은 프로그램은 실행할 때마다 동일한 안정적 `id`를 유지함
 - 대화형 입력을 기다리지 않으며 종료 코드로 결과를 구분함
 - 외부 릴리스 노트(`release.release_notes`), 소개(`descriptions`), 보안 공지 원문은 JSON에 `untrusted: true`와 경고 문구를 함께 담아 반환함
-- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `origin-hide`, `received-show`, `register`, `unregister`, `dirs add`, `dirs remove`)은 모두 `--dry-run`을 지원함
+- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `setup-log`, `origin-hide`, `received-show`, `register`, `unregister`, `dirs add`, `dirs remove`)은 모두 `--dry-run`을 지원함
 - `show` · `list` JSON에 출처 요약(`origin`), 서명(`signature`), 설치 날짜(`installed_at`), 최초 발견일(`first_seen_at`), 메모(`note`), 외부 소개(`descriptions`), 출처 후보(`origin_candidates`), 숨김(`origin_hidden`), 직접 등록(`manual_registered`), 보관 여부(`github.archived`)를 포함함
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음
 - Windows와 Linux(시험판)에서 명령, 옵션, 종료 코드, JSON 형식이 같음. winget에 관한 내용은 Windows에서만, apt와 flatpak, snap에 관한 내용은 Linux에서만 적용됨. Linux에서 다른 점은 아래 `Linux에서 사용` 절에 모음
@@ -31,7 +31,10 @@
 
 ## AI 에이전트가 따를 순서
 
-사람 대신 `pcrab`을 실행하는 에이전트와 스크립트가 지킬 순서임. 이 PC의 프로그램을 실제로 바꾸는 단계는 4번뿐임
+사람 대신 `pcrab`을 실행하는 에이전트와 스크립트가 업데이트할 때 지킬 순서임. 이 PC의 프로그램을 실제로 바꾸는 단계는 4번뿐임
+
+- 새 프로그램을 설치하는 순서는 아래 `새 프로그램 설치` 절에 있음
+- 에이전트에게 그대로 줄 수 있는 영어 안내는 [skills/patchcrab/SKILL.md](../skills/patchcrab/SKILL.md)에 있음. `pcrab agent-guide`를 실행해도 같은 내용이 나오며, 에이전트의 스킬 폴더에 `patchcrab/SKILL.md`로 저장하면 됨
 
 1. 조회: `pcrab check --json`을 실행한 뒤 `pcrab list --outdated --json`으로 새 버전이 있는 프로그램의 `id`를 얻음. `check`의 종료 코드 `10`은 오류가 아니라 업데이트가 있다는 뜻임. `20`이면 일부를 확인하지 못한 것이므로 표준 오류의 이유를 사용자에게 전함
 2. 계획: `pcrab update <id>... --json`을 실행함. 아무것도 바꾸지 않고 `plan_id`를 돌려줌
@@ -86,13 +89,17 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `scan` | 없음 | 레지스트리 · winget · 무설치 폴더 · npm/uv 전역 도구 탐색 및 프로그램 목록 저장(확정한 winget ID는 winget으로 조회 · Windows에서 winget은 자체 출처에 접속함)<br>Linux: apt · flatpak · snap 패키지 · 무설치 폴더 · npm/uv 전역 도구 탐색 |
 | `check` | `--id <ID>` · `--force` · `--no-rescan` | GitHub 릴리스 · winget 업데이트 · 보안 자료 확인(`--force` 시 1시간 동안 보관한 이전 확인 결과를 쓰지 않고 ETag 조건부 재확인, `--no-rescan` 시 프로그램 탐색 생략)<br>Linux: apt는 이 PC의 패키지 목록과 비교, flatpak · snap은 저장소에 조회 |
 | `refresh-index` | 없음 | Linux 전용. `sudo apt-get update`로 apt의 패키지 목록을 새로 받음(프로그램은 업데이트하지 않음)<br>아래 `Linux에서 사용` 참조 |
-| `list` | `--outdated` · `--recent` · `--needs-check` · `--up-to-date` · `--untracked` · `--ignored` · `--unlinked` · `--unknown-origin` · `--status <값>` · `--security` · `--source <값>` · `--risk <값>` · `--received` · `--query <검색어>` · `--limit <N>` | 저장된 프로그램 목록 필터링 출력(`--received`는 다운로드 파일만 표시, `--query`는 이름 · 게시자 · 저장소 · 패키지 ID · 메모 검색, `--unknown-origin`은 서명 없음 우선 정렬) |
+| `list` | `--outdated` · `--recent` · `--needs-check` · `--up-to-date` · `--untracked` · `--ignored` · `--unlinked` · `--unknown-origin` · `--status <값>` · `--security` · `--source <값>` · `--risk <값>` · `--received` · `--query <검색어>` · `--limit <N>` | 저장된 프로그램 목록 필터링 출력(`--received`는 다운로드 파일만 표시, `--query`는 이름 · 게시자 · 저장소 · 패키지 ID · 메모 · 설치한 이유 검색, `--unknown-origin`은 서명 없음 우선 정렬) |
 | `show` | `<id>` | 상세 정보(버전 · 업데이트 영향 · 출처 근거 · 소유자 변경 · 서명 · 메모 · 소개 · 릴리스 노트 원문) 조회 |
 | `suggest` | `<id>` 또는 `--all` · `--winget` · `--limit <N>` · `--force` · `--no-wait` | 미연결 프로그램 이름으로 GitHub 저장소 후보 검색(자동 연결 없음 · `--all`은 게임/드라이버/런타임/Windows 구성 요소 제외, 부분 저장 · 재개 지원, `--no-wait` 시 한도 도달 즉시 부분 저장 후 중단)<br>`<id> --winget`은 같은 이름의 winget 패키지를 최대 12개까지 설치된 프로그램과 대조하여 표시 |
 | `link` | `<id> [owner/repo]` · `--package <이름>` · `--winget <ID>` · `--dry-run` | GitHub 저장소 수동 연결<br>`--package`는 한 저장소에 패키지가 여럿일 때 비교할 패키지 선택(저장소 생략 시 패키지만 변경)<br>`--winget`은 설치된 프로그램과 일치할 때만 ID 확정(저장소 · `--package`와 함께 사용 불가) |
 | `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 저장소 대신 winget 연결을 끊음. 확정한 ID와 winget이 자동으로 연결한 패키지를 모두 쓰지 않으며, 다시 검색해도 유지됨. 되돌리려면 `link <id> --winget <ID>`를 실행함<br>`--package`는 선택한 패키지만 취소 |
 | `ignore` | `<id>` · `--undo` · `--dry-run` | 프로그램 무시 목록 추가 또는 해제(`--undo`) |
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
+| `inspect` | `<GitHub 주소 또는 owner/repo>` · `--tag <태그>` · `--package <이름>` · `--asset <파일명>` · `--as <방식>` · `--prerelease` | 설치하기 전에 저장소 확인(아무것도 받거나 바꾸지 않음)<br>아래 `새 프로그램 설치` 참조 |
+| `install` | `<GitHub 주소 또는 owner/repo>` · `inspect`와 같은 옵션 · `--dir <폴더>` · `--reason <이유>` · `--plan <plan_id>` · `--yes` · `--allow-recent` · `--allow-unverified` · `--allow-unsigned`(Windows) · `--allow-elevated` · `--allow-system-changes`(Linux) · `--progress-json` | 기본은 실행하지 않고 설치 계획(`plan_id`) 발급 · `--plan`과 `--yes` 지정 시 계획대로 다운로드 · 검증 · 설치 · 목록 등록 |
+| `setup-log` | `<id> [<내용>]` · `--kind <종류>` · `--source <https 주소>` · `--how-to-revert <방법>` · `--remove <번호>` · `--reason <이유>` · `--clear-reason` · `--dry-run` | 설치한 뒤 바꾼 설정과 설치한 이유 기록(내용 생략 시 조회 · 설정을 대신 바꾸지 않음) |
+| `agent-guide` | 없음 | AI 에이전트용 영어 안내 출력 |
 | `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--allow-driver-update`(Windows) · `--stop-services`(Windows) · `--overwrite-modified`(Windows) · `--allow-locale-change`(Windows) · `--allow-system-changes`(Linux) · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
 | `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램은 백업 복원, npm · uv 도구는 이전 버전 재설치(가장 최근 백업부터 순서대로만 가능)<br>Linux: flatpak은 이전 커밋, snap은 이전 리비전으로 되돌림. apt와 `.deb`로 설치한 프로그램은 되돌릴 수 없음 |
 | `backups` | `list`(기본) · `remove <backup_id>... [--yes]` | 무설치 프로그램의 백업 목록과 전체 용량을 큰 것부터 조회<br>`remove`는 기본으로 지울 백업만 표시하고 종료 코드 `11`을 반환함. `--yes`를 넣으면 지움<br>아래 `백업 조회와 지우기` 참조 |
@@ -115,6 +122,8 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `--status` | `outdated` · `recent` · `needs-check` · `up-to-date` · `untracked` · `ignored` | `list` 상태 필터 |
 | `--source` | `github` · `winget` · `both` · `unmanaged` · `npm` · `uv` · `apt` · `flatpak` · `snap` | `github` · `winget`은 `both` 포함<br>`apt` · `flatpak` · `snap`은 Linux 전용. GitHub에 연결한 `.deb` 프로그램은 `github` |
 | `--risk` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통 · 미분류) · `when-needed` 또는 `when_needed`(영향 큼) · `unknown`(영향 미분류만) | 밑줄 형식 별칭 허용 |
+| `--as` | `installer`(설치 파일) · `portable`(무설치) · `deb`(Linux) | 생략 시 Windows는 설치 파일, Linux는 무설치 우선 |
+| `setup-log --kind` | `config`(설정 파일) · `environment`(환경 변수) · `startup`(자동 실행) · `command`(실행한 명령) · `note`(메모) | 생략 시 `note` |
 | `risk <tier>` | `easy`(영향 작음) · `one-by-one` 또는 `one_by_one`(영향 보통) · `when-needed` 또는 `when_needed`(영향 큼) | 밑줄 형식 별칭 허용 |
 
 ## 실행 예시
@@ -274,6 +283,58 @@ pcrab backups remove bk-20260101120000-123 --yes --json
 | `3` | 없는 백업 ID가 있음(`stored_backup_not_found`). 하나라도 없으면 아무것도 지우지 않음 | `pcrab backups`로 ID를 다시 확인함 |
 | `11` | `--yes`가 없어 지우지 않음 | 사용자가 확인하면 `--yes`를 더해 실행함 |
 | `20` | 일부를 지우지 못함 | `failed`의 이유를 보고 백업 폴더의 파일을 연 프로그램을 닫은 뒤 다시 실행함 |
+
+## 새 프로그램 설치
+
+GitHub 저장소의 릴리스에 있는 배포 파일로 설치함. 이 PC를 실제로 바꾸는 단계는 4번뿐임
+
+1. `pcrab inspect <GitHub 주소> --json`을 실행함. 저장소의 관리 상태, 릴리스, 이 PC에서 쓸 수 있는 배포 파일, SHA-256을 구할 수 있는지, 이미 설치되었는지를 돌려줌. 프로그램 목록이 없는 PC에서는 먼저 설치된 프로그램을 검색하므로 시간이 더 걸림
+2. `cautions`의 내용을 사용자에게 보여 주고 설치할지 물음. `installable`이 `false`이면 설치할 수 없으며 이유가 `cautions`에 있음
+3. `pcrab install <owner/repo> --reason "<설치하는 이유>" --json`을 실행해 계획을 만듦. 배포 파일의 이름과 주소, 크기, 확인할 해시를 계획에 고정함. `needs_asset_selection`이 `true`이면 `asset_candidates`에서 하나를 골라 `--asset <파일명>`을 더해 다시 실행함
+4. 사용자가 계획을 허용하면 `pcrab install <owner/repo> --plan <plan_id> --yes --json`을 실행함. `required_options`에 있는 옵션은 사용자가 그 위험을 허용했을 때만 더함
+5. 결과의 `outcome`을 확인함. `succeeded`이면 프로그램이 목록에 등록되어 `app_id`로 바로 조회하고 업데이트를 확인할 수 있음
+6. `readme_url`에서 처음 설정하는 방법을 읽고 사용자가 허용한 것만 적용함. 적용한 뒤 `pcrab setup-log <app_id> "<바꾼 내용>"`으로 기록함
+
+```powershell
+pcrab inspect https://github.com/owner/repo --json
+pcrab install owner/repo --reason "프레임 시간을 비교하려고" --json
+# 여기에서 계획을 보여 주고 사용자의 대답을 기다림
+pcrab install owner/repo --plan install-20260101000000000-1234 --yes --progress-json --json
+pcrab setup-log sample-app-1a2b3c4d "config.toml의 theme을 dark로 바꿈" --kind config --source https://github.com/owner/repo#setup --how-to-revert "theme 줄을 지움" --json
+```
+
+- `next_command`에는 바로 실행할 수 있는 다음 명령이, `next_steps`에는 다음에 할 일이 순서대로 들어 있음. 확인받지 않은 `--allow-*` 옵션은 넣지 않음. `<file>`처럼 꺾쇠로 묶인 자리는 값을 채워서 실행함
+- 설치 파일은 스스로 설치 위치를 정함. 무설치 파일은 `--dir`로 정한 폴더에 두며, 생략하면 Windows는 `%LOCALAPPDATA%\Programs\<저장소 이름>`, Linux는 `~/Applications/<저장소 이름>`에 둠. 폴더는 없거나 비어 있어야 함
+- 서명은 배포 파일을 받아야 확인할 수 있으므로 `inspect`와 계획에서는 알 수 없음. 서명이 없거나 이 PC가 신뢰하지 않으면 설치를 시작하지 않고 `block_code`를 `confirmation_required`로 돌려줌. 받은 파일은 7일 동안 남아 있어 확인받고 다시 실행하면 이어서 씀
+- 서명이 파일 내용과 맞지 않으면(`signature_invalid`) 옵션으로도 설치하지 않음
+- 계획을 만든 뒤 릴리스의 배포 파일이 바뀌면 `asset_changed`로 멈춤. 계획을 다시 만듦
+- 설치에 실패하면 `failure`에 종료 코드와 설치 로그에서 찾은 이유(`code` · `component` · `detail`)가 있음
+
+| 옵션 | 허용하는 것 | 필요한 때 |
+|---|---|---|
+| `--allow-recent` | 새 버전 대기 기간이 지나지 않은 릴리스 | 계획의 `required_options`에 있음 |
+| `--allow-unverified` | SHA-256을 구할 수 없는 배포 파일 | 계획의 `required_options`에 있음 |
+| `--allow-elevated` | 관리자 권한이 필요한 설치 | 계획의 `required_options`에 있거나, 파일을 받은 뒤 확인됨 |
+| `--allow-unsigned` | 서명이 없거나 이 PC가 신뢰하지 않는 서명의 파일 | 파일을 받은 뒤 확인됨(Windows) |
+| `--allow-system-changes` | 다른 패키지가 함께 바뀌거나 지워지는 설치 | 파일을 받은 뒤 확인됨(Linux `deb`) |
+
+| `block_code` | 뜻 | 다음에 할 일 |
+|---|---|---|
+| `already_installed` | 이 저장소의 프로그램이 이미 설치됨 | `pcrab update <app_id>`로 업데이트함 |
+| `own_app` | PatchCrab의 저장소임 | `pcrab self-update`를 실행함 |
+| `no_release` · `no_asset` | 릴리스가 없음 · 이 PC에서 쓸 수 있는 배포 파일이 없음 | 릴리스 페이지를 확인함 |
+| `asset_selection_required` · `package_selection_required` | 배포 파일이나 패키지를 하나로 정하지 못함 | `--asset`이나 `--package`로 고름 |
+| `folder_not_empty` · `folder_not_allowed` | 폴더에 파일이 있거나 다른 프로그램과 함께 쓰는 폴더임 · 시스템 폴더나 드라이브 루트임 | `--dir`로 새 폴더를 정함 |
+| `confirmation_required` | 허용받지 않은 위험이 있음 | `required_options`를 보여 주고 허용받은 것만 더함 |
+| `asset_is_installer` | 무설치로 고른 파일이 설치 파일임 | `--as installer`를 더해 계획을 다시 만듦 |
+| `signature_invalid` · `asset_changed` · `no_program` | 서명이 맞지 않음 · 계획과 다른 파일임 · 압축 파일 안에 실행 파일이 없음 | 설치하지 않음. `next_action`을 따름 |
+| `disk_space_low` · `antivirus_blocked` | 디스크 공간이 모자람 · 백신이 파일을 막음 | `next_action`을 따름 |
+| `system_conflict` · `elevation_missing` | 패키지 관리자가 설치할 수 없다고 답함 · 관리자 권한을 얻지 못함 | `next_action`을 따름 |
+| `user_cancelled` | 사용자가 취소함 | 다시 하려면 같은 계획을 실행함 |
+
+- 계획에 `block_code`가 있거나 실행이 확인을 기다리며 멈추면 종료 코드는 `11`임. 실패하거나 설치되었는지 확인하지 못하면 `20`, PC를 다시 시작해야 끝나면 `12`임
+- `setup-log`의 내용은 500자까지 적을 수 있고 프로그램마다 200개까지 남김. 비밀번호나 키로 보이는 값이 있으면 저장하지 않고 오류로 끝남
+- `setup-log --remove`는 기록만 지움. 실제 설정은 `how_to_revert`를 보고 되돌림
 
 ## 업데이트 절차
 
@@ -588,6 +649,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 19차 추가 필드 | 프로그램: `installed_release`(이전 버전을 등록하는 설치 파일로 설치한 릴리스: `repo` · `tag` · `version` · `file_name` · `sha256` · `registered_version` · `installed_at`) · `own_version`(그 릴리스의 버전을 설치 버전으로 쓸 때 프로그램이 등록한 버전. 이때 `installed_version_display`는 릴리스 버전)<br>진행 상황: `stage`의 `wait_prompt` 값, `waiting_for`의 `windows_prompt` 값<br>백업: `backups` · `backups remove`의 출력, 백업 폴더의 `meta.json`에 있는 `delete_after`(보관하지 않는 설정에서 만든 백업이며, 이 버전 이상이 설치되면 지움)<br>설정: `keep_backups`(기본값 `true`). `false`이면 `update`의 `can_rollback`이 항상 `false`임<br>기록: 백업이 지워졌거나 이미 쓴 항목은 `history`의 `can_rollback`이 `false`임 | 버전 번호 · 기존 필드 의미 유지 |
 | `2.0` 내 20차 추가 필드 | 결과 · 기록 · 프로그램의 `installed_release`: `install_sign`(이전 버전을 등록하는 설치 파일이 실제로 설치되었는지 확인한 결과). `registry_written`은 제거 목록의 등록을 다시 씀, `file_changed`는 실행 파일이 바뀜, `not_found`는 설치된 흔적이 없어 `needs_verification`으로 남긴다는 뜻임<br>결과: Windows 확인 창에서 취소하면 `block_code`가 `user_cancelled`임<br>계획: `phased`(배포판이 일부 PC부터 나누어 배포하고 있고 이 PC의 차례가 아닌 apt 패키지이면 `true`) | 확인하지 않은 결과와 이전 기록에는 `install_sign`이 없음 · `phased`는 `false`이면 생략 |
 | `2.0` 내 21차 추가 필드 | 프로그램: `install_health`(등록된 파일이 없을 때만: `missing_files` · `missing[].role` · `missing[].path`) · `superseded_by`(새 버전이 다른 항목으로 설치되어 있음: `app_id` · `name` · `version`) · `winget_unlinked` · `unlinked_winget_id`<br>상태 사유 코드: `install_files_missing` · `superseded_by_separate`<br>계획: `install_health`, `running`의 `is_service` · `service_name` · `service_display_name` · `service_auto_start` · `parent_pid` · `parent_name` · `respawned`(닫은 뒤 `parent_name`이 다시 실행함)<br>결과: `separate_install` · `blocking_processes` · `retry_recommended`, `block_code`의 `antivirus_blocked` 값<br>기록: `separate_install`<br>진행 상황: `phase` · `run_total_incomplete` · `elevation_needed` · `download_slow` · `stalled_secs` · `downloader` · `downloader_hint`, `stage`의 `prepare` 값<br>`link --winget` · `unlink --winget`의 `before` · `after`: `winget_unlinked`<br>설정: `unlinked_winget` | 버전 번호 유지 · `run_downloaded_bytes`와 `run_total_bytes`에 winget이 받는 크기를 더함 · 값이 없거나 거짓이면 필드 생략(진행 상황의 참/거짓 값과 `retry_recommended`는 항상 있음) |
+| `2.0` 내 22차 추가 필드 | 프로그램: `setup`(`reason` · `installed` · `steps`) · `found_location`(`path` · `source`. 등록 정보에 설치 폴더가 없을 때 다른 근거로 찾은 폴더)<br>결과 · 기록: `failure`(`code` · `component` · `component_url` · `detail` · `source`)<br>진행 상황: `resumed_from`(이전에 받던 파일을 이어받기 시작한 위치)<br>새 명령의 출력: `inspect` · `install` · `setup-log` | 버전 번호 · 기존 필드 의미 유지 · 값이 없으면 필드 생략 |
 
 ## Linux에서 사용
 

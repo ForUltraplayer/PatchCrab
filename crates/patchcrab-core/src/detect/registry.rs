@@ -14,7 +14,7 @@ use std::collections::HashSet;
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryRawEntry {
     pub arp_id: String,
     pub subkey: String,

@@ -389,6 +389,100 @@ pub fn select_for_host(app: &AppEntry, assets: &[ReleaseAsset]) -> (Option<Asset
     linux::select(&own_names(app), assets, linux_host(app))
 }
 
+/// 새로 설치하는 방법
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallForm {
+    /// 설치 파일을 실행한다.
+    Installer,
+    /// 압축을 풀거나 실행 파일을 두고 쓴다. AppImage도 여기에 넣는다.
+    Portable,
+    /// apt로 설치하는 `.deb`
+    Deb,
+}
+
+/// 아직 설치하지 않은 프로그램에서 고른 배포 파일
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewChoice {
+    pub form: InstallForm,
+    pub picked: AssetChoice,
+    /// 고른 것과 같은 방법으로 설치하는 파일
+    pub candidates: Vec<AssetChoice>,
+    pub needs_selection: bool,
+}
+
+/// 새로 설치할 파일을 고른다. `wanted`가 없으면 설치 파일, 무설치 파일 순으로 찾는다.
+/// 설치된 프로그램이 없어 형태를 맞출 수 없으므로 배포 파일의 형태로 정한다.
+pub fn select_new_for_host(name: &str, assets: &[ReleaseAsset], wanted: Option<InstallForm>) -> Option<NewChoice> {
+    #[cfg(windows)]
+    return select_new_for_windows(name, assets, std::env::consts::ARCH, wanted);
+    #[cfg(not(windows))]
+    linux::select_new(
+        name,
+        assets,
+        linux::LinuxHost {
+            arch: std::env::consts::ARCH,
+            form: linux::InstalledForm::Folder,
+            musl_only: crate::detect::program::is_musl_only(),
+            is_static: false,
+        },
+        std::path::Path::new("/usr/bin/apt-get").is_file(),
+        wanted,
+    )
+}
+
+#[cfg(any(windows, test))]
+fn select_new_for_windows(name: &str, assets: &[ReleaseAsset], arch: &str, wanted: Option<InstallForm>) -> Option<NewChoice> {
+    let names = [name.to_string()];
+    let of_kind = |kinds: &[AssetKind]| -> Vec<ReleaseAsset> {
+        let kind = |a: &ReleaseAsset| classify_asset(&a.name.to_ascii_lowercase());
+        assets.iter().filter(|a| kind(a).is_some_and(|k| kinds.contains(&k))).cloned().collect()
+    };
+    let choose = |form, assets: &[ReleaseAsset], windows_form| {
+        let (picked, candidates, needs_selection) = select_for_windows(&names, assets, WindowsHost { arch, form: windows_form });
+        Some(NewChoice { form, picked: picked?, candidates, needs_selection })
+    };
+    let installed = WindowsForm::Installed(InstallerKind::Unknown);
+    let installer = || {
+        // 같은 프로그램을 .exe와 .msi로 함께 올린 릴리스가 많다. 관리자 권한 없이 설치할 수 있는 경우가 많은 .exe를 먼저 고른다.
+        let found = choose(InstallForm::Installer, &of_kind(&[AssetKind::InstallerExe]), installed)
+            .or_else(|| choose(InstallForm::Installer, &of_kind(&[AssetKind::InstallerMsi]), installed))
+            .or_else(|| choose(InstallForm::Installer, &of_kind(&[AssetKind::PortableZip]), installed))?;
+        Some(prefer_user_scope(name, found))
+    };
+    let portable = || choose(InstallForm::Portable, assets, WindowsForm::Portable);
+    match wanted {
+        Some(InstallForm::Installer) => installer(),
+        Some(InstallForm::Portable) => portable(),
+        Some(InstallForm::Deb) => None,
+        None => installer().or_else(portable),
+    }
+}
+
+/// `UserSetup`과 `SystemSetup`처럼 설치 범위만 다른 파일이면 관리자 권한이 필요 없는 현재 사용자용을 고른다.
+#[cfg(any(windows, test))]
+fn prefer_user_scope(name: &str, found: NewChoice) -> NewChoice {
+    let near: Vec<&AssetChoice> = found.candidates.iter().filter(|c| found.picked.score - c.score <= TIE_MARGIN).collect();
+    let of = |scope| near.iter().filter(|c| asset_scope(&c.name, name) == Some(scope)).count();
+    let user = near.iter().find(|c| asset_scope(&c.name, name) == Some(InstallScope::User));
+    match user {
+        Some(user) if found.needs_selection && of(InstallScope::User) == 1 && of(InstallScope::Machine) + 1 == near.len() => {
+            NewChoice { picked: (*user).clone(), needs_selection: false, ..found }
+        }
+        _ => found,
+    }
+}
+
+/// 배포 파일의 형식. 이 운영체제의 파일이 아니면 `None`이다.
+pub fn kind_for_host(name: &str) -> Option<AssetKind> {
+    let lower = name.to_ascii_lowercase();
+    if cfg!(windows) {
+        (!is_non_windows_asset(&lower)).then(|| classify_asset(&lower)).flatten()
+    } else {
+        linux::kind(&lower)
+    }
+}
+
 /// 받을 수 있는 파일은 없지만 이 PC용으로 나온 다른 형식의 파일이 있는지 확인한다.
 pub fn has_only_other_formats(assets: &[ReleaseAsset], is_portable_install: bool) -> bool {
     if cfg!(windows) {
@@ -826,6 +920,27 @@ mod tests {
             digest: Some(format!("sha256:{}", "a".repeat(64))),
             content_type: None,
         }
+    }
+
+    #[test]
+    fn a_new_install_takes_the_installer_first_and_asks_only_when_unclear() {
+        let pick = |name: &str, files: &[&str], wanted| {
+            let assets: Vec<_> = files.iter().map(|f| asset(f)).collect();
+            select_new_for_windows(name, &assets, "x86_64", wanted).map(|c| (c.picked.name, c.form, c.needs_selection))
+        };
+        use InstallForm::{Installer, Portable};
+        let both = ["Sample-1.2-win-x64.zip", "Sample-1.2-setup-x64.exe", "Sample-1.2-x64.msi", "Sample-1.2-linux.AppImage", "SHA256SUMS.txt"];
+        let some = |name: &str, form, needs| Some((name.to_string(), form, needs));
+        assert_eq!(pick("Sample", &both, None), some("Sample-1.2-setup-x64.exe", Installer, false));
+        assert_eq!(pick("Sample", &both, Some(Portable)), some("Sample-1.2-win-x64.zip", Portable, false));
+        assert_eq!(pick("jq", &["jq-win64.exe", "jq-linux-amd64"], None), some("jq-win64.exe", Portable, false));
+        // 설치 파일을 ZIP으로만 올린 릴리스
+        assert_eq!(pick("CapFrameX", &["release_1.9.3_installer.zip"], None), some("release_1.9.3_installer.zip", Installer, false));
+        let scopes = ["CodeUserSetup-x64-1.2.exe", "CodeSetup-x64-1.2.exe"];
+        assert_eq!(pick("Editor", &["Editor-user-setup-x64.exe", "Editor-machine-setup-x64.exe"], None), some("Editor-user-setup-x64.exe", Installer, false));
+        assert!(pick("Other", &scopes, None).is_some());
+        assert_eq!(pick("Other", &["ToolA-win-x64.zip", "ToolB-win-x64.zip"], None).map(|p| p.2), Some(true));
+        assert_eq!(pick("Sample", &["sample.dmg", "sample.deb"], None), None);
     }
 
     #[test]

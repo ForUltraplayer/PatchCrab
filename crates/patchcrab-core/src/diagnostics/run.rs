@@ -156,6 +156,22 @@ impl Recorder {
         self.save(&marker);
     }
 
+    /// 아직 목록에 없는 프로그램을 설치한다. `id`는 계획의 ID이다.
+    pub fn new_item(&self, id: &str, name: &str, method: &str, to_version: Option<&str>) {
+        self.log.write(&Event::ItemStarted { app_id: id, app_name: name, method, arp_id: None, from_version: None, to_version });
+        let mut marker = self.marker();
+        marker.app = Some(MarkedApp {
+            id: id.to_string(),
+            name: name.to_string(),
+            method: method.to_string(),
+            from_version: None,
+            to_version: to_version.map(Into::into),
+            private: false,
+        });
+        (marker.stage, marker.children) = ("preflight".into(), Vec::new());
+        self.save(&marker);
+    }
+
     /// 로그에 적을 프로그램 ID
     pub fn id<'a>(&self, app_id: &'a str) -> &'a str {
         if self.private.load(Ordering::Relaxed) { PRIVATE } else { app_id }
@@ -347,6 +363,7 @@ async fn inspect(_lock: &RunLock, paths: &AppPaths, runtime: &UpdateRuntime) -> 
             (HistoryOutcome::NeedsVerification, msg!(InterruptedUninstall), Some(msg!(NextUninstallAgain)))
         }
         RunKind::Rollback => (HistoryOutcome::NeedsVerification, msg!(InterruptedRollback), Some(msg!(NextCheckInterrupted))),
+        RunKind::Install => (HistoryOutcome::NeedsVerification, msg!(InterruptedInstall), Some(msg!(NextCheckInstalledYourself))),
     };
     let reinstall_command = app
         .filter(|_| marker.kind == RunKind::Update && state == InstallState::Removed && marked.method == "winget")

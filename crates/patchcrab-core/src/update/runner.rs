@@ -848,10 +848,13 @@ pub struct UpdateRuntime {
     pub free_disk: Option<ReadFreeDisk>,
     /// 관리자만 쓸 수 있는 임시 폴더를 만드는 방법 대신 쓸 것
     pub make_protected: Option<MakeProtected>,
+    /// 새로 설치할 파일의 서명 대신 읽을 값
+    pub read_signature: Option<ReadSignature>,
     /// 배포판의 명령 대신 쓸 가짜 명령
     pub system: Option<SystemRunner>,
 }
 
+pub type ReadSignature = Arc<dyn Fn(&Path) -> crate::model::SignatureInfo + Send + Sync>;
 pub type ReadFreeDisk = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 pub type ReadRegistry = Arc<dyn Fn() -> Vec<RegistryRawEntry> + Send + Sync>;
 pub type ReadWrittenAt = Arc<dyn Fn(&str) -> Option<DateTime<Utc>> + Send + Sync>;
@@ -904,7 +907,7 @@ impl UpdateRuntime {
         self.mock_other_account.unwrap_or_else(sys::is_other_account)
     }
 
-    fn free_disk(&self, path: &Path) -> Option<u64> {
+    pub(crate) fn free_disk(&self, path: &Path) -> Option<u64> {
         self.free_disk.as_ref().map_or_else(|| host::free_disk_bytes(path), |read| read(path))
     }
 
@@ -1233,6 +1236,16 @@ async fn prepare_plan(
                     } else {
                         return Err(PatchCrabError::InvalidInput(msg!(AssetNotFound, file = override_name)));
                     }
+                } else if needs_sel
+                    && let Some(installed) = app.setup.as_ref().and_then(|s| s.installed.as_ref())
+                    && let Some(tag) = app.release.as_ref().map(|r| r.tag_name.as_str())
+                {
+                    // 설치할 때 고른 것과 버전만 다른 파일이 하나뿐이면 다시 묻지 않는다.
+                    let same: Vec<_> =
+                        candidates.iter().filter(|c| crate::setup::matches_pattern(&installed.asset_pattern, &c.name, tag)).collect();
+                    if let [one] = same.as_slice() {
+                        (picked, needs_sel) = (Some((*one).clone()), false);
+                    }
                 }
 
                 let ver_info = if let Some(sel) = &picked {
@@ -1550,7 +1563,7 @@ async fn prepare_plan(
     Ok(plan)
 }
 
-async fn resolve_verification_info(
+pub(crate) async fn resolve_verification_info(
     asset: &AssetChoice,
     all_assets: &[crate::model::ReleaseAsset],
     github_client: Option<&GitHubClient>,
@@ -2677,7 +2690,7 @@ fn simulate_apt(runner: &SystemRunner, packages: &[&SystemPackage]) -> std::resu
 }
 
 /// 고른 패키지나 배포판이 동작하는 데 필요한 패키지가 지워지면 사용자가 허용해도 실행하지 않는다.
-fn accept_simulation(runner: &SystemRunner, action: &[String], chosen: &[&str]) -> std::result::Result<Vec<Simulated>, Message> {
+pub(crate) fn accept_simulation(runner: &SystemRunner, action: &[String], chosen: &[&str]) -> std::result::Result<Vec<Simulated>, Message> {
     let simulation = runner.simulate(action);
     let removed: Vec<&str> = simulation.changes.iter().filter(|c| c.to.is_none()).map(|c| c.name.as_str()).collect();
     let essential = if removed.is_empty() {
@@ -2699,7 +2712,7 @@ fn accept_simulation(runner: &SystemRunner, action: &[String], chosen: &[&str]) 
 }
 
 /// `이름 이전 버전 → 새 버전`. 지워지는 패키지는 그 사실을 적는다.
-fn describe_changes(changes: &[Simulated]) -> String {
+pub(crate) fn describe_changes(changes: &[Simulated]) -> String {
     let removed: Vec<&str> = changes.iter().filter(|c| c.to.is_none()).map(|c| c.name.as_str()).collect();
     let changed: Vec<&str> = changes.iter().filter(|c| c.to.is_some()).map(|c| c.name.as_str()).collect();
     [
@@ -4379,7 +4392,7 @@ where
     }
 }
 
-fn extract_archive(kind: AssetKind, file: &Path, dest: &Path, limits: &ZipLimits) -> Result<PathBuf> {
+pub(crate) fn extract_archive(kind: AssetKind, file: &Path, dest: &Path, limits: &ZipLimits) -> Result<PathBuf> {
     #[cfg(not(windows))]
     if kind == AssetKind::PortableTar {
         return crate::update::archive::extract_tar(file, dest, limits);

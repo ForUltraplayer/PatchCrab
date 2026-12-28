@@ -7,6 +7,8 @@ pub mod detect;
 pub mod diagnostics;
 pub mod github;
 pub mod icons;
+pub mod inspect;
+pub mod install;
 pub mod installed_release;
 pub mod model;
 pub mod origin;
@@ -18,6 +20,7 @@ mod testing;
 pub mod refresh;
 pub mod risk;
 pub mod security;
+pub mod setup;
 pub mod state;
 pub mod status;
 pub mod uninstall;
@@ -113,6 +116,12 @@ pub async fn scan_inventory_with_paths(
     now: DateTime<Utc>,
 ) -> (InventorySnapshot, Vec<Message>) {
     scan_inventory_with(paths, config, now, true).await
+}
+
+/// 목록이 없는 PC에서 처음 만드는 목록. 이미 설치되었는지 확인하는 데 쓰므로 오래 걸리는 파일 읽기는 다음 검색에 맡긴다.
+pub async fn scan_for_first_use(paths: &AppPaths, config: &AppConfig) -> Result<InventorySnapshot> {
+    let (snapshot, _) = scan_inventory_with(paths, config, Utc::now(), false).await;
+    inspect::save_first(paths, snapshot)
 }
 
 /// `read_files`가 거짓이면 다운로드 폴더의 해시와 실행 파일의 서명을 새로 읽지 않는다. 처음 읽을 때는 1분 넘게 걸릴 수 있다.
@@ -1615,7 +1624,7 @@ pub fn set_received_shown(
     Ok((app, before, shown))
 }
 
-fn load_app(paths: &AppPaths, app_id: &str) -> Result<AppEntry> {
+pub fn load_app(paths: &AppPaths, app_id: &str) -> Result<AppEntry> {
     InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(ScanRequired)))?

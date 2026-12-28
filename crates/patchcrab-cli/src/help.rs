@@ -42,6 +42,10 @@ const EXAMPLES: &[&str] = &[
     "received-show sample-app-1a2b3c4d --dry-run --json",
     "skip sample-app-1a2b3c4d 2.0.0 --dry-run --json",
     "ignore sample-app-1a2b3c4d --json",
+    "inspect https://github.com/owner/repo --json",
+    "install owner/repo --json",
+    "install owner/repo --plan install-20260101000000000-1234 --yes --json",
+    "setup-log sample-app-1a2b3c4d \"Theme set to dark\" --kind config --json",
     "update sample-app-1a2b3c4d --json",
     "update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json --json",
     "protect sample-app-1a2b3c4d --dry-run --json",
@@ -57,7 +61,7 @@ const EXAMPLES: &[&str] = &[
 ];
 const EXIT_CODES: &[u8] = &[0, 1, 2, 3, 10, 11, 12, 13, 20];
 const NOTES: &[&str] = &[
-    "stdout", "language", "untrusted", "dry_run", "uninstall", "security", "tools", "sent_data", "both", "token",
+    "stdout", "language", "untrusted", "dry_run", "install", "uninstall", "security", "tools", "sent_data", "both", "token",
 ];
 
 /// 도움말은 인자 해석 중에 출력되므로 `--lang`을 먼저 찾는다. 잘못된 값은 뒤의 인자 해석이 거부한다.
