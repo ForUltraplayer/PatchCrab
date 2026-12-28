@@ -12,7 +12,7 @@ use crate::update::asset::parse_sha256_digest;
 use crate::update::backup::{HistoryOutcome, HistoryRecord};
 use crate::update::install_sign::InstallSign;
 use crate::update::install_state::InstallState;
-use chrono::{DateTime, Local, NaiveDate, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, TimeDelta, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -123,20 +123,21 @@ impl InstalledReleaseStore {
     }
 
     /// 설치 상태를 다시 읽은 목록에 반영한다. 설치 날짜는 설치한 뒤에 바뀌므로 업데이트를 실행할 때가 아니라 여기에서 저장한다.
-    /// `written_at`은 등록을 마지막으로 쓴 시각을 읽는다.
+    /// `written_at`은 등록을 마지막으로 쓴 시각을 읽는다. `zone`은 등록된 설치 날짜를 적은 시간대로, 실제 실행에서는 `Local`이다.
     pub(crate) fn apply(
         &self,
         apps: &mut [AppEntry],
         history: &[HistoryRecord],
         now: DateTime<Utc>,
         written_at: impl Fn(&str) -> Option<DateTime<Utc>>,
+        zone: &impl TimeZone,
     ) {
         let before = self.load();
         let mut entries = before.clone();
         for app in apps.iter_mut() {
             let unproven = |e: &Entry| e.release.as_ref().is_some_and(|r| r.install_sign.is_none());
             let mut entry = entries.remove(&app.canonical_key).filter(|e| !unproven(e));
-            if let Some((at, release)) = confirmed_by_history(app, history, entry.as_ref().map(|e| e.at.as_str()), &written_at) {
+            if let Some((at, release)) = confirmed_by_history(app, history, entry.as_ref().map(|e| e.at.as_str()), &written_at, zone) {
                 entry = Some(Entry { at, release: Some(release) });
             }
             if let Some(kept) = &mut entry
@@ -172,6 +173,7 @@ fn confirmed_by_history(
     history: &[HistoryRecord],
     after: Option<&str>,
     written_at: impl Fn(&str) -> Option<DateTime<Utc>>,
+    zone: &impl TimeZone,
 ) -> Option<(String, InstalledRelease)> {
     // 취소했거나 실패해 설치 상태가 그대로인 기록은 앞선 설치를 바꾸지 않는다.
     let left_as_it_was = |r: &&HistoryRecord| {
@@ -189,7 +191,7 @@ fn confirmed_by_history(
         && record.version_after.as_ref() == Some(installed)
         && record.target_version.as_deref() == Some(release.version_raw())
         && release_file_sha256(release, file_name).is_some_and(|published| published.eq_ignore_ascii_case(sha256))
-        && installed_by(app.installed_at.as_deref(), &record.timestamp)
+        && installed_by(app.installed_at.as_deref(), &record.timestamp, zone)
         && after.is_none_or(|at| is_after(record, at));
     if !confirmed {
         return None;
@@ -222,9 +224,9 @@ fn written_just_before(record: &HistoryRecord, written: DateTime<Utc>) -> bool {
 }
 
 /// 등록된 설치 날짜가 기록한 날보다 늦으면 그 뒤에 다른 방법으로 설치한 것이다. 설치 날짜는 이 PC의 시간대로 적혀 있다.
-fn installed_by(installed_at: Option<&str>, recorded_at: &str) -> bool {
+fn installed_by(installed_at: Option<&str>, recorded_at: &str, zone: &impl TimeZone) -> bool {
     let Some(installed) = installed_at else { return true };
-    let recorded = DateTime::parse_from_rfc3339(recorded_at).map(|t| t.with_timezone(&Local).date_naive());
+    let recorded = DateTime::parse_from_rfc3339(recorded_at).map(|t| t.with_timezone(zone).date_naive());
     matches!((NaiveDate::parse_from_str(installed, "%Y-%m-%d"), recorded), (Ok(installed), Ok(recorded)) if installed <= recorded)
 }
 
@@ -233,6 +235,7 @@ mod tests {
     use super::*;
     use crate::model::{AppStatus, ReleaseAsset};
     use crate::status::{evaluate_app, tests::base_app};
+    use chrono::FixedOffset;
     use serde_json::{Value, json};
 
     const FILE: &str = "flect-setup.exe";
@@ -277,6 +280,8 @@ mod tests {
         history: Vec<HistoryRecord>,
         /// 등록을 마지막으로 쓴 시각
         written_at: Option<&'static str>,
+        /// 설치 날짜를 적은 시간대. 시험을 실행하는 PC의 시간대에 기대지 않는다.
+        zone: FixedOffset,
     }
 
     impl Pc {
@@ -285,14 +290,14 @@ mod tests {
             app.release = Some(release("v1.3", "d"));
             app.installed_at = Some("2026-12-20".into());
             app.registry_arp_id = Some(r"ARP\User\X64\Demo".into());
-            Self { dir: tempfile::tempdir().unwrap(), app, history, written_at: None }
+            Self { dir: tempfile::tempdir().unwrap(), app, history, written_at: None, zone: hours(0) }
         }
 
         /// (상태, 표시하는 설치 버전, 프로그램에 적힌 버전)
         fn check(&mut self) -> (AppStatus, String, Option<String>) {
             let store = InstalledReleaseStore::new(self.dir.path().join("installed-releases.json"));
             let now = "2026-12-27T00:00:00Z".parse().unwrap();
-            store.apply(std::slice::from_mut(&mut self.app), &self.history, now, |_| self.written_at?.parse().ok());
+            store.apply(std::slice::from_mut(&mut self.app), &self.history, now, |_| self.written_at?.parse().ok(), &self.zone);
             self.judge()
         }
 
@@ -300,6 +305,10 @@ mod tests {
             evaluate_app(&mut self.app, 3, "2026-12-27T00:00:00Z".parse().unwrap());
             (self.app.status, self.app.installed_version_display.clone().unwrap(), self.app.own_version.clone())
         }
+    }
+
+    fn hours(east: i32) -> FixedOffset {
+        FixedOffset::east_opt(east * 3600).unwrap()
     }
 
     fn current() -> (AppStatus, String, Option<String>) {
@@ -495,13 +504,30 @@ mod tests {
     }
 
     #[test]
-    fn install_dates_are_compared_in_local_time() {
-        // UTC로는 전날인 시각에 설치한 기록
-        let morning = Local::now().date_naive().and_hms_opt(0, 30, 0).unwrap().and_local_timezone(Local).unwrap();
-        let today = morning.format("%Y-%m-%d").to_string();
-        assert!(installed_by(Some(&today), &morning.with_timezone(&Utc).to_rfc3339()));
-        assert!(!installed_by(Some(&today), &(morning - chrono::Duration::hours(1)).to_rfc3339()));
-        assert!(installed_by(None, "2026-12-20T03:00:00Z"));
+    fn install_dates_are_compared_in_the_pcs_time_zone() {
+        let zone = hours(9);
+        // UTC로는 전날인 시각(이 시간대의 0시 30분)에 설치한 기록
+        assert!(installed_by(Some("2026-12-20"), "2026-12-19T15:30:00Z", &zone));
+        assert!(!installed_by(Some("2026-12-20"), "2026-12-19T14:30:00Z", &zone));
+        assert!(installed_by(None, "2026-12-20T03:00:00Z", &zone));
+    }
+
+    /// 같은 기록도 PC의 시간대에 따라 날짜가 다르다. GitHub의 Windows ARM64 실행기처럼 UTC보다 늦은 곳을 함께 확인한다.
+    #[test]
+    fn a_record_counts_on_the_date_it_has_in_the_pcs_time_zone() {
+        for (east, at, installed_at, expected) in [
+            (-8, "2026-12-20T03:00:00Z", "2026-12-20", behind()),
+            (-8, "2026-12-20T03:00:00Z", "2026-12-19", current()),
+            (0, "2026-12-20T03:00:00Z", "2026-12-20", current()),
+            (9, "2026-12-20T03:00:00Z", "2026-12-20", current()),
+            (0, "2026-12-20T11:00:00Z", "2026-12-21", behind()),
+            (14, "2026-12-20T11:00:00Z", "2026-12-21", current()),
+        ] {
+            let mut pc = Pc::new(vec![record(at, |_| {})]);
+            pc.zone = hours(east);
+            pc.app.installed_at = Some(installed_at.into());
+            assert_eq!(pc.check(), expected, "UTC{east:+} {at} {installed_at}");
+        }
     }
 
     #[test]

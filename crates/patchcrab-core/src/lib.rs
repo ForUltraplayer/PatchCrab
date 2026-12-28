@@ -616,7 +616,7 @@ async fn run_check(
 
     let history = update::HistoryStore::new(paths.history_path()).load().unwrap_or_default();
     status::mark_unchanged(&mut snapshot.apps, &history);
-    installed_release::InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now, detect::registry::written_at);
+    installed_release::InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now, detect::registry::written_at, &chrono::Local);
     detect::portable_entry::mark_modified(&mut snapshot.apps, &detect::portable_entry::read);
     for app in &mut snapshot.apps {
         security::refresh_app(app, &security_cache, config.min_release_age_days, now);
