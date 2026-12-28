@@ -536,10 +536,8 @@ export function App() {
             );
           }
           if (extras.qaProgress) setUpdateProgress(extras.qaProgress);
-          if (extras.qaInstallProgress) {
-            setInstallProgress(extras.qaInstallProgress);
-            setSelfProgress(extras.qaInstallProgress);
-          }
+          if (extras.qaInstallProgress) setInstallProgress(extras.qaInstallProgress);
+          if (extras.qaSelfProgress) setSelfProgress(extras.qaSelfProgress);
           if (extras.qaSettled) setSettled(extras.qaSettled);
           if (extras.qaRun) setUpdateRunResult(extras.qaRun);
           if (extras.qaInterrupted) setInterruption(extras.qaInterrupted);

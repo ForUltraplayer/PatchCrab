@@ -1211,6 +1211,7 @@ export interface QaPayload
     Partial<Pick<InitialPayload, "running_as_admin" | "other_account" | "reports_open" | "platform">> {
   icons?: Record<string, string>;
   qaInstallProgress?: UpdateProgressEvent;
+  qaSelfProgress?: UpdateProgressEvent;
   qaSettled?: SettledSelfUpdate;
   qaPlan?: UpdatePlan;
   qaProgress?: UpdateProgressEvent;

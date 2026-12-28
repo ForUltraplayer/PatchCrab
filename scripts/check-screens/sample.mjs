@@ -855,7 +855,7 @@ const STAGE2_APPS = [
   ...APPS.map((a, i) => ({ ...a, installed_at: i === 0 ? null : `2026-1${i % 3}-0${i + 1}T03:00:00Z` })),
   app("canvas", "Canvas Note", "1.4.0", "1.4.0", {
     status: "up_to_date",
-    status_reason_i18n: message("winget_up_to_date"),
+    status_reason_i18n: message("github_up_to_date"),
     management: "github",
     sources: ["portable"],
     winget: null,
@@ -928,6 +928,13 @@ const stage2History = {
   backups_by_app: {},
 };
 
+/** 자체 업데이트를 마친 뒤의 목록. PatchCrab만 최신으로 바뀐다. */
+const UPDATED_APPS = STAGE2_APPS.map((a) =>
+  a.id === "patchcrab"
+    ? app("patchcrab", "PatchCrab", "0.2.0", "0.2.0", { itself: true, management: "github", winget: null, status: "up_to_date", status_reason_i18n: message("github_up_to_date"), installed_at: a.installed_at })
+    : a,
+);
+
 const stage2 = {
   ...base,
   snapshot: { ...base.snapshot, apps: STAGE2_APPS },
@@ -954,6 +961,8 @@ const downloading = (extra) =>
     resumed_from: 9 * MB,
     ...extra,
   });
+
+const NOTES_SETUP = "sample-notes-1.5.0-setup.exe";
 
 const selfPlan = {
   schema_version: "2.0",
@@ -1002,7 +1011,7 @@ const SELF_ANSWERS = {
   updated: selfResult({ next_action: "x", next_action_i18n: message("next_self_restart") }),
   ready: selfResult({ form: "windows_installer", outcome: "ready_to_install", reason_i18n: message("self_ready_to_install"), next_action: "x", next_action_i18n: message("next_self_installer_runs") }),
   failed: selfResult({ outcome: "failed", reason_i18n: message("self_app_running"), next_action: "x", next_action_i18n: message("next_self_close_app"), restart_required: false }),
-  upToDate: { ...selfPlan, latest_version: "0.1.0", update_available: false, asset: null, required_options: [], block_code: "up_to_date", blocked_reason: "x", blocked_reason_i18n: message("self_up_to_date") },
+  upToDate: { ...selfPlan, current_version: "0.2.0", latest_version: "0.2.0", is_recent: false, update_available: false, asset: null, required_options: [], block_code: "up_to_date", blocked_reason: "x", blocked_reason_i18n: message("self_up_to_date") },
 };
 
 const BACKGROUND = {
@@ -1043,12 +1052,35 @@ export const STAGE2 = {
   inventory: { snapshot: stage2.snapshot, summary: stage2.summary },
 };
 
+const updated = { ...stage2, snapshot: { ...stage2.snapshot, apps: UPDATED_APPS }, summary: { ...stage2.summary, ...counted(UPDATED_APPS) } };
+
 export const SAMPLES = {
   stage2,
-  stage2resume: { ...stage2, qaProgress: downloading({ app_id: "notes", app_name: "Sample Notes" }) },
-  stage2running: { ...stage2, qaInstallProgress: downloading() },
-  stage2installing: { ...stage2, qaInstallProgress: downloading({ stage: "apply", cancellable: false, message_i18n: message("progress_installer_open"), resumed_from: null }) },
-  stage2settled: { ...stage2, qaSettled: { from_version: "0.1.0", to_version: "0.2.0", updated: true, message: "x", message_i18n: message("self_updated", { version: "0.2.0" }) } },
+  // 두 개 가운데 첫 번째를 이어받는 중이라 아직 끝난 것이 없다.
+  stage2resume: {
+    ...stage2,
+    qaPlan: plan([
+      item("notes", "Sample Notes", { method: "github_installer", winget_id: null, winget_source: null, selected_asset: asset(NOTES_SETUP, 23400000, "asset_installer") }),
+      item("snake3", "Snake3 2025.12-1"),
+    ]),
+    qaProgress: downloading({ app_id: "notes", app_name: "Sample Notes", item_total: 2, completed: counts, message_i18n: message("progress_download", { file: NOTES_SETUP }) }),
+  },
+  stage2running: {
+    ...stage2,
+    qaInstallProgress: downloading({ completed: counts }),
+    qaSelfProgress: downloading({
+      app_id: "patchcrab",
+      app_name: "PatchCrab",
+      completed: counts,
+      downloaded_bytes: 7 * MB,
+      total_bytes: selfPlan.asset.size,
+      resumed_from: 4 * MB,
+      message_i18n: message("progress_download", { file: selfPlan.asset.name }),
+    }),
+  },
+  stage2installing: { ...stage2, qaInstallProgress: downloading({ stage: "apply", cancellable: false, completed: counts, message_i18n: message("progress_install_place"), resumed_from: null }) },
+  stage2current: updated,
+  stage2settled: { ...updated, qaSettled: { from_version: "0.1.0", to_version: "0.2.0", updated: true, message: "x", message_i18n: message("self_updated", { version: "0.2.0" }) } },
   stage2unsettled: { ...stage2, qaSettled: { from_version: "0.1.0", to_version: "0.2.0", updated: false, message: "x", message_i18n: message("self_not_updated", { version: "0.2.0" }) } },
   slow: { ...base, qaPlan: mixedTools, qaProgress: slowProgress() },
   // 이미 다른 방식으로 받는 중이라 권할 것이 없음

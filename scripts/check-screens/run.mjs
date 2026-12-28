@@ -1270,12 +1270,18 @@ async function checkAdded(lang, theme, size) {
   // 목록 정렬
   await go("stage2", "");
   await shot("added-list", (await count("[data-testid=open-install]")) === 1 && (await count("[data-testid=sort]")) === 1, "설치 단추나 정렬 선택이 없음");
+  const sameLine = (a, b) =>
+    evaluate(`(() => { const [a, b] = ${JSON.stringify([a, b])}.map((s) => document.querySelector(s).getBoundingClientRect()); return Math.abs(a.top + a.height / 2 - b.top - b.height / 2) < 3; })()`);
+  expect(name("added-list"), await sameLine(".ak-search", "[data-testid=open-settings]"), "설정 단추가 검색 칸과 다른 줄에 있음");
+  if (size[0] > 640) expect(name("added-list"), await sameLine(".ak-impact-filter", ".ak-sort"), "정렬만 다음 줄로 밀림");
   await choose("[data-testid=sort]", "name");
   const names = await rows();
   await shot("sort-name", names.length === 10 && names.indexOf("canvas") === 0, `이름순이 아님: ${names}`);
   await choose("[data-testid=sort]", "date");
   const dated = await rows();
   await shot("sort-date", dated.slice(0, 3).join() === "fresh,canvas,patchcrab", `날짜순이 아님: ${dated}`);
+  const dates = await evaluate("[...document.querySelectorAll('.ak-row-btn .ak-col-age')].filter((e) => e.checkVisibility() && /2026|—/.test(e.innerText)).length");
+  expect(name("sort-date"), dates === dated.length, `날짜가 보이지 않는 행이 있음: ${dates}/${dated.length}`);
   await choose("#patchcrab-search", "Canvas");
   expect(name("sort-search"), (await rows()).join() === "canvas", `정렬한 목록에서 검색이 되지 않음: ${await rows()}`);
   await choose("#patchcrab-search", "");
@@ -1298,7 +1304,7 @@ async function checkAdded(lang, theme, size) {
   await click("[data-testid=setup-installed] summary");
   await reveal("[data-testid=setup-add]");
   await shot("detail-setup", (await count("[data-testid=setup-step]")) === 2 && (await text("[data-testid=setup-reason]")).includes("Diagrams"), "설치 이유나 설정 기록이 없음");
-  await mock({ record_setup_step: STAGE2.inventory, remove_setup_step: STAGE2.inventory, set_install_reason: { error: { code: "origin_save_failed", params: { detail: "access denied" } } } });
+  await mock({ record_setup_step: STAGE2.inventory, remove_setup_step: STAGE2.inventory, set_install_reason: { error: { code: "error_io", params: { detail: "Access is denied. (os error 5)" } } } });
   await click("[data-testid=setup-add]");
   await choose("[data-testid=setup-text]", "PATH += D:\\Tools\\canvas");
   await reveal("[data-testid=setup-save]");
@@ -1313,7 +1319,7 @@ async function checkAdded(lang, theme, size) {
   await click("[data-testid=setup-reason-edit]");
   await click("[data-testid=setup-reason-save]");
   await reveal("[data-testid=setup-error]");
-  await shot("detail-reason-error", (await count("[data-testid=setup-error]")) === 1 && (await count("[data-testid=setup-reason-input]")) === 1, "저장 오류가 없거나 입력이 닫힘");
+  await shot("detail-reason-error", (await count("[data-testid=setup-error]")) === 1 && (await count("form:has([data-testid=setup-reason-input]) [data-testid=setup-error]")) === 1, "저장 오류가 입력 칸 바로 아래에 없거나 입력이 닫힘");
 
   // GitHub 링크로 설치
   const flow = (execute, extra = {}) =>
@@ -1380,6 +1386,7 @@ async function checkAdded(lang, theme, size) {
   await tick("recent");
   await tick("unverified");
   await click("[data-testid=install-run]");
+  expect(name("install-applying"), (await text("[data-testid=run-progress]")).includes(SHARED[lang]["core.progress_install_place"]), "압축 파일을 설치하는데 설치 파일을 실행한다고 함");
   await shot("install-applying", (await count("[data-testid=install-cancel]")) === 0 && (await text("[data-testid=install-dialog]")).includes(t("update.not_cancellable")), "설치 중에 취소 단추가 보임");
 
   await go("stage2", "");
@@ -1406,7 +1413,7 @@ async function checkAdded(lang, theme, size) {
   await shot("self-plan", (await text("[data-testid=self-version]")).includes("0.2.0") && (await disabled("[data-testid=self-run]")), "새 버전이 없거나 확인 없이 업데이트할 수 있음");
   await tick("recent");
   await click("[data-testid=self-run]");
-  await shot("self-progress", (await count("[data-testid=run-progress]")) === 1 && (await count("[data-testid=self-cancel]")) === 1, "진행 화면이나 취소 단추가 없음");
+  await shot("self-progress", (await count("[data-testid=self-cancel]")) === 1 && (await text("[data-testid=run-progress]")).includes(STAGE2.selfPlan.asset.name) && (await text("[data-testid=item-bytes]")).includes("11.8"), "받는 파일, 크기, 취소 단추 중 다른 것이 있음");
   await release();
   expect(name("self-restart"), (await sent("finish_self_update")).length === 0, "묻기 전에 다시 시작함");
   await shot("self-restart", (await count("[data-testid=self-finish]")) === 1 && (await count("[data-testid=self-later]")) === 1, "다시 시작을 묻지 않음");
@@ -1419,7 +1426,7 @@ async function checkAdded(lang, theme, size) {
     await sleep(150);
     await shot(scene, (await count("[data-testid=self-finish]")) === finishes && (await sent("finish_self_update")).length === 0, "결과의 단추가 다름");
   }
-  await self("stage2", { prepare_self_update: STAGE2.self.upToDate });
+  await self("stage2current", { prepare_self_update: STAGE2.self.upToDate });
   await shot("self-current", (await count("[data-testid=self-blocked]")) === 1 && (await count("[data-testid=self-run]")) === 0, "최신인데 업데이트할 수 있음");
   await go("stage2", "&select=patchcrab");
   if (size[0] < 700) await click('[data-app-id="patchcrab"]');
@@ -1430,6 +1437,7 @@ async function checkAdded(lang, theme, size) {
   for (const [sample, scene] of [["stage2settled", "self-settled"], ["stage2unsettled", "self-unsettled"]]) {
     await go(sample, "");
     await shot(scene, (await text("[data-testid=settled-banner]")).includes("0.2.0"), "지난 업데이트의 결과가 없음");
+    expect(name(scene), (await text('[data-app-id="patchcrab"]')).includes("0.1.0") === (sample === "stage2unsettled"), "결과와 목록의 버전이 맞지 않음");
   }
 
   // 주기적 확인
@@ -1460,12 +1468,38 @@ async function checkAdded(lang, theme, size) {
   await reveal("[data-testid=open-self-update]");
   await shot("background-error", (await count("[data-testid=background-error]")) === 1, "등록 오류가 없음");
 
+  // 고친 간격은 저장할 때 한 번만 보내고, 보내지 못하면 창과 입력을 그대로 둔다.
+  const SAVE = "dialog[open] .ak-dialog-foot .ak-run-btn";
+  for (const [scene, reply] of [
+    ["background-save", { ...STAGE2.background.on, interval_hours: 48 }],
+    ["background-save-error", { error: { code: "background_register_failed", params: { detail: "access denied" } } }],
+  ]) {
+    await background("on", { set_background_check: reply, update_settings: { ...SAMPLES.stage2, language: lang } });
+    await choose("#background-interval", "48");
+    expect(name(scene), (await sent("set_background_check")).length === 0, "저장하기 전에 간격을 바꿈");
+    await click(SAVE);
+    await sleep(150);
+    const asked = await sent("set_background_check");
+    expect(name(scene), asked.length === 1 && asked[0].enabled === true && asked[0].intervalHours === 48, `저장할 때 보낸 간격이 다름: ${JSON.stringify(asked)}`);
+    const failed = scene === "background-save-error";
+    expect(name(scene), (await sent("update_settings")).length === Number(!failed), "간격의 결과와 다르게 나머지 설정을 저장함");
+    expect(name(scene), (await count("dialog[open]")) === Number(failed), "저장한 뒤 창이 닫히지 않거나, 저장하지 못했는데 닫힘");
+    if (failed) await shot(scene, (await count("[data-testid=settings-error]")) === 1 && (await evaluate("document.querySelector('#background-interval').value")) === "48", "오류가 없거나 고친 간격이 사라짐");
+  }
+
   // 기록과 결과의 설치 실패 이유
+  /** 다음 조치가 둘 이상 적힌 카드의 수. 두 카드 모두 실패 이유의 조치를 적어야 한다. */
+  const nextSteps = () => {
+    const label = t("common.next_action").split("{action}")[0].trim();
+    return evaluate(`[...document.querySelectorAll("dialog[open] li:has([data-testid=failure])")].map((e) => [e.innerText.split(${JSON.stringify(label)}).length - 1, Number(e.querySelector("[data-testid=next-step]")?.innerText.includes(".NET 11"))].join(":")).join()`);
+  };
   await go("stage2", "&qaHistory=1");
   await shot("history-failure", (await count("dialog[open] [data-testid=failure-component]")) === 2, "기록에 실패 이유가 없음");
+  expect(name("history-failure"), (await nextSteps()) === "1:1,1:1", `다음 조치가 하나가 아님: ${await nextSteps()}`);
   await go("stage2", "&qaUpdate=result");
   await reveal("dialog[open] [data-testid=failure]");
   await shot("result-failure", (await count("dialog[open] [data-testid=failure-component]")) === 2, "결과에 실패 이유가 없음");
+  expect(name("result-failure"), (await nextSteps()) === "1:1,1:1", `다음 조치가 하나가 아님: ${await nextSteps()}`);
   await go("stage2resume", "&qaUpdate=running");
   await shot("running-resumed", (await count("dialog[open] [data-testid=resumed]")) === 1, "이어받기 표시가 없음");
 }
