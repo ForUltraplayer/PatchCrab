@@ -19,6 +19,11 @@
 | Stop keeping backups | `Settings` → turn off `Keep backups after updating` → `Save` (updated portable apps and npm · uv tools can't be rolled back) |
 | Create a diagnostics file | `Save diagnostics` at the bottom of `Settings` or on a failed result → check the files and hidden details → `Save` (the folder opens when it's done) |
 | Security-fix evidence | Select an entry marked `Security fix` → read the reason at the top of the detail pane → expand `Evidence` |
+| Install from a GitHub link | Click `Install from GitHub` in the top bar → enter the repository and click `Check` → read the version, file, and cautions → `Review install` → read and tick the confirmations → `Install` |
+| Install reason and setup notes | Select an app → `Add install reason` or `Add setup note` under `Setup` in the details → fill it in and click `Save` (notes only; the app's settings aren't changed) |
+| Update PatchCrab | `Settings` → `Check for PatchCrab updates` → check the version and file, then click `Update` → restart or install when asked |
+| Sort the list | Choose `Status`, `Name`, or `Recently added` under `Sort` above the list (`Recently added` shows a date on each row) |
+| Check for updates in the background | `Settings` → turn on `Check for updates in the background` under `Update notifications` (off by default) → if you change `Check every`, click `Save` |
 | Manual registration & unknown source | Click `Add app` or drag and drop an exe/folder (never moves, runs, or deletes files); inspect signature states under `Unknown source` |
 | Change display language | Open `Settings` → `Language`, choose Korean, English, or Japanese, then click `Save` (applies to CLI too; use `--lang` for a single run) |
 
@@ -89,6 +94,9 @@ See [docs/cli.md](cli.md) (Korean) for the full command table, options, `--lang`
 - **Downloaded files kept apart**: Installers and older executables left in the Downloads folder are folded into `Downloaded files`, so they aren't mistaken for installed apps. PatchCrab never moves or deletes them.
 - **npm & uv tool updates**: Shows installed version, latest version, and publish date for global tools in the same list and updates them together with other apps. It installs the exact version shown and can roll back by reinstalling the previous one. Only tools installed from the public npm registry or PyPI are updated.
 - **apt, flatpak, and snap on Linux (preview)**: Lists only the packages you installed yourself, not the ones that came with the distribution. If packages you didn't select would change or be removed, PatchCrab shows them first and asks for a separate confirmation. It asks for administrator rights only for the one command that needs them. AppImages, archives, single executables, and `.deb` files from GitHub are updated too.
+- **Install from a GitHub link**: Shows the repository's state, the latest release, the file for your PC, and how it can be verified, then downloads and installs only after you review the plan. New releases, files that can't be verified, unsigned files, and administrator rights each need a separate confirmation. The install reason and the release you installed are recorded in the details.
+- **Self-update**: Checks for new PatchCrab versions and updates only with a file whose SHA-256 has been verified. It picks the file that matches how you installed it: installer, portable ZIP, `deb`, or AppImage. It never updates on its own.
+- **Background check (off by default)**: When you turn it on, PatchCrab checks at the interval you set (6–168 hours, 24 by default) and only shows a notification; it doesn't install anything. It registers with Windows Task Scheduler or a systemd user timer on Linux, and turning it off removes the entry.
 - **Uninstall**: Runs the registered uninstaller, Windows Installer, or winget, or moves a portable app to the Recycle Bin. You review one app at a time, and PatchCrab then checks whether it is really gone.
 - **Confirmed security-fix indicator (secondary feature)**: Labels `Security fix` only when an available update resolves a confirmed vulnerability and floats those entries to the top of `Update available`. The detail pane shows the reason and collapsible `Evidence` (IDs, severity, vulnerable range, fixed version, source, check time, link).
 - **Offline-first UI & agent-friendly CLI**: Renders with locally bundled assets (Pretendard subset woff2 and `lucide-react`) with no CDN or webfont requests. The shared-core `pcrab` CLI supports `--json` (`schema_version: "2.0"`), `--dry-run`, and structured exit codes.
@@ -106,7 +114,8 @@ See [docs/cli.md](cli.md) (Korean) for the full command table, options, `--lang`
 - The installer puts the app and the CLI in `%LOCALAPPDATA%\Programs\PatchCrab`, which is separate from the settings and data above.
 - The Windows installer asks whether to add the `pcrab` command to your PATH. If you don't choose it, PATH isn't changed. The `deb` installs `/usr/bin/pcrab`.
 - If WebView2 is missing, the installer downloads it from Microsoft, which is the only time installing needs the internet. The portable ZIP doesn't install it but shows where to get it.
-- PatchCrab appears in its own list but doesn't replace itself. Run the new installer from the releases page; your settings and history are kept.
+- PatchCrab isn't updated together with other apps. Update it separately with `Check for PatchCrab updates` or `pcrab self-update`; your settings and history are kept.
+- If you use the portable ZIP and turned on the background check, turn it off before deleting the folder. Otherwise the scheduled task stays behind.
 - Uninstall from Windows `Settings` → `Apps`. Your settings, history, and backups are kept. To delete them too, select the option in the uninstaller and confirm once more.
 - If you used the portable ZIP, delete the folder you extracted, and delete the folders above if you no longer need the data. Without the backups, portable apps you updated can't be rolled back.
 

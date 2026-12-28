@@ -186,8 +186,13 @@ async fn linux_install(exe: &Path, runtime: &UpdateRuntime) -> Option<OwnInstall
     }
     let tools = runtime.system().tools;
     let owner = tools.read("dpkg-query", &["--search".as_ref(), exe.as_os_str()]).await.ok()?;
-    // `patch-crab: /usr/bin/pcrab`, CPU가 다르면 `patch-crab:arm64: /usr/bin/pcrab`
-    owner.lines().any(|line| line.split(':').next() == Some(product::DEB_PACKAGE)).then(|| own(OwnForm::Deb)).flatten()
+    is_own_package(&owner).then(|| own(OwnForm::Deb)).flatten()
+}
+
+/// `dpkg-query --search`의 출력에서 파일의 주인이 이 프로그램의 패키지인지 읽는다.
+/// `patch-crab: /usr/bin/pcrab`, CPU가 다르면 `patch-crab:arm64: /usr/bin/pcrab`
+fn is_own_package(owner: &str) -> bool {
+    owner.lines().any(|line| line.split(':').next() == Some(product::DEB_PACKAGE))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

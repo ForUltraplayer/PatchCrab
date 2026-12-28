@@ -4,8 +4,10 @@
 use super::apply::start_installer_with;
 use super::*;
 use crate::install::InstallConsent;
+use crate::message::MessageCode;
 use crate::state::ApiCache;
 use crate::testing::serve;
+use crate::update::system::{Elevation, SystemRunner};
 use crate::update::{HistoryOutcome, HistoryStore, RunControl, RunLock, RunningProcess};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -103,7 +105,11 @@ impl Pc {
     }
 
     async fn plan(&self) -> SelfUpdatePlan {
-        prepare_self_update_with(&self.paths, &self.client, &self.host, &UpdateRuntime::default()).await.unwrap()
+        self.plan_with(&UpdateRuntime::default()).await
+    }
+
+    async fn plan_with(&self, runtime: &UpdateRuntime) -> SelfUpdatePlan {
+        prepare_self_update_with(&self.paths, &self.client, &self.host, runtime).await.unwrap()
     }
 
     async fn run_with(&self, plan: &SelfUpdatePlan, consent: InstallConsent, control: RunControl, runtime: UpdateRuntime) -> SelfUpdateResult {
@@ -283,6 +289,141 @@ async fn an_app_image_keeps_its_name_and_neighbours() {
     let pc = Pc::new(OwnForm::AppImage, Release::new(b"another program".to_vec())).await;
     let refused = pc.run(&pc.plan().await).await;
     assert!(refused.block_code == Some(SelfUpdateBlock::WrongFile) && pc.is_unchanged());
+}
+
+#[test]
+fn only_the_own_package_makes_it_a_deb() {
+    for own in ["patch-crab: /usr/bin/pcrab\n", "patch-crab:arm64: /usr/bin/pcrab\n", "diversion by other from: /usr/bin/pcrab\npatch-crab: /usr/bin/pcrab\n"] {
+        assert!(is_own_package(own), "{own}");
+    }
+    for other in ["", "patch-crab-tools: /usr/bin/pcrab\n", "other: /opt/patch-crab: /usr/bin/pcrab\n", "dpkg-query: no path found matching pattern /usr/bin/pcrab\n"] {
+        assert!(!is_own_package(other), "{other}");
+    }
+}
+
+/// apt와 dpkg가 없는 PC에서도 계획은 세우고, 받은 파일을 읽지 못하면 설치하지 않는다.
+#[tokio::test]
+async fn a_deb_copy_plans_its_own_package_and_refuses_what_it_cannot_read() {
+    let pc = Pc::new(OwnForm::Deb, Release::new(b"deb".to_vec())).await;
+    let plan = pc.plan().await;
+    assert_eq!((plan.block_code, plan.asset.as_ref().unwrap().name.as_str()), (None, "PatchCrab_0.3.0_linux_x64.deb"));
+    let tools = crate::detect::system::Tools { bin: pc.dir.path().join("no-tools"), root: pc.dir.path().into() };
+    let system = Some(SystemRunner { tools, elevation: Elevation::AlreadyRoot });
+    let done = pc.run_with(&plan, NONE, RunControl::default(), UpdateRuntime { system, ..Default::default() }).await;
+    assert_eq!((done.outcome, done.block_code), (SelfUpdateOutcome::Failed, Some(SelfUpdateBlock::WrongFile)), "{}", done.reason);
+    assert_eq!(done.reason_i18n.code, MessageCode::ResultDebUnreadable);
+    assert!(pc.is_unchanged() && pc.history() == [HistoryOutcome::Failed]);
+
+    for (release, block) in [
+        (Release { has_file: false, ..Release::new(b"deb".to_vec()) }, SelfUpdateBlock::AssetMissing),
+        (Release { has_sums: false, ..Release::new(b"deb".to_vec()) }, SelfUpdateBlock::ChecksumMissing),
+    ] {
+        assert_eq!(Pc::new(OwnForm::Deb, release).await.plan().await.block_code, Some(block));
+    }
+}
+
+/// 가짜 `dpkg` · `apt` 명령으로 확인하는 `.deb`의 자체 업데이트. 시험용 `.deb`는 이름, 버전, CPU를 한 줄씩 적은 파일이다.
+#[cfg(not(windows))]
+mod deb {
+    use super::*;
+
+    const DPKG_QUERY: &str = r#"case "$1" in --search) echo "$(cat "$D/owner"): $2";; --show) cat "$D/version";; esac"#;
+    const DPKG_DEB: &str = r#"for f in "$@"; do :; done; cat "$f""#;
+    /// 모의 실행은 `sim`을 출력하고, 실제 실행은 인자를 적은 뒤 `act`를 실행한다.
+    const APT_GET: &str = r#"if [ "$1" = -s ]; then cat "$D/sim"; exit 0; fi
+printf '%s\n' "$*" >> "$D/log"
+. "$D/act""#;
+    const OWN: &str = "Inst patch-crab [0.2.0] (0.3.0 local-deb [amd64])\n";
+
+    async fn pc(deb: &str) -> (Pc, UpdateRuntime) {
+        let mut pc = Pc::new(OwnForm::Deb, Release::new(deb.into())).await;
+        pc.host.fixed = None;
+        let root = pc.dir.path().join("distro");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        for (name, body) in [("dpkg-query", DPKG_QUERY), ("dpkg-deb", DPKG_DEB), ("apt-get", APT_GET)] {
+            crate::testing::write_script(&root.join("bin").join(name), &format!("#!/bin/sh\nD='{}'\n{body}\n", root.display()));
+        }
+        for (name, text) in [("owner", "patch-crab"), ("version", "0.2.0"), ("sim", OWN), ("act", "printf 0.3.0 > \"$D/version\"")] {
+            fs::write(root.join(name), text).unwrap();
+        }
+        let tools = crate::detect::system::Tools { bin: root.join("bin"), root };
+        let system = Some(SystemRunner { tools, elevation: Elevation::AlreadyRoot });
+        (pc, UpdateRuntime { system, ..Default::default() })
+    }
+
+    fn write(pc: &Pc, name: &str, text: &str) {
+        fs::write(pc.dir.path().join("distro").join(name), text).unwrap();
+    }
+
+    /// 실제로 실행한 apt 명령
+    fn log(pc: &Pc) -> Vec<String> {
+        fs::read_to_string(pc.dir.path().join("distro/log")).unwrap_or_default().lines().map(Into::into).collect()
+    }
+
+    #[tokio::test]
+    async fn installs_the_checked_package_with_apt() {
+        let (pc, runtime) = pc("patch-crab\n0.3.0\namd64\n").await;
+        let plan = pc.plan_with(&runtime).await;
+        assert_eq!((plan.form, plan.block_code, plan.location.as_deref()), (Some(OwnForm::Deb), None, pc.host.exe.as_deref().and_then(Path::to_str)));
+        let done = pc.run_with(&plan, NONE, RunControl::default(), runtime).await;
+        assert_eq!((done.outcome, done.restart_required), (SelfUpdateOutcome::Updated, true), "{}", done.reason);
+        let log = log(&pc);
+        assert!(log.len() == 1 && log[0].starts_with("install -y ") && log[0].contains("--no-remove") && log[0].ends_with("PatchCrab_0.3.0_linux_x64.deb"), "{log:?}");
+        assert!(pc.settle("0.3.0").unwrap().updated);
+        assert_eq!(pc.history(), [HistoryOutcome::Succeeded]);
+    }
+
+    #[tokio::test]
+    async fn a_file_of_another_package_has_no_form() {
+        let (pc, runtime) = pc("patch-crab\n0.3.0\namd64\n").await;
+        let plan = pc.plan_with(&runtime).await;
+        write(&pc, "owner", "someone-else");
+        assert_eq!(pc.plan_with(&runtime).await.block_code, Some(SelfUpdateBlock::UnknownInstall));
+        let done = pc.run_with(&plan, NONE, RunControl::default(), runtime).await;
+        assert_eq!((done.block_code, log(&pc)), (Some(SelfUpdateBlock::UnknownInstall), vec![]), "계획한 뒤 설치 형태가 바뀌었다.");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_package_with_another_name_or_version() {
+        for deb in ["other-tool\n0.3.0\namd64\n", "patch-crab\n0.2.5\namd64\n", "not a package"] {
+            let (pc, runtime) = pc(deb).await;
+            let plan = pc.plan_with(&runtime).await;
+            let done = pc.run_with(&plan, NONE, RunControl::default(), runtime).await;
+            assert_eq!((done.outcome, done.block_code, log(&pc)), (SelfUpdateOutcome::Failed, Some(SelfUpdateBlock::WrongFile), vec![]), "{deb}");
+        }
+    }
+
+    #[tokio::test]
+    async fn asks_before_apt_changes_other_packages_and_never_removes_itself() {
+        let (pc, runtime) = pc("patch-crab\n0.3.0\namd64\n").await;
+        let plan = pc.plan_with(&runtime).await;
+        write(&pc, "sim", &format!("Remv old-lib [1.0]\n{OWN}"));
+        let asked = pc.run_with(&plan, NONE, RunControl::default(), runtime.clone()).await;
+        assert_eq!((asked.block_code, asked.required_options[0].option.as_str()), (Some(SelfUpdateBlock::ConfirmationRequired), "--allow-system-changes"));
+        assert!(asked.required_options[0].message.contains("old-lib") && log(&pc).is_empty() && pc.history().is_empty());
+
+        let allowed = InstallConsent { allow_system_changes: true, ..NONE };
+        write(&pc, "sim", "Remv patch-crab [0.2.0]\n");
+        let refused = pc.run_with(&plan, allowed, RunControl::default(), runtime.clone()).await;
+        assert_eq!((refused.block_code, log(&pc)), (Some(SelfUpdateBlock::SystemConflict), vec![]), "{}", refused.reason);
+
+        write(&pc, "sim", &format!("Remv old-lib [1.0]\n{OWN}"));
+        let done = pc.run_with(&plan, allowed, RunControl::default(), runtime).await;
+        assert_eq!(done.outcome, SelfUpdateOutcome::Updated, "{}", done.reason);
+        assert!(!log(&pc)[0].contains("--no-remove"));
+    }
+
+    #[tokio::test]
+    async fn only_the_registered_version_counts_as_updated() {
+        for act in ["exit 0", "echo 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2; exit 100"] {
+            let (pc, runtime) = pc("patch-crab\n0.3.0\namd64\n").await;
+            let plan = pc.plan_with(&runtime).await;
+            write(&pc, "act", act);
+            let done = pc.run_with(&plan, NONE, RunControl::default(), runtime).await;
+            assert_eq!((done.outcome, log(&pc).len()), (SelfUpdateOutcome::Failed, 1), "{act}");
+            assert!(pc.settle("0.2.0").is_none() && pc.history() == [HistoryOutcome::Failed]);
+        }
+    }
 }
 
 /// 설치 파일은 실행하지 않는다. 무엇을 어떤 인자로 시작하려 했는지만 확인한다.

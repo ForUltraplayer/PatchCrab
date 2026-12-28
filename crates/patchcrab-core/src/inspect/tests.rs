@@ -8,10 +8,12 @@ use serde_json::json;
 
 fn release(tag: &str, days: i64, files: &[&str]) -> serde_json::Value {
     let at = (Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+    // 파일마다 해시가 다르다. 해시가 같으면 이름만 다른 같은 파일로 보아 고르지 않아도 된다.
     let assets: Vec<_> = files
         .iter()
-        .map(|name| json!({"name": name, "size": 1000, "browser_download_url": format!("https://github.com/acme/sample/releases/download/{tag}/{name}"),
-            "digest": format!("sha256:{}", "a".repeat(64))}))
+        .zip('a'..='f')
+        .map(|(name, digit)| json!({"name": name, "size": 1000, "browser_download_url": format!("https://github.com/acme/sample/releases/download/{tag}/{name}"),
+            "digest": format!("sha256:{}", digit.to_string().repeat(64))}))
         .collect();
     json!({"tag_name": tag, "name": null, "published_at": at, "prerelease": tag.contains("beta"), "draft": false,
         "html_url": format!("https://github.com/acme/sample/releases/tag/{tag}"), "body": "notes", "assets": assets})
