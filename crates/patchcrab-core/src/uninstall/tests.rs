@@ -8,6 +8,8 @@ use crate::detect::registry::{RegistryRawEntry, UninstallInfo};
 use crate::detect::tool_command::new_info;
 use crate::model::{InstallerKind, PackageOrigin};
 use std::collections::HashMap;
+#[cfg(windows)]
+use std::io::Write;
 
 struct Sandbox {
     dir: tempfile::TempDir,
@@ -366,35 +368,94 @@ async fn refuses_to_run_when_open_or_changed_after_the_plan() {
 
 /// 휴지통의 `$I` 파일에는 원래 경로가 적혀 있고, 같은 이름의 `$R`이 옮긴 파일이다.
 /// 임시 폴더가 `RUNNER~1` 같은 짧은 이름이어도 `$I`에는 긴 이름이 적히므로 긴 이름으로 바꿔 비교한다.
+/// 찾지 못하면 오류에 읽지 못한 항목과 이 시험 폴더의 항목을 적는다. 다른 항목은 사용자의 것일 수 있어 수만 센다.
 #[cfg(windows)]
-fn restore_from_recycle_bin(original: &Path) -> bool {
-    let folder = original.parent().unwrap().canonicalize().unwrap();
-    let recorded = recycle::plain_path(&folder).join(original.file_name().unwrap());
-    let drive = original.to_string_lossy()[..2].to_string();
-    let bins = fs::read_dir(format!(r"{drive}\$Recycle.Bin")).unwrap().flatten();
-    for info in bins.flat_map(|b| fs::read_dir(b.path()).into_iter().flatten().flatten()) {
-        let name = info.file_name().to_string_lossy().into_owned();
-        let Some(suffix) = name.strip_prefix("$I") else { continue };
-        let Ok(bytes) = fs::read(info.path()) else { continue };
-        let units: Vec<u16> = bytes
-            .get(28..)
-            .unwrap_or_default()
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .take_while(|c| *c != 0)
-            .collect();
-        if String::from_utf16_lossy(&units) == recorded.to_string_lossy() {
-            fs::rename(info.path().with_file_name(format!("$R{suffix}")), original).unwrap();
-            fs::remove_file(info.path()).unwrap();
-            return true;
+fn find_in_recycle_bin(recorded: &Path) -> std::result::Result<PathBuf, String> {
+    let drive = recorded.to_string_lossy()[..2].to_string();
+    let folder = recorded.parent().unwrap().to_string_lossy().into_owned();
+    let (mut read, mut nearby, mut errors) = (0, Vec::new(), std::collections::BTreeMap::new());
+    let mut failed = |what: &str, error: std::io::Error| *errors.entry(format!("{what} {:?}", error.kind())).or_insert(0) += 1;
+    for bin in fs::read_dir(format!(r"{drive}\$Recycle.Bin")).unwrap() {
+        let entries = match bin.and_then(|bin| fs::read_dir(bin.path())) {
+            Ok(entries) => entries,
+            Err(e) => {
+                failed("bin", e);
+                continue;
+            }
+        };
+        for entry in entries {
+            let info = match entry {
+                Ok(entry) => entry.path(),
+                Err(e) => {
+                    failed("entry", e);
+                    continue;
+                }
+            };
+            if !info.file_name().is_some_and(|n| n.to_string_lossy().starts_with("$I")) {
+                continue;
+            }
+            let bytes = match fs::read(&info) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    failed("$I", e);
+                    continue;
+                }
+            };
+            read += 1;
+            let units: Vec<u16> = bytes
+                .get(28..)
+                .unwrap_or_default()
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|c| *c != 0)
+                .collect();
+            let original = String::from_utf16_lossy(&units);
+            if original == recorded.to_string_lossy() {
+                return Ok(info);
+            }
+            if original.to_lowercase().starts_with(&folder.to_lowercase()) {
+                nearby.push(original);
+            }
         }
     }
-    false
+    Err(format!("{read} $I read, errors {errors:?}, under the test folder {nearby:?}"))
+}
+
+/// 휴지통에 실제로 옮기는 시험은 하나씩 실행한다. 앱도 실행 잠금으로 삭제를 하나씩만 한다.
+#[cfg(windows)]
+static RECYCLE_BIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// GitHub의 Windows ARM64 실행기에서 옮긴 파일을 한 번 찾지 못했다. 원인은 확인하지 못해 5초까지 다시 찾고,
+/// 늦게 찾은 것도 알 수 있게 시험의 출력 가로채기를 거치지 않고 적는다.
+#[cfg(windows)]
+fn restore_from_recycle_bin(original: &Path) {
+    let folder = original.parent().unwrap().canonicalize().unwrap();
+    let recorded = recycle::plain_path(&folder).join(original.file_name().unwrap());
+    let started = std::time::Instant::now();
+    let mut first_miss = None;
+    let info = loop {
+        match find_in_recycle_bin(&recorded) {
+            Ok(info) => break info,
+            Err(why) if started.elapsed() < Duration::from_secs(5) => {
+                first_miss.get_or_insert(why);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(why) => panic!("not in the Recycle Bin: {}\nfirst: {}\nlast: {why}", recorded.display(), first_miss.unwrap_or_default()),
+        }
+    };
+    if let Some(why) = first_miss {
+        let late = started.elapsed();
+        let _ = writeln!(std::io::stderr(), "found in the Recycle Bin only after {late:?}: {why}");
+    }
+    let name = info.file_name().unwrap().to_string_lossy().replacen("$I", "$R", 1);
+    fs::rename(info.with_file_name(name), original).unwrap();
+    fs::remove_file(info).unwrap();
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn moves_a_portable_folder_to_the_recycle_bin_and_it_can_be_restored() {
+    let _bin = RECYCLE_BIN.lock().await;
     let sandbox = Sandbox::new();
     let exe = sandbox.file("샘플 & 도구 (v1)/sample.exe", b"123");
     sandbox.file("샘플 & 도구 (v1)/설정/config.ini", b"keep");
@@ -421,7 +482,7 @@ async fn moves_a_portable_folder_to_the_recycle_bin_and_it_can_be_restored() {
     assert!(sandbox.listed().is_empty());
     assert!(load_config(&sandbox.paths).unwrap().manual_apps.is_empty());
 
-    assert!(restore_from_recycle_bin(&folder));
+    restore_from_recycle_bin(&folder);
     assert_eq!(fs::read(folder.join("설정").join("config.ini")).unwrap(), b"keep");
 }
 
@@ -470,6 +531,7 @@ fn blocks_folders_with_paths_the_recycle_bin_cannot_hold() {
 #[cfg(windows)]
 #[tokio::test]
 async fn moves_a_file_registered_with_a_verbatim_path() {
+    let _bin = RECYCLE_BIN.lock().await;
     let sandbox = Sandbox::new();
     let exe = sandbox.file("verbatim-sample.exe", b"123");
     let app = portable("Sample", Path::new(&format!(r"\\?\{}", exe.display())), None);
@@ -479,7 +541,7 @@ async fn moves_a_file_registered_with_a_verbatim_path() {
     assert_eq!((plan.block_code, plan.target_path.as_deref()), (None, exe.to_str()));
     let result = execute_uninstall_with(&sandbox.paths, &id, &plan.plan_id, idle()).await.unwrap();
     assert_eq!(result.outcome, HistoryOutcome::Uninstalled);
-    assert!(restore_from_recycle_bin(&exe));
+    restore_from_recycle_bin(&exe);
     assert_eq!(recycle::plain_path(Path::new(r"\\?\UNC\server\share")), Path::new(r"\\?\UNC\server\share"));
 }
 
