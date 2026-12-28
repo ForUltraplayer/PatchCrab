@@ -319,9 +319,14 @@ pub async fn set_background_check_with(
         ConfigStore::new(paths.config_path()).save(&config)
     };
     if !wanted.enabled {
-        // 등록을 지우지 못해도 설정은 끈다. 그러면 남은 예약이 실행되어도 확인하지 않고 끝난다.
-        save(BackgroundCheck { enabled: false, interval_hours: load_config(paths)?.background_check.interval_hours })?;
-        scheduler.unregister().map_err(PatchCrabError::Command)?;
+        // 설정 파일이 손상되어 읽지 못해도 예약은 지운다. 앱을 제거할 때도 이 순서로 부른다.
+        let removed = scheduler.unregister().map_err(PatchCrabError::Command);
+        let current = load_config(paths)?.background_check;
+        // 등록을 지우지 못해도 설정은 끈다. 그러면 남은 예약이 실행되어도 확인하지 않고 끝난다. 켠 적이 없으면 파일을 쓰지 않는다.
+        if current.enabled {
+            save(BackgroundCheck { enabled: false, ..current })?;
+        }
+        removed?;
         let _ = fs::remove_file(paths.background_path());
         return background_status_with(paths, scheduler, host, runtime).await;
     }

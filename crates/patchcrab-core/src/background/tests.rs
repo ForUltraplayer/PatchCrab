@@ -140,6 +140,19 @@ async fn an_unknown_or_development_copy_is_not_registered() {
     assert!(pc.calls.all().is_empty() && !pc.is_enabled());
 }
 
+#[tokio::test]
+async fn a_damaged_settings_file_does_not_leave_the_schedule_behind() {
+    let pc = Pc::new();
+    let scheduler = pc.scheduler(SchedulerKind::Tasks, "");
+    pc.set(false, 24, &scheduler).await.unwrap();
+    assert!(!pc.paths.config_path().exists(), "켠 적이 없으면 설정 파일도 만들지 않는다.");
+    pc.set(true, 24, &scheduler).await.unwrap();
+    fs::write(pc.paths.config_path(), "{ damaged").unwrap();
+    pc.calls.all();
+    assert!(pc.set(false, 24, &scheduler).await.is_err());
+    assert!(pc.calls.all().iter().any(|line| line.contains("/Delete")) && !scheduler.is_registered());
+}
+
 /// 자료 폴더를 따로 지정한 실행이 이 PC의 실제 예약을 만들거나 지우면 안 된다.
 #[tokio::test]
 async fn an_isolated_run_never_touches_the_real_schedule() {
