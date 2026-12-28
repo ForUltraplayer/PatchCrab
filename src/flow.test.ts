@@ -54,10 +54,11 @@ test("shows the failure reason and one next action once", () => {
   };
   assert.equal(failureMessage(failure, { code: "failure_needs_component" }), null);
   assert.deepEqual(failureMessage(failure, { code: "result_app_running" }), { code: "failure_needs_component" });
-  const next = (code: string, found?: InstallFailure) => nextStep({ failure: found, next_action: code, next_action_i18n: { code } })?.message?.code;
+  const next = (code: string, found?: InstallFailure, install_state?: string) =>
+    nextStep({ failure: found, next_action: code, next_action_i18n: { code }, install_state })?.message?.code;
   assert.equal(next("next_check_installed_yourself", failure), "next_install_component");
   assert.equal(next("next_check_installed_yourself"), "next_check_installed_yourself");
   // 다시 설치하라는 안내에는 남은 파일을 먼저 옮기라는 말이 있다.
-  assert.equal(next("next_reinstall_command_leftover", failure), "next_reinstall_command_leftover");
+  assert.equal(next("next_reinstall_command_leftover", failure, "removed"), "next_reinstall_command_leftover");
   assert.equal(nextStep({ next_action: null }), null);
 });

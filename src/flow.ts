@@ -60,14 +60,15 @@ export function failureMessage(failure: InstallFailure, reason?: Message | null)
 
 /**
  * 결과 하나에 보여 줄 다음 조치 하나. 설치 파일에서 찾은 이유가 있으면 그 이유의 조치가 일반 조치보다 먼저다.
- * 삭제된 프로그램의 다시 설치 안내에는 남은 파일을 먼저 옮기라는 말이 있어 바꾸지 않는다.
+ * 삭제된 프로그램의 다시 설치 안내에는 남은 파일을 먼저 옮기라는 말이 있어 바꾸지 않는다. `failure.rs`의 `apply`와 같은 기준이다.
  */
 export function nextStep(result: {
   failure?: InstallFailure | null;
   next_action?: string | null;
   next_action_i18n?: Message | null;
+  install_state?: string | null;
 }): { message?: Message | null; text: string } | null {
-  if (result.failure && !result.next_action_i18n?.code.startsWith("next_reinstall_")) {
+  if (result.failure && result.install_state !== "removed") {
     return { message: result.failure.next_action_i18n, text: result.failure.next_action };
   }
   return result.next_action ? { message: result.next_action_i18n, text: result.next_action } : null;

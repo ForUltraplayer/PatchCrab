@@ -1273,7 +1273,8 @@ async function checkAdded(lang, theme, size) {
   const sameLine = (a, b) =>
     evaluate(`(() => { const [a, b] = ${JSON.stringify([a, b])}.map((s) => document.querySelector(s).getBoundingClientRect()); return Math.abs(a.top + a.height / 2 - b.top - b.height / 2) < 3; })()`);
   expect(name("added-list"), await sameLine(".ak-search", "[data-testid=open-settings]"), "설정 단추가 검색 칸과 다른 줄에 있음");
-  if (size[0] > 640) expect(name("added-list"), await sameLine(".ak-impact-filter", ".ak-sort"), "정렬만 다음 줄로 밀림");
+  // 목록 칸이 좁으면 필터만으로 한 줄이 찬다.
+  if (await evaluate("document.querySelector('.ak-list-pane').clientWidth > 640")) expect(name("added-list"), await sameLine(".ak-impact-filter", ".ak-sort"), "정렬만 다음 줄로 밀림");
   await choose("[data-testid=sort]", "name");
   const names = await rows();
   await shot("sort-name", names.length === 10 && names.indexOf("canvas") === 0, `이름순이 아님: ${names}`);
