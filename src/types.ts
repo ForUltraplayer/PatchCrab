@@ -778,7 +778,6 @@ export type HistoryOutcome =
   | "succeeded"
   | "reboot_required"
   | "user_cancelled"
-  | "antivirus_blocked"
   | "needs_verification"
   | "failed"
   | "rolled_back"
