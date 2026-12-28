@@ -274,7 +274,7 @@ pub fn plan_from(found: RepoInspection, target: &RepoTarget, options: &InstallOp
     let present = found.installed.iter().find(|m| m.matched_by == MatchedBy::Repo && !m.files_missing);
     let code = |wanted| found.cautions.iter().any(|c| c.code == wanted);
     let block = if code(CautionCode::OwnRepo) {
-        Some((InstallBlock::OwnApp, msg!(InstallOwnApp), Some(msg!(NextUseSelfUpdate))))
+        Some((InstallBlock::OwnApp, msg!(InstallOwnApp), Some(msg!(NextInstallOwnRelease))))
     } else if let Some(app) = present {
         Some((InstallBlock::AlreadyInstalled, msg!(InstallAlreadyInstalled, name = &app.name), None))
     } else if found.packages.len() > 1 && found.release.is_none() {
@@ -329,7 +329,7 @@ pub fn plan_from(found: RepoInspection, target: &RepoTarget, options: &InstallOp
             let command = present.map(|app| format!("{} update {}", product::COMMAND, app.app_id));
             vec![NextStep::new(msg!(StepUpdateInstead), command)]
         }
-        Some((InstallBlock::OwnApp, ..)) => vec![NextStep::new(msg!(NextUseSelfUpdate), Some(format!("{} self-update", product::COMMAND)))],
+        Some((InstallBlock::OwnApp, ..)) => vec![NextStep::new(msg!(NextInstallOwnRelease), Some(format!("{} self-update", product::COMMAND)))],
         Some((InstallBlock::AssetSelectionRequired, ..)) => {
             let command = format!("{} install {} --asset <file>", product::COMMAND, full_name);
             vec![NextStep::new(msg!(StepChooseAsset), Some(command))]

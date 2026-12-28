@@ -10,7 +10,7 @@ import { formatVersionForUi, safeHttpsUrl } from "../format.ts";
 import { errorText, messageText, t } from "../i18n.ts";
 import type { ConsentKind, RequiredConsent, SelfUpdatePlan, SelfUpdateResult, UpdateProgressEvent } from "../types.ts";
 import { ActionButton, Banner, CloseButton, PathText } from "./DialogParts.tsx";
-import { ConsentChecks, Facts, FlowDialog, RunProgress } from "./FlowParts.tsx";
+import { ConsentChecks, Facts, FlowDialog, NextStep, RunProgress } from "./FlowParts.tsx";
 import { formatBytes } from "./UpdateItemCard.tsx";
 
 interface SelfUpdateDialogProps {
@@ -125,7 +125,7 @@ export function SelfUpdateDialog({ open, progress, onClose, onRunEnd }: SelfUpda
       <>
         <CloseButton onClick={close} />
         {(stage === "result" || (stage === "prepare" && error)) && (
-          <ActionButton data-testid="self-retry" onClick={() => void prepare()}>
+          <ActionButton data-testid="self-retry" className="ak-run-btn" onClick={() => void prepare()}>
             {t("install.retry")}
           </ActionButton>
         )}
@@ -205,9 +205,7 @@ export function SelfUpdateDialog({ open, progress, onClose, onRunEnd }: SelfUpda
             )}
             <span className="min-w-0 break-words font-semibold">{messageText(result.reason_i18n, result.reason)}</span>
           </div>
-          {result.next_action && (
-            <div style={{ color: "var(--a-ink-muted)" }}>{t("common.next_action", { action: messageText(result.next_action_i18n, result.next_action) })}</div>
-          )}
+          <NextStep result={result} />
         </div>
       )}
     </FlowDialog>

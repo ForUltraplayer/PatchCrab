@@ -1,8 +1,8 @@
 /**
  * @file BackgroundSettings.tsx
- * @brief 정해진 간격으로 확인하고 알리는 설정. 저장 단추를 거치지 않고 바꾸는 즉시 운영체제의 예약을 바꾼다.
+ * @brief 정해진 간격으로 확인하고 알리는 설정. 켜고 끄는 것은 바로 적용하고, 고친 간격은 설정 창을 저장할 때 적용한다.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useImperativeHandle, useState, type Ref } from "react";
 import { backgroundStatus, isTauriRuntime, setBackgroundCheck } from "../api.ts";
 import { formatDateTime } from "../format.ts";
 import { errorText, messageText, t } from "../i18n.ts";
@@ -11,7 +11,12 @@ import type { BackgroundStatus } from "../types.ts";
 import { ActionButton } from "./DialogParts.tsx";
 import { NumberField } from "./NumberField.tsx";
 
-export function BackgroundSettings({ open }: { open: boolean }) {
+export interface BackgroundHandle {
+  /** 고친 간격을 적용한다. 적용하지 못하면 그 이유를 돌려준다. */
+  commit: () => Promise<string | null>;
+}
+
+export function BackgroundSettings({ open, ref }: { open: boolean; ref: Ref<BackgroundHandle> }) {
   const [status, setStatus] = useState<BackgroundStatus | null>(null);
   const [hours, setHours] = useState("24");
   const [working, setWorking] = useState(false);
@@ -43,6 +48,20 @@ export function BackgroundSettings({ open }: { open: boolean }) {
     }
   };
 
+  useImperativeHandle(ref, () => ({
+    commit: async () => {
+      if (!status?.enabled || numberIn(hours, limits) === status.interval_hours) return null;
+      try {
+        show(await setBackgroundCheck(true, numberIn(hours, limits)));
+        return null;
+      } catch (err) {
+        // 고친 간격은 다시 저장할 수 있게 그대로 둔다.
+        await backgroundStatus().then(setStatus, () => {});
+        return errorText(err);
+      }
+    },
+  }));
+
   if (!status && !error) return null;
   const missing = Boolean(status?.enabled && !status.registered);
   const moved = Boolean(status?.enabled && status.app_moved);
@@ -70,16 +89,7 @@ export function BackgroundSettings({ open }: { open: boolean }) {
         </p>
       )}
       {status?.enabled && (
-        <div className="flex flex-col items-end gap-2">
-          <div className="w-full">
-            <NumberField id="background-interval" label={t("background.interval")} unit={t("background.hours")} limits={limits} text={hours} onText={setHours} />
-          </div>
-          {numberIn(hours, limits) !== status.interval_hours && (
-            <ActionButton small data-testid="background-apply" disabled={working} onClick={() => void apply(true)}>
-              {t("background.apply")}
-            </ActionButton>
-          )}
-        </div>
+        <NumberField id="background-interval" label={t("background.interval")} unit={t("background.hours")} limits={limits} text={hours} onText={setHours} />
       )}
       {(missing || moved) && (
         <div data-testid="background-warning" className="flex flex-wrap items-center justify-between gap-2">

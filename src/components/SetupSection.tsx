@@ -27,17 +27,18 @@ export function SetupSection({ app, busy, actions }: { app: AppEntry; busy: bool
   const [draft, setDraft] = useState<SetupStepInput>({ kind: "config", text: "" });
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /** 입력 칸에서 생긴 오류는 그 아래에, 목록에서 생긴 오류는 맨 아래에 둔다. */
+  const [error, setError] = useState<{ at: "form" | "list"; text: string } | null>(null);
 
-  const save = async (work: () => Promise<void>) => {
+  const save = async (at: "form" | "list", work: () => Promise<void>) => {
     setSaving(true);
     setError(null);
     try {
       await work();
-      setEditing(null);
+      if (at === "form") setEditing(null);
       setConfirmRemove(null);
     } catch (err) {
-      setError(errorText(err));
+      setError({ at, text: errorText(err) });
     } finally {
       setSaving(false);
     }
@@ -49,6 +50,18 @@ export function SetupSection({ app, busy, actions }: { app: AppEntry; busy: bool
     setDraft({ kind: "config", text: "" });
     setEditing(next);
   };
+
+  const cancel = () => {
+    setError(null);
+    setEditing(null);
+  };
+
+  const errorAt = (at: "form" | "list") =>
+    error?.at === at && (
+      <p role="alert" data-testid="setup-error" className="m-0 w-full break-words" style={{ color: "var(--a-check)" }}>
+        {error.text}
+      </p>
+    );
 
   const installed = setup?.installed;
   const steps = setup?.steps ?? [];
@@ -66,17 +79,18 @@ export function SetupSection({ app, busy, actions }: { app: AppEntry; busy: bool
             className="flex w-full flex-wrap items-end gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              void save(() => actions.reason(reason.trim() || null));
+              void save("form", () => actions.reason(reason.trim() || null));
             }}
           >
             <label className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
               <span className="font-medium">{t("setup.reason")}</span>
               <input type="text" data-testid="setup-reason-input" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} className="h-8 w-full rounded-md px-2.5" style={FIELD} />
             </label>
-            <ActionButton onClick={() => setEditing(null)}>{t("common.cancel")}</ActionButton>
+            <ActionButton onClick={cancel}>{t("common.cancel")}</ActionButton>
             <ActionButton type="submit" data-testid="setup-reason-save" className="ak-run-btn" disabled={locked}>
               {t("common.save")}
             </ActionButton>
+            {errorAt("form")}
           </form>
         ) : setup?.reason ? (
           <div data-testid="setup-reason" className="w-full">
@@ -133,7 +147,7 @@ export function SetupSection({ app, busy, actions }: { app: AppEntry; busy: bool
                       data-testid="setup-remove"
                       disabled={locked}
                       onClick={() => {
-                        if (confirmRemove === step.id) void save(() => actions.remove(step.id));
+                        if (confirmRemove === step.id) void save("list", () => actions.remove(step.id));
                         else setConfirmRemove(step.id);
                       }}
                       onBlur={() => setConfirmRemove(null)}
@@ -164,7 +178,7 @@ export function SetupSection({ app, busy, actions }: { app: AppEntry; busy: bool
             className="flex w-full flex-col gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (draft.text.trim()) void save(() => actions.record(draft));
+              if (draft.text.trim()) void save("form", () => actions.record(draft));
             }}
           >
             <label className="flex flex-col gap-1">
@@ -190,11 +204,12 @@ export function SetupSection({ app, busy, actions }: { app: AppEntry; busy: bool
               <input type="url" value={draft.source_url ?? ""} onChange={(e) => setDraft({ ...draft, source_url: e.target.value })} placeholder="https://" className="h-8 w-full rounded-md px-2.5" style={FIELD} />
             </label>
             <div className="flex justify-end gap-2">
-              <ActionButton onClick={() => setEditing(null)}>{t("common.cancel")}</ActionButton>
+              <ActionButton onClick={cancel}>{t("common.cancel")}</ActionButton>
               <ActionButton type="submit" data-testid="setup-save" className="ak-run-btn" disabled={locked || !draft.text.trim()}>
                 {t("common.save")}
               </ActionButton>
             </div>
+            {errorAt("form")}
           </form>
         ) : (
           editing === null && (
@@ -211,11 +226,7 @@ export function SetupSection({ app, busy, actions }: { app: AppEntry; busy: bool
           )
         )}
 
-        {error && (
-          <p role="alert" data-testid="setup-error" className="m-0 break-words" style={{ color: "var(--a-check)" }}>
-            {error}
-          </p>
-        )}
+        {errorAt("list")}
       </div>
     </section>
   );

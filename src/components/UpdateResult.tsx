@@ -22,7 +22,7 @@ import {
 } from "../updateRun.ts";
 import { CopyCommand } from "./CopyCommand.tsx";
 import { ActionButton, Banner, MoreList, NameLinks, OpenFolderButton, PathText } from "./DialogParts.tsx";
-import { FailureDetails } from "./FlowParts.tsx";
+import { FailureDetails, NextStep } from "./FlowParts.tsx";
 import { ProblemActions } from "./ProblemActions.tsx";
 
 interface UpdateResultProps {
@@ -332,12 +332,8 @@ function ResultDetails({ result: r, reportsOpen, onDiagnose }: Pick<UpdateResult
           {t("update.blocking_service", { service: services })}
         </div>
       )}
-      {r.failure && <FailureDetails failure={r.failure} reason={r.reason_i18n} next={r.next_action_i18n} />}
-      {r.next_action && (
-        <div style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-          {t("common.next_action", { action: messageText(r.next_action_i18n, r.next_action) })}
-        </div>
-      )}
+      {r.failure && <FailureDetails failure={r.failure} reason={r.reason_i18n} />}
+      <NextStep result={r} />
       {folder && <OpenFolderButton appId={r.app_id} leftover />}
       {r.reinstall_command && (
         <div style={{ fontSize: 13 }}>

@@ -40,23 +40,35 @@ export function selfFinish(result: Pick<SelfUpdateResult, "outcome">): "restart"
 }
 
 /** 화면의 다른 자리에서 이미 말하는 것은 다시 적지 않는다. */
-const SHOWN_ELSEWHERE: CautionCode[] = ["already_installed", "choose_asset", "choose_package", "no_asset", "unverified", "may_elevate", "elevates"];
+const SHOWN_ELSEWHERE: CautionCode[] = ["already_installed", "choose_asset", "choose_package", "no_asset", "unverified", "may_elevate", "elevates", "same_name"];
 
 export function findingCautions(cautions: Caution[]): Caution[] {
   return cautions.filter((c) => !SHOWN_ELSEWHERE.includes(c.code));
 }
 
-/** 계획에서는 확인 상자가 있는 것과 막힌 이유로 적는 것을 뺀다. */
+/** 계획에서 빼는 주의: 확인 상자가 있는 것, 막힌 이유로 적는 것, 앞 단계에서 이미 읽은 저장소의 상태 */
+const NOT_IN_PLAN: CautionCode[] = ["recent_release", "own_repo", "no_release", "fork", "stale", "archived"];
+
 export function planCautions(cautions: Caution[]): Caution[] {
-  return findingCautions(cautions).filter((c) => c.code !== "recent_release" && c.code !== "own_repo" && c.code !== "no_release");
+  return findingCautions(cautions).filter((c) => !NOT_IN_PLAN.includes(c.code));
+}
+
+/** 결과의 이유가 이미 말한 것은 비운다. 흔한 종료 코드로 끝난 실패는 이유 자체를 이 값으로 바꾸기 때문이다. */
+export function failureMessage(failure: InstallFailure, reason?: Message | null): Message | null {
+  return reason?.code === failure.message_i18n.code ? null : failure.message_i18n;
 }
 
 /**
- * 결과의 이유와 다음 조치가 이미 말한 것은 비운다. 흔한 종료 코드로 끝난 실패는 이유 자체를 이 값으로 바꾸기 때문이다.
+ * 결과 하나에 보여 줄 다음 조치 하나. 설치 파일에서 찾은 이유가 있으면 그 이유의 조치가 일반 조치보다 먼저다.
+ * 삭제된 프로그램의 다시 설치 안내에는 남은 파일을 먼저 옮기라는 말이 있어 바꾸지 않는다.
  */
-export function failureExtra(failure: InstallFailure, reason?: Message | null, next?: Message | null) {
-  return {
-    message: reason?.code === failure.message_i18n.code ? null : failure.message_i18n,
-    next: next?.code === failure.next_action_i18n.code ? null : failure.next_action_i18n,
-  };
+export function nextStep(result: {
+  failure?: InstallFailure | null;
+  next_action?: string | null;
+  next_action_i18n?: Message | null;
+}): { message?: Message | null; text: string } | null {
+  if (result.failure && !result.next_action_i18n?.code.startsWith("next_reinstall_")) {
+    return { message: result.failure.next_action_i18n, text: result.failure.next_action };
+  }
+  return result.next_action ? { message: result.next_action_i18n, text: result.next_action } : null;
 }

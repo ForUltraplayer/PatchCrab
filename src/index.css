@@ -210,13 +210,20 @@ body {
 }
 
 @media (max-width: 640px) {
-  .ak-header-tools,
-  .ak-search {
+  .ak-header-tools {
     inline-size: 100%;
+  }
+  /* 글자가 긴 언어에서 설정 단추만 다음 줄로 밀리지 않게 검색 칸 옆에 둔다. */
+  .ak-search {
+    order: -2;
+    inline-size: calc(100% - 40px);
+  }
+  .ak-settings-btn {
+    order: -1;
   }
 }
 
-/* 출처 탭과 영향 필터는 폭이 되면 한 줄에 두고, 모자랄 때만 필터를 아래로 내린다. */
+/* 출처 탭과 영향 필터는 폭이 되면 한 줄에 두고, 모자랄 때만 필터와 정렬을 함께 아래로 내린다. */
 .ak-list-filters {
   display: flex;
   flex-wrap: wrap;
@@ -229,11 +236,18 @@ body {
   min-inline-size: 0;
 }
 
+.ak-list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-inline-start: auto;
+}
+
 .ak-impact-filter {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-inline-start: auto;
 }
 
 .ak-sort {
@@ -246,7 +260,7 @@ body {
 }
 
 @container list-pane (inline-size <= 640px) {
-  .ak-impact-filter {
+  .ak-list-tools {
     margin-inline-start: 0;
   }
 }
@@ -312,6 +326,24 @@ body {
       var(--ak-col-risk)
       var(--ak-col-ver);
     column-gap: 8px;
+  }
+}
+
+/* 날짜순에서는 경과일 자리에 설치한 날짜를 쓴다. 좁으면 이름 아래에 둔다. */
+.ak-row-btn[data-dates] {
+  --ak-col-age: 88px;
+}
+@container list-pane (inline-size <= 640px) {
+  .ak-row-btn[data-dates] > * {
+    grid-row: 1 / span 2;
+  }
+  .ak-row-btn[data-dates] > .ak-col-name {
+    grid-row: 1;
+  }
+  .ak-row-btn[data-dates] > .ak-col-age {
+    display: block;
+    grid-area: 2 / 2;
+    text-align: left;
   }
 }
 

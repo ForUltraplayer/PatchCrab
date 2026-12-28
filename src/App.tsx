@@ -1808,7 +1808,7 @@ export function App() {
               dismissError();
               setSettingsOpen(true);
             }}
-            className="ak-transition inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md"
+            className="ak-settings-btn ak-transition inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md"
             style={{
               backgroundColor: "var(--a-surface)",
               border: "1px solid var(--a-border)",
@@ -2132,21 +2132,21 @@ export function App() {
                 );
               })}
             </div>
-              {sourceFilter !== "unknown_origin" && (
-                <ImpactFilter counts={impactCounts} active={impactFilter} onChange={setImpactFilter} />
-              )}
               {/* 출처 모름 탭은 서명 상태로 정렬하므로 고르는 칸이 없다. */}
               {sourceFilter !== "unknown_origin" && (
-                <label className="ak-sort">
-                  <span style={{ color: "var(--a-ink-subtle)" }}>{t("sort.label")}</span>
-                  <select data-testid="sort" className="ak-select" value={sortKey} onChange={(e) => changeSort(parseSort(e.target.value))}>
-                    {SORT_KEYS.map((key) => (
-                      <option key={key} value={key}>
-                        {t(`sort.${key}`)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="ak-list-tools">
+                  <ImpactFilter counts={impactCounts} active={impactFilter} onChange={setImpactFilter} />
+                  <label className="ak-sort">
+                    <span style={{ color: "var(--a-ink-subtle)" }}>{t("sort.label")}</span>
+                    <select data-testid="sort" className="ak-select" value={sortKey} onChange={(e) => changeSort(parseSort(e.target.value))}>
+                      {SORT_KEYS.map((key) => (
+                        <option key={key} value={key}>
+                          {t(`sort.${key}`)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               )}
             </div>
 
@@ -2692,6 +2692,7 @@ export function App() {
                                   setContextMenu({ x: e.clientX, y: e.clientY, app: item });
                                 }}
                                 aria-current={active ? "true" : undefined}
+                                data-dates={sortKey === "date" ? "" : undefined}
                                 className="ak-transition ak-row-btn relative min-h-11 min-w-0 flex-1 cursor-pointer py-1.5 pl-1.5 pr-4 text-left"
                                 style={{
                                   border: 0,
@@ -2714,7 +2715,7 @@ export function App() {
                                 <AppIcon name={item.name} dataUri={icons[item.id]} size={22} />
                                 {/* 영향 이름표가 없는 행은 이름이 그 칸까지 쓴다. */}
                                 <span
-                                  className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 ${showRisk ? "" : "col-span-2"}`}
+                                  className={`ak-col-name flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 ${showRisk ? "" : "col-span-2"}`}
                                 >
                                   {flat && (
                                     <span role="img" data-testid="row-status" aria-label={t(`status.${item.status}`)} title={t(`status.${item.status}`)} className="inline-flex shrink-0">
@@ -2836,7 +2837,9 @@ export function App() {
                                   className="ak-col-age tabular-nums"
                                   style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}
                                 >
-                                  {formatAgeDays(item.release?.age_days ?? item.package?.age_days)}
+                                  {sortKey === "date"
+                                    ? formatDateShort(item.installed_at || item.first_seen_at) || "—"
+                                    : formatAgeDays(item.release?.age_days ?? item.package?.age_days)}
                                 </span>
                               </button>
                             </li>

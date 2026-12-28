@@ -5625,6 +5625,31 @@ mod tests {
         )
     }
 
+    /// 찾은 이유가 있으면 다음 할 일도 그 이유의 것이다. 삭제된 프로그램은 남은 파일을 먼저 옮기라는 안내를 지킨다.
+    #[test]
+    fn a_known_cause_decides_the_next_action() {
+        let found = || failure::from_exit_code(1618);
+        let told = |result: UpdateItemResult| {
+            let next = result.next_action_i18n.map(|m| m.code);
+            assert!(result.failure.is_some());
+            (result.reason_i18n.unwrap().code, next.unwrap(), result.retry_recommended)
+        };
+        use MessageCode::*;
+        for vague in [msg!(ResultInstallNotFinished, exit_code = 1618), msg!(ResultVersionNotConfirmed)] {
+            assert_eq!(told(failure::apply(failed(vague), found())), (FailureInstallerBusy, NextWaitInstall, true));
+        }
+        let own = failed(msg!(ResultInstallerSaysOldVersion, version = "1.0"));
+        assert_eq!(told(failure::apply(own, found())), (ResultInstallerSaysOldVersion, NextWaitInstall, true));
+        let removed = UpdateItemResult {
+            install_state: Some(InstallState::Removed),
+            next_action_i18n: Some(msg!(NextReinstallCommand)),
+            ..failed(msg!(ResultAppRemoved, reason = "x"))
+        };
+        assert_eq!(told(failure::apply(removed, found())).1, NextReinstallCommand);
+        let blocked = UpdateItemResult { block_code: Some(BlockCode::AntivirusBlocked), ..failed(msg!(ResultVersionNotConfirmed)) };
+        assert!(failure::apply(blocked, found()).failure.is_none());
+    }
+
     #[cfg(windows)]
     #[test]
     fn finds_the_antivirus_behind_file_errors_in_any_language() {

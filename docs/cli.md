@@ -474,7 +474,7 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 | `disk_space_low` | 받거나 설치할 공간이 모자람 | `download.shortages`의 드라이브에 공간을 만든 뒤 다시 실행함 |
 | `system_changes` | Linux: 고르지 않은 apt 패키지가 함께 바뀌거나 지워짐 | 계획의 `also_changed`를 확인한 뒤 `--allow-system-changes`를 더함 |
 | `system_conflict` | Linux: 고른 패키지나 배포판에 필요한 패키지가 지워지거나, apt가 업데이트할 수 없다고 판단함 | 옵션으로 실행할 수 없음. `reason`에 적힌 패키지를 확인함 |
-| `own_app` | PatchCrab 자신임(`list`와 `show`의 `itself`가 `true`) | 옵션으로 실행할 수 없음. `release_url`에서 새 버전을 받아 앱과 `pcrab` 명령을 모두 끝낸 뒤 설치함 |
+| `own_app` | PatchCrab 자신임(`list`와 `show`의 `itself`가 `true`) | 옵션으로 실행할 수 없음. `pcrab self-update`로 업데이트함 |
 | `system_locked` | Linux: 다른 프로그램이 60초 넘게 apt를 쓰고 있음 | 그 프로그램이 끝난 뒤 다시 실행함 |
 
 ### 동시에 실행했을 때

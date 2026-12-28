@@ -1797,7 +1797,9 @@ fn cli_says_the_same_as_the_app_about_itself_and_admin_rights() {
     let shown = ko(&["show", &id]);
     assert!(shown.contains("pcrab self-update") && shown.contains(&page), "{shown}");
     let plan = ko(&["update", &id]);
-    assert!(plan.contains("pcrab self-update") && plan.contains(&page) && !plan.contains("실행하려면"), "{plan}");
+    assert!(plan.contains("pcrab self-update") && !plan.contains("다음 조치:") && !plan.contains("실행하려면"), "{plan}");
+    // 자체 업데이트 안내는 한 줄만 쓴다.
+    assert_eq!((shown.matches("자체 업데이트").count(), shown.matches("pcrab self-update").count()), (0, 1), "{shown}");
 }
 
 #[test]

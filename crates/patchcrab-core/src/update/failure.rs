@@ -6,7 +6,7 @@
 
 use crate::diagnostics::redact::Redactor;
 use crate::message::Message;
-use crate::update::HistoryOutcome;
+use crate::update::{HistoryOutcome, InstallState};
 use crate::update::runner::UpdateItemResult;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -306,21 +306,30 @@ pub fn explain(exit_code: Option<i32>, logs: &[String], redactor: &Redactor) -> 
 }
 
 /// 종료 코드만 알리던 결과를 찾은 이유로 바꾼다. 취소, 권한, 백신처럼 이미 이유가 정해진 결과는 그대로 둔다.
+/// 다음 할 일은 찾은 이유의 것으로 바꾼다. 다만 이전 버전이 삭제된 결과는 남은 파일을 먼저 옮기라는 안내가 앞서므로 바꾸지 않는다.
 pub(crate) fn apply(result: UpdateItemResult, failure: Option<InstallFailure>) -> UpdateItemResult {
     use crate::message::MessageCode as Code;
     let Some(failure) = failure.filter(|_| result.outcome == HistoryOutcome::Failed && result.block_code.is_none()) else {
         return result;
     };
-    let generic = result.reason_i18n.as_ref().is_some_and(|reason| {
-        [Code::ResultInstallNotFinished, Code::ResultWingetFailed, Code::ResultWingetExplained, Code::ResultWingetExplainedInstaller]
-            .contains(&reason.code)
-    });
-    if !generic {
+    if result.install_state == Some(InstallState::Removed) {
         return UpdateItemResult { failure: Some(failure), ..result };
     }
+    let generic = result.reason_i18n.as_ref().is_some_and(|reason| {
+        [
+            Code::ResultInstallNotFinished,
+            Code::ResultVersionNotConfirmed,
+            Code::ResultWingetFailed,
+            Code::ResultWingetExplained,
+            Code::ResultWingetExplainedInstaller,
+        ]
+        .contains(&reason.code)
+    });
+    let result = match generic {
+        true => UpdateItemResult { reason: failure.message.clone(), reason_i18n: Some(failure.message_i18n.clone()), ..result },
+        false => result,
+    };
     UpdateItemResult {
-        reason: failure.message.clone(),
-        reason_i18n: Some(failure.message_i18n.clone()),
         next_action: Some(failure.next_action.clone()),
         next_action_i18n: Some(failure.next_action_i18n.clone()),
         // 이유를 없애기 전에는 다시 해도 같은 곳에서 멈춘다.

@@ -76,13 +76,13 @@ PatchCrab isn't code-signed yet, so Windows shows `Unknown publisher` and SmartS
 2. Compare the file's SHA-256 with `SHA256SUMS.txt` in the same release. If they differ, delete the file.
 
    ```powershell
-   Get-FileHash .\PatchCrab_0.1.0_windows_x64-setup.exe
+   Get-FileHash .\PatchCrab_<version>_windows_x64-setup.exe
    ```
 
 3. Optional: with GitHub CLI (`gh`), check that GitHub Actions in this repository built the file.
 
    ```powershell
-   gh attestation verify .\PatchCrab_0.1.0_windows_x64-setup.exe --repo ForUltraplayer/PatchCrab
+   gh attestation verify .\PatchCrab_<version>_windows_x64-setup.exe --repo ForUltraplayer/PatchCrab
    ```
 
 A match means the file is exactly the one published. It doesn't guarantee the program has no problems.

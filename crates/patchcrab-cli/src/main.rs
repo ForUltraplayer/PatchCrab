@@ -1751,10 +1751,6 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                             let reason = message_or(lang, it.blocked_reason_i18n.as_ref(), reason);
                             println!("    {}", tr!(lang, "update.blocked", reason = reason));
                             if it.block_code == Some(BlockCode::OwnApp) {
-                                println!("    {}", tr!(lang, "update.next_action", action = tr!(lang, "core.next_install_own_release")));
-                                if let Some(url) = &it.release_url {
-                                    println!("    {}", tr!(lang, "detail.release_page", url = url));
-                                }
                                 println!("    {}", tr!(lang, "self_update.hint", command = "pcrab self-update"));
                             }
                         } else if it.needs_asset_selection {
@@ -1902,6 +1898,9 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                             let warning = message_or(lang, service.warning_i18n.as_ref(), warning);
                             println!("    {}", tr!(lang, "warning_prefix", message = warning));
                         }
+                    }
+                    if let Some(failure) = &r.failure {
+                        install::print_failure(lang, "    ", failure, &r.reason);
                     }
                     if let Some(next) = &r.next_action {
                         let next = message_or(lang, r.next_action_i18n.as_ref(), next);
@@ -2551,8 +2550,6 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
         println!("  {}", tr!(lang, "earlier_result_detail", time = at));
     }
     if waits_for_own_release(app) {
-        println!("  {}", tr!(lang, "core.own_app_not_updated"));
-        println!("  {}", tr!(lang, "update.next_action", action = tr!(lang, "core.next_install_own_release")));
         println!("  {}", tr!(lang, "self_update.hint", command = "pcrab self-update"));
     }
     text::print_security(lang, app);

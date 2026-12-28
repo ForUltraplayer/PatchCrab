@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef, type ReactNode } from "react";
 import { openExternalUrl } from "../api.ts";
-import { failureExtra } from "../flow.ts";
+import { failureMessage, nextStep } from "../flow.ts";
 import { safeHttpsUrl } from "../format.ts";
 import { messageText, t } from "../i18n.ts";
 import { stageKey } from "../updateRun.ts";
@@ -177,25 +177,34 @@ export function RunProgress({ title, progress }: { title: string; progress: Upda
   );
 }
 
-/** `reason`과 `next`는 같은 화면에 이미 적은 이유와 다음 조치이다. */
-export function FailureDetails({ failure, reason, next }: { failure: InstallFailure; reason?: Message | null; next?: Message | null }) {
-  const extra = failureExtra(failure, reason, next);
+/** `reason`은 같은 화면에 이미 적은 이유이다. 다음 조치는 `NextStep`이 적는다. */
+export function FailureDetails({ failure, reason }: { failure: InstallFailure; reason?: Message | null }) {
+  const message = failureMessage(failure, reason);
   const href = safeHttpsUrl(failure.component_url);
-  if (!extra.message && !extra.next && !failure.detail && !(failure.component && href)) return null;
+  if (!message && !failure.detail && !(failure.component && href)) return null;
   return (
     <div data-testid="failure" className="flex flex-col items-start gap-1" style={{ fontSize: 13 }}>
-      {extra.message && <div className="break-words">{messageText(extra.message, failure.message)}</div>}
+      {message && <div className="break-words">{messageText(message, failure.message)}</div>}
       {failure.component && href && (
         <button type="button" data-testid="failure-component" className="ak-link" onClick={() => void openExternalUrl(href)}>
           {t("failure.get", { component: failure.component })}
         </button>
       )}
       {failure.detail && (
-        <div className="max-w-full break-all" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+        <div className="max-w-full [overflow-wrap:anywhere]" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
           {t("failure.log", { line: failure.detail })}
         </div>
       )}
-      {extra.next && <div className="break-words">{t("common.next_action", { action: messageText(extra.next, failure.next_action) })}</div>}
+    </div>
+  );
+}
+
+/** 결과 하나에 다음 조치는 한 번만 적는다. */
+export function NextStep({ result }: { result: Parameters<typeof nextStep>[0] }) {
+  const next = nextStep(result);
+  return next && (
+    <div data-testid="next-step" className="break-words" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
+      {t("common.next_action", { action: messageText(next.message, next.text) })}
     </div>
   );
 }

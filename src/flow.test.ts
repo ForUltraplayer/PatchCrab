@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allConfirmed, consentFor, failureExtra, findingCautions, mergeRequired, needsConfirmation, planCautions, selfFinish } from "./flow.ts";
+import { allConfirmed, consentFor, failureMessage, findingCautions, mergeRequired, needsConfirmation, nextStep, planCautions, selfFinish } from "./flow.ts";
 import type { Caution, ConsentKind, InstallFailure, RequiredConsent } from "./types.ts";
 
 const consent = (kind: ConsentKind, message = kind): RequiredConsent => ({ kind, option: `--allow-${kind}`, message, message_i18n: { code: message } });
@@ -38,12 +38,12 @@ test("detects a pending confirmation and how a self-update finishes", () => {
 
 test("drops cautions that another part of the screen already states", () => {
   const caution = (code: Caution["code"]): Caution => ({ code, message: code, message_i18n: { code } });
-  const all = (["archived", "already_installed", "unverified", "recent_release", "may_elevate"] as const).map(caution);
-  assert.deepEqual(findingCautions(all).map((c) => c.code), ["archived", "recent_release"]);
-  assert.deepEqual(planCautions(all).map((c) => c.code), ["archived"]);
+  const all = (["archived", "already_installed", "unverified", "recent_release", "may_elevate", "same_name", "fork", "stale", "moved"] as const).map(caution);
+  assert.deepEqual(findingCautions(all).map((c) => c.code), ["archived", "recent_release", "fork", "stale", "moved"]);
+  assert.deepEqual(planCautions(all).map((c) => c.code), ["moved"]);
 });
 
-test("does not repeat the failure reason and next action", () => {
+test("shows the failure reason and one next action once", () => {
   const failure: InstallFailure = {
     code: "missing_component",
     source: "installer_log",
@@ -52,9 +52,12 @@ test("does not repeat the failure reason and next action", () => {
     next_action: "",
     next_action_i18n: { code: "next_install_component" },
   };
-  assert.deepEqual(failureExtra(failure, { code: "failure_needs_component" }, { code: "next_install_component" }), { message: null, next: null });
-  assert.deepEqual(failureExtra(failure, { code: "result_app_running" }, null), {
-    message: { code: "failure_needs_component" },
-    next: { code: "next_install_component" },
-  });
+  assert.equal(failureMessage(failure, { code: "failure_needs_component" }), null);
+  assert.deepEqual(failureMessage(failure, { code: "result_app_running" }), { code: "failure_needs_component" });
+  const next = (code: string, found?: InstallFailure) => nextStep({ failure: found, next_action: code, next_action_i18n: { code } })?.message?.code;
+  assert.equal(next("next_check_installed_yourself", failure), "next_install_component");
+  assert.equal(next("next_check_installed_yourself"), "next_check_installed_yourself");
+  // 다시 설치하라는 안내에는 남은 파일을 먼저 옮기라는 말이 있다.
+  assert.equal(next("next_reinstall_command_leftover", failure), "next_reinstall_command_leftover");
+  assert.equal(nextStep({ next_action: null }), null);
 });

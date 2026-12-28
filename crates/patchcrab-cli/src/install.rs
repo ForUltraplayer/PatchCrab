@@ -6,14 +6,15 @@ use crate::{
     print_warning, progress_printer, stop_on_ctrl_c, tell_interrupted, text,
 };
 use clap::{Args, ValueEnum};
-use patchcrab_core::inspect::{Caution, Elevation, InspectOptions, NextStep, RepoInspection, RepoTarget, inspect};
+use patchcrab_core::inspect::{Caution, CautionCode, Elevation, InspectOptions, NextStep, RepoInspection, RepoTarget, inspect};
 use patchcrab_core::install::{
-    InstallConsent, InstallOptions, InstallPlan, InstallPlanStore, InstallResult, execute_install_plan, prepare_install_plan,
+    InstallBlock, InstallConsent, InstallOptions, InstallPlan, InstallPlanStore, InstallResult, execute_install_plan, prepare_install_plan,
 };
 use patchcrab_core::model::{AppSetup, SetupKind};
 use patchcrab_core::setup::{self, NewStep};
 use patchcrab_core::state::AppPaths;
 use patchcrab_core::update::asset::InstallForm;
+use patchcrab_core::update::failure::InstallFailure;
 use patchcrab_core::update::{HistoryOutcome, RunControl, RunLock, VerificationInfo, VerificationKind};
 use patchcrab_core::{Result, load_app, msg, version};
 use patchcrab_i18n::{Lang, label, message, message_or, tr};
@@ -259,13 +260,15 @@ fn print_plan(lang: Lang, plan: &InstallPlan) {
     if let Some(reason) = &plan.reason {
         println!("  {}", tr!(lang, "setup.reason", text = reason));
     }
-    print_cautions(lang, &plan.cautions);
+    // 자기 자신이면 아래의 다음 단계 하나로 충분하다.
+    let own = plan.block_code == Some(InstallBlock::OwnApp);
+    print_cautions(lang, &plan.cautions.iter().filter(|c| !own || c.code != CautionCode::OwnRepo).cloned().collect::<Vec<_>>());
     if let Some(reason) = &plan.blocked_reason {
         println!("{}", tr!(lang, "update.blocked", reason = message_or(lang, plan.blocked_reason_i18n.as_ref(), reason)));
         if plan.needs_asset_selection {
             plan.asset_candidates.iter().for_each(|a| println!("  {} | {}", a.name, text::size(a.size)));
         }
-        if let Some(next) = &plan.next_action {
+        if let Some(next) = plan.next_action.as_ref().filter(|_| !own) {
             println!("{}", tr!(lang, "update.next_action", action = message_or(lang, plan.next_action_i18n.as_ref(), next)));
         }
     } else {
@@ -284,12 +287,23 @@ pub fn print_required(lang: Lang, required: &[patchcrab_core::install::RequiredC
     }
 }
 
+/// 설치하지 못한 이유의 근거. 결과 줄에 이미 나온 문장은 다시 쓰지 않는다.
+pub fn print_failure(lang: Lang, indent: &str, failure: &InstallFailure, reason: &str) {
+    if failure.message != reason {
+        println!("{indent}{}", message(lang, &failure.message_i18n));
+    }
+    if let Some(detail) = failure.detail.as_ref().filter(|detail| !failure.message.contains(detail.as_str())) {
+        println!("{indent}{}", tr!(lang, "install.log_line", text = detail));
+    }
+    if let (Some(component), Some(url)) = (&failure.component, &failure.component_url) {
+        println!("{indent}{}", tr!(lang, "install.component_url", component = component, url = url));
+    }
+}
+
 fn print_result(lang: Lang, result: &InstallResult) {
     println!("{} ({}): {} — {}", result.name, result.repo, label(lang, "outcome", &result.outcome), message(lang, &result.reason_i18n));
-    if let Some(failure) = &result.failure
-        && let Some(detail) = &failure.detail
-    {
-        println!("  {}", tr!(lang, "install.log_line", text = detail));
+    if let Some(failure) = &result.failure {
+        print_failure(lang, "  ", failure, &result.reason);
     }
     if let Some(next) = &result.next_action {
         println!("  {}", tr!(lang, "update.next_action", action = message_or(lang, result.next_action_i18n.as_ref(), next)));

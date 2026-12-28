@@ -76,13 +76,13 @@ PatchCrab은 아직 코드 서명이 없어 `알 수 없는 게시자`로 표시
 2. PowerShell에서 SHA-256을 계산해 같은 릴리스의 `SHA256SUMS.txt` 값과 비교합니다. 다르면 실행하지 말고 지우세요.
 
    ```powershell
-   Get-FileHash .\PatchCrab_0.1.0_windows_x64-setup.exe
+   Get-FileHash .\PatchCrab_<버전>_windows_x64-setup.exe
    ```
 
 3. (선택) GitHub CLI(`gh`)가 있으면 이 저장소의 GitHub Actions에서 만든 파일인지도 확인할 수 있습니다.
 
    ```powershell
-   gh attestation verify .\PatchCrab_0.1.0_windows_x64-setup.exe --repo ForUltraplayer/PatchCrab
+   gh attestation verify .\PatchCrab_<버전>_windows_x64-setup.exe --repo ForUltraplayer/PatchCrab
    ```
 
 값이 같으면 릴리스에 올라온 파일 그대로라는 뜻일 뿐, 프로그램에 문제가 없다는 보증은 아닙니다.

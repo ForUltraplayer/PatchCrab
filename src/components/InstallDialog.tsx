@@ -19,7 +19,7 @@ import type {
   UpdateProgressEvent,
 } from "../types.ts";
 import { ActionButton, Banner, CloseButton, PathText } from "./DialogParts.tsx";
-import { ConsentChecks, Facts, FailureDetails, FlowDialog, RunProgress } from "./FlowParts.tsx";
+import { ConsentChecks, Facts, FailureDetails, FlowDialog, NextStep, RunProgress } from "./FlowParts.tsx";
 import { formatBytes } from "./UpdateItemCard.tsx";
 
 /** 설치할 폴더를 고를 수 있는 파일 */
@@ -384,6 +384,7 @@ function Findings({
   const { repo, release } = found;
   const href = safeHttpsUrl(repo.html_url);
   const usable = found.assets.filter((a) => a.usable);
+  const sameNameOnly = found.installed.every((m) => m.matched_by === "name");
   const checksum = chosen?.sha256 || (chosen && chosen.name === found.recommended_asset ? found.verification?.expected_sha256 : null);
   return (
     <div className="flex flex-col gap-3" data-testid="findings">
@@ -409,14 +410,14 @@ function Findings({
 
       {found.installed.length > 0 && (
         <Banner tone="plain" icon={null} data-testid="installed-match">
-          <div className="font-semibold">{t("install.installed")}</div>
+          <div className="font-semibold">{t(sameNameOnly ? "install.same_name_heading" : "install.installed")}</div>
           {found.installed.map((match) => (
             <div key={match.app_id}>
               <button type="button" className="ak-link" onClick={() => onShowApp(match.app_id)}>
                 {match.name}
               </button>
               {match.version ? ` ${match.version}` : ""}
-              {match.matched_by === "name" ? ` (${t("install.same_name")})` : ""}
+              {match.matched_by === "name" && !sameNameOnly ? ` (${t("install.same_name")})` : ""}
             </div>
           ))}
         </Banner>
@@ -505,10 +506,8 @@ function Result({ result }: { result: InstallResult }) {
           {messageText(warning)}
         </div>
       ))}
-      {result.failure && <FailureDetails failure={result.failure} reason={result.reason_i18n} next={result.next_action_i18n} />}
-      {result.next_action && (
-        <div style={{ color: "var(--a-ink-muted)" }}>{t("common.next_action", { action: messageText(result.next_action_i18n, result.next_action) })}</div>
-      )}
+      {result.failure && <FailureDetails failure={result.failure} reason={result.reason_i18n} />}
+      <NextStep result={result} />
     </div>
   );
 }

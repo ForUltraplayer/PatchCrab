@@ -10,7 +10,7 @@ import { LANGUAGES, errorText, t } from "../i18n.ts";
 import type { AppConfig, BackupList, Language, LanguageSetting, StoredBackup } from "../types.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
-import { BackgroundSettings } from "./BackgroundSettings.tsx";
+import { BackgroundSettings, type BackgroundHandle } from "./BackgroundSettings.tsx";
 import { BackupSettings } from "./BackupSettings.tsx";
 import { ActionButton, CloseButton, DialogError, PathText } from "./DialogParts.tsx";
 import { NumberField } from "./NumberField.tsx";
@@ -63,6 +63,7 @@ export function SettingsDialog({
 }: SettingsDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const diagnoseRef = useRef<HTMLButtonElement>(null);
+  const backgroundRef = useRef<BackgroundHandle>(null);
   const ageLimits: NumberLimits = { min: 0, max: 90, saved: config.min_release_age_days };
   const countLimits: NumberLimits = { min: 1, max: 20, saved: config.backup_max_count ?? 3 };
   const mbLimits: NumberLimits = { min: 64, max: 51200, saved: config.backup_max_mb ?? 1024 };
@@ -121,7 +122,10 @@ export function SettingsDialog({
 
   const [age, count, mb] = [numberIn(minAge, ageLimits), numberIn(backupCount, countLimits), numberIn(backupMb, mbLimits)];
   const save = async () => {
-    if (ref.current?.open) await onSave(age, includePre, dirs, showArchives, count, mb, keepBackups, language);
+    if (!ref.current?.open) return;
+    const unsaved = await backgroundRef.current?.commit();
+    if (unsaved) setFailure(unsaved);
+    else await onSave(age, includePre, dirs, showArchives, count, mb, keepBackups, language);
   };
 
   const confirmAndSave = async () => {
@@ -408,9 +412,12 @@ export function SettingsDialog({
             )}
           </div>
 
-          <BackgroundSettings open={open} />
+          <BackgroundSettings open={open} ref={backgroundRef} />
 
           <div className="pt-3" style={{ borderTop: "1px solid var(--a-border)" }}>
+            <h2 className="m-0 mb-2 font-medium" style={{ fontSize: 13 }}>
+              {t("self.title")}
+            </h2>
             <ActionButton data-testid="open-self-update" onClick={onSelfUpdate}>
               {t("self.check")}
             </ActionButton>
