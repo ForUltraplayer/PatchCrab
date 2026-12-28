@@ -76,11 +76,8 @@ impl Drop for Running {
 #[cfg(not(windows))]
 fn start(exe: &Path) -> Running {
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-    std::fs::copy("/bin/sh", exe).unwrap();
-    // 다른 시험이 같은 순간에 프로세스를 만들면 방금 쓴 파일이 잠시 열려 있어 실행하지 못한다.
-    let run = || Command::new(exe).args(["-c", "read line"]).stdin(Stdio::piped()).spawn();
-    let child = std::iter::repeat_with(run).take(50).find_map(|c| c.map_err(|_| std::thread::sleep(std::time::Duration::from_millis(20))).ok());
-    Running(child.unwrap())
+    crate::testing::copy_program("/bin/sh", exe);
+    Running(Command::new(exe).args(["-c", "read line"]).stdin(Stdio::piped()).spawn().unwrap())
 }
 
 /// 창 없이 기다리기만 하는 프로그램을 원하는 이름으로 실행한다.

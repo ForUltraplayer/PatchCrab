@@ -40,7 +40,11 @@ fn logging(pc: &Pc, id: &str, body: &str) -> UpdateRuntime {
     fs::create_dir_all(&logs).unwrap();
     let start = format!("LOG [CLI ] WinGet invoked with arguments: 'upgrade' '--id' '{id}' '--exact'");
     let body = [start.as_str(), body].join("\r\n").replace("LOG ", &format!(">>\"{}\" echo ", logs.join("WinGet-new.log").display()));
-    UpdateRuntime { winget_log_dir: Some(logs), ..pc.runtime(&body) }
+    let runtime = pc.runtime(&body);
+    // 실제 winget은 로그를 남긴 뒤에 설치를 알린다. 가짜가 먼저 출력하면 로그를 찾기 전에 설치 단계로 읽힌다.
+    let fake = pc.path("winget.cmd");
+    fs::write(&fake, fs::read_to_string(&fake).unwrap().replace("echo Starting package install...\r\n", "")).unwrap();
+    UpdateRuntime { winget_log_dir: Some(logs), ..runtime }
 }
 
 async fn run(pc: &Pc, apps: Vec<AppEntry>, runtime: &UpdateRuntime, on_event: impl Fn(&UpdateProgressEvent, &RunControl) + Send + Sync) -> (UpdateRunSummary, Vec<UpdateProgressEvent>) {

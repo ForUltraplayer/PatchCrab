@@ -98,7 +98,7 @@ mod tests {
     /// `bash`를 다른 이름으로 복사해 실행한다. `ignores`이면 끝내기 요청을 무시한다.
     fn start(dir: &Path, ignores: bool) -> Running {
         let exe = dir.join("sample");
-        std::fs::copy("/bin/bash", &exe).unwrap();
+        crate::testing::copy_program("/bin/bash", &exe);
         let ready = dir.join("ready");
         let trap = if ignores { "trap '' TERM;" } else { "" };
         let script = format!("{trap} touch '{}'; for i in $(seq 300); do read -t 0.2 <> <(:); done", ready.display());

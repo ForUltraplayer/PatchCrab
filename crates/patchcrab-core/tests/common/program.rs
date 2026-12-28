@@ -3,7 +3,9 @@
 #![allow(dead_code)]
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// 배포 파일 이름에 쓰는 이 PC의 운영체제와 CPU 표시
 pub const PLATFORM: &str = if cfg!(windows) {
@@ -91,4 +93,30 @@ pub async fn serve(answer: impl Fn(&str) -> (u16, Vec<u8>) + Send + Sync + 'stat
         }
     });
     base
+}
+
+// 아래 둘은 만든 뒤 실행할 파일에 쓴다. Linux에서는 시험 프로세스가 그 파일을 쓰기로 연 사이에 다른 시험이 프로세스를 만들면,
+// 새 프로세스가 핸들을 잠시 물려받아 실행이 `Text file busy`로 실패한다. 다른 프로세스가 쓰게 해 시험 프로세스는 열지 않는다.
+
+/// 실행할 프로그램을 복사한다.
+pub fn copy_program(from: &str, to: &Path) {
+    if cfg!(windows) {
+        fs::copy(from, to).unwrap();
+        return;
+    }
+    let status = Command::new("install").args(["-m", "755", from]).arg(to).status().unwrap();
+    assert!(status.success(), "install {from}: {status}");
+}
+
+/// 실행할 셸 스크립트를 쓴다. Linux 시험에서만 쓴다.
+pub fn write_script(path: &Path, text: &str) {
+    let mut shell = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    shell.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    let status = shell.wait().unwrap();
+    assert!(status.success(), "{}: {status}", path.display());
 }

@@ -32,7 +32,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 빌드할 때의 커밋. Git 없이 빌드하면 `unknown`이다.
 pub const COMMIT: &str = env!("PATCHCRAB_COMMIT");
 /// 저장소를 공개하기 전에는 제보하기 단추를 보여 주지 않는다.
-pub const REPORTS_OPEN: bool = false;
+pub const REPORTS_OPEN: bool = true;
 /// 문제가 난 프로그램을 고를 때 볼 최근 기록의 수
 const RECENT_RECORDS: usize = 50;
 const MAX_LOG_LINES: usize = 3000;

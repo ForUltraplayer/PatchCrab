@@ -40,7 +40,7 @@ pub async fn refresh_inventory(paths: &AppPaths, attempted: &[String]) -> Result
     let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
     let history = HistoryStore::new(paths.history_path()).load().unwrap_or_default();
     crate::status::mark_unchanged(&mut snapshot.apps, &history);
-    InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now, registry::written_at);
+    InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now, registry::written_at, &chrono::Local);
     crate::detect::portable_entry::mark_modified(&mut snapshot.apps, &crate::detect::portable_entry::read);
     for app in &mut snapshot.apps {
         app.origin = origin::compute_origin_summary(app);
@@ -80,7 +80,7 @@ pub async fn rescan(
     // 기록은 이어받은 ID로 적혀 있다.
     detect::superseded::mark(&mut snapshot.apps, &history, config);
     crate::status::mark_unchanged(&mut snapshot.apps, &history);
-    InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now, registry::written_at);
+    InstalledReleaseStore::new(paths.installed_releases_path()).apply(&mut snapshot.apps, &history, now, registry::written_at, &chrono::Local);
     let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
     for app in &mut snapshot.apps {
         app.origin = origin::compute_origin_summary(app);

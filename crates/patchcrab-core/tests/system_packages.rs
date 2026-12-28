@@ -2,6 +2,9 @@
 //! @brief 가짜 apt · flatpak · snap 명령으로 배포판 패키지의 업데이트 · 되돌리기 · 삭제 규칙을 확인하는 시험
 #![cfg(not(windows))]
 
+#[path = "common/program.rs"]
+mod program;
+
 use patchcrab_core::detect::merge::add_system_packages;
 use patchcrab_core::detect::system::{self, Tools};
 use patchcrab_core::message::MessageCode;
@@ -20,7 +23,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::Arc;
@@ -117,8 +119,7 @@ impl Distro {
         ];
         for (name, body) in scripts {
             let path = root.join("bin").join(name);
-            fs::write(&path, format!("#!/bin/sh\nD='{}'\n{}", root.display(), body.replace("ARCH", ARCH))).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            program::write_script(&path, &format!("#!/bin/sh\nD='{}'\n{}", root.display(), body.replace("ARCH", ARCH)));
         }
         let tools = Tools { bin: root.join("bin"), root: root.to_path_buf() };
         let paths = AppPaths::from_root(root.join("data"));
