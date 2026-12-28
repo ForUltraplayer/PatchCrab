@@ -1823,6 +1823,39 @@ fn cli_link_accepts_a_repo_a_package_or_a_winget_id() {
     assert_eq!(config()["link_packages"][key], "@acme/beta");
 }
 
+/// winget이 스스로 연결한 패키지도 끊는다. 다시 연결하는 것은 실제 winget으로 확인해야 해서 여기서는 하지 않는다.
+#[test]
+fn cli_unlink_winget_also_drops_an_automatic_match() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut snapshot = sample_snapshot();
+    snapshot.apps[0].sources.push(SourceKind::Winget);
+    snapshot.apps[0].winget = Some(patchcrab_core::model::WingetInfo {
+        package_id: "Acme.Alpha".into(),
+        available_version: Some("9.0.0".into()),
+        ..Default::default()
+    });
+    InventoryStore::new(tmp.path().join("inventory.json")).save(&snapshot).unwrap();
+    let id = "alpha-tool-11223344";
+    let run = |args: &[&str]| -> serde_json::Value {
+        let (code, out) = run_in(tmp.path(), args);
+        assert_eq!(code, Some(0), "{out}");
+        serde_json::from_str(&out).unwrap()
+    };
+    let expected = |unlinked: bool, id: Option<&str>| serde_json::json!({ "winget_id": id, "winget_unlinked": unlinked });
+    let preview = run(&["unlink", id, "--winget", "--dry-run", "--json"]);
+    assert_eq!((&preview["before"], &preview["after"]), (&expected(false, Some("Acme.Alpha")), &expected(true, None)));
+    assert!(!tmp.path().join("config.json").exists());
+
+    let done = run(&["unlink", id, "--winget", "--json"]);
+    assert_eq!((&done["before"], &done["after"]), (&preview["before"], &preview["after"]));
+    let config = std::fs::read_to_string(tmp.path().join("config.json")).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&config).unwrap()["unlinked_winget"], serde_json::json!(["reg:arp\\user\\x64\\alpha-tool"]));
+    let shown = run(&["show", id, "--json"]);
+    let app = shown.get("app").unwrap_or(&shown);
+    assert_eq!((&app["winget"], &app["winget_unlinked"], &app["unlinked_winget_id"]), (&serde_json::Value::Null, &true.into(), &"Acme.Alpha".into()), "{shown}");
+    assert!(run_in(tmp.path(), &["--lang", "ko", "show", id]).1.contains("winget: 연결 끊음 (Acme.Alpha)"));
+}
+
 /// 데스크톱 앱이 잠금을 쥔 동안 CLI는 아무것도 바꾸지 않고, 앱이 끝나면 바로 실행된다.
 #[test]
 fn cli_refuses_to_run_while_the_app_holds_the_lock() {

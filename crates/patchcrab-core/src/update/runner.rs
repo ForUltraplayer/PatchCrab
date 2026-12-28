@@ -3188,7 +3188,8 @@ where
     let mut follow = |output: &str| {
         let reading = winget.read(output);
         received = reading.received.unwrap_or(received);
-        let stalled = reading.stalled.map(|s| s.as_secs());
+        // 화면의 문장이 1초마다 바뀌지 않게 5초 단위로 알린다.
+        let stalled = reading.stalled.map(|s| s.as_secs() / 5 * 5);
         let (stage, message) = match &reading.step {
             Some(Step::Downloading(_)) => ("download", match stalled {
                 Some(seconds) => msg!(ProgressWingetDownloadSlow, package_id = pkg_id, seconds = seconds as usize),
@@ -3231,7 +3232,7 @@ where
         app_id: &item.app_id,
         program: "winget",
         args: &args,
-        exit_code: Some(code).filter(|_| !stopped),
+        exit_code: (!stopped).then_some(code),
         elapsed_ms: started.elapsed().as_millis() as u64,
         installer_exit_code: installer_exit_code.as_deref(),
         winget_log: winget_log.as_deref(),
@@ -3339,7 +3340,7 @@ where
     emit("post_verify", false, 0, None, msg!(ProgressPostVerify));
     let ended_well = matches!(kind, WingetExitKind::Success) && !stopped;
     let attempt = UpdateItemResult {
-        exit_code: Some(code).filter(|_| !stopped),
+        exit_code: (!stopped).then_some(code),
         installer_exit_code,
         network_failed: winget_code::is_network_failure(code),
         winget_log,
@@ -5505,5 +5506,60 @@ mod tests {
         );
         assert_eq!(mismatch.outcome, HistoryOutcome::NeedsVerification);
         assert!(mismatch.reason.contains("배포 파일과 달라"));
+    }
+
+    fn failed(reason: Message) -> UpdateItemResult {
+        make_result(
+            &sample_plan_item(),
+            HistoryOutcome::Failed,
+            None,
+            None,
+            reason,
+            Some(msg!(NextCheckDisk)),
+            None,
+            None,
+            SignerComparison::Skipped,
+            None,
+            vec![],
+        )
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_the_antivirus_behind_file_errors_in_any_language() {
+        let os = |code| std::io::Error::from_raw_os_error(code);
+        let blocked = [
+            msg!(DownloadWriteFailed, detail = os(225)),
+            msg!(ReplaceRolledBack, cause = os(226)),
+            msg!(InstallerLaunchFailedCode, code = 225u32),
+        ];
+        for reason in blocked {
+            let result = blame_antivirus(failed(reason.clone()));
+            assert_eq!((result.block_code, result.retry_recommended), (Some(BlockCode::AntivirusBlocked), false), "{reason}");
+            assert_eq!(result.next_action_i18n.unwrap().code, MessageCode::NextCheckAntivirus);
+        }
+        for reason in [msg!(DownloadWriteFailed, detail = os(112)), msg!(InstallerLaunchFailedCode, code = 1225u32)] {
+            let result = failed(reason);
+            assert_eq!(blame_antivirus(result.clone()), result);
+        }
+    }
+
+    #[test]
+    fn adds_up_the_run_without_going_backwards() {
+        // 1번은 PatchCrab이, 0번과 2번은 winget이 받는다.
+        let mut run = RunTransfers(vec![(0, None), (0, Some(100)), (0, None)]);
+        let sum = |run: &RunTransfers, index| {
+            let sum = run.sum(index);
+            (sum.received, sum.total, sum.incomplete)
+        };
+        assert_eq!(sum(&run, 0), (0, 100, true));
+        run.update(0, 30, None);
+        assert_eq!(sum(&run, 0), (30, 130, true));
+        run.update(0, 40, Some(50));
+        assert_eq!(sum(&run, 0), (40, 150, true));
+        run.update(1, 10, Some(100));
+        assert_eq!(sum(&run, 1), (60, 150, true));
+        run.update(2, 5, Some(20));
+        assert_eq!(sum(&run, 2), (155, 170, false));
     }
 }

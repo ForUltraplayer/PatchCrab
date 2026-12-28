@@ -41,6 +41,7 @@
 - Files to update are downloaded only when you run an update or a rollback.
 - Updating an app from GitHub downloads the chosen release file from `github.com`.
 - Updating a winget package makes `winget` download the file.
+- While winget downloads with WinINet, PatchCrab sends one size-only request (`HEAD`) per file to the same address to show the total size. The request carries only the PatchCrab name and version (`User-Agent`).
 - Updating or rolling back npm and uv tools makes `npm` and `uv` download packages from their own registries.
 - A package's install scripts may run while npm and uv tools are updated.
 - On Linux, updating apt, flatpak, or snap packages makes each manager download from its configured repositories. PatchCrab does not change repository settings.
@@ -57,7 +58,7 @@
 | Item | Location | Created |
 |---|---|---|
 | Logs | Windows: `%LOCALAPPDATA%\PatchCrab\logs\*.jsonl`<br>Linux: `~/.local/share/patchcrab/logs/*.jsonl` | While the app or CLI runs |
-| Copies of winget logs | `%LOCALAPPDATA%\PatchCrab\logs\winget\*.log` | When a winget command fails |
+| Copies of winget logs | `%LOCALAPPDATA%\PatchCrab\logs\winget\*.log` | When a winget command fails, or the new version can't be confirmed after an update |
 | Diagnostics file (ZIP) | Where you choose | Only when you use `Save diagnostics` or run `pcrab diagnose --out` |
 
 | Diagnostics file contents | File |

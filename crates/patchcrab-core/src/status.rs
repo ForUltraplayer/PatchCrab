@@ -884,8 +884,36 @@ pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::message::MessageCode;
     use crate::model::{CheckMeta, LinkEvidence, ManagementChannel, ReleaseInfo, RepoLink, SourceKind};
     use chrono::Duration;
+
+    /// WinRust 0.8.7처럼 백신이 실행 파일을 격리해 등록만 남은 프로그램
+    #[test]
+    fn an_app_without_its_files_is_not_offered_as_an_update() {
+        use crate::detect::install_health::{InstallHealth, MissingFile, RegisteredFile};
+        let status = |health: Option<InstallHealth>, available: Option<&str>| {
+            let mut app = base_app(Some("0.8.7"));
+            (app.github, app.release) = (None, None);
+            app.winget = Some(crate::model::WingetInfo {
+                package_id: "Acme.WinRust".into(),
+                available_version: available.map(str::to_string),
+                checked_at: Some(Utc::now().to_rfc3339()),
+                ..Default::default()
+            });
+            app.install_health = health;
+            evaluate_app(&mut app, 3, Utc::now());
+            (app.status, app.status_reason_i18n.map(|m| m.code))
+        };
+        let health = |missing_files| {
+            let missing = vec![MissingFile { role: RegisteredFile::DisplayIcon, path: r"C:\WinRust\WinRust.exe".into() }];
+            Some(InstallHealth { missing_files, missing })
+        };
+        assert_eq!(status(health(true), Some("0.9.0")), (AppStatus::NeedsCheck, Some(MessageCode::InstallFilesMissing)));
+        // 일부 파일만 없거나 새 버전이 없으면 상태를 바꾸지 않는다.
+        assert_eq!(status(health(false), Some("0.9.0")).0, AppStatus::Outdated);
+        assert_eq!(status(health(true), None).0, AppStatus::UpToDate);
+    }
 
     pub(crate) fn base_app(installed: Option<&str>) -> AppEntry {
         AppEntry {

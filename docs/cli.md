@@ -90,7 +90,7 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `show` | `<id>` | 상세 정보(버전 · 업데이트 영향 · 출처 근거 · 소유자 변경 · 서명 · 메모 · 소개 · 릴리스 노트 원문) 조회 |
 | `suggest` | `<id>` 또는 `--all` · `--winget` · `--limit <N>` · `--force` · `--no-wait` | 미연결 프로그램 이름으로 GitHub 저장소 후보 검색(자동 연결 없음 · `--all`은 게임/드라이버/런타임/Windows 구성 요소 제외, 부분 저장 · 재개 지원, `--no-wait` 시 한도 도달 즉시 부분 저장 후 중단)<br>`<id> --winget`은 같은 이름의 winget 패키지를 최대 12개까지 설치된 프로그램과 대조하여 표시 |
 | `link` | `<id> [owner/repo]` · `--package <이름>` · `--winget <ID>` · `--dry-run` | GitHub 저장소 수동 연결<br>`--package`는 한 저장소에 패키지가 여럿일 때 비교할 패키지 선택(저장소 생략 시 패키지만 변경)<br>`--winget`은 설치된 프로그램과 일치할 때만 ID 확정(저장소 · `--package`와 함께 사용 불가) |
-| `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 확정한 winget ID만, `--package`는 선택한 패키지만 취소 |
+| `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 저장소 대신 winget 연결을 끊음. 확정한 ID와 winget이 자동으로 연결한 패키지를 모두 쓰지 않으며, 다시 검색해도 유지됨. 되돌리려면 `link <id> --winget <ID>`를 실행함<br>`--package`는 선택한 패키지만 취소 |
 | `ignore` | `<id>` · `--undo` · `--dry-run` | 프로그램 무시 목록 추가 또는 해제(`--undo`) |
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
 | `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--allow-driver-update`(Windows) · `--stop-services`(Windows) · `--overwrite-modified`(Windows) · `--allow-locale-change`(Windows) · `--allow-system-changes`(Linux) · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
@@ -409,11 +409,16 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 | `admin_command` | 관리자 권한이 필요해 실행하지 않은 항목만 다시 준비하는 명령(실행 요약과 계획) |
 | `removed` · `not_run` | 없어진 프로그램 수 · 실행하지 않은 항목(`app_id` · `app_name` · `reason`: `stopped` · `cancelled` · `network_lost`) |
 | `run_id` | 이 실행의 ID. 로그와 기록에서 같은 실행을 찾는 값 |
-| `scope_change` · `winget_log` | 업데이트한 뒤 바뀐 설치 범위 · 보관한 winget 로그 사본의 파일 이름(`logs\winget` 아래) |
+| `scope_change` | 업데이트한 뒤 바뀐 설치 범위 |
+| `winget_log` | 보관한 winget 로그 사본의 파일 이름(`logs\winget` 아래). winget이 실패했거나 `outcome`이 `needs_verification`인 항목에 있음 |
+| `separate_install` | 새 버전이 기존 항목을 바꾸지 않고 다른 항목으로 설치됨: `name` · `version` · `identifier` · `package_id` · `previous_remains`(기존 항목이 남아 있으면 `true`). `outcome`은 `succeeded`임 |
+| `blocking_processes` | `block_code`가 `running_process`일 때 막은 프로세스. 필드는 계획의 `running`과 같음 |
+| `retry_recommended` | `false`이면 그대로 다시 시도해도 같은 이유로 막힘. 지금은 `block_code`가 `antivirus_blocked`일 때만 `false`임 |
 
 ## 업데이트 진행 상황 JSON
 
 - `--progress-json`을 붙이면 진행 상황이 바뀔 때마다 stderr에 JSON을 한 줄씩 출력함
+- winget이 설치 파일을 받는 동안에는 `cancellable`이 `true`임. 취소하면 winget과 그 하위 프로세스를 끝내고 그 항목의 `outcome`이 `user_cancelled`가 됨. 설치가 시작된 뒤에는 끝까지 기다림
 - 이미 끝난 항목 수는 `completed`에 있으며, 지금 진행 중인 항목은 포함하지 않음
 - 계획을 만든 뒤 목록에서 없어진 프로그램은 진행 줄 없이 실패로 끝나므로 `item_index`가 하나 건너뛸 수 있음
 - `waiting_for`는 응답이 필요할 수 있다는 뜻이며, 권한 확인 창이 실제로 떠 있는지는 알 수 없음
@@ -425,11 +430,17 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 |---|---|
 | `item_index` · `item_total` | 계획에서 이 항목의 순서(1부터) · 계획의 전체 항목 수 |
 | `completed` | 끝난 항목의 결과별 개수: `succeeded` · `reboot_required` · `user_cancelled` · `needs_verification` · `failed` |
-| `stage` | `close`(프로그램 닫기) · `preflight` · `download` · `verify` · `backup` · `stop_services`(서비스 멈추기) · `apply` · `start_services`(서비스 다시 켜기) · `wait_prompt`(Windows 확인 창에 답하기를 기다림) · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
+| `phase` | `stage`를 다섯 단계로 묶은 값: `preparing` · `downloading` · `verifying`(PatchCrab이 받은 파일의 해시와 서명 확인) · `installing`(winget의 해시 확인과 설치, 권한 확인 대기 포함) · `finishing`(버전 확인 · 서비스와 목록 되돌리기) |
+| `stage` | `close`(프로그램 닫기) · `preflight` · `prepare`(winget이 설치 파일을 찾음) · `download` · `verify` · `backup` · `stop_services`(서비스 멈추기) · `apply` · `start_services`(서비스 다시 켜기) · `wait_prompt`(Windows 확인 창에 답하기를 기다림) · `wait_finish`(제거 · 설치 프로그램이 끝나기를 기다림) · `post_verify` · `refresh`(목록 갱신) |
 | `waiting_for` | `installer_window`: 설치 창이 닫히기를 기다림(관리자 권한 확인 창이 먼저 뜰 수 있음)<br>`admin_approval`: 관리자 권한이 필요할 수 있는 winget 설치나 apt · flatpak · snap 명령이 끝나기를 기다림<br>`leftover_process`: 명령이 끝난 뒤 남은 제거 · 설치 프로그램을 기다림(최대 2분)<br>`windows_prompt`: 설치 파일을 실행한 뒤 10초 동안 프로세스가 생기지 않음. 보안 경고나 관리자 권한 확인 창에 답하지 않았을 때 나타남<br>`null`: 기다리는 창 없음 |
 | `cancellable` | `true`이면 `Ctrl+C`를 두 번 눌러 바로 취소할 수 있음. 한 번은 지금 항목을 마친 뒤 멈춤 |
-| `downloaded_bytes` · `total_bytes` | 받은 크기 · 전체 크기(모르면 `null`) |
-| `run_downloaded_bytes` · `run_total_bytes` | 이번 실행에서 PatchCrab이 직접 받는 파일 전체의 받은 크기 · 전체 크기. winget, npm, uv, apt, flatpak, snap이 받는 크기는 들어 있지 않음 |
+| `downloaded_bytes` · `total_bytes` | 지금 항목에서 받은 크기 · 전체 크기(모르면 `null`). `total_bytes`가 `null`이고 `downloaded_bytes`가 `0`이면 받은 크기도 모르는 것임 |
+| `run_downloaded_bytes` · `run_total_bytes` | 이번 실행의 모든 항목에서 받은 크기 · 전체 크기. winget이 받는 크기는 그 항목을 받기 시작한 뒤에 더함. npm, uv, apt, flatpak, snap이 받는 크기는 들어 있지 않음 |
+| `run_total_incomplete` | `true`이면 크기를 아직 모르는 항목이 남아 있어 `run_total_bytes`가 실제보다 작음 |
+| `elevation_needed` | `true`이면 이 항목에 관리자 권한이 필요할 수 있고 지금은 그 권한이 없음. 실제로 기다리는 단계인지는 `waiting_for`로 구분함 |
+| `download_slow` · `stalled_secs` | winget이 30초 동안 256 KB도 받지 못하면 `true` · 그렇게 지난 시간(초) |
+| `downloader` | winget이 지금 받는 방법: `delivery_optimization`(Windows 배달 최적화) · `wininet`. 모르면 필드 생략 |
+| `downloader_hint` | 느릴 때 winget 설정의 `network.downloader`에 넣어 볼 값. 지금은 `wininet`뿐이며, 이미 `wininet`으로 받는 중이면 필드 생략 |
 
 - 아래는 형식을 보이기 위한 예시이며 실제 실행 결과가 아님
 
@@ -576,6 +587,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 18차 추가 필드 | 프로그램: `earlier_result_at`(이번 조회에 실패해 이전 결과로 `status`를 정했을 때 그 결과를 확인한 시각) · `winget.checked_at`(winget에서 새 버전을 읽은 시각) · `winget.lookup_failed`(마지막 winget 조회 실패) | 값이 없거나 거짓이면 필드 생략 |
 | `2.0` 내 19차 추가 필드 | 프로그램: `installed_release`(이전 버전을 등록하는 설치 파일로 설치한 릴리스: `repo` · `tag` · `version` · `file_name` · `sha256` · `registered_version` · `installed_at`) · `own_version`(그 릴리스의 버전을 설치 버전으로 쓸 때 프로그램이 등록한 버전. 이때 `installed_version_display`는 릴리스 버전)<br>진행 상황: `stage`의 `wait_prompt` 값, `waiting_for`의 `windows_prompt` 값<br>백업: `backups` · `backups remove`의 출력, 백업 폴더의 `meta.json`에 있는 `delete_after`(보관하지 않는 설정에서 만든 백업이며, 이 버전 이상이 설치되면 지움)<br>설정: `keep_backups`(기본값 `true`). `false`이면 `update`의 `can_rollback`이 항상 `false`임<br>기록: 백업이 지워졌거나 이미 쓴 항목은 `history`의 `can_rollback`이 `false`임 | 버전 번호 · 기존 필드 의미 유지 |
 | `2.0` 내 20차 추가 필드 | 결과 · 기록 · 프로그램의 `installed_release`: `install_sign`(이전 버전을 등록하는 설치 파일이 실제로 설치되었는지 확인한 결과). `registry_written`은 제거 목록의 등록을 다시 씀, `file_changed`는 실행 파일이 바뀜, `not_found`는 설치된 흔적이 없어 `needs_verification`으로 남긴다는 뜻임<br>결과: Windows 확인 창에서 취소하면 `block_code`가 `user_cancelled`임<br>계획: `phased`(배포판이 일부 PC부터 나누어 배포하고 있고 이 PC의 차례가 아닌 apt 패키지이면 `true`) | 확인하지 않은 결과와 이전 기록에는 `install_sign`이 없음 · `phased`는 `false`이면 생략 |
+| `2.0` 내 21차 추가 필드 | 프로그램: `install_health`(등록된 파일이 없을 때만: `missing_files` · `missing[].role` · `missing[].path`) · `superseded_by`(새 버전이 다른 항목으로 설치되어 있음: `app_id` · `name` · `version`) · `winget_unlinked` · `unlinked_winget_id`<br>상태 사유 코드: `install_files_missing` · `superseded_by_separate`<br>계획: `install_health`, `running`의 `is_service` · `service_name` · `service_display_name` · `service_auto_start` · `parent_pid` · `parent_name` · `respawned`(닫은 뒤 `parent_name`이 다시 실행함)<br>결과: `separate_install` · `blocking_processes` · `retry_recommended`, `block_code`의 `antivirus_blocked` 값<br>기록: `separate_install`<br>진행 상황: `phase` · `run_total_incomplete` · `elevation_needed` · `download_slow` · `stalled_secs` · `downloader` · `downloader_hint`, `stage`의 `prepare` 값<br>`link --winget` · `unlink --winget`의 `before` · `after`: `winget_unlinked`<br>설정: `unlinked_winget` | 버전 번호 유지 · `run_downloaded_bytes`와 `run_total_bytes`에 winget이 받는 크기를 더함 · 값이 없거나 거짓이면 필드 생략(진행 상황의 참/거짓 값과 `retry_recommended`는 항상 있음) |
 
 ## Linux에서 사용
 

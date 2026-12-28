@@ -41,6 +41,7 @@
 - 업데이트할 파일은 업데이트나 되돌리기를 실행할 때만 내려받음
 - GitHub에서 받은 프로그램을 업데이트하면 고른 릴리스 파일을 `github.com`에서 내려받음
 - winget 패키지를 업데이트하면 `winget`이 파일을 내려받음
+- winget이 WinINet으로 받는 동안 전체 크기를 표시하려고, PatchCrab이 같은 주소에 크기만 묻는 요청(`HEAD`)을 파일마다 한 번 보냄. 요청에는 PatchCrab의 이름과 버전(`User-Agent`)만 들어 있음
 - npm · uv 도구를 업데이트하거나 되돌리면 `npm`과 `uv`가 각자의 저장소에서 패키지를 내려받음
 - npm · uv 도구를 업데이트하는 동안 패키지의 설치 스크립트가 실행될 수 있음
 - Linux에서 apt · flatpak · snap 패키지를 업데이트하면 각 관리자가 설정된 저장소에서 패키지를 내려받음. PatchCrab은 저장소 설정을 바꾸지 않음
@@ -57,7 +58,7 @@
 | 구분 | 위치 | 만드는 때 |
 |---|---|---|
 | 로그 | Windows: `%LOCALAPPDATA%\PatchCrab\logs\*.jsonl`<br>Linux: `~/.local/share/patchcrab/logs/*.jsonl` | 앱과 CLI를 실행하는 동안 |
-| winget 로그 사본 | `%LOCALAPPDATA%\PatchCrab\logs\winget\*.log` | winget 명령이 실패했을 때 |
+| winget 로그 사본 | `%LOCALAPPDATA%\PatchCrab\logs\winget\*.log` | winget 명령이 실패했거나, 업데이트한 뒤 새 버전을 확인하지 못했을 때 |
 | 진단 파일(ZIP) | 사용자가 고른 위치 | 화면의 `진단 파일 저장` 또는 `pcrab diagnose --out`을 실행했을 때만 |
 
 | 진단 파일의 내용 | 파일 |

@@ -2,6 +2,26 @@
 
 버전 번호는 [유의적 버전](https://semver.org/lang/ko/)을 따릅니다. 릴리스 워크플로가 버전에 맞는 절을 릴리스 설명으로 씁니다.
 
+## [Unreleased]
+
+- 새 버전이 별도 항목으로 설치된 프로그램(Slicer, Unity Hub 등)을 성공으로 확인하고, 이전 버전이 남아 있으면 알려 줍니다.
+- 연도를 두 자리로 적는 프로그램의 새 버전을 확인합니다(`26.4.1.0`과 `2026.4.1`).
+- winget이 받는 크기와 단계를 보여 주고, 받는 중에는 취소할 수 있습니다. 다운로드가 거의 멈추면 알려 줍니다.
+- 프로그램이 닫히지 않는 이유가 Windows 서비스이거나 다른 프로그램이 다시 실행하기 때문이면 그 이름을 알려 줍니다.
+- 백신이 설치 파일을 막은 것을 구분하고, 다시 시도할 목록에서 뺍니다.
+- 등록만 남고 파일이 없는 프로그램을 업데이트 대상에서 뺍니다.
+- 새 버전을 확인하지 못한 항목에도 winget 로그를 남깁니다.
+- `pcrab unlink --winget`이 winget의 자동 연결까지 끊습니다.
+
+- Confirms updates that install the new version as a separate entry, such as Slicer and Unity Hub, and tells you when the old version is still there.
+- Confirms new versions that write the year with two digits (`26.4.1.0` and `2026.4.1`).
+- Shows winget download size and progress, lets you cancel during the download, and tells you when a download has almost stopped.
+- Names the Windows service or the other app that keeps an app running.
+- Recognizes installers blocked by antivirus and leaves them out of retries.
+- Stops offering updates for apps that are registered but whose files are gone.
+- Keeps the winget log for updates it couldn't confirm.
+- `pcrab unlink --winget` now also turns off automatic winget matches.
+
 ## [0.1.0]
 
 처음 공개하는 버전입니다.

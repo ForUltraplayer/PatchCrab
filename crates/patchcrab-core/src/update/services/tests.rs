@@ -88,6 +88,25 @@ fn process(pid: u32, path: &str) -> RunningProcess {
     }
 }
 
+/// 서비스의 프로세스는 권한이 없으면 열 수 없으므로 서비스 목록만으로 찾는다.
+#[cfg(windows)]
+#[test]
+fn names_the_services_behind_a_process() {
+    let image = r"C:\Program Files\Common Files\microsoft shared\ClickToRun\OfficeClickToRun.exe";
+    let mut all = vec![service("ClickToRunSvc", image, 77), service("Second", image, 77), service("Other", r"C:\Other\svc.exe", 78)];
+    all.push(ServiceInfo { state: ServiceState::Stopped, pid: 0, ..service("Off", image, 0) });
+    let found = running_processes(&all, &|path| path == image.to_lowercase());
+    let [process] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!((process.pid, process.is_service, process.service_auto_start), (77, true, true));
+    assert_eq!((process.name.as_str(), process.service_name.as_deref()), ("OfficeClickToRun.exe", Some("ClickToRunSvc, Second")));
+    assert_eq!(process.close_block, Some(CloseBlock::Service));
+
+    let mut processes = [self::process(78, r"C:\Other\svc.exe"), self::process(79, r"C:\Other\app.exe")];
+    name_processes(&mut processes, &all);
+    assert_eq!(processes[0].service_display_name.as_deref(), Some("Other 서비스"));
+    assert_eq!((processes[1].is_service, processes[1].service_name.as_deref()), (false, None));
+}
+
 #[cfg(windows)]
 #[test]
 fn finds_only_the_services_of_this_program() {

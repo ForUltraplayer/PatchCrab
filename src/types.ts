@@ -507,6 +507,12 @@ export interface AppEntry {
   no_update_file?: boolean;
   executable_version?: { version: string; same_product: boolean } | null;
   install_scope?: InstallScopeInfo;
+  install_health?: InstallHealth | null;
+  /** 같은 winget 패키지의 새 버전이 다른 항목으로 설치되어 있음 */
+  superseded_by?: { app_id: string; name: string; version: string | null } | null;
+  /** 사용자가 winget 연결을 끊음. 다시 연결할 때 `unlinked_winget_id`를 쓴다. */
+  winget_unlinked?: boolean;
+  unlinked_winget_id?: string | null;
   check_meta: CheckMeta;
 }
 
@@ -561,6 +567,7 @@ export interface AppConfig {
   origin_hidden?: string[];
   manual_apps?: ManualAppRegistration[];
   winget_ids?: Record<string, string>;
+  unlinked_winget?: string[];
   link_packages?: Record<string, string>;
   received_shown?: string[];
   language?: LanguageSetting;
@@ -717,6 +724,33 @@ export interface RunningProcess {
   path: string;
   started_by?: string | null;
   close_block?: CloseBlock | null;
+  /** Windows 서비스의 프로세스. 창을 닫아서는 끝나지 않는다. */
+  is_service?: boolean;
+  service_name?: string | null;
+  service_display_name?: string | null;
+  /** PC를 다시 시작해도 켜짐 */
+  service_auto_start?: boolean;
+  /** 이 프로세스를 실행한 다른 프로그램 */
+  parent_pid?: number | null;
+  parent_name?: string | null;
+  /** 닫은 뒤 `parent_name`이 곧바로 다시 실행함 */
+  respawned?: boolean;
+}
+
+/** 등록되어 있으나 없는 파일. 없는 것이 있을 때만 온다. */
+export interface InstallHealth {
+  /** 프로그램이 등록만 남고 실제로는 없는 것으로 보임 */
+  missing_files: boolean;
+  missing: { role: "display_icon" | "uninstaller"; path: string }[];
+}
+
+/** 새 버전이 기존 항목을 바꾸지 않고 다른 항목으로 설치됨 */
+export interface SeparateInstall {
+  name: string;
+  version: string | null;
+  identifier: string;
+  package_id: string;
+  previous_remains: boolean;
 }
 
 export interface CloseProgress {
@@ -900,12 +934,25 @@ export interface UpdateProgressEvent {
   completed: OutcomeCounts;
   waiting_for: "installer_window" | "admin_approval" | "leftover_process" | "windows_prompt" | null;
   stage: string;
+  /** `stage`를 묶은 단계 */
+  phase?: "preparing" | "downloading" | "verifying" | "installing" | "finishing";
   cancellable: boolean;
+  /** 이 항목에서 받은 크기와 전체 크기 */
   downloaded_bytes: number;
   total_bytes: number | null;
-  /** 이번 실행에서 PatchCrab이 직접 받는 파일의 합계. winget · npm · uv가 받는 크기는 들어 있지 않다. */
+  /** 이번 실행의 모든 항목에서 받은 크기와 전체 크기. winget의 크기는 그 항목을 받기 시작하면 더한다. */
   run_downloaded_bytes?: number;
   run_total_bytes?: number;
+  /** 크기를 아직 모르는 항목이 남아 있음 */
+  run_total_incomplete?: boolean;
+  /** 관리자 권한이 필요할 수 있는 항목. 지금 기다리는 중인지는 `waiting_for`로 구분한다. */
+  elevation_needed?: boolean;
+  /** winget의 다운로드가 거의 진행되지 않음 */
+  download_slow?: boolean;
+  stalled_secs?: number | null;
+  downloader?: "delivery_optimization" | "wininet" | null;
+  /** winget 설정의 `network.downloader`에 넣어 볼 값 */
+  downloader_hint?: "wininet" | null;
   message: string;
   message_i18n?: Message | null;
 }
@@ -932,6 +979,13 @@ export interface UpdateItemResult {
     message: string;
     message_i18n: Message;
   } | null;
+  separate_install?: SeparateInstall | null;
+  /** 실행 중이라 시작하지 못한 항목에서, 막은 프로세스 */
+  blocking_processes?: RunningProcess[];
+  /** 거짓이면 같은 이유로 다시 막히므로 다시 시도할 항목에 넣지 않는다. */
+  retry_recommended?: boolean;
+  /** 보관한 winget 로그 사본의 파일 이름 */
+  winget_log?: string | null;
   install_state?: InstallState | null;
   exit_code?: number | null;
   installer_exit_code?: string | null;

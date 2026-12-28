@@ -296,6 +296,7 @@ async fn ask_length(url: String, found: Arc<Mutex<Option<u64>>>) {
     *found.lock().unwrap_or_else(|e| e.into_inner()) = length.filter(|n| *n > 0 && response.status().is_success());
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 mod optimization {
     //! 배달 최적화의 상태. 실행하는 데 1초쯤 걸리는 PowerShell을 매번 띄우지 않고, 하나가 되풀이해 읽어 한 줄씩 적게 한다.
 
