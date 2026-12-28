@@ -1181,6 +1181,8 @@ export interface HistoryRecord {
   can_rollback: boolean;
   install_state?: InstallState | null;
   reinstall_command?: string | null;
+  /** 종료 코드와 설치 로그에서 찾은 실패 이유 */
+  failure?: InstallFailure | null;
 }
 
 export interface HistoryPayload {
@@ -1208,6 +1210,8 @@ export interface QaPayload
   extends Pick<InitialPayload, "config" | "snapshot" | "summary">,
     Partial<Pick<InitialPayload, "running_as_admin" | "other_account" | "reports_open" | "platform">> {
   icons?: Record<string, string>;
+  qaInstallProgress?: UpdateProgressEvent;
+  qaSettled?: SettledSelfUpdate;
   qaPlan?: UpdatePlan;
   qaProgress?: UpdateProgressEvent;
   qaRun?: UpdateRunSummary;

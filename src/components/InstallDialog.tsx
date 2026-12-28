@@ -1,0 +1,514 @@
+/**
+ * @file InstallDialog.tsx
+ * @brief GitHub 링크로 새 프로그램 설치: 저장소 확인 → 설치 계획과 확인 → 진행 → 결과
+ */
+import { useRef, useState } from "react";
+import { CheckCircle2, AlertTriangle, XCircle } from "lucide-react";
+import { cancelUpdateRun, executeInstallPlan, inspectRepo, openExternalUrl, pickFolder, prepareInstallPlan } from "../api.ts";
+import { allConfirmed, consentFor, findingCautions, mergeRequired, needsConfirmation, planCautions } from "../flow.ts";
+import { formatDateShort, safeHttpsUrl } from "../format.ts";
+import { errorText, messageText, t } from "../i18n.ts";
+import type {
+  Caution,
+  ConsentKind,
+  InstallPlan,
+  InstallResult,
+  InstallRunPayload,
+  RepoInspection,
+  RequiredConsent,
+  UpdateProgressEvent,
+} from "../types.ts";
+import { ActionButton, Banner, CloseButton, PathText } from "./DialogParts.tsx";
+import { ConsentChecks, Facts, FailureDetails, FlowDialog, RunProgress } from "./FlowParts.tsx";
+import { formatBytes } from "./UpdateItemCard.tsx";
+
+/** 설치할 폴더를 고를 수 있는 파일 */
+const FOLDER_KINDS = ["portable_zip", "portable_exe", "portable_tar", "app_image"];
+
+interface InstallDialogProps {
+  open: boolean;
+  linux: boolean;
+  progress: UpdateProgressEvent | null;
+  onClose: () => void;
+  onFinished: (payload: InstallRunPayload) => void;
+  /** 실행이 끝나거나 실패하면 진행 상황을 지운다. */
+  onRunEnd: () => void;
+  onShowApp: (appId: string) => void;
+}
+
+export function InstallDialog({ open, linux, progress, onClose, onFinished, onRunEnd, onShowApp }: InstallDialogProps) {
+  const [repo, setRepo] = useState("");
+  const [inspection, setInspection] = useState<RepoInspection | null>(null);
+  const [asset, setAsset] = useState("");
+  const [dir, setDir] = useState("");
+  const [reason, setReason] = useState("");
+  const [plan, setPlan] = useState<InstallPlan | null>(null);
+  const [required, setRequired] = useState<RequiredConsent[]>([]);
+  const [ticked, setTicked] = useState<Set<ConsentKind>>(new Set());
+  const [result, setResult] = useState<InstallResult | null>(null);
+  const [working, setWorking] = useState<"inspect" | "plan" | "run" | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** 늦게 온 이전 답이 새 입력의 화면을 덮지 않게 한다. */
+  const requestRef = useRef(0);
+  const runningRef = useRef(false);
+
+  const clearPlan = () => {
+    setPlan(null);
+    setResult(null);
+    setRequired([]);
+    setTicked(new Set());
+  };
+
+  const reset = () => {
+    requestRef.current += 1;
+    setRepo("");
+    setInspection(null);
+    setAsset("");
+    setDir("");
+    setReason("");
+    clearPlan();
+    setWorking(null);
+    setError(null);
+  };
+
+  const close = () => {
+    if (runningRef.current) return;
+    reset();
+    onClose();
+  };
+
+  const ask = async <T,>(kind: "inspect" | "plan", work: () => Promise<T>, done: (value: T) => void) => {
+    const request = ++requestRef.current;
+    setWorking(kind);
+    setError(null);
+    try {
+      const value = await work();
+      if (request === requestRef.current) done(value);
+    } catch (err) {
+      if (request === requestRef.current) setError(errorText(err));
+    } finally {
+      if (request === requestRef.current) setWorking(null);
+    }
+  };
+
+  const check = (packageName?: string) =>
+    ask(
+      "inspect",
+      () => inspectRepo({ repo: repo.trim(), package: packageName ?? null }),
+      (found) => {
+        setInspection(found);
+        setAsset("");
+        clearPlan();
+      },
+    );
+
+  const usable = inspection?.assets.filter((a) => a.usable) ?? [];
+  const chosen = usable.find((a) => a.name === (asset || inspection?.recommended_asset));
+  const packageName = inspection?.packages.find((p) => inspection.release?.tag_name.startsWith(p)) ?? "";
+  const folderChoice = Boolean(chosen?.kind && FOLDER_KINDS.includes(chosen.kind));
+
+  const review = () =>
+    ask(
+      "plan",
+      () =>
+        prepareInstallPlan({
+          repo: repo.trim(),
+          package: packageName || null,
+          asset: asset || null,
+          dir: folderChoice ? dir.trim() || null : null,
+          reason: reason.trim() || null,
+        }),
+      (next) => {
+        clearPlan();
+        setPlan(next);
+        setRequired(next.required_options);
+      },
+    );
+
+  const run = async () => {
+    if (!plan || runningRef.current) return;
+    runningRef.current = true;
+    setWorking("run");
+    setCancelling(false);
+    setError(null);
+    setResult(null);
+    try {
+      const payload = await executeInstallPlan(plan.plan_id, consentFor(required, ticked));
+      onFinished(payload);
+      if (needsConfirmation(payload.result)) setRequired((shown) => mergeRequired(shown, payload.result.required_options));
+      setResult(payload.result);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      runningRef.current = false;
+      setWorking(null);
+      onRunEnd();
+    }
+  };
+
+  const confirming = result !== null && needsConfirmation(result);
+  const stage = working === "run" ? "running" : result && !confirming ? "result" : plan ? "plan" : "find";
+  const present = inspection?.installed.find((m) => m.matched_by === "repo" && !m.files_missing);
+  const ownRepo = inspection?.cautions.some((c) => c.code === "own_repo") ?? false;
+
+  const primary =
+    stage === "find" && inspection && usable.length > 0 && !present && !ownRepo ? (
+      <ActionButton data-testid="install-review" className="ak-run-btn" disabled={working !== null || !chosen} onClick={() => void review()}>
+        {working === "plan" ? t("common.checking") : t("install.review")}
+      </ActionButton>
+    ) : stage === "plan" && plan && !plan.block_code ? (
+      <ActionButton data-testid="install-run" className="ak-run-btn" disabled={!allConfirmed(required, ticked)} onClick={() => void run()}>
+        {t("install.run")}
+      </ActionButton>
+    ) : stage === "result" && result?.app_id ? (
+      <ActionButton
+        data-testid="install-show"
+        className="ak-run-btn"
+        onClick={() => {
+          const id = result.app_id!;
+          close();
+          onShowApp(id);
+        }}
+      >
+        {t("install.show_in_list")}
+      </ActionButton>
+    ) : stage === "result" ? (
+      <ActionButton data-testid="install-retry" className="ak-run-btn" onClick={clearPlan}>
+        {t("install.retry")}
+      </ActionButton>
+    ) : null;
+
+  const footer =
+    stage === "running" ? (
+      progress && !progress.cancellable ? (
+        <span style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>{t("update.not_cancellable")}</span>
+      ) : (
+        <ActionButton
+          data-testid="install-cancel"
+          disabled={cancelling}
+          onClick={() => {
+            setCancelling(true);
+            void cancelUpdateRun();
+          }}
+        >
+          {cancelling ? t("update.cancelling") : t("common.cancel")}
+        </ActionButton>
+      )
+    ) : (
+      <>
+        <CloseButton onClick={close} />
+        {stage === "plan" && <ActionButton onClick={clearPlan}>{t("install.back")}</ActionButton>}
+        {primary}
+      </>
+    );
+
+  return (
+    <FlowDialog
+      open={open}
+      title={t("header.install")}
+      testId="install-dialog"
+      locked={stage === "running"}
+      error={error}
+      onDismissError={() => setError(null)}
+      onClose={close}
+      footer={footer}
+    >
+      {stage === "find" && (
+        <>
+          <form
+            className="flex items-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (repo.trim() && working === null) void check();
+            }}
+          >
+            <label className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="font-medium">{t("install.repo")}</span>
+              <input
+                type="text"
+                data-testid="install-repo"
+                value={repo}
+                spellCheck={false}
+                onChange={(e) => {
+                  requestRef.current += 1;
+                  setRepo(e.target.value);
+                  setInspection(null);
+                  setWorking(null);
+                  setError(null);
+                }}
+                placeholder={t("install.repo_placeholder")}
+                className="h-8 w-full rounded-md px-2.5"
+                style={{ backgroundColor: "var(--a-bg)", border: "1px solid var(--a-border-strong)", color: "var(--a-ink)" }}
+              />
+            </label>
+            <ActionButton type="submit" data-testid="install-check" className={inspection ? "" : "ak-run-btn"} disabled={!repo.trim() || working !== null}>
+              {working === "inspect" ? t("common.checking") : t("install.check")}
+            </ActionButton>
+          </form>
+          {inspection && (
+            <Findings
+              found={inspection}
+              linux={linux}
+              chosen={chosen}
+              asset={asset}
+              busy={working !== null}
+              packageName={packageName}
+              onPackage={(name) => void check(name)}
+              onAsset={setAsset}
+              onShowApp={(id) => {
+                close();
+                onShowApp(id);
+              }}
+            />
+          )}
+          {inspection && usable.length > 0 && !present && !ownRepo && (
+            <>
+              {folderChoice && (
+                <div className="flex items-end gap-2">
+                  <label className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="font-medium">{t("install.folder")}</span>
+                    <input
+                      type="text"
+                      data-testid="install-folder"
+                      value={dir}
+                      spellCheck={false}
+                      onChange={(e) => setDir(e.target.value)}
+                      placeholder={t("install.folder_default")}
+                      className="h-8 w-full rounded-md px-2.5"
+                      style={{ backgroundColor: "var(--a-bg)", border: "1px solid var(--a-border-strong)", color: "var(--a-ink)" }}
+                    />
+                  </label>
+                  <ActionButton onClick={() => void pickFolder().then((picked) => picked && setDir(picked))}>{t("install.folder_pick")}</ActionButton>
+                </div>
+              )}
+              <label className="flex flex-col gap-1">
+                <span className="font-medium">{t("install.reason")}</span>
+                <input
+                  type="text"
+                  data-testid="install-reason"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  className="h-8 w-full rounded-md px-2.5"
+                  style={{ backgroundColor: "var(--a-bg)", border: "1px solid var(--a-border-strong)", color: "var(--a-ink)" }}
+                />
+              </label>
+            </>
+          )}
+        </>
+      )}
+
+      {stage === "plan" && plan && (
+        <>
+          <div className="font-semibold break-words" style={{ fontSize: 15 }}>
+            {plan.name} {plan.version}
+          </div>
+          {plan.block_code ? (
+            <Banner data-testid="install-blocked" role="alert">
+              <div>{messageText(plan.blocked_reason_i18n, plan.blocked_reason)}</div>
+              {plan.next_action && <div>{messageText(plan.next_action_i18n, plan.next_action)}</div>}
+            </Banner>
+          ) : (
+            <>
+              <Facts
+                facts={[
+                  plan.asset && { label: t("install.file"), value: <><PathText path={plan.asset.name} /> ({formatBytes(plan.asset.size)})</> },
+                  {
+                    label: t("install.folder"),
+                    testId: "plan-folder",
+                    value: plan.target_dir ? <PathText path={plan.target_dir} /> : t("install.folder_installer"),
+                  },
+                  plan.elevation && {
+                    label: t("install.admin"),
+                    value: plan.elevation === "not_needed" ? t("install.admin_none") : t(`elevation_need.${plan.elevation}`),
+                  },
+                  {
+                    label: t("install.checksum"),
+                    value: plan.verification?.expected_sha256 ? "SHA-256" : t("install.no_checksum"),
+                    warn: !plan.verification?.expected_sha256,
+                  },
+                  plan.reason ? { label: t("setup.reason"), value: plan.reason } : null,
+                ]}
+              />
+              <Cautions cautions={planCautions(plan.cautions)} />
+              {confirming && (
+                <p data-testid="install-downloaded" role="status" className="m-0 font-semibold">
+                  {t("install.downloaded")}
+                </p>
+              )}
+              <ConsentChecks title={t("install.confirm_heading")} required={required} ticked={ticked} disabled={false} onChange={setTicked} />
+            </>
+          )}
+        </>
+      )}
+
+      {stage === "running" && plan && <RunProgress title={t("install.installing", { name: plan.name })} progress={progress} />}
+
+      {stage === "result" && result && <Result result={result} />}
+    </FlowDialog>
+  );
+}
+
+function Cautions({ cautions }: { cautions: Caution[] }) {
+  if (cautions.length === 0) return null;
+  return (
+    <Banner data-testid="cautions">
+      {cautions.map((c) => (
+        <div key={c.code}>{messageText(c.message_i18n, c.message)}</div>
+      ))}
+    </Banner>
+  );
+}
+
+function Findings({
+  found,
+  linux,
+  chosen,
+  asset,
+  busy,
+  packageName,
+  onPackage,
+  onAsset,
+  onShowApp,
+}: {
+  found: RepoInspection;
+  linux: boolean;
+  chosen: RepoInspection["assets"][number] | undefined;
+  asset: string;
+  busy: boolean;
+  packageName: string;
+  onPackage: (name: string) => void;
+  onAsset: (name: string) => void;
+  onShowApp: (appId: string) => void;
+}) {
+  const { repo, release } = found;
+  const href = safeHttpsUrl(repo.html_url);
+  const usable = found.assets.filter((a) => a.usable);
+  const checksum = chosen?.sha256 || (chosen && chosen.name === found.recommended_asset ? found.verification?.expected_sha256 : null);
+  return (
+    <div className="flex flex-col gap-3" data-testid="findings">
+      <div>
+        {href ? (
+          <button type="button" className="ak-link font-semibold" onClick={() => void openExternalUrl(href)}>
+            {repo.full_name}
+          </button>
+        ) : (
+          <span className="font-semibold break-all">{repo.full_name}</span>
+        )}
+        {repo.description && (
+          <p className="m-0 break-words" style={{ color: "var(--a-ink-muted)" }}>
+            {repo.description.content}
+          </p>
+        )}
+        <p className="m-0 tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+          ★{repo.stars.toLocaleString()}
+          {repo.license ? ` · ${repo.license}` : ""}
+          {repo.pushed_at ? ` · ${t("install.pushed")} ${formatDateShort(repo.pushed_at)}` : ""}
+        </p>
+      </div>
+
+      {found.installed.length > 0 && (
+        <Banner tone="plain" icon={null} data-testid="installed-match">
+          <div className="font-semibold">{t("install.installed")}</div>
+          {found.installed.map((match) => (
+            <div key={match.app_id}>
+              <button type="button" className="ak-link" onClick={() => onShowApp(match.app_id)}>
+                {match.name}
+              </button>
+              {match.version ? ` ${match.version}` : ""}
+              {match.matched_by === "name" ? ` (${t("install.same_name")})` : ""}
+            </div>
+          ))}
+        </Banner>
+      )}
+
+      <Cautions cautions={findingCautions(found.cautions)} />
+
+      {found.packages.length > 1 && (
+        <label className="flex flex-col gap-1">
+          <span className="font-medium">{t("install.package")}</span>
+          <select data-testid="install-package" className="ak-select w-full" disabled={busy} value={packageName} onChange={(e) => e.target.value && onPackage(e.target.value)}>
+            <option value="">{t("install.pick")}</option>
+            {found.packages.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {usable.length > 1 && (
+        <label className="flex flex-col gap-1">
+          <span className="font-medium">{t("install.file")}</span>
+          <select data-testid="install-asset" className="ak-select w-full" disabled={busy} value={asset || found.recommended_asset || ""} onChange={(e) => onAsset(e.target.value)}>
+            <option value="">{t("install.pick")}</option>
+            {usable.map((a) => (
+              <option key={a.name} value={a.name}>
+                {a.name} ({formatBytes(a.size)})
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      <Facts
+        facts={[
+          {
+            label: t("install.latest"),
+            testId: "finding-release",
+            value: !release
+              ? t("install.no_release")
+              : release.age_days === null || release.age_days === undefined
+                ? release.tag_name
+                : t("install.release_age", { version: release.tag_name, count: release.age_days }),
+            warn: !release || found.is_recent,
+          },
+          release && {
+            label: t("install.this_pc"),
+            testId: "finding-file",
+            value: chosen?.kind ? t(`asset_kind.${chosen.kind}`) : usable.length === 0 ? t("install.no_file") : t("install.pick"),
+            warn: usable.length === 0,
+          },
+          chosen?.elevation && {
+            label: t("install.admin"),
+            value: chosen.elevation === "not_needed" ? t("install.admin_none") : t(`elevation_need.${chosen.elevation}`),
+          },
+          chosen && { label: t("install.checksum"), value: checksum ? "SHA-256" : t("install.no_checksum"), warn: !checksum, testId: "finding-checksum" },
+          chosen && {
+            label: t("install.signature"),
+            value: !linux ? t("install.signature_later") : found.signature_files.length > 0 ? t("install.signature_file") : t("install.signature_none"),
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
+function Result({ result }: { result: InstallResult }) {
+  const ok = result.outcome === "succeeded";
+  const failed = result.outcome === "failed";
+  const Icon = ok ? CheckCircle2 : failed ? XCircle : AlertTriangle;
+  return (
+    <div className="flex flex-col gap-2.5" data-testid="install-result" data-outcome={result.outcome}>
+      <div role="status" className="flex items-start gap-2">
+        <Icon aria-hidden="true" size={18} className="mt-0.5 shrink-0" style={{ color: ok ? "var(--a-accent)" : failed ? "var(--a-check)" : "var(--a-recent)" }} />
+        <span className="min-w-0 break-words font-semibold">{messageText(result.reason_i18n, result.reason)}</span>
+      </div>
+      {result.location && (
+        <div style={{ color: "var(--a-ink-muted)" }}>
+          <PathText path={result.location} />
+        </div>
+      )}
+      {result.warnings.map((warning) => (
+        <div key={warning.code} style={{ color: "var(--a-recent)" }}>
+          {messageText(warning)}
+        </div>
+      ))}
+      {result.failure && <FailureDetails failure={result.failure} reason={result.reason_i18n} next={result.next_action_i18n} />}
+      {result.next_action && (
+        <div style={{ color: "var(--a-ink-muted)" }}>{t("common.next_action", { action: messageText(result.next_action_i18n, result.next_action) })}</div>
+      )}
+    </div>
+  );
+}

@@ -10,6 +10,7 @@ import { LANGUAGES, errorText, t } from "../i18n.ts";
 import type { AppConfig, BackupList, Language, LanguageSetting, StoredBackup } from "../types.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
+import { BackgroundSettings } from "./BackgroundSettings.tsx";
 import { BackupSettings } from "./BackupSettings.tsx";
 import { ActionButton, CloseButton, DialogError, PathText } from "./DialogParts.tsx";
 import { NumberField } from "./NumberField.tsx";
@@ -40,6 +41,7 @@ interface SettingsDialogProps {
   ) => Promise<void>;
   /** 모두 지웠는지 돌려준다. 지우지 못한 이유는 `error`로 온다. */
   onRemoveBackups: (backupIds: string[]) => Promise<boolean>;
+  onSelfUpdate: () => void;
 }
 
 export function SettingsDialog({
@@ -57,6 +59,7 @@ export function SettingsDialog({
   onClose,
   onSave,
   onRemoveBackups,
+  onSelfUpdate,
 }: SettingsDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const diagnoseRef = useRef<HTMLButtonElement>(null);
@@ -403,6 +406,14 @@ export function SettingsDialog({
                 ))}
               </ul>
             )}
+          </div>
+
+          <BackgroundSettings open={open} />
+
+          <div className="pt-3" style={{ borderTop: "1px solid var(--a-border)" }}>
+            <ActionButton data-testid="open-self-update" onClick={onSelfUpdate}>
+              {t("self.check")}
+            </ActionButton>
           </div>
 
           <div className="pt-1" style={{ borderTop: "1px solid var(--a-border)" }}>

@@ -236,6 +236,15 @@ body {
   margin-inline-start: auto;
 }
 
+.ak-sort {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
 @container list-pane (inline-size <= 640px) {
   .ak-impact-filter {
     margin-inline-start: 0;

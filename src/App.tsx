@@ -8,8 +8,10 @@ import {
   AppWindow,
   Archive,
   Ban,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
   ExternalLink,
   FileX2,
   FolderDown,
@@ -41,6 +43,12 @@ import {
   listenInterrupted,
   listenUpdateProgress,
   loadInitialState,
+  onInstallProgress,
+  onSelfUpdateProgress,
+  recordSetupStep,
+  removeSetupStep,
+  setInstallReason,
+  takeSettledSelfUpdate,
   onInventoryChanged,
   loadUpdateHistory,
   openExternalUrl,
@@ -73,6 +81,8 @@ import { BatchReviewDialog } from "./components/BatchReviewDialog.tsx";
 import { DetailPane, RiskGlyph, StatusGlyph } from "./components/DetailPane.tsx";
 import { DiagnosticsDialog } from "./components/DiagnosticsDialog.tsx";
 import { HistoryDialog } from "./components/HistoryDialog.tsx";
+import { InstallDialog } from "./components/InstallDialog.tsx";
+import { SelfUpdateDialog } from "./components/SelfUpdateDialog.tsx";
 import { ImpactFilter, impactLabel } from "./components/ImpactFilter.tsx";
 import { LinkRepoDialog } from "./components/LinkRepoDialog.tsx";
 import { RegisterAppDialog } from "./components/RegisterAppDialog.tsx";
@@ -135,6 +145,7 @@ import {
   type CheckState,
   type Impact,
 } from "./selection.ts";
+import { SORT_KEYS, parseSort, sortApps, type SortKey } from "./sort.ts";
 import { adminOnly, type Rollbacks, type RollbackState } from "./updateRun.ts";
 import type {
   AppConfig,
@@ -151,6 +162,7 @@ import type {
   LanguageSetting,
   ManagementChannel,
   ScanSummary,
+  SettledSelfUpdate,
   UnknownOriginExclusion,
   UpdateExecuteOptions,
   UpdatePlan,
@@ -387,6 +399,21 @@ export function App() {
   const [registerOpen, setRegisterOpen] = useState(qaRegisterParam);
   const [registerInitialPath, setRegisterInitialPath] = useState("");
   const [dragHover, setDragHover] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
+  const [installProgress, setInstallProgress] = useState<UpdateProgressEvent | null>(null);
+  const [selfOpen, setSelfOpen] = useState(false);
+  const [selfProgress, setSelfProgress] = useState<UpdateProgressEvent | null>(null);
+  /** 지난번 자체 업데이트의 결과. 시작할 때 한 번만 받는다. */
+  const [settled, setSettled] = useState<SettledSelfUpdate | null>(null);
+  const [sortKey, setSortKey] = useState<SortKey>(() => {
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem("patchcrab-list-sort");
+    } catch {
+      // 저장소 비허용 환경에서는 상태순으로 시작한다.
+    }
+    return parseSort(params.get("sort") ?? saved);
+  });
   const [focusNoteSignal, setFocusNoteSignal] = useState(0);
   const [expandedGroups, setExpandedGroups] = useState<Record<AppStatus, boolean>>({
     outdated: true,
@@ -509,6 +536,11 @@ export function App() {
             );
           }
           if (extras.qaProgress) setUpdateProgress(extras.qaProgress);
+          if (extras.qaInstallProgress) {
+            setInstallProgress(extras.qaInstallProgress);
+            setSelfProgress(extras.qaInstallProgress);
+          }
+          if (extras.qaSettled) setSettled(extras.qaSettled);
           if (extras.qaRun) setUpdateRunResult(extras.qaRun);
           if (extras.qaInterrupted) setInterruption(extras.qaInterrupted);
           if (extras.qaHistory) {
@@ -544,6 +576,10 @@ export function App() {
         }
         if (qaState === "offline") setOffline(true);
         void noticeInterrupted();
+        takeSettledSelfUpdate().then(
+          (found) => found && setSettled(found),
+          () => {},
+        );
       } catch (err) {
         if (active) setErrorMsg(errorText(err));
       } finally {
@@ -567,6 +603,14 @@ export function App() {
     let unlistenUpdate: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
     let unlistenInterrupted: (() => void) | undefined;
+    let unlistenInstall: (() => void) | undefined;
+    let unlistenSelf: (() => void) | undefined;
+    void onInstallProgress(setInstallProgress).then((fn) => {
+      unlistenInstall = fn;
+    });
+    void onSelfUpdateProgress(setSelfProgress).then((fn) => {
+      unlistenSelf = fn;
+    });
     void listenInterrupted(showInterrupted).then((fn) => {
       unlistenInterrupted = fn;
     });
@@ -609,6 +653,8 @@ export function App() {
       unlistenUpdate?.();
       unlistenDrop?.();
       unlistenInterrupted?.();
+      unlistenInstall?.();
+      unlistenSelf?.();
     };
   }, [showInterrupted]);
 
@@ -727,13 +773,14 @@ export function App() {
     [searched, sourceFilter, activeImpacts],
   );
 
+  /** 상태순이 아니면 상태 묶음 없이 한 줄 목록(`flat`)으로 보여 준다. */
   const grouped = useMemo(
-    () =>
-      GROUP_ORDER.map((status) => ({
-        status,
-        items: filtered.filter((a) => a.status === status),
-      })).filter((g) => g.items.length > 0),
-    [filtered],
+    (): Array<{ status: AppStatus | "flat"; items: AppEntry[] }> =>
+      (sortKey === "status"
+        ? GROUP_ORDER.map((status) => ({ status, items: filtered.filter((a) => a.status === status) }))
+        : [{ status: "flat" as const, items: sortApps(filtered, sortKey, currentLanguage()) }]
+      ).filter((g) => g.items.length > 0),
+    [filtered, sortKey],
   );
 
   /** 접힌 묶음에 찾는 프로그램이 숨지 않도록 검색하는 동안에는 모두 펼친다. */
@@ -748,7 +795,7 @@ export function App() {
       sourceFilter === "unknown_origin"
         ? filtered
         : [
-            ...grouped.flatMap((g) => (isGroupOpen(g.status) ? g.items : [])),
+            ...grouped.flatMap((g) => (g.status === "flat" || isGroupOpen(g.status) ? g.items : [])),
             ...(receivedOpen ? received : []),
           ],
     [sourceFilter, filtered, grouped, isGroupOpen, received, receivedOpen],
@@ -1546,6 +1593,22 @@ export function App() {
     }
   };
 
+  const changeSort = (next: SortKey) => {
+    setSortKey(next);
+    try {
+      localStorage.setItem("patchcrab-list-sort", next);
+    } catch {
+      // 저장소 비허용 환경에서는 이번 실행에서만 유지한다.
+    }
+  };
+
+  /** 설정 기록은 실패 이유를 상세 안에 보여 주도록 거절을 그대로 넘긴다. */
+  const setupActions = (app: AppEntry) => ({
+    record: async (step: Parameters<typeof recordSetupStep>[1]) => applyCheckResult(await recordSetupStep(app.id, step)),
+    remove: async (stepId: string) => applyCheckResult(await removeSetupStep(app.id, stepId)),
+    reason: async (reason: string | null) => applyCheckResult(await setInstallReason(app.id, reason)),
+  });
+
   const limited = apps.filter((a) => a.check_meta.stale_due_to_rate_limit);
   const rateLimited = qaState === "ratelimit" || limited.length > 0;
   const wingetErrorText =
@@ -1701,6 +1764,25 @@ export function App() {
           <button
             type="button"
             disabled={loading}
+            data-testid="open-install"
+            onClick={() => {
+              dismissError();
+              setInstallOpen(true);
+            }}
+            className="ak-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5"
+            style={{
+              fontSize: 13,
+              backgroundColor: "var(--a-surface)",
+              border: "1px solid var(--a-accent)",
+              color: "var(--a-accent)",
+            }}
+          >
+            <Download aria-hidden="true" size={14} />
+            <span>{t("header.install")}</span>
+          </button>
+          <button
+            type="button"
+            disabled={loading}
             onClick={() => {
               dismissError();
               void refreshHistory();
@@ -1739,8 +1821,30 @@ export function App() {
       </header>
 
       {/* 상태 알림 배너 */}
-      {(offline || rateLimited || interruption || privilege || wingetErrorText || toolErrorText || indexNotice || errorMsg) && (
+      {(offline || rateLimited || interruption || privilege || wingetErrorText || toolErrorText || indexNotice || errorMsg || settled) && (
         <div className="shrink-0 space-y-px">
+          {settled && (
+            <div
+              role="status"
+              data-testid="settled-banner"
+              className="flex flex-wrap items-center gap-2 px-4 py-2"
+              style={{
+                backgroundColor: settled.updated ? "var(--a-accent-soft)" : "var(--a-banner-bg)",
+                borderBottom: `1px solid ${settled.updated ? "var(--a-accent)" : "var(--a-banner-border)"}`,
+                fontSize: 13,
+              }}
+            >
+              {settled.updated ? (
+                <CheckCircle2 aria-hidden="true" size={14} className="shrink-0" style={{ color: "var(--a-accent)" }} />
+              ) : (
+                <AlertTriangle aria-hidden="true" size={14} className="shrink-0" style={{ color: "var(--a-recent)" }} />
+              )}
+              <span className="min-w-0 flex-1 basis-60 break-words">{messageText(settled.message_i18n, settled.message)}</span>
+              <ActionButton small onClick={() => setSettled(null)}>
+                {t("common.close")}
+              </ActionButton>
+            </div>
+          )}
           {offline && (
             <div
               role="status"
@@ -2030,6 +2134,19 @@ export function App() {
             </div>
               {sourceFilter !== "unknown_origin" && (
                 <ImpactFilter counts={impactCounts} active={impactFilter} onChange={setImpactFilter} />
+              )}
+              {/* 출처 모름 탭은 서명 상태로 정렬하므로 고르는 칸이 없다. */}
+              {sourceFilter !== "unknown_origin" && (
+                <label className="ak-sort">
+                  <span style={{ color: "var(--a-ink-subtle)" }}>{t("sort.label")}</span>
+                  <select data-testid="sort" className="ak-select" value={sortKey} onChange={(e) => changeSort(parseSort(e.target.value))}>
+                    {SORT_KEYS.map((key) => (
+                      <option key={key} value={key}>
+                        {t(`sort.${key}`)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               )}
             </div>
 
@@ -2433,11 +2550,12 @@ export function App() {
               ) : (
                 <>
               {grouped.map((group) => {
-                const isOpen = isGroupOpen(group.status);
-                const isSelectableGroup =
-                  group.status === "outdated" || group.status === "recent";
+                const flat = group.status === "flat";
+                const isOpen = group.status === "flat" || isGroupOpen(group.status);
+                /** "모두 선택"은 업데이트가 있는 항목만 고른다. */
+                const selectable = flat ? group.items.filter((a) => a.status === "outdated") : group.items;
                 const selectAll =
-                  group.status === "outdated" && isOpen ? selectAllTargets(group.items, activeImpacts) : null;
+                  (flat || group.status === "outdated") && isOpen ? selectAllTargets(selectable, activeImpacts) : null;
                 return (
                   <div key={group.status}>
                     <div
@@ -2448,10 +2566,15 @@ export function App() {
                         columnGap: 12,
                       }}
                     >
+                      {group.status === "flat" ? (
+                        <span className="flex-1 tabular-nums" style={{ fontSize: 13, color: "var(--a-ink-muted)", fontWeight: 600 }}>
+                          {t("sort.count", { count: group.items.length })}
+                        </span>
+                      ) : (
                       <button
                         type="button"
                         aria-expanded={isOpen}
-                        onClick={() => toggleGroup(group.status)}
+                        onClick={() => toggleGroup(group.status as AppStatus)}
                         className="ak-transition flex h-full flex-1 cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 bg-transparent p-0 text-left [&>svg]:shrink-0"
                         style={{
                           color:
@@ -2482,6 +2605,7 @@ export function App() {
                           </span>
                         )}
                       </button>
+                      )}
                       {selectAll && selectAll.removesFirstExcluded > 0 && (
                         <span
                           data-testid="removes-first-excluded-note"
@@ -2509,10 +2633,10 @@ export function App() {
                       )}
                       {selectAll && selectAll.ids.length > 0 && (
                         <SelectAllBox
-                          state={selectAllState(group.items, selectAll.ids, selectedUpdateIds)}
+                          state={selectAllState(selectable, selectAll.ids, selectedUpdateIds)}
                           count={selectAll.ids.length}
                           onToggle={() =>
-                            setSelectedUpdateIds((prev) => toggleSelectAll(group.items, selectAll.ids, prev))
+                            setSelectedUpdateIds((prev) => toggleSelectAll(selectable, selectAll.ids, prev))
                           }
                         />
                       )}
@@ -2524,9 +2648,10 @@ export function App() {
                           const active = selected?.id === item.id;
                           const changeLabel = repoChangeLabel(item);
                           const isProtected = Boolean(item.protected);
-                          const block = isSelectableGroup ? selectBlock(item) : null;
+                          const isSelectable = item.status === "outdated" || item.status === "recent";
+                          const block = isSelectable ? selectBlock(item) : null;
                           const bundle = isRuntimeBundle(item);
-                          const previousFirst = isSelectableGroup && !block && item.winget?.available_version ? item.winget.upgrade_behavior : null;
+                          const previousFirst = isSelectable && !block && item.winget?.available_version ? item.winget.upgrade_behavior : null;
                           const showRisk =
                             !bundle &&
                             (activeImpacts.length > 0 ||
@@ -2543,7 +2668,7 @@ export function App() {
                               data-active={active ? "true" : "false"}
                               style={{ borderBottom: "1px solid var(--a-border)" }}
                             >
-                              {isSelectableGroup ? (
+                              {isSelectable ? (
                                 <SelectCell
                                   app={item}
                                   checked={selectedUpdateIds.includes(item.id)}
@@ -2591,6 +2716,11 @@ export function App() {
                                 <span
                                   className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 ${showRisk ? "" : "col-span-2"}`}
                                 >
+                                  {flat && (
+                                    <span role="img" data-testid="row-status" aria-label={t(`status.${item.status}`)} title={t(`status.${item.status}`)} className="inline-flex shrink-0">
+                                      <StatusGlyph status={item.status} size={13} />
+                                    </span>
+                                  )}
                                   <span
                                     className="max-w-full min-w-0 break-words font-medium"
                                     style={{ fontSize: 14 }}
@@ -2624,7 +2754,7 @@ export function App() {
                                       <span>{t("common.dont_overwrite")}</span>
                                     </span>
                                   )}
-                                  {block && block !== "protected" && (
+                                  {block && block !== "protected" && block !== "itself" && (
                                     <span data-testid="manual-badge" title={t(`row.block.${block}`)} className="ak-tag">
                                       {t("row.badge.manual")}
                                     </span>
@@ -3021,7 +3151,14 @@ export function App() {
               busy={busy}
               checking={checking}
               previousValue={isPreviousValue(selected)}
-              onUpdate={canUpdate(selected) ? () => void handleOpenUpdateConfirm({}, [selected.id]) : null}
+              onUpdate={
+                selected.itself && isUpdateRow(selected)
+                  ? () => setSelfOpen(true)
+                  : canUpdate(selected)
+                    ? () => void handleOpenUpdateConfirm({}, [selected.id])
+                    : null
+              }
+              setupActions={setupActions(selected)}
               block={isUpdateRow(selected) ? selectBlock(selected) : null}
               suggestLoading={suggestLoading}
               hasBackup={(backupsByApp[selected.id]?.length ?? 0) > 0}
@@ -3279,7 +3416,33 @@ export function App() {
         }}
         onSave={handleSaveSettings}
         onRemoveBackups={handleRemoveBackups}
+        onSelfUpdate={() => {
+          setSettingsOpen(false);
+          dismissError();
+          setSelfOpen(true);
+        }}
       />
+
+      <InstallDialog
+        open={installOpen}
+        linux={linux}
+        progress={installProgress}
+        onClose={() => setInstallOpen(false)}
+        onFinished={({ snapshot: next, summary: counts }) => {
+          if (next && counts) applyCheckResult({ snapshot: next, summary: counts });
+          void refreshHistory();
+        }}
+        onRunEnd={() => setInstallProgress(null)}
+        onShowApp={(id) => {
+          const program = apps.find((a) => a.id === id);
+          if (program) {
+            revealApp(program);
+            setMobileDetailOpen(true);
+          }
+        }}
+      />
+
+      <SelfUpdateDialog open={selfOpen} progress={selfProgress} onClose={() => setSelfOpen(false)} onRunEnd={() => setSelfProgress(null)} />
 
       <DiagnosticsDialog target={diagnosticsTarget} onClose={() => setDiagnosticsTarget(null)} />
 

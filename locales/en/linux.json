@@ -15,7 +15,7 @@
   "help.register": "Add a program file or folder as a portable app",
   "help.suggest.all": "Search for all eligible apps without an update source (games, drivers, runtimes and system components left out)",
   "close_block.windows_component": "It's part of the system, so it isn't closed for you. Close it yourself.",
-  "close_block.service": "It runs as a service, so it isn't closed for you. Stop the service first.",
+  "close_block.service": "Runs as a service, so closing windows won't stop it. Stop the service or update from inside the app.",
   "close_block.elevated": "It's running as another user or as administrator, so it can't be asked to close. Close it yourself.",
   "close_block.unchecked": "Couldn't confirm that this process belongs to the app or whether it has anti-cheat, so it isn't closed for you. Close it yourself.",
   "close_phase.no_window": "It didn't respond to the request to close. Quit it from the app itself.",
@@ -86,5 +86,7 @@
   "core.progress_verify": "Verifying the file hash...",
   "unknown_origin.counts": "Not linked to npm, uv, a distribution package, or GitHub.",
   "update.tool_verified": "{manager} checks it against the repository checksum",
-  "core.portable_admin_required": "{app} can't write to the app's location, so it won't replace it. Replace it yourself with administrator rights, or move the app to your home folder."
+  "core.portable_admin_required": "{app} can't write to the app's location, so it won't replace it. Replace it yourself with administrator rights, or move the app to your home folder.",
+  "found_from.start_menu": "Found from the app menu",
+  "progress.admin_prompt": "Enter your password in the prompt."
 }

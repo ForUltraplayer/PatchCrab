@@ -59,6 +59,7 @@ import { ActionButton, PathText } from "./DialogParts.tsx";
 import { ReleaseNotesView } from "./ReleaseNotesView.tsx";
 import { SecurityNotice } from "./SecurityNotice.tsx";
 import { UninstallAction } from "./UninstallDialog.tsx";
+import { SetupSection, type SetupActions } from "./SetupSection.tsx";
 import { WingetLink, canLinkWinget } from "./WingetLink.tsx";
 
 const MAX_NOTE_LENGTH = 200;
@@ -76,6 +77,7 @@ interface DetailPaneProps {
   previousValue: boolean;
   /** 이 프로그램만 담은 확인 창을 연다. 업데이트할 수 없으면 `null`이다. */
   onUpdate: (() => void) | null;
+  setupActions: SetupActions;
   /** 새 버전이 있지만 앱에서 업데이트할 수 없는 이유 */
   block: SelectBlock | null;
   suggestLoading: boolean;
@@ -224,6 +226,7 @@ export function DetailPane({
   checking,
   previousValue,
   onUpdate,
+  setupActions,
   block,
   suggestLoading,
   hasBackup = false,
@@ -451,7 +454,8 @@ export function DetailPane({
       {/* 파일이 없는 항목은 할 수 있는 일이 삭제라서 위에 둔다. */}
       {filesMissing(app) && !app.received_file && <UninstallAction app={app} busy={busy} onOpen={onUninstall} bare />}
 
-      {block && (
+      {/* PatchCrab 자신은 위의 단추로 업데이트한다. */}
+      {block && block !== "itself" && (
         <div
           data-testid="detail-block"
           className="mt-4 flex items-start gap-2.5 py-2.5 pl-3 pr-3"
@@ -1169,17 +1173,30 @@ export function DetailPane({
               </dd>
             </>
           ) : (
-            app.executable_path && (
-              <>
-                <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.executable")}</dt>
-                <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
-                  <PathText path={app.executable_path} />
-                </dd>
-              </>
-            )
+            <>
+              {app.found_location && (
+                <>
+                  <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.install_location")}</dt>
+                  <dd data-testid="found-location" className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                    <PathText path={app.found_location.path} />
+                    <div style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>{t(`found_from.${app.found_location.source}`)}</div>
+                  </dd>
+                </>
+              )}
+              {app.executable_path && (
+                <>
+                  <dt style={{ color: "var(--a-ink-subtle)" }}>{t("detail.executable")}</dt>
+                  <dd className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                    <PathText path={app.executable_path} />
+                  </dd>
+                </>
+              )}
+            </>
           )}
         </dl>
       </section>
+
+      {!app.received_file && <SetupSection key={app.id} app={app} busy={busy} actions={setupActions} />}
 
       {!app.received_file && (
         <ReceivedFiles app={app} busy={busy} onSetShown={onSetReceivedShown} onOpenProgram={onOpenProgram} />

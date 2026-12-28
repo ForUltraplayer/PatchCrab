@@ -70,7 +70,7 @@ message_codes! {
     GithubReleaseAvailable => "GitHub 새 릴리스 있음",
     GithubReleaseAvailableCached => "GitHub 새 릴리스 있음 (요청 한도 초과로 이전 결과 표시)",
     WingetUpgradeAvailable => "winget 업데이트 있음",
-    OwnAppNotUpdated => "{app}의 새 버전은 {app}에서 설치할 수 없습니다.",
+    OwnAppNotUpdated => "{app} 새 버전은 자체 업데이트로 설치합니다.",
     WindowsUpgradeTool => "Windows 자체를 새 버전으로 바꾸는 도구라 업데이트 대상에서 뺐습니다. Windows는 설정의 Windows 업데이트에서 업데이트하세요.",
     WingetNumberingDiffers => "winget에 등록된 {latest} 버전은 {released}에 나와, 설치된 {installed} 버전보다 먼저 나온 것으로 보입니다. 두 번호의 체계가 다를 수 있습니다.",
     WingetVersionDidNotChange => "winget으로 {latest} 버전을 설치했지만 설치된 버전이 바뀌지 않았습니다. winget에 등록된 번호가 이 프로그램의 버전과 다를 수 있습니다.",
@@ -631,7 +631,7 @@ message_codes! {
     NextAllowProtected => "덮어쓰기 방지를 해제하거나 --allow-protected 옵션으로 직접 허용한 뒤 진행하세요.",
     NextCheckNewAsset => "릴리스 페이지에 새 버전 파일이 올라왔는지 확인하세요.",
     NextInstallFromReleasePage => "릴리스 페이지에서 직접 받아 설치하세요.",
-    NextInstallOwnRelease => "릴리스 페이지에서 새 버전을 받은 뒤 {app} 앱과 명령을 모두 끝내고 설치하세요.",
+    NextInstallOwnRelease => "{app} 자체 업데이트를 실행하세요.",
     NextOpenReleasePage => "릴리스 페이지를 직접 열어 확인하세요.",
     NextReopenOrExclude => "앱을 닫고 일반 권한으로 다시 열거나, 이 항목을 제외하고 진행하세요.",
     #[serde(alias = "next_replan")]

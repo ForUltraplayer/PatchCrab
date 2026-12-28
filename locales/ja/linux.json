@@ -9,7 +9,7 @@
   "help.register": "実行ファイルまたはフォルダーをポータブルアプリとして登録",
   "help.suggest.all": "更新元なしの対象アプリをまとめて検索 (ゲーム・ドライバー・ランタイム・システムの構成要素を除外)",
   "close_block.windows_component": "システムの構成要素のため終了しません。直接閉じてください。",
-  "close_block.service": "サービスとして実行中のため終了しません。先にサービスを停止してください。",
+  "close_block.service": "サービスとして実行中のため、ウィンドウを閉じても終了しません。サービスを停止するか、アプリ内で更新してください。",
   "close_block.elevated": "別のユーザーまたは管理者として実行中のため終了を要求できません。直接閉じてください。",
   "close_block.unchecked": "このアプリのプロセスかどうか、アンチチートがあるかどうかを確認できないため終了しません。直接閉じてください。",
   "close_phase.no_window": "終了の要求に応答しません。アプリから直接終了してください。",
@@ -74,5 +74,7 @@
   "core.progress_verify": "ファイルのハッシュを検証中...",
   "unknown_origin.counts": "npm・uv・ディストリビューションのパッケージ・GitHub から入手元が分からないアプリです。",
   "update.tool_verified": "{manager} がリポジトリのチェックサムと照合",
-  "core.portable_admin_required": "アプリの場所に書き込めないため、{app} は置き換えません。管理者権限で自分で置き換えるか、ホームフォルダーに移動してください。"
+  "core.portable_admin_required": "アプリの場所に書き込めないため、{app} は置き換えません。管理者権限で自分で置き換えるか、ホームフォルダーに移動してください。",
+  "found_from.start_menu": "アプリメニューから特定",
+  "progress.admin_prompt": "パスワードの確認画面に入力してください。"
 }

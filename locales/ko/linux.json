@@ -9,7 +9,7 @@
   "help.register": "실행 파일이나 폴더를 무설치 프로그램으로 등록",
   "help.suggest.all": "업데이트 출처가 없는 대상 프로그램 전체 검색 (게임 · 드라이버 · 런타임 · 시스템 구성 요소 제외)",
   "close_block.windows_component": "시스템 구성 요소라 닫지 않습니다. 직접 닫으세요.",
-  "close_block.service": "서비스로 실행 중이라 닫지 않습니다. 먼저 서비스를 멈추세요.",
+  "close_block.service": "서비스로 실행 중이라 창을 닫아도 끝나지 않습니다. 서비스를 멈추거나 프로그램 안에서 업데이트하세요.",
   "close_block.elevated": "다른 사용자나 관리자 권한으로 실행 중이라 닫기를 요청할 수 없습니다. 직접 닫으세요.",
   "close_block.unchecked": "이 프로그램의 프로세스인지, 안티치트가 있는지 확인하지 못해 닫지 않습니다. 직접 닫으세요.",
   "close_phase.no_window": "종료 요청에 응답하지 않습니다. 프로그램에서 직접 끝내세요.",
@@ -74,5 +74,7 @@
   "core.progress_verify": "파일 해시를 검증하는 중...",
   "unknown_origin.counts": "npm, uv, 배포판 패키지, GitHub 연결로 출처를 알 수 없는 프로그램입니다.",
   "update.tool_verified": "{manager}에서 저장소의 체크섬과 대조",
-  "core.portable_admin_required": "프로그램이 있는 위치에 쓸 수 없어 교체하지 않습니다. 관리자 권한으로 직접 교체하거나 홈 폴더로 옮기세요."
+  "core.portable_admin_required": "프로그램이 있는 위치에 쓸 수 없어 교체하지 않습니다. 관리자 권한으로 직접 교체하거나 홈 폴더로 옮기세요.",
+  "found_from.start_menu": "앱 메뉴에서 찾음",
+  "progress.admin_prompt": "비밀번호 확인 창에 입력하세요."
 }

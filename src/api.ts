@@ -66,6 +66,8 @@ function getQaDataUrl(): string | null {
 
 let cachedQaIcons: Record<string, string> | null = null;
 let cachedQaExtras: {
+  qaInstallProgress?: UpdateProgressEvent;
+  qaSettled?: SettledSelfUpdate;
   qaPlan?: UpdatePlan;
   qaProgress?: UpdateProgressEvent;
   qaRun?: UpdateRunSummary;
@@ -96,6 +98,8 @@ export async function loadInitialState(): Promise<InitialPayload> {
     const data = (await resp.json()) as QaPayload;
     cachedQaIcons = data.icons ?? {};
     cachedQaExtras = {
+      qaInstallProgress: data.qaInstallProgress,
+      qaSettled: data.qaSettled,
       qaPlan: data.qaPlan,
       qaProgress: data.qaProgress,
       qaRun: data.qaRun,
