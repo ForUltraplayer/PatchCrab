@@ -92,6 +92,16 @@ impl AppPaths {
         self.data_dir.join("run.lock")
     }
 
+    /// 자체 업데이트를 설치 파일에 넘긴 뒤 다음에 시작할 때 결과를 확인하는 기록
+    pub fn self_update_path(&self) -> PathBuf {
+        self.run_lock_path().with_file_name("self-update.json")
+    }
+
+    /// 주기적 확인의 마지막 실행과 이미 알린 버전
+    pub fn background_path(&self) -> PathBuf {
+        self.run_lock_path().with_file_name("background.json")
+    }
+
     pub fn history_path(&self) -> PathBuf {
         self.data_dir.join("history.json")
     }

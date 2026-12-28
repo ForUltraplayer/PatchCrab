@@ -3,6 +3,7 @@
 
 #[macro_use]
 pub mod message;
+pub mod background;
 pub mod detect;
 pub mod diagnostics;
 pub mod github;
@@ -20,6 +21,7 @@ mod testing;
 pub mod refresh;
 pub mod risk;
 pub mod security;
+pub mod self_update;
 pub mod setup;
 pub mod state;
 pub mod status;

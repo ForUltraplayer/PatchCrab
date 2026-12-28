@@ -658,6 +658,36 @@ pub struct UpdateProgressEvent {
     pub message_i18n: Message,
 }
 
+impl UpdateProgressEvent {
+    /// 항목이 하나뿐인 실행의 진행 상황
+    pub(crate) fn for_one(id: &str, name: &str, stage: &str, cancellable: bool, bytes: u64, total: Option<u64>, message: Message) -> Self {
+        Self {
+            app_id: id.to_string(),
+            app_name: name.to_string(),
+            item_index: 1,
+            item_total: 1,
+            completed: OutcomeCounts::default(),
+            waiting_for: None,
+            stage: stage.to_string(),
+            phase: ProgressPhase::of(stage),
+            cancellable,
+            downloaded_bytes: bytes,
+            total_bytes: total,
+            resumed_from: None,
+            run_downloaded_bytes: bytes,
+            run_total_bytes: total.unwrap_or(0),
+            run_total_incomplete: total.is_none(),
+            elevation_needed: false,
+            download_slow: false,
+            stalled_secs: None,
+            downloader: None,
+            downloader_hint: None,
+            message: message.to_string(),
+            message_i18n: message,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateItemResult {
     pub app_id: String,

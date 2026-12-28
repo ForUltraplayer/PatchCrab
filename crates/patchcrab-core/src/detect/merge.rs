@@ -857,6 +857,9 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
     app.skipped_version = config.skipped_versions.get(&app.canonical_key).cloned();
     app.note = config.notes.get(&app.canonical_key).cloned();
     app.setup = config.setups.get(&app.canonical_key).cloned();
+    // 무설치 프로그램에는 등록된 설치 날짜가 없으므로 이 프로그램으로 설치한 날짜를 쓴다.
+    let installed_at = app.setup.as_ref().and_then(|s| s.installed.as_ref()?.installed_at.get(..10).map(str::to_string));
+    app.installed_at = app.installed_at.take().or(installed_at);
     app.origin_hidden = config.origin_hidden.contains(&app.canonical_key);
 
     app.management = app.management_channel();

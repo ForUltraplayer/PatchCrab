@@ -194,6 +194,43 @@ pub struct HistoryRecord {
     pub failure: Option<InstallFailure>,
 }
 
+impl HistoryRecord {
+    /// 결과만 있는 기록. 나머지는 부르는 쪽에서 채운다.
+    pub fn new(app_id: &str, app_name: &str, method: &str, outcome: HistoryOutcome, message: Message) -> Self {
+        let now = Utc::now();
+        Self {
+            history_id: format!("hist-{}", now.timestamp_millis()),
+            app_id: app_id.into(),
+            app_name: app_name.into(),
+            timestamp: now.to_rfc3339(),
+            method: method.into(),
+            outcome,
+            message: message.to_string(),
+            message_i18n: Some(message),
+            from_version: None,
+            to_version: None,
+            artifact_name: None,
+            sha256: None,
+            next_action: None,
+            next_action_i18n: None,
+            backup_id: None,
+            can_rollback: false,
+            install_state: None,
+            state_basis: None,
+            install_sign: None,
+            exit_code: None,
+            installer_exit_code: None,
+            reinstall_command: None,
+            run_id: None,
+            version_after: None,
+            target_version: None,
+            winget_log: None,
+            separate_install: None,
+            failure: None,
+        }
+    }
+}
+
 /// 기록에는 막힌 이유의 코드가 없어 문장의 코드로 구분한다. 화면이 쓰는 `src/updateRun.ts`의 `ADMIN_REASONS`와 같아야 한다(`tests/product.rs`가 확인).
 pub const ADMIN_REASONS: [MessageCode; 8] = [
     MessageCode::WingetPackagedServiceNeedsAdmin,

@@ -24,6 +24,14 @@ pub const USER_AGENT: &str = concat!("PatchCrab/", env!("CARGO_PKG_VERSION"));
 /// 앱의 실행 파일 이름. Windows에서는 뒤에 `.exe`가 붙는다.
 const APP_FILE: &str = "patchcrab-desktop";
 
+pub(crate) fn app_file() -> String {
+    format!("{APP_FILE}{}", std::env::consts::EXE_SUFFIX)
+}
+
+pub(crate) fn cli_file() -> String {
+    format!("{COMMAND}{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// 실행 중인 자기 파일. AppImage로 실행했으면 임시로 풀린 파일이 아니라 AppImage 파일이다.
 pub(crate) static OWN_EXE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     #[cfg(not(windows))]
@@ -73,7 +81,7 @@ fn is_own_appimage(_exe: &str) -> bool {
 /// 실행 중인 파일이거나 그 파일과 함께 설치한 앱이나 CLI인지 본다.
 /// 같은 폴더에 둔 다른 프로그램을 자신으로 보지 않도록 폴더가 아니라 파일로 비교한다.
 fn is_own_file(own: &Path, exe: &str) -> bool {
-    let [app, cli] = [APP_FILE, COMMAND].map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let (app, cli) = (app_file(), cli_file());
     let folder = own.parent().unwrap_or(own);
     // 설치하면 CLI는 앱이 든 폴더의 `bin`에 있다.
     let top = if folder.ends_with("bin") { folder.parent().unwrap_or(folder) } else { folder };

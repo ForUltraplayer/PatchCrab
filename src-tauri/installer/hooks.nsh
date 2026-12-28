@@ -209,6 +209,9 @@
     ${If} $0 == 0
       !insertmacro TellPathChanged
     ${EndIf}
+    ; 정해진 간격으로 확인하는 예약을 켰으면 지운다. 켜지 않았으면 아무것도 바꾸지 않는다.
+    nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" background off'
+    Pop $0
   ${EndIf}
 !macroend
 

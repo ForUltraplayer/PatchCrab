@@ -2168,3 +2168,23 @@ fn cli_agent_guide_names_only_real_commands() {
         assert!(missing.is_empty(), "{line}: {missing:?}");
     }
 }
+
+#[test]
+fn cli_self_update_runs_only_a_saved_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [&["self-update", "--yes"][..], &["self-update", "--plan", "self-1"]] {
+        assert_eq!(run_in(tmp.path(), args).0, Some(2), "{args:?}");
+    }
+    assert_eq!(run_in(tmp.path(), &["self-update", "--plan", "self-1", "--yes"]).0, Some(3));
+    assert_eq!(run_in(tmp.path(), &["self-update", "--plan", "install-1", "--yes"]).0, Some(3), "다른 종류의 계획은 실행하지 않는다.");
+}
+
+/// 직접 빌드한 파일은 예약에 등록하지 않으므로, 켜려고 해도 이 PC의 예약은 바뀌지 않는다.
+#[test]
+fn cli_background_check_is_not_registered_for_a_development_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [&["background", "on", "--interval-hours", "1"][..], &["background", "on"]] {
+        assert_eq!(run_in(tmp.path(), args).0, Some(1), "{args:?}");
+    }
+    assert!(!tmp.path().join("config.json").exists());
+}

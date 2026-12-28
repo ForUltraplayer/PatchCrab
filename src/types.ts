@@ -633,6 +633,10 @@ export interface AppConfig {
   link_packages?: Record<string, string>;
   received_shown?: string[];
   language?: LanguageSetting;
+  /** 프로그램별 설치 이유와 설정 기록. 화면에는 `AppEntry.setup`을 쓴다. */
+  setups?: Record<string, AppSetup>;
+  /** 기본은 꺼짐. 바꿀 때는 `update_settings`가 아니라 `set_background_check`를 부른다. */
+  background_check?: BackgroundCheck;
 }
 
 export type Platform = "windows" | "linux";
@@ -850,12 +854,23 @@ export interface PreservedConfigFile {
   new_default_path: string;
 }
 
+export type AssetKind =
+  | "installer_exe"
+  | "installer_msi"
+  | "portable_zip"
+  | "portable_exe"
+  | "installer_zip"
+  | "unsupported_archive"
+  | "app_image"
+  | "portable_tar"
+  | "deb";
+
 export interface AssetChoice {
   name: string;
   size: number;
   download_url: string;
   digest: string | null;
-  kind: "installer_exe" | "installer_msi" | "portable_zip" | "portable_exe" | "installer_zip" | "unsupported_archive";
+  kind: AssetKind;
   score: number;
   reason: string;
   reason_i18n?: Message[];
@@ -1204,4 +1219,327 @@ export interface QaPayload
   qaDiagnostics?: DiagnosticsPreview;
   qaBackups?: BackupList;
   qaBackupSizes?: Record<string, number>;
+}
+
+// 새 프로그램 설치
+
+export type InstallForm = "installer" | "portable" | "deb";
+/** `possible`은 설치 파일이 정하므로 실행하기 전에는 알 수 없다는 뜻이다. */
+export type Elevation = "not_needed" | "possible" | "required";
+
+/** `inspect_repo`와 `prepare_install_plan`에 보내는 값. `repo`는 GitHub 주소나 `owner/repo`이다. */
+export interface InstallRequest {
+  repo: string;
+  tag?: string | null;
+  package?: string | null;
+  asset?: string | null;
+  form?: InstallForm | null;
+  include_prerelease?: boolean;
+  /** 무설치 프로그램을 둘 새 폴더. `prepare_install_plan`에서만 쓴다. */
+  dir?: string | null;
+  /** 설치하는 이유. `prepare_install_plan`에서만 쓴다. */
+  reason?: string | null;
+}
+
+export interface RepoFacts {
+  full_name: string;
+  html_url: string;
+  /** 저장소 주인이 쓴 글 */
+  description?: UntrustedText | null;
+  stars: number;
+  license: string | null;
+  archived: boolean;
+  disabled: boolean;
+  fork: boolean;
+  private: boolean;
+  created_at: string | null;
+  pushed_at: string | null;
+  default_branch: string | null;
+}
+
+export type CautionCode =
+  | "archived"
+  | "disabled"
+  | "fork"
+  | "stale"
+  | "moved"
+  | "prerelease_only"
+  | "no_release"
+  | "tag_not_found"
+  | "choose_package"
+  | "recent_release"
+  | "no_asset"
+  | "choose_asset"
+  | "unverified"
+  | "may_elevate"
+  | "elevates"
+  | "already_installed"
+  | "same_name"
+  | "own_repo";
+
+export interface Caution {
+  code: CautionCode;
+  message: string;
+  message_i18n: Message;
+}
+
+/** 다음에 할 일. `command`는 CLI용이므로 화면에는 보여 주지 않는다. */
+export interface NextStep {
+  text: string;
+  text_i18n: Message;
+  command?: string;
+}
+
+export interface InspectedAsset {
+  name: string;
+  size: number;
+  kind?: AssetKind;
+  /** 이 PC에서 설치할 수 있음 */
+  usable: boolean;
+  recommended: boolean;
+  elevation?: Elevation;
+  sha256?: string;
+}
+
+export interface InstalledMatch {
+  app_id: string;
+  name: string;
+  version: string | null;
+  location: string | null;
+  /** `name`이면 이름만 같은 프로그램이라 다른 것일 수 있다. */
+  matched_by: "repo" | "name";
+  files_missing: boolean;
+}
+
+export interface RepoInspection {
+  schema_version: string;
+  inspected_at: string;
+  repo: RepoFacts;
+  release: ReleaseInfo | null;
+  packages: string[];
+  is_recent: boolean;
+  min_release_age_days: number;
+  os: string;
+  arch: string;
+  assets: InspectedAsset[];
+  recommended_asset: string | null;
+  install_form: InstallForm | null;
+  needs_asset_selection: boolean;
+  verification: VerificationInfo | null;
+  signature_files: string[];
+  installed: InstalledMatch[];
+  cautions: Caution[];
+  installable: boolean;
+  readme_url: string;
+  next_command: string | null;
+  next_steps: NextStep[];
+}
+
+export type ConsentKind = "recent" | "unverified" | "unsigned" | "elevated" | "system_changes";
+
+export interface RequiredConsent {
+  kind: ConsentKind;
+  /** CLI 옵션 이름. 화면에서는 `kind`에 맞는 확인 상자를 보여 준다. */
+  option: string;
+  message: string;
+  message_i18n: Message;
+}
+
+/** 사용자가 확인한 것. 이름은 `allow_` 뒤에 `ConsentKind`를 붙인 것이다. */
+export interface InstallConsent {
+  allow_recent?: boolean;
+  allow_unverified?: boolean;
+  allow_unsigned?: boolean;
+  allow_elevated?: boolean;
+  allow_system_changes?: boolean;
+}
+
+export type InstallBlock =
+  | "already_installed"
+  | "own_app"
+  | "no_release"
+  | "no_asset"
+  | "asset_selection_required"
+  | "package_selection_required"
+  | "folder_not_empty"
+  | "folder_not_allowed"
+  | "confirmation_required"
+  | "asset_is_installer"
+  | "signature_invalid"
+  | "asset_changed"
+  | "no_program"
+  | "disk_space_low"
+  | "system_conflict"
+  | "user_cancelled"
+  | "elevation_missing"
+  | "antivirus_blocked";
+
+export interface InstallPlan {
+  schema_version: string;
+  plan_id: string;
+  created_at: string;
+  repo: string;
+  repo_url: string;
+  package: string | null;
+  name: string;
+  version: string | null;
+  release: ReleaseInfo | null;
+  form: InstallForm | null;
+  asset: AssetChoice | null;
+  asset_candidates: AssetChoice[];
+  needs_asset_selection: boolean;
+  verification: VerificationInfo | null;
+  elevation: Elevation | null;
+  target_dir: string | null;
+  reason: string | null;
+  cautions: Caution[];
+  /** 실행하기 전에 반드시 확인받을 것 */
+  required_options: RequiredConsent[];
+  /** 파일을 받은 뒤에 추가로 확인이 필요할 수 있는 CLI 옵션 */
+  possible_options: string[];
+  installed: InstalledMatch[];
+  block_code: InstallBlock | null;
+  blocked_reason: string | null;
+  blocked_reason_i18n: Message | null;
+  next_action: string | null;
+  next_action_i18n: Message | null;
+  readme_url: string;
+  next_command: string | null;
+  next_steps: NextStep[];
+}
+
+export interface InstallResult {
+  schema_version: string;
+  plan_id: string;
+  run_id: string;
+  repo: string;
+  name: string;
+  version: string | null;
+  outcome: HistoryOutcome;
+  /** `confirmation_required`이면 `required_options`를 확인받아 같은 계획을 다시 실행한다. 받은 파일은 남아 있다. */
+  block_code: InstallBlock | null;
+  required_options: RequiredConsent[];
+  reason: string;
+  reason_i18n: Message;
+  next_action: string | null;
+  next_action_i18n: Message | null;
+  failure: InstallFailure | null;
+  exit_code: number | null;
+  artifact_name: string | null;
+  sha256: string | null;
+  signature: SignatureInfo | null;
+  app_id: string | null;
+  installed_version: string | null;
+  location: string | null;
+  executable_path: string | null;
+  warnings: Message[];
+  next_command: string | null;
+  next_steps: NextStep[];
+}
+
+export interface InstallRunPayload {
+  snapshot: InventorySnapshot | null;
+  summary: ScanSummary | null;
+  result: InstallResult;
+}
+
+export interface SetupStepInput {
+  kind?: SetupKind;
+  text: string;
+  source_url?: string | null;
+  how_to_revert?: string | null;
+}
+
+// 이 앱 자신의 업데이트
+
+export type OwnForm = "windows_installer" | "windows_portable" | "deb" | "app_image";
+
+export type SelfUpdateBlock =
+  | "unknown_install"
+  | "development_build"
+  | "up_to_date"
+  | "no_release"
+  | "asset_missing"
+  | "checksum_missing"
+  | "checksum_conflict"
+  | "confirmation_required"
+  | "asset_changed"
+  | "wrong_file"
+  | "signature_invalid"
+  | "app_running"
+  | "folder_not_writable"
+  | "system_conflict"
+  | "elevation_missing"
+  | "user_cancelled";
+
+export interface SelfUpdatePlan {
+  schema_version: string;
+  plan_id: string;
+  created_at: string;
+  form: OwnForm | null;
+  location: string | null;
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release: ReleaseInfo | null;
+  asset: { name: string; size: number; download_url: string; sha256: string } | null;
+  is_recent: boolean;
+  required_options: RequiredConsent[];
+  /** 없을 때만 실행할 수 있다. 최신 버전이면 `up_to_date`이다. */
+  block_code: SelfUpdateBlock | null;
+  blocked_reason: string | null;
+  blocked_reason_i18n: Message | null;
+  next_action: string | null;
+  next_action_i18n: Message | null;
+  next_command: string | null;
+  next_steps: NextStep[];
+}
+
+export interface SelfUpdateResult {
+  schema_version: string;
+  plan_id: string;
+  form: OwnForm | null;
+  from_version: string;
+  to_version: string | null;
+  /** `updated`와 `ready_to_install`이면 사용자에게 물은 뒤 `finish_self_update`를 부른다. */
+  outcome: "updated" | "ready_to_install" | "failed" | "user_cancelled";
+  block_code: SelfUpdateBlock | null;
+  required_options: RequiredConsent[];
+  reason: string;
+  reason_i18n: Message;
+  next_action: string | null;
+  next_action_i18n: Message | null;
+  artifact_name: string | null;
+  sha256: string | null;
+  restart_required: boolean;
+  next_command: string | null;
+  next_steps: NextStep[];
+}
+
+/** 앱을 다시 시작한 뒤 확인한 지난번 자체 업데이트의 결과 */
+export interface SettledSelfUpdate {
+  from_version: string;
+  to_version: string | null;
+  updated: boolean;
+  message: string;
+  message_i18n: Message;
+}
+
+// 정해진 간격으로 확인하고 알림
+
+export interface BackgroundCheck {
+  enabled: boolean;
+  /** 6~168 */
+  interval_hours: number;
+}
+
+export interface BackgroundStatus extends BackgroundCheck {
+  supported: boolean;
+  unsupported_reason: string | null;
+  unsupported_reason_i18n: Message | null;
+  /** 운영체제에 등록되어 있음. `enabled`와 다르면 다시 켜거나 꺼야 한다. */
+  registered: boolean;
+  app_moved: boolean;
+  last_run_at: string | null;
+  last_outcome: "disabled" | "too_soon" | "busy" | "nothing_new" | "notified" | "failed" | null;
 }

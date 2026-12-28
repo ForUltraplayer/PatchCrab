@@ -457,6 +457,21 @@ fn select_new_for_windows(name: &str, assets: &[ReleaseAsset], arch: &str, wante
         Some(InstallForm::Deb) => None,
         None => installer().or_else(portable),
     }
+    .map(prefer_usual_build)
+}
+
+/// 이름이 CPU나 컴파일러 표시만 다른 짝이면 64비트와 MSVC로 만든 것을 고른다. Rust 프로그램이 이렇게 여러 벌을 올린다.
+#[cfg(any(windows, test))]
+fn prefer_usual_build(found: NewChoice) -> NewChoice {
+    const PAIRS: [(&str, &str); 3] = [("-gnu", "-msvc"), ("i686", "x86_64"), ("win32", "win64")];
+    let near: Vec<&AssetChoice> = found.candidates.iter().filter(|c| found.picked.score - c.score <= TIE_MARGIN).collect();
+    let names: Vec<String> = near.iter().map(|c| c.name.to_ascii_lowercase()).collect();
+    let has_better = |name: &String| PAIRS.iter().any(|(less, more)| name.contains(less) && names.contains(&name.replace(less, more)));
+    let left: Vec<&AssetChoice> = near.iter().zip(&names).filter(|(_, name)| !has_better(name)).map(|(c, _)| *c).collect();
+    match left.as_slice() {
+        [one] if found.needs_selection => NewChoice { picked: (*one).clone(), needs_selection: false, ..found },
+        _ => found,
+    }
 }
 
 /// `UserSetup`과 `SystemSetup`처럼 설치 범위만 다른 파일이면 관리자 권한이 필요 없는 현재 사용자용을 고른다.
@@ -941,6 +956,8 @@ mod tests {
         assert!(pick("Other", &scopes, None).is_some());
         assert_eq!(pick("Other", &["ToolA-win-x64.zip", "ToolB-win-x64.zip"], None).map(|p| p.2), Some(true));
         assert_eq!(pick("Sample", &["sample.dmg", "sample.deb"], None), None);
+        let builds = ["fd-v10-i686-pc-windows-msvc.zip", "fd-v10-x86_64-pc-windows-gnu.zip", "fd-v10-x86_64-pc-windows-msvc.zip"];
+        assert_eq!(pick("fd", &builds, None), some(builds[2], Portable, false));
     }
 
     #[test]

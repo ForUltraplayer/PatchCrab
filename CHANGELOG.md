@@ -14,6 +14,13 @@
 - `pcrab unlink --winget`이 winget의 자동 연결까지 끊습니다.
 - 프로그램 상세에서 winget 연결을 해제하고 다시 쓸 수 있습니다.
 - 파일이 없는 프로그램을 목록에 표시합니다. 새 버전이 따로 설치되면 새 항목으로 이동하거나 이전 버전을 삭제할 수 있습니다.
+- GitHub 주소로 저장소를 확인하고 새 프로그램을 설치합니다(`pcrab inspect`, `pcrab install`). 설치하기 전에 계획과 위험을 보여 주고, 설치하면 바로 목록에 등록합니다.
+- 프로그램을 설치한 이유와 설치한 뒤 바꾼 설정을 기록합니다(`pcrab setup-log`).
+- AI 에이전트가 따를 안내를 넣었습니다(`pcrab agent-guide`).
+- PatchCrab이 스스로 업데이트합니다(`pcrab self-update`). 실패하면 이전 파일로 되돌립니다.
+- 정해진 간격으로 새 버전을 확인해 알립니다(`pcrab background`). 직접 켜기 전에는 꺼져 있습니다.
+- 앱을 다시 켠 뒤에도 받던 파일을 이어받습니다.
+- 설치에 실패하면 종료 코드와 설치 로그에서 이유를 찾아 알려 줍니다.
 
 - Confirms updates that install the new version as a separate entry, such as Slicer and Unity Hub, and tells you when the old version is still there.
 - Confirms new versions that write the year with two digits (`26.4.1.0` and `2026.4.1`).
@@ -25,6 +32,13 @@
 - `pcrab unlink --winget` now also turns off automatic winget matches.
 - You can unlink winget, or use it again, from an app's details.
 - Marks apps whose files are missing. After a separate install, you can jump to the new entry or uninstall the old version.
+- Checks a GitHub repository and installs its app (`pcrab inspect`, `pcrab install`). You see the plan and its risks first, and the app is added to your list right away.
+- Keeps why an app was installed and what was set up afterwards (`pcrab setup-log`).
+- Includes a guide for AI agents (`pcrab agent-guide`).
+- PatchCrab can update itself (`pcrab self-update`) and restores the previous files if that fails.
+- Can check for new versions on a schedule and notify you (`pcrab background`). Off until you turn it on.
+- Resumes downloads after the app is restarted.
+- Finds the reason for a failed install in its exit code and log.
 
 ## [0.1.0]
 

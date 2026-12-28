@@ -158,7 +158,7 @@ fn print_cautions(lang: Lang, cautions: &[Caution]) {
     }
 }
 
-fn print_next(lang: Lang, steps: &[NextStep]) {
+pub fn print_next(lang: Lang, steps: &[NextStep]) {
     if steps.is_empty() {
         return;
     }
@@ -277,7 +277,7 @@ fn print_plan(lang: Lang, plan: &InstallPlan) {
     print_next(lang, &plan.next_steps);
 }
 
-fn print_required(lang: Lang, required: &[patchcrab_core::install::RequiredConsent]) {
+pub fn print_required(lang: Lang, required: &[patchcrab_core::install::RequiredConsent]) {
     if !required.is_empty() {
         println!("{}", tr!(lang, "install.required_options"));
         required.iter().for_each(|r| println!("  {}: {}", r.option, message(lang, &r.message_i18n)));

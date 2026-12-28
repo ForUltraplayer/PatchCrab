@@ -45,6 +45,11 @@ impl Staging {
     pub fn path(&self) -> &Path {
         &self.0
     }
+
+    /// 지우지 않고 남긴다. 다른 정리가 놓쳐도 하루 뒤에는 남은 폴더로 지워진다.
+    pub fn keep(self) {
+        std::mem::forget(self);
+    }
 }
 
 impl Drop for Staging {

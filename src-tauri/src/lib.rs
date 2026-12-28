@@ -1,6 +1,10 @@
 //! @file lib.rs
 //! @brief Tauri v2 IPC 명령 · patchcrab-core 연결 · 비활성 검증 창 옵션
 
+mod install;
+mod notify;
+mod own;
+
 use patchcrab_core::detect::zone::{self, GitHubUrlMatch};
 use patchcrab_core::diagnostics::bundle::{self, Bundle};
 use patchcrab_core::diagnostics::log::{Event, Log, install_panic_hook, log_dir};
@@ -536,6 +540,12 @@ fn reload_view(paths: &AppPaths) -> Result<CheckPayload, Message> {
     hydrate_snapshot_for_view(paths, &load_config(paths)?, &mut snapshot);
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
+}
+
+/// 저장된 목록을 다시 읽는다. `inventory-changed`를 받았을 때 부른다.
+#[tauri::command]
+fn reload_inventory() -> Result<CheckPayload, Message> {
+    reload_view(&AppPaths::resolve())
 }
 
 /// 비교할 패키지를 바꾸면 그 패키지의 릴리스를 바로 확인한다.
@@ -1161,6 +1171,10 @@ pub fn run() {
     if let Some(code) = handoff::serve(std::env::args_os().skip(1), UpdateRuntime::default()) {
         std::process::exit(code);
     }
+    if std::env::args_os().any(|arg| arg == patchcrab_core::background::ARGUMENT) {
+        notify::run(&paths);
+        return;
+    }
     let log = Log::new(&paths);
     log.write(&Event::AppStarted {
         version: bundle::VERSION,
@@ -1181,6 +1195,7 @@ pub fn run() {
         .manage(UninstallState::default())
         .manage(CloseState::default())
         .manage(DiagnosticsState::default())
+        .manage(own::Settled::check(&paths))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let no_activate = std::env::var("PATCHCRAB_NO_ACTIVATE").ok().as_deref() == Some("1");
@@ -1193,6 +1208,7 @@ pub fn run() {
                 .visible(!no_activate || cfg!(not(windows)))
                 .focused(!no_activate);
             let _window = builder.build()?;
+            own::watch_inventory(app.handle().clone());
 
             #[cfg(windows)]
             if no_activate
@@ -1274,6 +1290,19 @@ pub fn run() {
             remove_backups,
             estimate_backup_sizes,
             open_external_url,
+            reload_inventory,
+            install::inspect_repo,
+            install::prepare_install_plan,
+            install::execute_install_plan,
+            install::record_setup_step,
+            install::remove_setup_step,
+            install::set_install_reason,
+            own::prepare_self_update,
+            own::execute_self_update,
+            own::finish_self_update,
+            own::take_settled_self_update,
+            own::background_status,
+            own::set_background_check,
         ])
         .build(tauri::generate_context!())
         .expect("error while running the desktop application")

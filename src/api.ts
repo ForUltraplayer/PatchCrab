@@ -8,6 +8,7 @@ import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { browserLanguage, t } from "./i18n.ts";
 import type {
+  BackgroundStatus,
   BackupList,
   BatchLinkInput,
   BatchSuggestPayload,
@@ -18,13 +19,22 @@ import type {
   DiagnosticsPreview,
   HistoryPayload,
   InitialPayload,
+  InstallConsent,
+  InstallPlan,
+  InstallRequest,
+  InstallRunPayload,
   InterruptedPayload,
   LanguageSetting,
   QaPayload,
   RegisterAppPayload,
   RemovedBackups,
+  RepoInspection,
   RollbackPayload,
   RunningProcess,
+  SelfUpdatePlan,
+  SelfUpdateResult,
+  SettledSelfUpdate,
+  SetupStepInput,
   StoredBackup,
   SuggestPayload,
   UpdateExecuteOptions,
@@ -595,4 +605,96 @@ export async function listenFileDrop(
   return getCurrentWebview().onDragDropEvent((event) => {
     handler(event.payload);
   });
+}
+
+function requireDesktop(): void {
+  if (!isTauriRuntime()) throw new Error(t("desktop_only.check"));
+}
+
+/** `pcrab`이나 주기적 확인이 목록을 바꾸었을 때 부른다. 받으면 `reloadInventory`로 다시 읽는다. */
+export async function onInventoryChanged(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen("inventory-changed", handler);
+}
+
+export async function reloadInventory(): Promise<CheckPayload> {
+  requireDesktop();
+  return invoke<CheckPayload>("reload_inventory");
+}
+
+/** 저장소를 확인한다. 아무것도 받거나 바꾸지 않는다. */
+export async function inspectRepo(request: InstallRequest): Promise<RepoInspection> {
+  requireDesktop();
+  return invoke<RepoInspection>("inspect_repo", { request });
+}
+
+export async function prepareInstallPlan(request: InstallRequest): Promise<InstallPlan> {
+  requireDesktop();
+  return invoke<InstallPlan>("prepare_install_plan", { request });
+}
+
+/** 취소는 `cancelUpdateRun`을 쓴다. */
+export async function executeInstallPlan(planId: string, consent: InstallConsent): Promise<InstallRunPayload> {
+  requireDesktop();
+  return invoke<InstallRunPayload>("execute_install_plan", { planId, consent });
+}
+
+export async function onInstallProgress(handler: (event: UpdateProgressEvent) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdateProgressEvent>("install-progress", (event) => handler(event.payload));
+}
+
+/** 설치한 뒤 바꾼 설정을 기록한다. 설정을 대신 바꾸지 않는다. */
+export async function recordSetupStep(appId: string, step: SetupStepInput): Promise<CheckPayload> {
+  requireDesktop();
+  return invoke<CheckPayload>("record_setup_step", { appId, step });
+}
+
+export async function removeSetupStep(appId: string, stepId: string): Promise<CheckPayload> {
+  requireDesktop();
+  return invoke<CheckPayload>("remove_setup_step", { appId, stepId });
+}
+
+export async function setInstallReason(appId: string, reason: string | null): Promise<CheckPayload> {
+  requireDesktop();
+  return invoke<CheckPayload>("set_install_reason", { appId, reason });
+}
+
+/** 이 앱의 새 버전을 확인하고 실행할 계획을 만든다. */
+export async function prepareSelfUpdate(): Promise<SelfUpdatePlan> {
+  requireDesktop();
+  return invoke<SelfUpdatePlan>("prepare_self_update");
+}
+
+export async function executeSelfUpdate(planId: string, consent: InstallConsent): Promise<SelfUpdateResult> {
+  requireDesktop();
+  return invoke<SelfUpdateResult>("execute_self_update", { planId, consent });
+}
+
+export async function onSelfUpdateProgress(handler: (event: UpdateProgressEvent) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdateProgressEvent>("self-update-progress", (event) => handler(event.payload));
+}
+
+/** 설치 파일을 시작하고 앱을 끝내거나 앱을 다시 시작한다. 저장하지 않은 입력이 없는지 확인한 뒤 부른다. */
+export async function finishSelfUpdate(): Promise<void> {
+  requireDesktop();
+  return invoke("finish_self_update");
+}
+
+/** 지난번 자체 업데이트의 결과. 앱을 시작할 때 한 번 부르며, 한 번 가져가면 다음에는 없다. */
+export async function takeSettledSelfUpdate(): Promise<SettledSelfUpdate | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<SettledSelfUpdate | null>("take_settled_self_update");
+}
+
+export async function backgroundStatus(): Promise<BackgroundStatus> {
+  requireDesktop();
+  return invoke<BackgroundStatus>("background_status");
+}
+
+/** 사용자가 설정을 바꿀 때만 부른다. 켜면 운영체제에 예약을 등록하고 끄면 지운다. */
+export async function setBackgroundCheck(enabled: boolean, intervalHours: number): Promise<BackgroundStatus> {
+  requireDesktop();
+  return invoke<BackgroundStatus>("set_background_check", { enabled, intervalHours });
 }

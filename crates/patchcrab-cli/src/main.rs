@@ -1,8 +1,10 @@
 //! @file main.rs
 //! @brief PatchCrab AI 에이전트용 CLI (세 언어 표시 · JSON 스키마 버전 · 안정적 ID · dry-run)
 
+mod background;
 mod help;
 mod install;
+mod self_update;
 mod text;
 #[cfg(windows)]
 mod user_path;
@@ -197,6 +199,13 @@ enum Commands {
     SetupLog(install::SetupLogArgs),
 
     AgentGuide,
+
+    SelfUpdate(self_update::SelfUpdateArgs),
+
+    Background {
+        #[command(subcommand)]
+        action: Option<background::BackgroundAction>,
+    },
 
     Update {
         #[arg(required = true)]
@@ -666,7 +675,8 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             | Commands::Rollback { dry_run: false, .. }
     );
     let changes = changes || matches!(&cli.command, Commands::Install(args) if args.runs());
-    if changes {
+    if changes || matches!(cli.command, Commands::SelfUpdate(_)) {
+        self_update::tell_settled(&paths, lang);
         tell_interrupted(lang, recover(&paths).await);
     }
     let mut config = match load_config(&paths) {
@@ -1743,6 +1753,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                                 if let Some(url) = &it.release_url {
                                     println!("    {}", tr!(lang, "detail.release_page", url = url));
                                 }
+                                println!("    {}", tr!(lang, "self_update.hint", command = "pcrab self-update"));
                             }
                         } else if it.needs_asset_selection {
                             println!("    {}", tr!(lang, "update.blocked", reason = tr!(lang, "core.result_asset_ambiguous")));
@@ -1980,6 +1991,8 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             print!("{}", include_str!("../../../skills/patchcrab/SKILL.md"));
             Ok(EXIT_OK)
         }
+        Commands::Background { action } => background::run(&paths, lang, cli.json, action).await,
+        Commands::SelfUpdate(args) => self_update::run(&paths, lang, cli.json, args).await,
         Commands::SetupLog(args) => install::run_setup_log(&paths, lang, cli.json, args),
 
         #[cfg(windows)]
@@ -2538,6 +2551,7 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
     if waits_for_own_release(app) {
         println!("  {}", tr!(lang, "core.own_app_not_updated"));
         println!("  {}", tr!(lang, "update.next_action", action = tr!(lang, "core.next_install_own_release")));
+        println!("  {}", tr!(lang, "self_update.hint", command = "pcrab self-update"));
     }
     text::print_security(lang, app);
     let (tier, reason) = risk_texts(lang, app);

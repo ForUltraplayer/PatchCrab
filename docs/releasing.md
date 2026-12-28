@@ -14,7 +14,7 @@
 | `PatchCrab_<버전>_linux_<x64 · arm64>.AppImage` | 앱과 고지. CLI 없음 |
 | `SHA256SUMS.txt` | 위 8개 파일의 SHA-256 |
 
-- 이름은 `scripts/package.mjs`가 정함. 바꾸면 `crates/patchcrab-core/tests/product.rs`의 `release_files`도 같이 바꿔야 함. 이 시험은 PatchCrab이 자신의 릴리스에서 설치 형태마다 파일을 하나로 고르는지 확인함
+- 이름은 `scripts/package.mjs`가 정함. 바꾸면 `crates/patchcrab-core/tests/product.rs`의 `release_files`도 같이 바꿔야 함. 이 시험은 PatchCrab이 자신의 릴리스에서 설치 형태마다 파일을 하나로 고르는지 확인함. 자체 업데이트(`crates/patchcrab-core/src/self_update.rs`의 `asset_name`)도 이 이름과 `SHA256SUMS.txt`를 찾으므로, 이름을 바꾸면 이미 설치한 버전은 새 버전으로 업데이트하지 못함
 - 파일 이름에 운영체제와 CPU를 모두 넣어, 설치 형태마다 고를 파일이 하나만 남게 함
 
 ## 처음 공개할 때의 순서

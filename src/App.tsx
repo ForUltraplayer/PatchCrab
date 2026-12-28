@@ -41,11 +41,13 @@ import {
   listenInterrupted,
   listenUpdateProgress,
   loadInitialState,
+  onInventoryChanged,
   loadUpdateHistory,
   openExternalUrl,
   prepareAdminPlan,
   prepareUpdatePlan,
   recoverInterrupted,
+  reloadInventory,
   registerManualApp,
   removeBackups,
   rollbackApp,
@@ -441,6 +443,21 @@ export function App() {
     const found = await recoverInterrupted();
     if (found) showInterrupted(found);
   }, [showInterrupted]);
+
+  // `pcrab`이나 AI 에이전트가 설치하거나 기록한 내용을 앱을 다시 열지 않아도 보이게 한다.
+  useEffect(() => {
+    const listening = onInventoryChanged(() => {
+      reloadInventory().then(
+        (res) => {
+          setSnapshot(res.snapshot);
+          setSummary(res.summary);
+        },
+        // 저장하는 중에 읽었으면 다음 알림에서 다시 읽는다.
+        () => {},
+      );
+    });
+    return () => void listening.then((stop) => stop());
+  }, []);
 
   const flash = useCallback((msg: string) => {
     setNotice(msg);

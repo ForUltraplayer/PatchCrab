@@ -19,7 +19,7 @@ use crate::update::download::{self, DownloadEvent, FailureKind};
 use crate::update::failure::{self, InstallFailure};
 use crate::update::host::KeepAwake;
 use crate::update::resume::ResumeStore;
-use crate::update::runner::{self, OutcomeCounts, ProgressPhase, ProgressWait, UpdateProgressEvent};
+use crate::update::runner::{self, ProgressWait, UpdateProgressEvent};
 use crate::update::staging::{self, Staging};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome};
 use crate::update::{HistoryOutcome, HistoryRecord, HistoryStore, RunControl, RunLock, UpdateRuntime, backup, installer_zip, verify, winget_code};
@@ -132,11 +132,6 @@ impl Run<'_> {
         self.rec.stage(&self.plan.plan_id, stage);
         let Some(on_progress) = self.on_progress else { return };
         on_progress(UpdateProgressEvent {
-            app_id: self.plan.plan_id.clone(),
-            app_name: self.plan.name.clone(),
-            item_index: 1,
-            item_total: 1,
-            completed: OutcomeCounts::default(),
             waiting_for: match stage {
                 "wait_finish" => Some(ProgressWait::LeftoverProcess),
                 "wait_prompt" => Some(ProgressWait::WindowsPrompt),
@@ -144,22 +139,9 @@ impl Run<'_> {
                 "apply" if self.plan.form == Some(InstallForm::Deb) => Some(ProgressWait::AdminApproval),
                 _ => None,
             },
-            stage: stage.to_string(),
-            phase: ProgressPhase::of(stage),
-            cancellable,
-            downloaded_bytes: bytes,
-            total_bytes: total,
             resumed_from: Some(self.resumed_from.load(Ordering::Relaxed)).filter(|bytes| *bytes > 0),
-            run_downloaded_bytes: bytes,
-            run_total_bytes: total.unwrap_or(0),
-            run_total_incomplete: total.is_none(),
             elevation_needed: self.plan.form == Some(InstallForm::Deb) && !self.runtime.running_as_admin(),
-            download_slow: false,
-            stalled_secs: None,
-            downloader: None,
-            downloader_hint: None,
-            message: message.to_string(),
-            message_i18n: message,
+            ..UpdateProgressEvent::for_one(&self.plan.plan_id, &self.plan.name, stage, cancellable, bytes, total, message)
         });
     }
 
@@ -873,36 +855,19 @@ fn record(paths: &AppPaths, rec: &Recorder, method: &str, result: &mut InstallRe
     if matches!(result.block_code, Some(InstallBlock::ConfirmationRequired | InstallBlock::AlreadyInstalled)) {
         return;
     }
-    let now = Utc::now();
+    let app_id = result.app_id.as_deref().unwrap_or(&result.plan_id);
     let saved = HistoryStore::new(paths.history_path()).append(HistoryRecord {
-        history_id: format!("hist-{}", now.timestamp_millis()),
-        app_id: result.app_id.clone().unwrap_or_else(|| result.plan_id.clone()),
-        app_name: result.name.clone(),
-        timestamp: now.to_rfc3339(),
-        method: method.to_string(),
-        from_version: None,
         to_version: result.installed_version.clone().or_else(|| result.version.clone()),
         artifact_name: result.artifact_name.clone(),
         sha256: result.sha256.clone(),
-        outcome: result.outcome,
-        message: result.reason.clone(),
-        message_i18n: Some(result.reason_i18n.clone()),
         next_action: result.next_action.clone(),
         next_action_i18n: result.next_action_i18n.clone(),
-        backup_id: None,
-        can_rollback: false,
-        install_state: None,
-        state_basis: None,
         exit_code: result.exit_code,
-        installer_exit_code: None,
-        reinstall_command: None,
         run_id: Some(rec.run_id.clone()),
         version_after: result.installed_version.clone(),
         target_version: result.version.clone(),
-        winget_log: None,
-        separate_install: None,
-        install_sign: None,
         failure: result.failure.clone(),
+        ..HistoryRecord::new(app_id, &result.name, method, result.outcome, result.reason_i18n.clone())
     });
     match saved {
         Ok(None) => {}
