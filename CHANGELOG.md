@@ -4,9 +4,13 @@
 
 ## [Unreleased]
 
-- `GitHub 둘러보기`에서 프로그램을 인기 급상승, 새 릴리스, 인기로 나누어 보고 설치합니다(`pcrab discover`). 목록은 이 화면을 열 때만 받으며, 설치할 때는 저장소 번호까지 GitHub에서 다시 확인합니다.
-- 최신이 아닌 릴리스를 골라 설치하거나 바꿉니다(`pcrab releases`, `pcrab install --tag`, `pcrab update --to`). 무설치 프로그램은 백업한 뒤 이전 버전으로도 바꿀 수 있습니다.
-- 프로그램을 한 버전에 고정합니다(`pcrab pin`). 고정한 동안에는 업데이트하지 않지만 보안 수정이 나오면 알립니다.
+## [0.3.0] - 2026-12-30
+
+0.3.0 정식 버전입니다. GitHub의 프로그램을 둘러보고, 원하는 버전을 골라 설치하거나 지금 버전에 고정할 수 있습니다.
+
+- `GitHub 둘러보기`에서 프로그램을 인기 급상승, 새 릴리스, 인기로 나누어 보고 설치합니다(`pcrab discover`). 목록은 이 화면을 열 때만 받으며, 설치할 때는 저장소 번호까지 GitHub에서 다시 확인합니다. 새 목록을 받지 못해도 앱에 들어 있는 목록을 볼 수 있고, 제작자가 올린 번역 README가 목록에 있으면 그 링크도 보여 줍니다.
+- 최신이 아닌 릴리스를 골라 설치하거나 바꿉니다(`pcrab releases`, `pcrab install --tag`, `pcrab update --to`). 시험판은 포함하도록 고를 때만 목록에 나옵니다. 무설치 프로그램은 백업한 뒤 이전 버전으로도 바꿀 수 있습니다. 설치 파일이나 `.deb`로 설치한 프로그램은 먼저 삭제한 뒤 이전 버전을 설치해야 합니다.
+- 프로그램을 한 버전에 고정합니다(`pcrab pin`, 해제는 `--undo`). 고정한 동안에는 업데이트하지 않지만 보안 수정이 나오면 알립니다.
 - 저장소 정보를 24시간 동안 다시 묻지 않아 GitHub 요청이 줄었습니다. 업데이트나 설치 계획을 만들 때는 항상 다시 확인합니다.
 - 저장소를 지우고 같은 이름으로 다시 만들면 소유자가 바뀐 것과 같게 알립니다.
 - 태그는 적은 그대로만 찾습니다. 앞의 `v`만 다른 태그가 있으면 알려 줍니다.
@@ -19,6 +23,44 @@
 - 링크나 `--tag`, `--to`에 적은 태그로 다른 저장소나 다른 릴리스를 가리킬 수 없게 했습니다.
 - 같은 GitHub 저장소를 다시 연결하면 지금 있는 저장소를 새로 확인하고, 소유자가 바뀌었다는 이전 알림을 지웁니다.
 - GitHub 저장소를 직접 연결하면 그 저장소로 새 버전을 확인합니다. winget이 이름이 같은 다른 제작자의 패키지를 이어 두었어도 그 버전으로 업데이트하라고 하지 않습니다.
+
+시험판: Windows 11 ARM64, Linux(Ubuntu 24.04).
+
+알려진 점
+
+- 0.1.0은 스스로 업데이트하지 못하므로, 0.3.0은 릴리스 페이지에서 받아 설치합니다.
+- 버전 고정을 모르는 0.2.0 이하의 PatchCrab으로 설정을 저장하면 고정이 없어집니다.
+- 코드 서명이 없어 Windows가 경고할 수 있습니다. 실행하기 전에 `SHA256SUMS.txt`와 비교하세요.
+- GitHub CLI로 로그인하지 않으면 처음에는 한 시간에 저장소 약 30개, 24시간 안에 다시 확인할 때는 약 60개까지 확인할 수 있습니다.
+- 영어와 일본어 번역은 원어민 검토를 받지 않았습니다.
+
+The final 0.3.0 release. You can browse apps on GitHub, and pick which release to install or pin the version you have.
+
+- `Browse GitHub` lists apps as trending, newly released, and popular, and installs them (`pcrab discover`). The list is downloaded only when you open it, and the repository ID is checked again on GitHub before installing. If a new list can't be downloaded, you still see the one bundled with the app. When the list has an author's translated README, you get a link to it.
+- Install or switch to a release other than the latest (`pcrab releases`, `pcrab install --tag`, `pcrab update --to`). Pre-releases are listed only when you choose to include them. Portable apps can also go back to an earlier version after a backup. Apps installed with an installer or a `.deb` have to be uninstalled before you install an earlier version.
+- Pin an app to a version (`pcrab pin`, undo with `--undo`). It isn't updated while pinned, but you're still told about security fixes.
+- Repository details aren't requested again for 24 hours, so fewer GitHub requests are made. Plans for updating or installing always check again.
+- A repository that was deleted and recreated under the same name is reported like a change of owner.
+- A tag is matched exactly as written. If only a tag that differs by a leading `v` exists, you're told.
+- After you install an earlier version, a newer one is still shown as an available update.
+- Switch between `Installed` and `Browse GitHub` at the top of the window.
+- The button for installing from an address moved to `Browse GitHub` and is now `Install from link`. It works even if the list can't be downloaded.
+- If a `.exe` downloaded as a portable app turns out to be an installer, you see a new plan for installing it, and it runs and is added to your list only after you confirm.
+- When a release has a `.exe` and a `.zip` with the same name, the `.zip` is recommended.
+- `arm-64` and `x86-64` in file names are read as CPU types, so ARM64 files aren't recommended on x64 PCs.
+- A tag written in a link, `--tag`, or `--to` can no longer point to another repository or release.
+- Linking the same GitHub repository again checks the current repository and clears the earlier owner change notice.
+- When you link a GitHub repository yourself, new versions are checked there. A winget package with the same name from another publisher no longer asks you to update to its version.
+
+Previews: Windows 11 ARM64 and Linux (Ubuntu 24.04).
+
+Known issues
+
+- 0.1.0 can't update itself, so download 0.3.0 from the releases page.
+- Saving settings with PatchCrab 0.2.0 or earlier, which doesn't know about pinning, removes your pins.
+- There is no code signature, so Windows may show a warning. Compare the file with `SHA256SUMS.txt` before you run it.
+- Without signing in with GitHub CLI, about 30 repositories can be checked per hour the first time, and about 60 when you check again within 24 hours.
+- The English and Japanese translations haven't been reviewed by native speakers.
 
 ## [0.2.0] - 2026-12-29
 

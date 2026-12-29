@@ -2565,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "patchcrab-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "clap",
@@ -2580,7 +2580,7 @@ dependencies = [
 
 [[package]]
 name = "patchcrab-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "backhand",
  "base64 0.22.1",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "patchcrab-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "patchcrab-core",
@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "patchcrab-i18n"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "patchcrab-core",
  "serde",
