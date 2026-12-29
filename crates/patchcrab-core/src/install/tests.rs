@@ -455,21 +455,25 @@ async fn cancelling_while_a_deb_is_checked_never_starts_apt() {
         let tools = crate::detect::system::Tools { bin: root.join("bin"), root: root.clone() };
         let runtime = UpdateRuntime {
             allow_insecure_localhost: true,
+            github: Some(pc.client.clone()),
             mock_running_as_admin: Some(false),
             system: Some(SystemRunner { tools, elevation: Elevation::AlreadyRoot }),
             ..Default::default()
         };
         let (cancel, log) = (control.cancel.clone(), root.join("log"));
         let watch = std::thread::spawn(move || {
-            while !root.join("checking").exists() {
+            // 확인하기 전에 설치가 끝나면 파일이 생기지 않으므로 끝없이 기다리지 않는다.
+            let started = std::time::Instant::now();
+            while !root.join("checking").exists() && started.elapsed() < Duration::from_secs(30) {
                 std::thread::sleep(Duration::from_millis(10));
             }
             cancel.store(true, Ordering::Relaxed);
             fs::write(root.join("cancelled"), "").unwrap();
+            root.join("checking").exists()
         });
         let lock = RunLock::hold(&pc.paths).unwrap();
         let done = execute_install_plan_with_runtime(&lock, &pc.paths, &plan.plan_id, ALL, control, &runtime, None).await.unwrap();
-        watch.join().unwrap();
+        assert!(watch.join().unwrap(), "{script} 실행 전에 끝남: {}", done.reason);
         assert_eq!((done.outcome, done.block_code), (HistoryOutcome::UserCancelled, Some(InstallBlock::UserCancelled)), "{script}: {}", done.reason);
         assert!(!log.exists() && pc.apps().is_empty(), "{script}");
     }

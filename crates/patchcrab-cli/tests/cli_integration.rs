@@ -1999,6 +1999,16 @@ fn cli_lists_and_deletes_backups_only_after_confirmation() {
     }
 }
 
+fn is_process_listed(pid: &str) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        // 끝났지만 부모가 거두지 않은 프로세스는 상태가 `Z`이다.
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
+    }
+}
+
 /// 업데이트 도중에 프로세스를 강제로 끝낸 뒤, 다음 명령이 그 사실을 알리고 결과를 확인하는지 본다.
 #[test]
 fn cli_reports_an_update_that_was_killed() {
@@ -2039,6 +2049,12 @@ fn cli_reports_an_update_that_was_killed() {
         Command::new("sh").args(["-c", "kill -KILL $1 $(pgrep -P $1)", "sh", &child]).output().unwrap()
     };
     assert!(killed.status.success());
+    // 종료 명령은 프로세스가 끝나기를 기다리지 않는다. 아직 끝나는 중이면 실행 중이라고 알리는 것이 맞다.
+    let asked = std::time::Instant::now();
+    while is_process_listed(&child) {
+        assert!(asked.elapsed().as_secs() < 30, "설치 명령이 끝나지 않음: {}", std::fs::read_to_string(&marker).unwrap_or_default());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     let second = next();
     assert!(second.contains("demo-cli") && second.contains("업데이트 도중에 PatchCrab 앱이 꺼져"), "{second}");
     let history = npm.run(&["history"]).1;
