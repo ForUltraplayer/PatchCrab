@@ -1131,6 +1131,7 @@ const VERSIONS = [
   releaseChoice("v1.2.0", "2026-09-20T03:00:00Z", { relation: "older" }),
   releaseChoice("v1.1.0", "2026-07-11T03:00:00Z", { relation: "older", usable: false }),
 ];
+const OLDER_ZIP = ZIP.replace("1.4.0", "1.2.0");
 const OLDER = { ...RELEASE, tag_name: "v1.2.0", display_version: "1.2.0", age_days: 97, html_url: "https://github.com/example-labs/canvas-note/releases/tag/v1.2.0" };
 
 const catalogItem = (repo_id, repo, category, stars, blurbs, extra = {}) => ({
@@ -1140,7 +1141,7 @@ const catalogItem = (repo_id, repo, category, stars, blurbs, extra = {}) => ({
   description: blurbs.en,
   blurbs,
   category,
-  kind: "gui",
+  kind: "app",
   stars,
   stars_delta_7d: null,
   created_at: "2024-03-01T00:00:00Z",
@@ -1199,9 +1200,11 @@ export const VERSIONED = {
     latest_release: RELEASE,
     is_recent: false,
     installed: [],
+    assets: inspection.assets.map((file) => ({ ...file, name: file.name.replace("1.4.0", "1.2.0") })),
+    recommended_asset: OLDER_ZIP,
     cautions: [caution("known_vulnerability", "caution_known_vulnerability", { version: "1.2.0", ids: "CVE-2026-00000" }), caution("unverified", "caution_unverified")],
   },
-  olderPlan: { ...installPlan, version: "1.2.0", release: OLDER, requested_tag: "v1.2.0", latest_release: RELEASE, pin: true, cautions: [caution("known_vulnerability", "caution_known_vulnerability", { version: "1.2.0", ids: "CVE-2026-00000" })], required_options: [consent("unverified", "confirm_unverified")] },
+  olderPlan: { ...installPlan, version: "1.2.0", release: OLDER, asset: { ...installPlan.asset, name: OLDER_ZIP }, requested_tag: "v1.2.0", latest_release: RELEASE, pin: true, cautions: [caution("known_vulnerability", "caution_known_vulnerability", { version: "1.2.0", ids: "CVE-2026-00000" })], required_options: [consent("unverified", "confirm_unverified")] },
   mismatch: { ...inspection, installed: [], installable: false, cautions: [caution("repo_mismatch", "caution_repo_mismatch")] },
   switchPlan: plan([
     portable("sample-mixer", "Sample Mixer", {
@@ -1209,6 +1212,7 @@ export const VERSIONED = {
       to_version: "1.2.0",
       release_age_days: 97,
       selected_asset: asset("sample-mixer-1.2.0-win-x64.zip", 12400000, "asset_portable_archive"),
+      verification: { kind: "github_digest", expected_sha256: null, checksum_asset_name: null, checksum_asset_name_i18n: message("checksum_github_digest"), warning: null },
       switch: {
         release: OLDER,
         downgrade: true,
@@ -1233,7 +1237,7 @@ export const SAMPLES = {
       feeds: { ...CATALOG.feeds, trending: [] },
       refresh_error: "x",
       refresh_error_i18n: message("catalog_refresh_failed", { detail: message("http_status", { status: 503 }) }),
-      removed_installed: [{ app_id: "photo-sorter", app_name: "Photo Sorter", repo_id: 9, repo: "example-labs/photo-sorter", reason: "Repository deleted by its owner", removed_at: "2026-10-30T00:00:00Z" }],
+      removed_installed: [{ app_id: "photo-sorter", app_name: "Photo Sorter", repo_id: 9, repo: "example-labs/photo-sorter", reason: "archived_or_removed", removed_at: "2026-10-30T00:00:00Z" }],
     },
   },
   stage2,

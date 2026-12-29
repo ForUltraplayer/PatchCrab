@@ -12,12 +12,14 @@ export function PinTag({ app }: { app: AppEntry }) {
   if (!app.pin) return null;
   const { state } = app.pin;
   const severe = state === "security_fix";
+  // 새 버전은 버전 칸에 있으므로 이름표에는 적지 않는다.
+  const [head, detail] = t(`pin_state.${state === "update_available" ? "current" : state}`).split(" — ");
   const Icon = severe ? ShieldAlert : state === "mismatch" ? AlertTriangle : Pin;
   return (
     <span
       data-testid="pin-tag"
       data-state={state}
-      className="ak-tag inline-flex items-center gap-1"
+      className="ak-tag inline-flex items-start gap-1 text-left leading-snug"
       style={
         severe
           ? { backgroundColor: "var(--a-error-bg)", borderColor: "var(--a-error-border)", color: "var(--a-check)", fontWeight: 500, whiteSpace: "normal" }
@@ -26,9 +28,17 @@ export function PinTag({ app }: { app: AppEntry }) {
             : undefined
       }
     >
-      <Icon aria-hidden="true" size={11} className="shrink-0" />
-      {/* 새 버전은 버전 칸에 있으므로 이름표에는 적지 않는다. */}
-      {t(`pin_state.${state === "update_available" ? "current" : state}`)}
+      <Icon aria-hidden="true" size={11} className="mt-[2px] shrink-0" />
+      <span className="min-w-0">
+        {head}
+        {detail && (
+          <>
+            {" — "}
+            {/* 좁으면 줄표 뒤에서만 줄을 바꾼다. */}
+            <span className="inline-block">{detail}</span>
+          </>
+        )}
+      </span>
     </span>
   );
 }

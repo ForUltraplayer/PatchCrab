@@ -418,6 +418,7 @@ pcrab inspect owner/repo --repo-id 123456789 --json
 | `entries[].is_new_repo` | 만든 지 30일이 지나지 않은 저장소 |
 | `entries[].fits_this_pc` | 이 PC에서 쓸 수 있는 배포 파일이 있음 |
 | `entries[].installed` | 이 저장소로 연결된 설치된 프로그램(`app_id` · `name` · `version`). 없으면 `null` |
+| `removed_installed[].reason` | 목록에서 빠진 이유: `archived_or_removed`(저장소가 보관되었거나 삭제됨) · `blocked`(목록 기준에 따라 제외됨) · `no_installable_asset`(설치할 수 있는 배포 파일이 없음) |
 
 ## 새 프로그램 설치
 
@@ -512,7 +513,7 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-downgrad
 ```
 
 - `--to`는 GitHub 저장소에 연결된 프로그램에만 씀. npm · uv 도구와 배포판 패키지에는 쓸 수 없음
-- 이전 버전으로 바로 바꿀 수 있는 것은 무설치 프로그램뿐임. 바꾸기 전에 백업하므로 `rollback`으로 되돌릴 수 있음. 설치 파일이나 `.deb`로 설치한 프로그램은 `downgrade_unsupported`로 끝나며, 먼저 삭제한 뒤 `pcrab install <owner/repo> --tag <태그>`로 설치함
+- 무설치 프로그램만 이전 버전으로 바로 바꿀 수 있음. 바꾸기 전에 백업하므로 `rollback`으로 되돌릴 수 있음. 설치 파일이나 `.deb`로 설치한 프로그램은 `downgrade_unsupported`로 끝나며, 먼저 삭제한 뒤 `pcrab install <owner/repo> --tag <태그>`로 설치함
 - 이미 고정한 프로그램을 `--to`로 바꾸면 고정도 새 버전으로 옮김
 - `pcrab pin <id>`는 지금 설치된 버전에 고정함. 고정한 프로그램은 `update`에 넣어도 `pinned`로 끝나며 옵션으로도 실행하지 않음. `pcrab pin <id> --undo`로 해제한 뒤 업데이트함
 - 고정해도 새 버전과 보안 수정은 계속 확인함. 백그라운드 확인은 고정한 프로그램의 새 버전을 알리지 않으나, 보안 수정이 있는 새 버전은 버전마다 한 번 알림

@@ -107,7 +107,7 @@ export function VersionPicker({
       </div>
       {error && (
         <p role="alert" data-testid="version-error" className="m-0 break-words" style={{ color: "var(--a-check)" }}>
-          {error}
+          {t("version_pick.error", { detail: error })}
         </p>
       )}
     </div>
@@ -150,7 +150,8 @@ export function VersionSwitch({ app, busy, onReview }: { app: AppEntry; busy: bo
       />
       {blocked ? (
         <Banner data-testid="version-blocked">
-          {t("core.downgrade_unsupported")} {t("version_pick.reinstall")}
+          <div>{t("core.downgrade_unsupported")}</div>
+          <div>{t("version_pick.reinstall")}</div>
         </Banner>
       ) : (
         choice && <PinCheck checked={pin} fixed={Boolean(app.pin)} disabled={busy} onChange={setPin} />

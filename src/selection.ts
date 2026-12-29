@@ -89,7 +89,7 @@ export function canChooseVersion(app: AppEntry): boolean {
   return Boolean(app.github) && !app.itself && !app.received_file && !app.package && !(app.system_package && !app.system_package.local);
 }
 
-/** 이전 버전으로 바로 바꿀 수 있는 것은 무설치 프로그램뿐이다. */
+/** 무설치 프로그램만 이전 버전으로 바로 바꿀 수 있다. */
 export function canDowngrade(app: AppEntry): boolean {
   return app.sources.length === 1 && app.sources[0] === "portable";
 }

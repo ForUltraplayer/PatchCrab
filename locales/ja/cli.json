@@ -261,7 +261,7 @@
   "help.releases.target": "owner/repo、GitHub の URL、またはアプリ ID",
   "help.releases.limit": "1 ページのリリース数 (最大 30)",
   "help.releases.prerelease": "プレリリースも表示",
-  "help.discover": "GitHub アプリの一覧から探す (GitHub API は使わず、何も実行しない)",
+  "help.discover": "GitHub アプリの一覧から探す (GitHub API は使いません)",
   "help.discover.feed": "表示する一覧",
   "help.discover.category": "カテゴリで絞り込む",
   "help.discover.platform": "OS で絞り込む",

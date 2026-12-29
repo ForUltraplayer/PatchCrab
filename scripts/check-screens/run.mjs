@@ -1673,7 +1673,7 @@ async function checkVersions(lang, theme, size) {
   await click("[data-testid=choose-version]");
   await sleep(120);
   await reveal("[data-testid=version-switch]");
-  await shot("version-error", (await count("[data-testid=version-error]")) === 1, "릴리스를 읽지 못한 까닭이 없음");
+  await shot("version-error", (await text("[data-testid=version-error]")) === words("version_pick.error").replace("{detail}", "HTTP 503"), "릴리스를 읽지 못한 까닭이 없음");
 
   // 설치할 버전 고르기
   const fresh = { ...STAGE2.inspection, installed: [] };
@@ -1704,6 +1704,8 @@ async function checkVersions(lang, theme, size) {
   const cards = () => evaluate("[...document.querySelectorAll('[data-testid=discover-card]')].map((e) => e.dataset.repo.split('/')[1].slice(0, 12)).join()");
   await shot("discover-trending", (await cards()) === "clip-board-h,canvas-note,a-repository", `급상승 목록이 다름: ${await cards()}`);
   expect(name("discover-trending"), (await count("[data-testid=new-repo]")) === 1 && (await count("[data-testid=discover-installed]")) === 1 && (await count("[data-testid=discover-localized]")) === 1 && (await count("[data-testid=discover-readme]")) === 3, "새 저장소, 설치됨, 언어별 README, README 중 다른 것이 있음");
+  const rows = await evaluate("new Set([...document.querySelectorAll('[data-repo=\"sample-tools/clip-board-history\"] button')].map((e) => e.offsetTop)).size");
+  expect(name("discover-trending"), size[0] !== 1280 || rows === 1, `README가 둘인 카드의 단추가 ${rows}줄임`);
   expect(name("discover-trending"), (await count("[data-testid=discover-view] img")) === 0, "외부 그림을 불러옴");
   expect(name("discover-trending"), await evaluate("document.querySelector('[data-testid=discover-list]').clientWidth >= document.querySelector('[data-testid=discover-list]').scrollWidth"), "카드가 가로로 넘침");
   await click("[data-feed=new]");
@@ -1729,7 +1731,7 @@ async function checkVersions(lang, theme, size) {
   await mock({ inspect_repo: VERSIONED.mismatch });
   await click("[data-repo='sample-tools/clip-board-history'] [data-testid=discover-review]");
   await sleep(150);
-  await shot("discover-mismatch", (await count("[data-testid=install-review]")) === 0 && (await count("[data-testid=install-versions]")) === 0 && (await text("[data-testid=cautions]")) === words("core.caution_repo_mismatch"), "다른 저장소로 바뀌었는데 설치할 수 있음");
+  await shot("discover-mismatch", (await count("[data-testid=install-review]")) === 0 && (await count("[data-testid=install-versions]")) === 0 && (await count("[data-testid=install-asset]")) === 0 && (await text("[data-testid=cautions]")) === words("core.caution_repo_mismatch"), "다른 저장소로 바뀌었는데 설치할 수 있음");
   await go("versions", "&view=discover");
   await click("[data-testid=discover-show]");
   expect(name("discover-show"), (await text(".ak-detail-pane h2")) === "Canvas Note" && (await count("[data-testid=discover-view]")) === 0, "설치된 프로그램으로 이동하지 않음");
@@ -1737,7 +1739,7 @@ async function checkVersions(lang, theme, size) {
   await go("catalogold", "&view=discover");
   await mock({ open_catalog: VERSIONED.catalog });
   expect(name("discover-expired"), (await count("[data-feed=trending]")) === 0, "내용이 없는 목록이 보임");
-  await shot("discover-expired", (await count("[data-testid=discover-expired]")) === 1 && (await count("[data-testid=discover-problem]")) === 1 && (await text("[data-testid=discover-removed]")).includes("Photo Sorter") && (await count("[data-testid=discover-card]")) > 0, "지난 목록의 안내가 없거나 목록이 사라짐");
+  await shot("discover-expired", (await count("[data-testid=discover-expired]")) === 1 && (await count("[data-testid=discover-problem]")) === 1 && (await text("[data-testid=discover-removed]")).includes(words("catalog_removed_reason.archived_or_removed")) && (await count("[data-testid=discover-card]")) > 0, "지난 목록의 안내가 없거나 목록이 사라짐");
   await click("[data-testid=discover-refresh]");
   expect(name("discover-expired"), (await sent("open_catalog"))[0]?.refresh === true && (await count("[data-testid=discover-expired]")) === 0, "새 목록을 받지 않음");
 }

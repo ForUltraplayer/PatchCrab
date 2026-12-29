@@ -437,7 +437,7 @@ function ItemWarnings({
 
       {open &&
         item.switch?.cautions?.map((caution) => (
-          <Warning key={caution.code} severe={caution.code === "downgrade" || caution.code === "known_vulnerability"} testId={`switch-${caution.code}`}>
+          <Warning key={caution.code} severe={caution.code === "known_vulnerability"} testId={`switch-${caution.code}`}>
             {messageText(caution.message_i18n, caution.message)}
           </Warning>
         ))}

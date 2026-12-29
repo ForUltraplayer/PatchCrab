@@ -105,6 +105,12 @@ function isMessage(value: unknown): value is Message {
   return typeof value === "object" && value !== null && "code" in value;
 }
 
+/** 목록에서 빠진 이유. 이 버전이 모르는 코드는 적힌 그대로 쓴다. */
+export function removedReasonText(code: string): string {
+  const key = `catalog_removed_reason.${code}`;
+  return key in CATALOGS[current] ? t(key as TextKey) : code;
+}
+
 export function errorText(error: unknown): string {
   if (isMessage(error)) return messageText(error) || error.code;
   return error instanceof Error ? error.message : String(error);

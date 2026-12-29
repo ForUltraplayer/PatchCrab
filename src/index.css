@@ -306,6 +306,20 @@ body {
   contain-intrinsic-size: auto 170px;
 }
 
+/* 언어별 README가 있으면 단추가 셋이다. 1280px 창의 카드에서 한 줄에 들어가게 여백을 줄인다. */
+.ak-discover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: auto;
+  padding-block-start: 4px;
+}
+
+.ak-discover-actions .ak-btn-sm {
+  padding-inline: 8px;
+}
+
 .ak-discover-time {
   display: inline-flex;
   flex-wrap: wrap;

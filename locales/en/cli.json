@@ -303,7 +303,7 @@
   "help.releases.target": "owner/repo, GitHub link, or app ID",
   "help.releases.limit": "Releases per page (up to 30)",
   "help.releases.prerelease": "Also show prereleases",
-  "help.discover": "Browse a list of GitHub apps (uses no GitHub API calls and runs nothing)",
+  "help.discover": "Browse a list of GitHub apps (uses no GitHub API calls)",
   "help.discover.feed": "Which list to show",
   "help.discover.category": "Filter by category",
   "help.discover.platform": "Filter by operating system",

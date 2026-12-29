@@ -3,11 +3,11 @@
  * @brief 찾기 화면: GitHub 프로그램 목록을 종류, 분류, 운영체제로 거르고 설치 전 확인 창을 엶
  */
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink, RefreshCw, Star } from "lucide-react";
+import { RefreshCw, Star } from "lucide-react";
 import { openCatalog, openExternalUrl } from "../api.ts";
 import { DEFAULT_FILTER, SYSTEMS, activeFeed, blurb, findItems, shownFeeds, systemLabels, type DiscoverFilter, type System } from "../discover.ts";
 import { formatDateShort, formatDateTime, safeHttpsUrl } from "../format.ts";
-import { currentLanguage, errorText, messageText, t } from "../i18n.ts";
+import { currentLanguage, errorText, messageText, removedReasonText, t } from "../i18n.ts";
 import type { CatalogCategory, CatalogItem, CatalogView, InventorySnapshot } from "../types.ts";
 import { ActionButton, Banner } from "./DialogParts.tsx";
 
@@ -19,8 +19,7 @@ function DiscoverCard({ item, onInstall, onShowApp }: { item: CatalogItem; onIns
   const change = item.stars_delta_7d ?? 0;
   const link = (label: string, url: string, testId: string) => (
     <ActionButton small data-testid={testId} aria-label={`${label}: ${item.repo}`} onClick={() => void openExternalUrl(url)}>
-      <ExternalLink aria-hidden="true" size={12} />
-      <span>{label}</span>
+      {label}
     </ActionButton>
   );
   return (
@@ -64,7 +63,7 @@ function DiscoverCard({ item, onInstall, onShowApp }: { item: CatalogItem; onIns
           </span>
         )}
       </div>
-      <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+      <div className="ak-discover-actions">
         {item.installed ? (
           <>
             <ActionButton small data-testid="discover-show" onClick={() => onShowApp(item.installed!.app_id)}>
@@ -75,12 +74,18 @@ function DiscoverCard({ item, onInstall, onShowApp }: { item: CatalogItem; onIns
             </span>
           </>
         ) : (
-          <ActionButton small data-testid="discover-review" aria-label={`${t("discover.review")}: ${item.repo}`} style={{ borderColor: "var(--a-accent)", color: "var(--a-accent)" }} onClick={() => onInstall(item)}>
+          <ActionButton
+            small
+            data-testid="discover-review"
+            aria-label={`${t("discover.review")}: ${item.repo}`}
+            style={item.fits_this_pc ? { borderColor: "var(--a-accent)", color: "var(--a-accent)" } : undefined}
+            onClick={() => onInstall(item)}
+          >
             {t("discover.review")}
           </ActionButton>
         )}
-        {localized && link(`README (${t(`language.${language}`)})`, localized, "discover-localized")}
-        {link(t("discover.readme"), `https://github.com/${item.repo}#readme`, "discover-readme")}
+        {localized && link(t("discover.readme_localized", { language: t(`language.${language}`) }), localized, "discover-localized")}
+        {link(t(localized ? "discover.readme_original" : "discover.readme"), `https://github.com/${item.repo}#readme`, "discover-readme")}
       </div>
     </li>
   );
@@ -228,12 +233,12 @@ export function DiscoverView({
                 </ActionButton>
               }
             >
-              {t("discover.removed", { name: removed.app_name, repo: removed.repo })} {removed.reason}
+              {t("discover.removed", { name: removed.app_name, repo: removed.repo, reason: removedReasonText(removed.reason) })}
             </Banner>
           ))}
           {view.is_expired && <Banner data-testid="discover-expired">{t("discover.expired")}</Banner>}
           {problem && (
-            <Banner role="alert" data-testid="discover-problem">
+            <Banner role="alert" tone="error" data-testid="discover-problem">
               {problem}
             </Banner>
           )}

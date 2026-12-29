@@ -290,6 +290,7 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
               chosen={chosen}
               asset={asset}
               busy={working !== null}
+              refused={refused}
               packageName={packageName}
               versions={
                 refused ? null : choosing || inspection.requested_tag ? (
@@ -438,6 +439,7 @@ function Findings({
   chosen,
   asset,
   busy,
+  refused,
   packageName,
   versions,
   onPackage,
@@ -449,6 +451,8 @@ function Findings({
   chosen: RepoInspection["assets"][number] | undefined;
   asset: string;
   busy: boolean;
+  /** 설치할 수 없는 저장소라 파일을 고를 것이 없음 */
+  refused: boolean;
   packageName: string;
   /** 버전을 고르는 칸이나 그것을 여는 단추 */
   versions: ReactNode;
@@ -518,7 +522,7 @@ function Findings({
 
       {versions}
 
-      {usable.length > 1 && (
+      {usable.length > 1 && !refused && (
         <label className="flex flex-col gap-1">
           <span className="font-medium">{t("install.file")}</span>
           <select data-testid="install-asset" className="ak-select w-full" disabled={busy} value={asset || found.recommended_asset || ""} onChange={(e) => onAsset(e.target.value)}>

@@ -101,7 +101,8 @@ fn print_view(lang: Lang, found: &CatalogView) {
         print_warning(lang, tr!(lang, "discover.expired"));
     }
     for gone in &found.removed_installed {
-        let text = tr!(lang, "discover.removed", name = &gone.app_name, id = &gone.app_id, repo = &gone.removed.repo, reason = &gone.removed.reason);
+        let reason = label(lang, "catalog_removed_reason", &gone.removed.reason);
+        let text = tr!(lang, "discover.removed", name = &gone.app_name, id = &gone.app_id, repo = &gone.removed.repo, reason = reason);
         print_warning(lang, text);
     }
     found.entries.iter().for_each(|item| print_item(lang, item));
@@ -118,4 +119,19 @@ pub async fn run(paths: &AppPaths, lang: Lang, json: bool, args: DiscoverArgs) -
         print_view(lang, &found);
     }
     Ok(EXIT_OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removal_reasons_are_shown_in_words() {
+        for lang in Lang::ALL {
+            for code in ["archived_or_removed", "blocked", "no_installable_asset"] {
+                assert!(!label(lang, "catalog_removed_reason", &code).contains(code), "{lang:?} {code}");
+            }
+            assert_eq!(label(lang, "catalog_removed_reason", &"added_later"), "added_later");
+        }
+    }
 }
