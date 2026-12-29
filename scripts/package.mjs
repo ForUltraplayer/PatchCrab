@@ -9,6 +9,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fixDebVersion } from "./deb-version.mjs";
 import { writeNotices } from "./notices.mjs";
 
 const ROOT = path.join(import.meta.dirname, "..");
@@ -73,6 +74,7 @@ const made = WINDOWS
       [bundled("deb", ".deb"), target(`linux_${ARCH}.deb`)],
       [bundled("appimage", ".AppImage"), target(`linux_${ARCH}.AppImage`)],
     ];
+made.filter(([from]) => from.endsWith(".deb")).forEach(([from]) => fixDebVersion(from, VERSION));
 made.forEach(([from, to]) => fs.copyFileSync(from, to));
 const files = made.map(([, to]) => to);
 

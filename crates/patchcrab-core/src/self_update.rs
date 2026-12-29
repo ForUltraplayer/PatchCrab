@@ -4,6 +4,7 @@
 //! 다른 프로그램의 업데이트와 달리 실행 중인 자신을 바꾼다. 설치 형태를 확실히 알 때만 진행하고,
 //! 개발용으로 빌드한 파일이나 모르는 위치의 파일은 바꾸지 않는다.
 
+use crate::detect::system::apt;
 use crate::detect::{self, registry};
 use crate::github::GitHubClient;
 use crate::inspect::{NextStep, release_version};
@@ -15,6 +16,7 @@ use crate::update::{UpdateRuntime, asset};
 use crate::{PatchCrabError, Result, product, split_full_name, version};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -83,6 +85,8 @@ pub enum SelfUpdateBlock {
     FolderNotWritable,
     /// 지난번에 바꾸던 파일이 남아 있어, 되돌리기 전에는 새로 바꾸지 않음
     RecoveryNeeded,
+    /// 설치된 `.deb`의 버전을 Debian이 새 버전보다 높게 봄
+    PackageOrder,
     SystemConflict,
     ElevationMissing,
     UserCancelled,
@@ -206,6 +210,12 @@ async fn linux_install(exe: &Path, runtime: &UpdateRuntime) -> Option<OwnInstall
     is_own_package(&owner).then(|| own(OwnForm::Deb)).flatten()
 }
 
+/// 설치된 이 프로그램의 패키지 버전
+async fn own_deb_version(tools: &detect::system::Tools) -> Option<String> {
+    let shown = tools.read("dpkg-query", &["--show", "--showformat=${Version}", product::DEB_PACKAGE]).await.ok()?;
+    Some(shown.trim().to_string()).filter(|version| !version.is_empty())
+}
+
 /// `dpkg-query --search`의 출력에서 파일의 주인이 이 프로그램의 패키지인지 읽는다.
 /// `patch-crab: /usr/bin/pcrab`, CPU가 다르면 `patch-crab:arm64: /usr/bin/pcrab`
 fn is_own_package(owner: &str) -> bool {
@@ -275,15 +285,22 @@ pub async fn prepare_self_update_with(
     let own = host.install(runtime).await;
     let repo = product::REPOSITORY.trim_start_matches("https://github.com/");
     let (owner, name) = split_full_name(repo).ok_or_else(|| PatchCrabError::InvalidInput(msg!(RepoInputInvalid)))?;
-    let release = client.find_release(owner, name, None, None, false).await.map_err(PatchCrabError::GitHub)?.release;
+    let release = client.find_stable_release(owner, name).await.map_err(PatchCrabError::GitHub)?;
     let latest = release.as_ref().map(release_version);
     let update_available =
         latest.as_deref().is_some_and(|latest| version::compare_versions(&host.version, latest) == version::VersionCompare::Older);
 
+    // Debian은 `0.2.0-rc.1`을 `0.2.0`보다 높게 본다. apt는 낮은 버전으로 바꾸는 일을 스스로 하지 않으므로 직접 하는 방법을 알린다.
+    let installed_deb = match &own {
+        Ok(OwnInstall { form: OwnForm::Deb, .. }) => own_deb_version(&runtime.system().tools).await,
+        _ => None,
+    };
+    let outranks = |latest: &str| installed_deb.as_deref().is_some_and(|installed| apt::compare_versions(installed, latest) == Ordering::Greater);
     let picked = match (&own, &release, &latest) {
         (_, None, _) | (_, _, None) => Err(SelfUpdateBlock::NoRelease),
         _ if !update_available => Err(SelfUpdateBlock::UpToDate),
         (Err(block), ..) => Err(*block),
+        (_, _, Some(latest)) if outranks(latest) => Err(SelfUpdateBlock::PackageOrder),
         (Ok(own), Some(release), Some(latest)) => pick(client, release, &own.form.asset_name(latest, host.arch)).await?,
     };
     let min_days = crate::load_config(paths)?.min_release_age_days;
@@ -300,9 +317,19 @@ pub async fn prepare_self_update_with(
         SelfUpdateBlock::AssetMissing => msg!(SelfAssetMissing),
         SelfUpdateBlock::ChecksumMissing => msg!(SelfChecksumMissing),
         SelfUpdateBlock::ChecksumConflict => msg!(SelfChecksumConflict),
+        SelfUpdateBlock::PackageOrder => {
+            msg!(SelfPackageOrder, installed = installed_deb.as_deref().unwrap_or_default(), latest = latest.as_deref().unwrap_or_default())
+        }
         _ => msg!(SelfUnknownInstall),
     });
-    let next = block_code.filter(|_| update_available).map(|_| msg!(NextOpenReleasePage));
+    let next = block_code.filter(|_| update_available).map(|block| match block {
+        SelfUpdateBlock::PackageOrder => {
+            let file = OwnForm::Deb.asset_name(latest.as_deref().unwrap_or_default(), host.arch);
+            let command = format!("sudo apt-get install --allow-downgrades ./{file}");
+            msg!(NextSelfDowngradeDeb, file = file, command = command)
+        }
+        _ => msg!(NextOpenReleasePage),
+    });
     let plan_id = format!("self-{}-{}", now.format("%Y%m%d%H%M%S%3f"), std::process::id());
     let run = format!("{} self-update --plan {plan_id} --yes", product::COMMAND);
     let next_steps = match block_code {

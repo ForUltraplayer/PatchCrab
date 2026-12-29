@@ -1477,6 +1477,7 @@ export type SelfUpdateBlock =
   | "app_running"
   | "folder_not_writable"
   | "recovery_needed"
+  | "package_order"
   | "system_conflict"
   | "elevation_missing"
   | "user_cancelled";

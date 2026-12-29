@@ -516,8 +516,8 @@ impl Run<'_> {
             .await
             .map_err(|e| Stop::new(None, e, msg!(NextSystemRetry, manager = "apt")))?;
         // 끝났다는 종료 코드만으로 정하지 않고 등록된 버전을 다시 읽는다.
-        let installed = runner.tools.read("dpkg-query", &["--show", "--showformat=${Version}", product::DEB_PACKAGE]).await.unwrap_or_default();
-        if done.succeeded() && version::same_version(installed.trim(), self.to) {
+        let installed = super::own_deb_version(&runner.tools).await;
+        if done.succeeded() && installed.is_some_and(|installed| version::same_version(&installed, self.to)) {
             return Ok(());
         }
         let problem = system::explain(SystemManager::Apt, &done);

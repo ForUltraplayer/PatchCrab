@@ -158,6 +158,9 @@ pub fn parse_version(raw: &str) -> Result<ParsedVersion, Message> {
     }
 
     let core = core.trim();
+    // Debian 패키지는 시험판을 `1.0.0~rc.1`로 적는다. `~ubuntu22.04`처럼 배포판을 적은 것은 시험판이 아니다.
+    let unified = core.split_once('~').filter(|(_, rest)| is_prerelease_tag(rest)).map(|(number, rest)| format!("{number}-{rest}"));
+    let core = unified.as_deref().unwrap_or(core);
     // 1.0.0rc1 / 2.3.1b2 형태 보정
     if let Some(caps) = INLINE_PRE_RE.captures(&core.to_ascii_lowercase()) {
         let segments = parse_numeric_segments(&caps[1])?;
@@ -524,6 +527,8 @@ mod tests {
 
     #[test]
     fn compares_prerelease_and_revision_versions() {
+        assert_eq!(compare_versions("0.2.0~rc.1", "0.2.0"), VersionCompare::Older);
+        assert!(same_version("0.2.0~rc.1", "0.2.0-rc.1") && !same_version("0.2.0~rc.1", "0.2.0"));
         assert_eq!(
             compare_versions("1.0.0-rc.1", "1.0.0"),
             VersionCompare::Older

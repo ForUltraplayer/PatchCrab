@@ -49,11 +49,15 @@ struct Release {
     has_sums: bool,
     has_file: bool,
     digest: Option<String>,
+    /// GitHub가 `latest`로 답하는 시험판의 태그와 시험판 표시. 태그가 비어 있으면 정식판이 없다고 답한다.
+    prerelease: Option<(&'static str, bool)>,
+    /// 시험판만 있음
+    only_prerelease: bool,
 }
 
 impl Release {
     fn new(body: Vec<u8>) -> Self {
-        Self { version: "0.3.0", age_days: 30, body, sums: None, has_sums: true, has_file: true, digest: None }
+        Self { version: "0.3.0", age_days: 30, body, sums: None, has_sums: true, has_file: true, digest: None, prerelease: None, only_prerelease: false }
     }
 }
 
@@ -82,16 +86,29 @@ impl Pc {
         let base = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
         let own = base.clone();
         let (tag, digest, body) = (format!("v{}", release.version), release.digest, release.body);
+        let (prerelease, only_prerelease) = (release.prerelease, release.only_prerelease);
         let url = serve(move |path| {
             let base = own.get().cloned().unwrap_or_default();
             let asset = |name: &str, size: usize, to: &str, digest: &Option<String>| json!({"name": name, "size": size,
                 "browser_download_url": format!("{base}/{to}"), "digest": digest.as_ref().map(|d| format!("sha256:{d}"))});
             let assets: Vec<_> = [release.has_file.then(|| asset(&file, body.len(), "file", &digest)), release.has_sums.then(|| asset(CHECKSUM_FILE, sums.len(), "sums", &None))]
                 .into_iter().flatten().collect();
+            let release = |tag: &str, prerelease: bool| json!({"tag_name": tag, "name": null, "published_at": published, "prerelease": prerelease,
+                "draft": false, "html_url": format!("{}/releases/tag/{tag}", product::REPOSITORY), "body": null, "assets": assets});
             match path {
                 "/repos/ForUltraplayer/PatchCrab" => (200, json!({"full_name": "ForUltraplayer/PatchCrab", "html_url": product::REPOSITORY}).to_string().into_bytes()),
-                "/repos/ForUltraplayer/PatchCrab/releases/latest" => (200, json!({"tag_name": tag, "name": null, "published_at": published, "prerelease": false,
-                    "draft": false, "html_url": format!("{}/releases/tag/{tag}", product::REPOSITORY), "body": null, "assets": assets}).to_string().into_bytes()),
+                "/repos/ForUltraplayer/PatchCrab/releases/latest" => match prerelease {
+                    None => (200, release(&tag, false).to_string().into_bytes()),
+                    Some(("", _)) => (404, b"{}".to_vec()),
+                    Some((latest, flag)) => (200, release(latest, flag).to_string().into_bytes()),
+                },
+                path if path.starts_with("/repos/ForUltraplayer/PatchCrab/releases?") => {
+                    let newer = prerelease.map(|(latest, flag)| release(if latest.is_empty() { "v0.9.0-beta.1" } else { latest }, flag));
+                    // `latest`가 없을 때는 목록의 첫 정식판을, 있을 때는 가장 높은 정식판을 쓴다. 이전 버전의 수정판은 늦게 올라올 수 있다.
+                    let old = |at_front: bool| (prerelease.is_some_and(|(latest, _)| latest.is_empty()) != at_front).then(|| release("v0.1.0", false));
+                    let stable = [old(true), Some(release(&tag, false)), old(false)].into_iter().flatten().filter(|_| !only_prerelease);
+                    (200, json!(newer.into_iter().chain(stable).collect::<Vec<_>>()).to_string().into_bytes())
+                }
                 "/file" => (200, body.clone()),
                 "/sums" => (200, sums.clone().into_bytes()),
                 _ => (404, b"{}".to_vec()),
@@ -348,6 +365,20 @@ fn only_the_own_package_makes_it_a_deb() {
     }
 }
 
+/// 시험판으로는 스스로 업데이트하지 않는다. GitHub에 시험판으로 표시했는지, 태그에만 적혀 있는지와 관계없이 이전 정식판을 찾는다.
+#[tokio::test]
+async fn a_prerelease_is_never_offered() {
+    for prerelease in [("v0.4.0-rc.1", false), ("v0.4.0", true), ("v0.4.0-rc.1", true), ("", true), ("", false)] {
+        let release = |version, only_prerelease| Release { version, prerelease: Some(prerelease), only_prerelease, ..Release::new(portable_zip("PatchCrab 0.3.0")) };
+        let plan = Pc::new(OwnForm::WindowsPortable, release("0.3.0", false)).await.plan().await;
+        assert_eq!((plan.block_code, plan.latest_version.as_deref()), (None, Some("0.3.0")), "{prerelease:?}");
+        let plan = Pc::new(OwnForm::WindowsPortable, release("0.2.0", false)).await.plan().await;
+        assert_eq!((plan.block_code, plan.update_available), (Some(SelfUpdateBlock::UpToDate), false), "{prerelease:?}");
+        let plan = Pc::new(OwnForm::WindowsPortable, release("0.3.0", true)).await.plan().await;
+        assert_eq!((plan.block_code, plan.latest_version, plan.asset), (Some(SelfUpdateBlock::NoRelease), None, None), "{prerelease:?}");
+    }
+}
+
 /// apt와 dpkg가 없는 PC에서도 계획은 세우고, 받은 파일을 읽지 못하면 설치하지 않는다.
 #[tokio::test]
 async fn a_deb_copy_plans_its_own_package_and_refuses_what_it_cannot_read() {
@@ -418,6 +449,23 @@ printf '%s\n' "$*" >> "$D/log"
         assert!(log.len() == 1 && log[0].starts_with("install -y ") && log[0].contains("--no-remove") && log[0].ends_with("PatchCrab_0.3.0_linux_x64.deb"), "{log:?}");
         assert!(pc.settle("0.3.0").unwrap().updated);
         assert_eq!(pc.history(), [HistoryOutcome::Succeeded]);
+    }
+
+    /// Debian은 `-rc.1`을 정식판보다 높게, `~rc.1`을 낮게 본다.
+    #[tokio::test]
+    async fn a_prerelease_that_outranks_the_release_is_moved_by_hand() {
+        let (mut pc, runtime) = pc("patch-crab\n0.3.0\namd64\n").await;
+        pc.host.version = "0.3.0-rc.1".into();
+        write(&pc, "version", "0.3.0-rc.1");
+        let plan = pc.plan_with(&runtime).await;
+        assert_eq!((plan.block_code, plan.update_available), (Some(SelfUpdateBlock::PackageOrder), true));
+        assert!(plan.next_action.unwrap().ends_with("sudo apt-get install --allow-downgrades ./PatchCrab_0.3.0_linux_x64.deb"));
+
+        write(&pc, "version", "0.3.0~rc.1");
+        let plan = pc.plan_with(&runtime).await;
+        assert_eq!(plan.block_code, None);
+        let done = pc.run_with(&plan, NONE, RunControl::default(), runtime).await;
+        assert_eq!(done.outcome, SelfUpdateOutcome::Updated, "{}", done.reason);
     }
 
     #[tokio::test]

@@ -1485,6 +1485,26 @@ impl GitHubClient {
         Ok(FoundRelease { prerelease_only: release.is_some(), release, packages: Vec::new() })
     }
 
+    /// 가장 높은 정식 릴리스. 시험판만 있으면 없는 것으로 본다.
+    /// GitHub의 `latest`는 올린 사람이 표시한 값을 따르므로, 시험판 표시를 빠뜨린 `-rc.1` 태그도 여기서 거른다.
+    pub async fn find_stable_release(&self, owner: &str, repo: &str) -> Result<Option<ReleaseInfo>, Message> {
+        let is_stable = |r: &ReleaseInfo| !r.prerelease && version::parse_version(r.version_raw()).is_ok_and(|v| v.prerelease.is_none()) && !version::is_prerelease_tag(&r.tag_name);
+        let latest = self.find_release(owner, repo, None, None, false).await?.release;
+        if latest.as_ref().is_none_or(is_stable) {
+            return Ok(latest);
+        }
+        let listed = self.fetch_release_page(owner, repo, 1).await.map_err(fetch_message)?;
+        Ok(listed
+            .into_iter()
+            .filter(|r| !r.draft)
+            .map(|r| to_release_info(r, Utc::now(), self.allow_insecure_for_tests))
+            .filter(is_stable)
+            .reduce(|best, r| match version::compare_versions(best.version_raw(), r.version_raw()) {
+                version::VersionCompare::Older => r,
+                _ => best,
+            }))
+    }
+
     /// HTTPS 텍스트 파일(체크섬 목록 등)을 최대 바이트 상한 내에서 읽는다.
     pub async fn fetch_text_https(&self, url: &str, max_bytes: usize) -> Result<String, Message> {
         let mut current = self.validate_url(url)?;
