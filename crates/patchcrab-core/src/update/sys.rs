@@ -663,14 +663,20 @@ impl ProcessWatch {
 
     /// 제거 · 설치 프로그램이 아직 실행 중인지 확인한다. 설치가 끝난 뒤 실행된 프로그램 자신은 세지 않는다.
     pub fn is_busy(&self) -> bool {
+        self.is_busy_in(self.dir.as_deref())
+    }
+
+    /// 설치하기 전에는 폴더를 몰랐던 프로그램. 등록된 뒤에 그 폴더를 넘긴다.
+    pub fn is_busy_outside(&self, program_dir: Option<&Path>) -> bool {
+        self.is_busy_in(program_dir.map(|dir| folder_key(&dir.to_string_lossy())).as_deref())
+    }
+
+    fn is_busy_in(&self, dir: Option<&str>) -> bool {
         self.family.0.keys().any(|pid| {
             let Some(image) = process_image_path(*pid) else {
                 return true;
             };
-            let in_program_dir = self
-                .dir
-                .as_ref()
-                .is_some_and(|dir| key(&image).starts_with(dir.as_str()));
+            let in_program_dir = dir.is_some_and(|dir| key(&image).starts_with(dir));
             !in_program_dir || is_helper_exe(Path::new(&image))
         })
     }

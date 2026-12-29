@@ -163,3 +163,56 @@ async fn an_installed_program_is_updated_instead() {
     let other = look(&client, "acme/sample", InspectOptions::default(), &[installed("Sample", Some("other/sample"))]).await;
     assert_eq!((codes(&other), other.installed.len()), (vec![], 0));
 }
+
+/// 저장소 이름과 패키지 이름이 다르면 두 이름으로 고른 파일이 다를 수 있다. 확인한 파일과 해시를 계획에서도 그대로 쓴다.
+#[tokio::test]
+async fn the_plan_uses_the_file_and_hash_that_were_checked() {
+    use crate::install::{InstallOptions, plan_from};
+    let (by_repo, by_package) = (format!("sample-{PLATFORM}.zip"), format!("tool-ui-{PLATFORM}.zip"));
+    let latest = release("tool-ui@1.0.0", 30, &[&by_repo, &by_package]);
+    for list in [vec![latest.clone()], vec![latest.clone(), release("tool@3.0.0", 60, &[&by_repo])]] {
+        let several = list.len() > 1;
+        let client = github(repo(json!({})), Some(latest.clone()), list).await;
+        let target = RepoTarget { package: several.then(|| "tool-ui".into()), ..RepoTarget::parse("acme/sample").unwrap() };
+        let found = inspect_with(&client, &AppConfig::default(), &[], &target, &InspectOptions::default()).await.unwrap();
+        assert_eq!((found.package.as_deref(), found.recommended_asset.as_deref()), (Some("tool-ui"), Some(by_package.as_str())));
+        let hash = found.verification.clone();
+        assert_eq!(hash.as_ref().unwrap().expected_sha256, Some("b".repeat(64)));
+        let plan = plan_from(found, &target, &InstallOptions::default(), &AppConfig::default());
+        let asset = plan.asset.unwrap();
+        assert_eq!((asset.name, asset.digest, plan.verification, plan.name.as_str()), (by_package.clone(), Some("b".repeat(64)), hash, "tool-ui"));
+        assert!(asset.download_url.ends_with(&by_package));
+    }
+}
+
+/// 한 저장소에서 나온 다른 패키지는 따로 설치할 수 있다.
+#[tokio::test]
+async fn another_package_of_the_same_repo_can_be_installed() {
+    let file = format!("tool-ui-{PLATFORM}.zip");
+    let list = vec![release("tool-ui@1.0.0", 30, &[&file]), release("tool@3.0.0", 60, &[&file])];
+    let client = github(repo(json!({})), Some(list[0].clone()), list).await;
+    let linked = |name: &str, package: Option<&str>| {
+        let mut app = installed(name, Some("acme/sample"));
+        app.github.as_mut().unwrap().package = package.map(Into::into);
+        app
+    };
+    let look = async |package: Option<&str>, app: AppEntry| {
+        let target = RepoTarget { package: package.map(Into::into), ..RepoTarget::parse("acme/sample").unwrap() };
+        let found = inspect_with(&client, &AppConfig::default(), &[app], &target, &InspectOptions::default()).await.unwrap();
+        (codes(&found), found.installed.first().map(|m| m.matched_by), found.installable)
+    };
+    let ui = Some("tool-ui");
+    assert_eq!(look(ui, linked("Anything", ui)).await, (vec![CautionCode::AlreadyInstalled], Some(MatchedBy::Repo), false));
+    assert_eq!(look(ui, linked("Tool-UI", None)).await, (vec![CautionCode::AlreadyInstalled], Some(MatchedBy::Repo), false));
+    assert_eq!(look(ui, linked("Anything", Some("tool"))).await, (vec![], None, true));
+    assert_eq!(look(ui, linked("Tool", None)).await, (vec![], None, true));
+    // 어느 패키지인지 알 수 없으면 막지 않고 확인하게 한다.
+    assert_eq!(look(ui, linked("Anything", None)).await, (vec![CautionCode::SameRepo], Some(MatchedBy::SameRepo), true));
+    let undecided = look(None, linked("Tool", Some("tool"))).await;
+    assert_eq!((undecided.1, undecided.2), (Some(MatchedBy::SameRepo), false), "패키지를 고르기 전");
+
+    // 실행하기 직전에도 같은 규칙으로 다시 본다.
+    let again = |package, app| find_installed(&[app], "acme/sample", "acme/sample", package, &[]).iter().any(|m| m.matched_by == MatchedBy::Repo);
+    assert!(again(ui, linked("Anything", ui)) && again(None, linked("Anything", None)));
+    assert!(!again(ui, linked("Anything", Some("tool"))));
+}

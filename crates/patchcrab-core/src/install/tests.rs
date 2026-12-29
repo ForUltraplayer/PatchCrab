@@ -267,6 +267,98 @@ async fn an_installer_is_registered_from_what_it_added() {
     assert_eq!(pc.left(), Vec::<String>::new());
 }
 
+/// 이름이 다른 등록에는 저장소와 설치 기록을 연결하지 않는다. 하나뿐이어도 런타임이나 그사이 업데이트된 다른 프로그램일 수 있다.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_entry_that_may_be_another_app_is_not_linked() {
+    let pc = Pc::new("Sample-1.2.0-setup.exe", b"MZ installer".to_vec(), 30, None).await;
+    let plan = pc.plan(InstallOptions::default()).await;
+    let run = "echo x>\"%~dp0done.txt\"\r\nexit /b 0";
+    let other = |name: &str| RegistryRawEntry { publisher: Some("Someone".into()), ..entry(name, "3") };
+    let helper = RegistryRawEntry { publisher: Some("Someone".into()), ..entry("Sample", "9") };
+    for (new, shown) in [
+        (vec![other("Microsoft Runtime")], "Microsoft Runtime"),
+        (vec![other("Sampler Pro")], "Sampler Pro"),
+        (vec![other("Runtime A"), other("Runtime B")], "Runtime A, Runtime B"),
+        (vec![entry("Sample 1.2.0", "1.2.0"), helper], "Sample 1.2.0, Sample"),
+    ] {
+        let done = pc.run(&plan, ALL, fake_installer(&pc, run, new)).await;
+        assert_eq!((done.outcome, done.reason_i18n.code, done.app_id), (HistoryOutcome::NeedsVerification, MessageCode::InstallEntryUnclear, None), "{shown}");
+        assert!(done.reason.ends_with(shown), "{}", done.reason);
+        assert!(pc.apps().is_empty() && crate::load_config(&pc.paths).unwrap().links.is_empty());
+        fs::remove_file(pc.dir.path().join("done.txt")).unwrap();
+    }
+    // 이름의 일부만 같아도 게시자가 저장소의 주인이면 이 프로그램이다.
+    let done = pc.run(&plan, ALL, fake_installer(&pc, run, vec![other("Runtime A"), entry("Acme Sample Desktop", "1.2.0")])).await;
+    assert_eq!((done.outcome, pc.apps()[0].name.as_str()), (HistoryOutcome::Succeeded, "Acme Sample Desktop"), "{}", done.reason);
+}
+
+/// 설치 파일이 먼저 끝나도 뒤에서 설치하는 프로세스가 끝난 뒤의 등록을 읽는다.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_entry_is_not_settled_while_the_setup_is_still_working() {
+    let pc = Pc::new("Sample-1.2.0-setup.exe", b"MZ installer".to_vec(), 30, None).await;
+    let plan = pc.plan(InstallOptions::default()).await;
+    let child = "start \"\" /b cmd /c \"ping -n 3 127.0.0.1 >nul & echo x>\"%~dp0final.txt\"\"\r\nping -n 2 127.0.0.1 >nul\r\nexit /b 0";
+    let last = pc.dir.path().join("final.txt");
+    let runtime = UpdateRuntime {
+        read_registry: Some(Arc::new(move || vec![entry("Sample", if last.exists() { "1.2.0" } else { "0.1" })])),
+        ..fake_installer(&pc, child, vec![])
+    };
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let read = runtime.read_registry.clone().unwrap();
+    // 설치하기 전에는 등록이 없다.
+    let runtime = UpdateRuntime { read_registry: Some(Arc::new(move || if first.swap(false, Ordering::Relaxed) { vec![] } else { read() })), ..runtime };
+    let done = pc.run(&plan, ALL, runtime).await;
+    assert_eq!((done.outcome, done.installed_version.as_deref()), (HistoryOutcome::Succeeded, Some("1.2.0")), "{}", done.reason);
+}
+
+/// `.deb`를 읽거나 모의 실행하는 동안 취소하면 apt로 아무것도 바꾸지 않는다.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn cancelling_while_a_deb_is_checked_never_starts_apt() {
+    use crate::update::system::{Elevation, SystemRunner};
+    for script in ["dpkg-deb", "apt-get"] {
+        let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "amd64" };
+        let deb = format!("sample\n1.2.0\n{arch}\n");
+        let pc = Pc::new(&format!("sample_1.2.0_{arch}.deb"), deb.into_bytes(), 30, None).await;
+        let plan = pc.plan(InstallOptions::default()).await;
+        assert_eq!((plan.form, plan.block_code), (Some(InstallForm::Deb), None));
+        let (root, control) = (pc.dir.path().join("distro"), RunControl::default());
+        let shown = root.display();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let wait = format!("touch '{shown}/checking'; while [ ! -e '{shown}/cancelled' ]; do sleep 0.02; done\n");
+        let bodies = [
+            ("dpkg", format!("echo {arch}")),
+            ("dpkg-deb", "for f in \"$@\"; do :; done; cat \"$f\"".to_string()),
+            ("apt-get", format!("if [ \"$1\" = -s ]; then echo 'Inst sample (1.2.0 local-deb [{arch}])'; exit 0; fi\necho \"$*\" >> '{shown}/log'")),
+        ];
+        for (name, body) in bodies {
+            crate::testing::write_script(&root.join("bin").join(name), &format!("#!/bin/sh\n{}{body}\n", if name == script { wait.as_str() } else { "" }));
+        }
+        let tools = crate::detect::system::Tools { bin: root.join("bin"), root: root.clone() };
+        let runtime = UpdateRuntime {
+            allow_insecure_localhost: true,
+            mock_running_as_admin: Some(false),
+            system: Some(SystemRunner { tools, elevation: Elevation::AlreadyRoot }),
+            ..Default::default()
+        };
+        let (cancel, log) = (control.cancel.clone(), root.join("log"));
+        let watch = std::thread::spawn(move || {
+            while !root.join("checking").exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.store(true, Ordering::Relaxed);
+            fs::write(root.join("cancelled"), "").unwrap();
+        });
+        let lock = RunLock::hold(&pc.paths).unwrap();
+        let done = execute_install_plan_with_runtime(&lock, &pc.paths, &plan.plan_id, ALL, control, &runtime, None).await.unwrap();
+        watch.join().unwrap();
+        assert_eq!((done.outcome, done.block_code), (HistoryOutcome::UserCancelled, Some(InstallBlock::UserCancelled)), "{script}: {}", done.reason);
+        assert!(!log.exists() && pc.apps().is_empty(), "{script}");
+    }
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_failed_installer_says_why_and_registers_nothing() {

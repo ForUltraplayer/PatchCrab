@@ -31,12 +31,14 @@ interface InstallDialogProps {
   progress: UpdateProgressEvent | null;
   onClose: () => void;
   onFinished: (payload: InstallRunPayload) => void;
+  /** 저장된 목록을 다시 읽는다. */
+  onReload: () => Promise<void>;
   /** 실행이 끝나거나 실패하면 진행 상황을 지운다. */
   onRunEnd: () => void;
   onShowApp: (appId: string) => void;
 }
 
-export function InstallDialog({ open, linux, progress, onClose, onFinished, onRunEnd, onShowApp }: InstallDialogProps) {
+export function InstallDialog({ open, linux, progress, onClose, onFinished, onReload, onRunEnd, onShowApp }: InstallDialogProps) {
   const [repo, setRepo] = useState("");
   const [inspection, setInspection] = useState<RepoInspection | null>(null);
   const [asset, setAsset] = useState("");
@@ -46,7 +48,9 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRu
   const [required, setRequired] = useState<RequiredConsent[]>([]);
   const [ticked, setTicked] = useState<Set<ConsentKind>>(new Set());
   const [result, setResult] = useState<InstallResult | null>(null);
-  const [working, setWorking] = useState<"inspect" | "plan" | "run" | null>(null);
+  /** 설치했지만 목록을 다시 읽지 못했다. 다시 읽기 전에는 목록에서 보여 줄 수 없다. */
+  const [unlisted, setUnlisted] = useState(false);
+  const [working, setWorking] = useState<"inspect" | "plan" | "run" | "reload" | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** 늦게 온 이전 답이 새 입력의 화면을 덮지 않게 한다. */
@@ -56,6 +60,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRu
   const clearPlan = () => {
     setPlan(null);
     setResult(null);
+    setUnlisted(false);
     setRequired([]);
     setTicked(new Set());
   };
@@ -78,7 +83,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRu
     onClose();
   };
 
-  const ask = async <T,>(kind: "inspect" | "plan", work: () => Promise<T>, done: (value: T) => void) => {
+  const ask = async <T,>(kind: "inspect" | "plan" | "reload", work: () => Promise<T>, done: (value: T) => void) => {
     const request = ++requestRef.current;
     setWorking(kind);
     setError(null);
@@ -105,7 +110,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRu
 
   const usable = inspection?.assets.filter((a) => a.usable) ?? [];
   const chosen = usable.find((a) => a.name === (asset || inspection?.recommended_asset));
-  const packageName = inspection?.packages.find((p) => inspection.release?.tag_name.startsWith(p)) ?? "";
+  const packageName = inspection?.package ?? "";
   const folderChoice = Boolean(chosen?.kind && FOLDER_KINDS.includes(chosen.kind));
 
   const review = () =>
@@ -138,6 +143,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRu
       onFinished(payload);
       if (needsConfirmation(payload.result)) setRequired((shown) => mergeRequired(shown, payload.result.required_options));
       setResult(payload.result);
+      setUnlisted(payload.snapshot === null);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -160,6 +166,10 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRu
     ) : stage === "plan" && plan && !plan.block_code ? (
       <ActionButton data-testid="install-run" className="ak-run-btn" disabled={!allConfirmed(required, ticked)} onClick={() => void run()}>
         {t("install.run")}
+      </ActionButton>
+    ) : stage === "result" && result?.app_id && unlisted ? (
+      <ActionButton data-testid="install-reload" className="ak-run-btn" disabled={working !== null} onClick={() => void ask("reload", onReload, () => setUnlisted(false))}>
+        {working === "reload" ? t("common.checking") : t("install.reload_list")}
       </ActionButton>
     ) : stage === "result" && result?.app_id ? (
       <ActionButton
@@ -273,13 +283,22 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRu
                       data-testid="install-folder"
                       value={dir}
                       spellCheck={false}
+                      disabled={working !== null}
                       onChange={(e) => setDir(e.target.value)}
                       placeholder={t("install.folder_default")}
                       className="h-8 w-full rounded-md px-2.5"
                       style={{ backgroundColor: "var(--a-bg)", border: "1px solid var(--a-border-strong)", color: "var(--a-ink)" }}
                     />
                   </label>
-                  <ActionButton onClick={() => void pickFolder().then((picked) => picked && setDir(picked))}>{t("install.folder_pick")}</ActionButton>
+                  <ActionButton
+                    disabled={working !== null}
+                    onClick={() => {
+                      const request = requestRef.current;
+                      void pickFolder().then((picked) => picked && request === requestRef.current && setDir(picked));
+                    }}
+                  >
+                    {t("install.folder_pick")}
+                  </ActionButton>
                 </div>
               )}
               <label className="flex flex-col gap-1">
@@ -288,6 +307,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRu
                   type="text"
                   data-testid="install-reason"
                   value={reason}
+                  disabled={working !== null}
                   onChange={(e) => setReason(e.target.value)}
                   className="h-8 w-full rounded-md px-2.5"
                   style={{ backgroundColor: "var(--a-bg)", border: "1px solid var(--a-border-strong)", color: "var(--a-ink)" }}
@@ -345,6 +365,11 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRu
       {stage === "running" && plan && <RunProgress title={t("install.installing", { name: plan.name })} progress={progress} />}
 
       {stage === "result" && result && <Result result={result} />}
+      {stage === "result" && unlisted && (
+        <Banner data-testid="install-unlisted" role="alert">
+          {t("install.list_not_refreshed")}
+        </Banner>
+      )}
     </FlowDialog>
   );
 }
@@ -384,7 +409,9 @@ function Findings({
   const { repo, release } = found;
   const href = safeHttpsUrl(repo.html_url);
   const usable = found.assets.filter((a) => a.usable);
-  const sameNameOnly = found.installed.every((m) => m.matched_by === "name");
+  const sure = found.installed.some((m) => m.matched_by === "repo");
+  const sameRepo = found.installed.some((m) => m.matched_by === "same_repo");
+  const heading = sure ? "install.installed" : sameRepo ? "install.same_repo_heading" : "install.same_name_heading";
   const checksum = chosen?.sha256 || (chosen && chosen.name === found.recommended_asset ? found.verification?.expected_sha256 : null);
   return (
     <div className="flex flex-col gap-3" data-testid="findings">
@@ -410,14 +437,14 @@ function Findings({
 
       {found.installed.length > 0 && (
         <Banner tone="plain" icon={null} data-testid="installed-match">
-          <div className="font-semibold">{t(sameNameOnly ? "install.same_name_heading" : "install.installed")}</div>
+          <div className="font-semibold">{t(heading)}</div>
           {found.installed.map((match) => (
             <div key={match.app_id}>
               <button type="button" className="ak-link" onClick={() => onShowApp(match.app_id)}>
                 {match.name}
               </button>
               {match.version ? ` ${match.version}` : ""}
-              {match.matched_by === "name" && !sameNameOnly ? ` (${t("install.same_name")})` : ""}
+              {match.matched_by === "name" && (sure || sameRepo) ? ` (${t("install.same_name")})` : ""}
             </div>
           ))}
         </Banner>

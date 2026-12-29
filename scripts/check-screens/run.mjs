@@ -1379,6 +1379,34 @@ async function checkAdded(lang, theme, size) {
   await sleep(200);
   expect(name("install-done"), (await count("dialog[open]")) === 0 && (await text(".ak-detail-pane h2")) === "Sample Notes", "설치한 프로그램으로 이동하지 않음");
 
+  // 설치한 뒤 목록을 읽지 못하면 결과는 두고, 다시 읽은 다음에 목록에서 보게 한다.
+  await go("stage2", "");
+  await flow({ result: STAGE2.install.done, snapshot: null, summary: null }, { load_initial_state: { error: { code: "scan_required" } } });
+  await click("[data-testid=open-install]");
+  await toFindings();
+  await toPlan();
+  await tick("recent");
+  await tick("unverified");
+  await click("[data-testid=install-run]");
+  await sleep(150);
+  await shot("install-unlisted", (await count("[data-testid=install-result][data-outcome=succeeded]")) === 1 && (await count("[data-testid=install-unlisted]")) === 1 && (await count("[data-testid=install-show]")) === 0, "목록을 읽지 못한 것을 알리지 않거나 목록에서 보기가 있음");
+  await click("[data-testid=install-reload]");
+  await sleep(120);
+  expect(name("install-unlisted"), (await count("[data-testid=install-result]")) === 1 && (await count("[data-testid=install-reload]")) === 1, "다시 읽지 못하자 결과나 단추가 사라짐");
+  await flow(null, { load_initial_state: STAGE2.inventory });
+  await click("[data-testid=install-reload]");
+  await sleep(150);
+  expect(name("install-unlisted"), (await count("[data-testid=install-show]")) === 1 && (await count("[data-testid=install-unlisted]")) === 0, "목록을 다시 읽은 뒤에도 목록에서 볼 수 없음");
+
+  // 계획을 만드는 동안에는 입력을 바꿀 수 없다.
+  await go("stage2", "");
+  await flow(null, { prepare_install_plan: { held: STAGE2.installPlan } });
+  await click("[data-testid=open-install]");
+  await toFindings();
+  await click("[data-testid=install-review]");
+  expect(name("install-options"), (await disabled("[data-testid=install-folder]")) && (await disabled("[data-testid=install-reason]")), "계획을 만드는 동안 폴더나 이유를 바꿀 수 있음");
+  await release();
+
   await go("stage2installing", "");
   await flow({ held: payload(STAGE2.install.done) });
   await click("[data-testid=open-install]");

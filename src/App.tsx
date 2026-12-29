@@ -3433,6 +3433,11 @@ export function App() {
           if (next && counts) applyCheckResult({ snapshot: next, summary: counts });
           void refreshHistory();
         }}
+        onReload={async () => {
+          const { snapshot: next, summary: counts } = await loadInitialState();
+          if (!next || !counts) throw new Error(t("install.list_not_refreshed"));
+          applyCheckResult({ snapshot: next, summary: counts });
+        }}
         onRunEnd={() => setInstallProgress(null)}
         onShowApp={(id) => {
           const program = apps.find((a) => a.id === id);

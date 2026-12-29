@@ -732,6 +732,7 @@ const inspection = {
     default_branch: "main",
   },
   release: RELEASE,
+  package: null,
   packages: [],
   is_recent: true,
   min_release_age_days: 3,

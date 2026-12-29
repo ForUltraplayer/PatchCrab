@@ -50,10 +50,16 @@ impl RepoTarget {
     }
 
     /// 다음에 실행할 명령에 넣을 부분
-    fn arguments(&self) -> String {
+    pub(crate) fn arguments(&self) -> String {
         let option = |name: &str, value: &Option<String>| value.as_ref().map(|v| format!(" {name} {}", quoted(v))).unwrap_or_default();
         format!("{}{}{}", self.full_name(), option("--tag", &self.tag), option("--package", &self.package))
     }
+}
+
+/// 프로그램의 이름. 패키지마다 릴리스가 따로 있는 저장소에서는 저장소가 아니라 패키지의 이름이다.
+pub(crate) fn program_name<'a>(full_name: &'a str, package: Option<&'a str>) -> &'a str {
+    let name = package.unwrap_or(full_name);
+    name.rsplit('/').next().unwrap_or(name)
 }
 
 fn percent_decode(text: &str) -> String {
@@ -101,6 +107,7 @@ pub enum CautionCode {
     Elevates,
     AlreadyInstalled,
     SameName,
+    SameRepo,
     OwnRepo,
 }
 
@@ -156,7 +163,8 @@ pub struct InstalledMatch {
     pub name: String,
     pub version: Option<String>,
     pub location: Option<String>,
-    /// `repo`이면 이 저장소에 연결된 프로그램, `name`이면 이름만 같은 프로그램
+    /// `repo`이면 이 저장소(패키지를 골랐으면 그 패키지)의 프로그램, `same_repo`이면 이 저장소의 프로그램이지만 어느 패키지인지
+    /// 모르는 것, `name`이면 이름만 같은 프로그램
     pub matched_by: MatchedBy,
     /// 등록만 남고 프로그램 파일이 없음
     pub files_missing: bool,
@@ -166,6 +174,7 @@ pub struct InstalledMatch {
 #[serde(rename_all = "snake_case")]
 pub enum MatchedBy {
     Repo,
+    SameRepo,
     Name,
 }
 
@@ -175,6 +184,9 @@ pub struct RepoInspection {
     pub inspected_at: String,
     pub repo: RepoFacts,
     pub release: Option<ReleaseInfo>,
+    /// 확인한 패키지. 고르지 않았으면 릴리스 태그에서 읽은 이름이고, 패키지로 나뉘지 않은 저장소이면 없다.
+    #[serde(default)]
+    pub package: Option<String>,
     pub packages: Vec<String>,
     /// 최소 경과일이 지나지 않은 릴리스
     pub is_recent: bool,
@@ -196,6 +208,9 @@ pub struct RepoInspection {
     pub readme_url: String,
     pub next_command: Option<String>,
     pub next_steps: Vec<NextStep>,
+    /// 고른 파일. 설치 계획은 다시 고르지 않고 이것을 쓴다. 다시 고르면 `verification`과 다른 파일이 될 수 있다.
+    #[serde(skip)]
+    pub(crate) choice: Option<asset::NewChoice>,
 }
 
 /// 확인할 때 고를 수 있는 것
@@ -221,11 +236,20 @@ pub(crate) fn elevation_of(kind: AssetKind, name: &str, app_name: &str) -> Eleva
 }
 
 /// 이 저장소의 프로그램이 목록에 있는지 찾는다. 내려받기만 한 파일은 설치된 것으로 보지 않는다.
-pub fn find_installed(apps: &[AppEntry], repo: &str, asked: &str) -> Vec<InstalledMatch> {
-    let short = repo.rsplit('/').next().unwrap_or(repo);
+/// `package`를 정했으면 같은 저장소의 다른 패키지는 다른 프로그램이다. `packages`는 이 저장소에서 찾은 패키지이다.
+pub fn find_installed(apps: &[AppEntry], repo: &str, asked: &str, package: Option<&str>, packages: &[String]) -> Vec<InstalledMatch> {
+    let named = |app: &AppEntry, package: &str| same_program_name(&app.name, program_name(repo, Some(package)));
+    let same_repo = |app: &AppEntry, linked: Option<&str>| match (package, linked) {
+        (Some(wanted), Some(linked)) => (wanted == linked).then_some(MatchedBy::Repo),
+        // 어느 패키지인지 적어 두지 않은 프로그램은 이름으로 구분하고, 구분할 수 없으면 사용자가 확인하게 한다.
+        (Some(wanted), None) if named(app, wanted) || packages == [wanted] => Some(MatchedBy::Repo),
+        (Some(_), None) => (!packages.iter().any(|other| named(app, other))).then_some(MatchedBy::SameRepo),
+        (None, _) => Some(if packages.len() > 1 { MatchedBy::SameRepo } else { MatchedBy::Repo }),
+    };
     let matched = |app: &AppEntry| match &app.github {
-        Some(link) => (link.is_repo(repo) || link.is_repo(asked)).then_some(MatchedBy::Repo),
-        None => same_program_name(&app.name, short).then_some(MatchedBy::Name),
+        Some(link) if link.is_repo(repo) || link.is_repo(asked) => same_repo(app, link.package.as_deref()),
+        Some(_) => None,
+        None => same_program_name(&app.name, program_name(repo, package)).then_some(MatchedBy::Name),
     };
     let mut found: Vec<InstalledMatch> = apps
         .iter()
@@ -245,12 +269,12 @@ pub fn find_installed(apps: &[AppEntry], repo: &str, asked: &str) -> Vec<Install
             })
         })
         .collect();
-    found.sort_by_key(|m| m.matched_by == MatchedBy::Name);
+    found.sort_by_key(|m| m.matched_by != MatchedBy::Repo);
     found
 }
 
 /// 사용자가 이름으로 고른 파일. 하나만 넘겨도 이 PC에서 쓸 수 있는 형식과 CPU인지는 같은 규칙으로 확인한다.
-pub(crate) fn choose_named(name: &str, files: &[ReleaseAsset], wanted: &str, form: Option<InstallForm>) -> Option<asset::NewChoice> {
+fn choose_named(name: &str, files: &[ReleaseAsset], wanted: &str, form: Option<InstallForm>) -> Option<asset::NewChoice> {
     let one = [files.iter().find(|a| a.name.eq_ignore_ascii_case(wanted))?.clone()];
     let found = asset::select_new_for_host(name, &one, form).or_else(|| {
         // 이름에 설치 파일이라는 표시가 없는 .exe는 받아 보기 전에는 구분할 수 없으므로, 설치 파일로 다루라고 하면 그대로 따른다.
@@ -292,17 +316,21 @@ pub async fn inspect_with(
     let now = Utc::now();
     let asked = target.full_name();
     let repo = client.repo_facts(&target.owner, &target.repo).await.map_err(PatchCrabError::GitHub)?;
-    let (owner, name) = split_full_name(&repo.full_name).ok_or_else(|| PatchCrabError::InvalidInput(msg!(RepoInputInvalid)))?;
+    let (owner, repo_name) = split_full_name(&repo.full_name).ok_or_else(|| PatchCrabError::InvalidInput(msg!(RepoInputInvalid)))?;
     let include_prerelease = options.include_prerelease || config.include_prerelease;
     let found = client
-        .find_release(owner, name, target.tag.as_deref(), target.package.as_deref(), include_prerelease)
+        .find_release(owner, repo_name, target.tag.as_deref(), target.package.as_deref(), include_prerelease)
         .await
         .map_err(PatchCrabError::GitHub)?;
+
+    // 파일을 고르기 전에 패키지를 정한다. 이름이 비슷한 파일이 여럿이면 저장소 이름과 패키지 이름으로 고른 것이 다를 수 있다.
+    let package = target.package.clone().or_else(|| Some(version::split_package_tag(&found.release.as_ref()?.tag_name)?.0.to_string()));
+    let name = program_name(&repo.full_name, package.as_deref());
 
     let mut cautions = Vec::new();
     let mut warn = |code, message| cautions.push(Caution::new(code, message));
     let is_own = product::REPOSITORY.to_ascii_lowercase().ends_with(&format!("/{}", repo.full_name.to_ascii_lowercase()));
-    let installed = find_installed(apps, &repo.full_name, &asked);
+    let installed = find_installed(apps, &repo.full_name, &asked, package.as_deref(), &found.packages);
     if is_own {
         warn(CautionCode::OwnRepo, msg!(CautionOwnRepo));
     }
@@ -322,12 +350,14 @@ pub async fn inspect_with(
         warn(CautionCode::Stale, msg!(CautionStale, years = years));
     }
     let present = installed.iter().find(|m| m.matched_by == MatchedBy::Repo && !m.files_missing);
-    match (present, installed.iter().find(|m| m.matched_by == MatchedBy::Name)) {
+    match (present, installed.iter().find(|m| m.matched_by != MatchedBy::Repo)) {
         (Some(app), _) => {
             warn(CautionCode::AlreadyInstalled, msg!(CautionAlreadyInstalled, name = &app.name, version = app.version.as_deref().unwrap_or("-")));
         }
-        (None, Some(app)) => warn(CautionCode::SameName, msg!(CautionSameName, name = &app.name)),
-        (None, None) => {}
+        (None, Some(app)) if app.matched_by == MatchedBy::Name => warn(CautionCode::SameName, msg!(CautionSameName, name = &app.name)),
+        // 패키지를 고르기 전에는 무엇을 설치할지 정해지지 않았다.
+        (None, Some(app)) if package.is_some() => warn(CautionCode::SameRepo, msg!(CautionSameRepo, name = &app.name)),
+        _ => {}
     }
 
     let min_days = config.min_release_age_days;
@@ -430,9 +460,11 @@ pub async fn inspect_with(
         readme_url: format!("{}#readme", repo.html_url),
         next_command: next_steps.iter().find_map(|step| step.command.clone()),
         next_steps,
+        package,
         packages: found.packages,
         release: found.release,
         repo,
+        choice,
     })
 }
 

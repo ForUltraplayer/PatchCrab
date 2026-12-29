@@ -40,7 +40,7 @@ export function selfFinish(result: Pick<SelfUpdateResult, "outcome">): "restart"
 }
 
 /** 화면의 다른 자리에서 이미 말하는 것은 다시 적지 않는다. */
-const SHOWN_ELSEWHERE: CautionCode[] = ["already_installed", "choose_asset", "choose_package", "no_asset", "unverified", "may_elevate", "elevates", "same_name"];
+const SHOWN_ELSEWHERE: CautionCode[] = ["already_installed", "choose_asset", "choose_package", "no_asset", "unverified", "may_elevate", "elevates", "same_name", "same_repo"];
 
 export function findingCautions(cautions: Caution[]): Caution[] {
   return cautions.filter((c) => !SHOWN_ELSEWHERE.includes(c.code));

@@ -1280,6 +1280,7 @@ export type CautionCode =
   | "elevates"
   | "already_installed"
   | "same_name"
+  | "same_repo"
   | "own_repo";
 
 export interface Caution {
@@ -1311,8 +1312,8 @@ export interface InstalledMatch {
   name: string;
   version: string | null;
   location: string | null;
-  /** `name`이면 이름만 같은 프로그램이라 다른 것일 수 있다. */
-  matched_by: "repo" | "name";
+  /** `same_repo`는 같은 저장소의 어느 패키지인지 모르는 것, `name`은 이름만 같은 것이라 다른 프로그램일 수 있다. */
+  matched_by: "repo" | "same_repo" | "name";
   files_missing: boolean;
 }
 
@@ -1321,6 +1322,8 @@ export interface RepoInspection {
   inspected_at: string;
   repo: RepoFacts;
   release: ReleaseInfo | null;
+  /** 확인한 패키지. 고르지 않았으면 릴리스 태그에서 읽은 이름이다. */
+  package: string | null;
   packages: string[];
   is_recent: boolean;
   min_release_age_days: number;

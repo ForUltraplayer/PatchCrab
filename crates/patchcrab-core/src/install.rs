@@ -253,17 +253,10 @@ fn check_folder(dir: &Path, config: &AppConfig) -> Option<(InstallBlock, Message
 pub fn plan_from(found: RepoInspection, target: &RepoTarget, options: &InstallOptions, config: &AppConfig) -> InstallPlan {
     let now = Utc::now();
     let full_name = found.repo.full_name.clone();
-    // 패키지마다 릴리스가 따로 있는 저장소에서는 저장소가 아니라 패키지의 이름이 프로그램의 이름이다.
-    let package = target.package.clone().or_else(|| {
-        let tag = found.release.as_ref()?.tag_name.as_str();
-        crate::version::split_package_tag(tag).map(|(package, _)| package.to_string())
-    });
-    let name = package.as_deref().unwrap_or(&full_name).rsplit('/').next().unwrap_or(&full_name).to_string();
-    let files = found.release.as_ref().map(|r| r.assets.as_slice()).unwrap_or_default();
-    let choice = match &options.asset {
-        Some(asset) => inspect::choose_named(&name, files, asset, options.form),
-        None => crate::update::asset::select_new_for_host(&name, files, options.form),
-    };
+    let package = found.package;
+    let name = inspect::program_name(&full_name, package.as_deref()).to_string();
+    // 확인할 때 고른 파일을 그대로 쓴다. `verification`은 그 파일의 해시이다.
+    let choice = found.choice;
     let asset = choice.as_ref().filter(|c| !c.needs_selection).map(|c| c.picked.clone());
     let form = choice.as_ref().map(|c| c.form);
     let folder = folder_name(&name);
@@ -331,7 +324,7 @@ pub fn plan_from(found: RepoInspection, target: &RepoTarget, options: &InstallOp
         }
         Some((InstallBlock::OwnApp, ..)) => vec![NextStep::new(msg!(NextInstallOwnRelease), Some(format!("{} self-update", product::COMMAND)))],
         Some((InstallBlock::AssetSelectionRequired, ..)) => {
-            let command = format!("{} install {} --asset <file>", product::COMMAND, full_name);
+            let command = format!("{} install {} --asset <file>", product::COMMAND, target.arguments());
             vec![NextStep::new(msg!(StepChooseAsset), Some(command))]
         }
         Some(_) => Vec::new(),
@@ -380,10 +373,10 @@ fn setup_steps(readme_url: &str, app_id: &str) -> Vec<NextStep> {
     ]
 }
 
-/// 계획을 실행할 때와 만들 때 사이에 같은 저장소의 프로그램이 설치되었는지 다시 확인한다.
+/// 계획을 실행할 때와 만들 때 사이에 같은 저장소의 프로그램(패키지를 골랐으면 그 패키지)이 설치되었는지 다시 확인한다.
 fn installed_since(paths: &AppPaths, plan: &InstallPlan) -> Result<Option<InstalledMatch>> {
     let Some(snapshot) = InventoryStore::new(paths.inventory_path()).load()? else { return Ok(None) };
-    let found = inspect::find_installed(&snapshot.apps, &plan.repo, &plan.repo);
+    let found = inspect::find_installed(&snapshot.apps, &plan.repo, &plan.repo, plan.package.as_deref(), &[]);
     Ok(found.into_iter().find(|m| m.matched_by == MatchedBy::Repo && !m.files_missing))
 }
 

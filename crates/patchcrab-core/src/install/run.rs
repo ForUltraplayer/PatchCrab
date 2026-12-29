@@ -7,7 +7,7 @@ use crate::detect::zone::same_program_name;
 use crate::detect::{self, pe_version};
 use crate::diagnostics::log::{Event, ItemFinished, RunKind};
 use crate::diagnostics::run::Recorder;
-use crate::inspect::{NextStep, quoted};
+use crate::inspect::{NextStep, RepoTarget, quoted};
 use crate::message::Message;
 use crate::model::{
     AppConfig, AppEntry, InstallRecord, SCHEMA_VERSION, SignatureInfo, SignatureReasonCode, SignatureStatus, SystemManager, sentence,
@@ -380,6 +380,8 @@ impl Run<'_> {
         let tell_open = || self.emit("apply", false, file.bytes, Some(file.bytes), msg!(ProgressInstallerOpen));
         tell_open();
         let rec = Arc::clone(&self.rec);
+        // 등록된 이름이 저장소 이름과 다른 프로그램도 설치 파일에 적힌 제품 이름과는 대개 같다.
+        let product = pe_version::read_pe_metadata(&installer).and_then(|pe| pe.product_name);
         let mut processes = ProcessWatch::start(None).with_on_root(Arc::new(move |pid, at| rec.child(pid, at)));
         let log = staging.path().join(MSI_LOG);
         let outcome = if let Some(command) = &self.runtime.mock_installer_command_override {
@@ -387,7 +389,18 @@ impl Run<'_> {
             command.arg(&installer);
             #[cfg(windows)]
             command.creation_flags(0x0800_0000);
-            match command.status().await {
+            let ended = async {
+                let mut child = command.spawn()?;
+                child.id().into_iter().for_each(|pid| processes.add_root(pid));
+                loop {
+                    processes.refresh();
+                    if let Some(status) = child.try_wait()? {
+                        return io::Result::Ok(status);
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            match ended.await {
                 Ok(status) => ShellExecOutcome::Exited(status.code().unwrap_or(-1)),
                 Err(e) => ShellExecOutcome::Failed(msg!(InstallerLaunchFailed, detail = e)),
             }
@@ -449,10 +462,10 @@ impl Run<'_> {
         };
 
         self.emit("post_verify", false, file.bytes, Some(file.bytes), msg!(ProgressInstallRegister));
-        let found = self.wait_for_entry(&before, &mut processes, problem.is_none()).await;
+        let found = self.wait_for_entry(&before, product.as_deref(), &mut processes, problem.is_none()).await;
         match (problem, found) {
-            (None, Some(entry)) => {
-                let app = self.register_entry(entry).map_err(|e| Stop {
+            (None, NewEntry::Found(entry)) => {
+                let app = self.register_entry(*entry).map_err(|e| Stop {
                     outcome: HistoryOutcome::NeedsVerification,
                     exit_code,
                     ..Stop::failed(None, msg!(InstallNotRegistered, detail = e), msg!(NextCheckInstalledYourself))
@@ -460,34 +473,40 @@ impl Run<'_> {
                 let location = app.install_location.clone().or_else(|| app.found_location.as_ref().map(|f| f.path.clone()));
                 Ok(Placed { app, location, reboot, exit_code })
             }
-            (None, None) => Err(Stop {
-                outcome: if reboot { HistoryOutcome::RebootRequired } else { HistoryOutcome::NeedsVerification },
-                ..stop(None, msg!(InstallEntryNotFound), Some(if reboot { msg!(NextRestartPc) } else { msg!(NextCheckInstalledYourself) }))
-            }),
+            // 다른 프로그램일 수 있는 것에는 저장소와 설치 기록을 연결하지 않는다.
+            (None, unsure) => {
+                let (reason, next) = match unsure {
+                    NewEntry::Unclear(names) => (msg!(InstallEntryUnclear, names = names.join(", ")), msg!(NextLinkInstalled)),
+                    _ => (msg!(InstallEntryNotFound), msg!(NextCheckInstalledYourself)),
+                };
+                Err(Stop {
+                    outcome: if reboot { HistoryOutcome::RebootRequired } else { HistoryOutcome::NeedsVerification },
+                    ..stop(None, reason, Some(if reboot { msg!(NextRestartPc) } else { next }))
+                })
+            }
             // 실패했다고 끝났지만 새로 등록된 것이 있으면 설치되지 않았다고 단정하지 않는다.
-            (Some(problem), Some(_)) if problem.outcome == HistoryOutcome::Failed => {
+            (Some(problem), NewEntry::Found(_) | NewEntry::Unclear(_)) if problem.outcome == HistoryOutcome::Failed => {
                 Err(Stop { outcome: HistoryOutcome::NeedsVerification, ..problem })
             }
             (Some(problem), _) => Err(problem),
         }
     }
 
-    /// 설치 파일이 새로 만들거나 바꾼 등록. 설치 파일이 먼저 끝나고 뒤에서 계속 설치하기도 하므로 잠시 기다린다.
-    async fn wait_for_entry(&self, before: &[RegistryRawEntry], processes: &mut ProcessWatch, ended_well: bool) -> Option<RegistryRawEntry> {
+    /// 설치 파일이 새로 만들거나 바꾼 등록. 설치 파일이 먼저 끝나고 뒤에서 계속 설치하기도 하므로, 그 프로세스가 끝난 뒤에 정한다.
+    async fn wait_for_entry(&self, before: &[RegistryRawEntry], product: Option<&str>, processes: &mut ProcessWatch, ended_well: bool) -> NewEntry {
         let grace = if ended_well { self.runtime.settle_grace.unwrap_or(SETTLE_GRACE) } else { Duration::ZERO };
         let limit = self.runtime.leftover_limit.unwrap_or(LEFTOVER_LIMIT);
         let started = Instant::now();
         let mut idle_since = None;
-        let mut last: Option<RegistryRawEntry> = None;
+        let mut last = NewEntry::None;
         let mut told = false;
         loop {
             processes.refresh();
-            let busy = processes.is_busy();
-            let found = new_entry(before, self.runtime.registry(), &self.plan.name);
-            // 등록하는 도중의 값을 읽지 않도록 두 번 같을 때 정한다. 설치가 끝나고 실행된 프로그램은 기다리지 않는다.
-            if found.is_some() && found == last {
-                return found;
-            }
+            let found = new_entry(before, self.runtime.registry(), &self.plan, product);
+            // 설치가 끝나고 실행된 프로그램 자신은 기다리지 않는다.
+            let busy = processes.is_busy_outside(found.folder().as_deref());
+            // 등록하는 도중의 값을 읽지 않도록 두 번 같을 때 정한다.
+            let settled = found == last;
             last = found;
             if busy && started.elapsed() < limit {
                 idle_since = None;
@@ -495,8 +514,12 @@ impl Run<'_> {
                     self.emit("wait_finish", false, 0, None, msg!(ProgressWaitLeftover));
                     told = true;
                 }
-            } else if idle_since.get_or_insert_with(Instant::now).elapsed() >= grace && last.is_none() {
-                return None;
+            } else {
+                // 함께 설치한 런타임이 먼저 등록되기도 하므로, 이 프로그램인지 알 수 없으면 더 기다려 본다.
+                let waited = idle_since.get_or_insert_with(Instant::now).elapsed() >= grace;
+                if settled && (waited || matches!(last, NewEntry::Found(_))) {
+                    return last;
+                }
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
@@ -531,6 +554,10 @@ impl Run<'_> {
         if verify::compute_file_sha256(&path).ok().as_deref() != Some(file.sha256.as_str()) {
             return Err(Stop::failed(InstallBlock::AssetChanged, msg!(ResultDebChanged), msg!(NextInspectAgain)));
         }
+        // 화면은 적용하기 직전까지 취소할 수 있다고 알린다. 패키지를 읽고 모의 실행하는 동안 취소했을 수 있다.
+        if self.is_cancelled() {
+            return Err(Stop::cancelled(msg!(ResultCancelledBeforeApply)));
+        }
         self.emit("apply", false, file.bytes, Some(file.bytes), msg!(ProgressSystemRun, manager = "apt", name = &deb.name));
         let args = system::apt_command(others.iter().all(|c| c.to.is_some()), &action);
         let done = runner
@@ -560,27 +587,52 @@ fn one_package(entry: detect::system::SystemRawEntry, config: &AppConfig) -> Opt
     apps.pop()
 }
 
-/// 설치하는 동안 새로 생기거나 버전이 바뀐 등록 가운데 이 프로그램의 것.
-/// 함께 설치되는 런타임과 섞이지 않게 이름이 맞는 것을 먼저 찾고, 없으면 새로 생긴 것이 하나뿐일 때만 정한다.
-fn new_entry(before: &[RegistryRawEntry], after: Vec<RegistryRawEntry>, name: &str) -> Option<RegistryRawEntry> {
+/// 설치하는 동안 새로 생기거나 버전이 바뀐 등록
+#[derive(Debug, Clone, PartialEq)]
+enum NewEntry {
+    None,
+    Found(Box<RegistryRawEntry>),
+    /// 새로 등록된 것은 있지만 이 프로그램인지 알 수 없음. 등록된 이름을 담는다.
+    Unclear(Vec<String>),
+}
+
+impl NewEntry {
+    /// 등록에 적힌 프로그램의 폴더
+    fn folder(&self) -> Option<PathBuf> {
+        let Self::Found(entry) = self else { return None };
+        let location = entry.install_location.as_deref().map(str::trim).filter(|dir| !dir.is_empty()).map(PathBuf::from);
+        location.or_else(|| Some(Path::new(entry.executable_path.as_deref()?).parent()?.to_path_buf()))
+    }
+}
+
+/// 이름이 저장소나 설치 파일의 제품 이름과 같은 것만 이 프로그램으로 본다. 이름의 일부만 같으면 게시자나 폴더, 실행 파일도 맞아야 한다.
+/// 함께 설치되는 런타임이나 그사이 업데이트된 다른 프로그램은 하나뿐이어도 정하지 않는다.
+fn new_entry(before: &[RegistryRawEntry], after: Vec<RegistryRawEntry>, plan: &InstallPlan, product: Option<&str>) -> NewEntry {
     let old: HashMap<String, &RegistryRawEntry> = before.iter().map(|e| (e.arp_id.to_ascii_lowercase(), e)).collect();
     let changed: Vec<RegistryRawEntry> = after
         .into_iter()
         .filter(|e| old.get(&e.arp_id.to_ascii_lowercase()).is_none_or(|was| was.display_version != e.display_version))
         .collect();
     let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let wanted = plain(name);
-    let named = |e: &&RegistryRawEntry| {
-        same_program_name(&e.display_name, name) || (wanted.len() >= 3 && plain(&e.display_name).contains(&wanted))
+    let names: Vec<&str> = [Some(plan.name.as_str()), product].into_iter().flatten().filter(|name| plain(name).chars().count() >= 2).collect();
+    let owner = plain(plan.repo.split('/').next().unwrap_or_default());
+    let same = |e: &&RegistryRawEntry| names.iter().any(|name| same_program_name(&e.display_name, name) || plain(&e.display_name) == plain(name));
+    let supported = |e: &&RegistryRawEntry| {
+        let is_name = |text: Option<&std::ffi::OsStr>| text.is_some_and(|text| names.iter().any(|name| plain(&text.to_string_lossy()) == plain(name)));
+        let part = names.iter().map(|name| plain(name)).any(|name| name.len() >= 3 && plain(&e.display_name).contains(&name));
+        let publisher = e.publisher.as_deref().map(plain).is_some_and(|publisher| owner.len() >= 3 && publisher.contains(&owner));
+        let folder = is_name(e.install_location.as_deref().and_then(|dir| Path::new(dir.trim_end_matches(['\\', '/'])).file_name()));
+        part && (publisher || folder || is_name(e.executable_path.as_deref().and_then(|exe| Path::new(exe).file_stem())))
     };
-    let mine: Vec<&RegistryRawEntry> = changed.iter().filter(named).collect();
-    match (mine.as_slice(), changed.as_slice()) {
-        ([one], _) => Some((*one).clone()),
-        // 같은 프로그램이 묶음(EXE)과 MSI로 두 번 등록되면 제거할 때 쓰는 묶음 쪽을 고른다.
-        ([first, ..], _) => mine.iter().find(|e| e.installer_kind == crate::model::InstallerKind::Exe).or(Some(first)).map(|e| (*e).clone()),
-        ([], [one]) => Some(one.clone()),
-        ([], _) => None,
+    let exact: Vec<&RegistryRawEntry> = changed.iter().filter(same).collect();
+    let mine = if exact.is_empty() { changed.iter().filter(supported).collect() } else { exact };
+    let is_same_program = |e: &&RegistryRawEntry| same_program_name(&e.display_name, &mine[0].display_name) && e.publisher == mine[0].publisher;
+    // 같은 프로그램이 묶음(EXE)과 MSI로 두 번 등록되면 제거할 때 쓰는 묶음 쪽을 고른다.
+    if !mine.is_empty() && mine.iter().all(is_same_program) {
+        let bundle = mine.iter().find(|e| e.installer_kind == crate::model::InstallerKind::Exe).unwrap_or(&mine[0]);
+        return NewEntry::Found(Box::new((*bundle).clone()));
     }
+    if changed.is_empty() { NewEntry::None } else { NewEntry::Unclear(changed.into_iter().map(|e| e.display_name).collect()) }
 }
 
 /// 실행 파일에 들어 있는 매니페스트가 관리자 권한을 요구하는지. 설치 파일은 대부분 이것으로 권한을 요청한다.
@@ -593,25 +645,63 @@ fn asks_for_admin(file: &Path) -> bool {
     read.is_ok() && bytes.starts_with(b"MZ") && bytes.windows(wanted.len()).any(|w| w == wanted)
 }
 
-/// 폴더째 옮긴다. 다른 드라이브이면 옆에 복사한 뒤 이름을 바꾸므로, 도중에 실패해도 반쯤 만든 폴더가 남지 않는다.
+/// 폴더째 옮긴다. 설치할 곳 옆에 다 준비한 뒤 이름만 바꾸므로, 도중에 실패해도 반쯤 만든 폴더가 남지 않는다.
+/// 사용자가 만들어 둔 빈 폴더는 이름을 바꿔 두었다가 성공한 뒤에 지우고, 실패하면 권한까지 그대로 되돌린다.
 fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
-    // 비어 있는 폴더를 골랐으면 그 자리에 둔다. 비어 있지 않으면 지워지지 않아 여기서 멈춘다.
-    if to.exists() {
-        fs::remove_dir(to)?;
-    }
-    if fs::rename(from, to).is_ok() {
-        return Ok(());
-    }
     let name = to.file_name().unwrap_or_default().to_string_lossy();
-    let beside = to.with_file_name(format!(".{name}.{}", std::process::id()));
-    let copied = backup::copy_folder(from, &beside).map_err(io::Error::other).and_then(|()| fs::rename(&beside, to));
-    if copied.is_err() {
-        let _ = fs::remove_dir_all(&beside);
+    let beside = |end: &str| to.with_file_name(format!(".{name}.{}.{end}", std::process::id()));
+    let (ready, empty) = (beside("new"), beside("empty"));
+    let had_folder = to.exists();
+    let placed = fs::rename(from, &ready).or_else(|_| backup::copy_folder(from, &ready).map_err(io::Error::other)).and_then(|()| {
+        if had_folder {
+            fs::rename(to, &empty)?;
+        }
+        // 확인한 뒤에 파일이 생겼으면 비어 있지 않아 지워지지 않는다.
+        let in_use = if had_folder { fs::read_dir(&empty).map(|mut files| files.next().is_some()) } else { Ok(false) };
+        let moved = in_use.and_then(|in_use| if in_use { Err(io::ErrorKind::DirectoryNotEmpty.into()) } else { fs::rename(&ready, to) });
+        if had_folder {
+            if moved.is_ok() { drop(fs::remove_dir(&empty)) } else { fs::rename(&empty, to)? }
+        }
+        moved
+    });
+    if placed.is_err() {
+        let _ = fs::remove_dir_all(&ready);
     }
-    copied
+    placed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_folder_the_user_made_survives_a_failed_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("ready"), dir.path().join("Apps").join("Sample"));
+        fs::create_dir_all(&to).unwrap();
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(dir.path().join("Apps")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        assert!(move_folder(&from, &to).is_err(), "옮길 폴더가 없다.");
+        assert_eq!((names(), fs::read_dir(&to).unwrap().count()), (vec!["Sample".to_string()], 0));
+
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("app"), "new").unwrap();
+        fs::write(to.join("mine"), "mine").unwrap();
+        assert_eq!(move_folder(&from, &to).unwrap_err().kind(), io::ErrorKind::DirectoryNotEmpty);
+        assert_eq!((names(), fs::read_to_string(to.join("mine")).unwrap()), (vec!["Sample".to_string()], "mine".into()));
+
+        fs::remove_file(to.join("mine")).unwrap();
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("app"), "new").unwrap();
+        move_folder(&from, &to).unwrap();
+        assert_eq!((names(), fs::read_to_string(to.join("app")).unwrap()), (vec!["Sample".to_string()], "new".into()));
+    }
 }
 
 #[cfg(windows)]
@@ -778,16 +868,17 @@ fn finished(plan: &InstallPlan, run_id: String, placed: Placed, app: AppEntry, c
 
 fn stopped(plan: &InstallPlan, consent: InstallConsent, run_id: String, stop: Stop, checked: (Option<String>, Option<SignatureInfo>)) -> InstallResult {
     let (next_action, next_action_i18n) = sentence(stop.next);
+    let repo = RepoTarget { package: plan.package.clone(), ..RepoTarget::parse(&plan.repo).unwrap_or_default() }.arguments();
     let run = |extra: String| format!("{} install {} --plan {} --yes{}{extra}", product::COMMAND, plan.repo, plan.plan_id, consent.options());
     let next_steps = match stop.code {
         // 필요한 옵션을 명령에 미리 붙이지 않는다. 붙이면 사용자에게 묻지 않고 그대로 실행하기 쉽다.
         Some(InstallBlock::ConfirmationRequired) => vec![NextStep::new(msg!(NextConfirmOptions), Some(run(String::new())))],
         Some(InstallBlock::AssetIsInstaller) => {
-            let command = format!("{} install {} --as installer --asset {}", product::COMMAND, plan.repo, quoted(plan.asset.as_ref().map_or("", |a| a.name.as_str())));
+            let command = format!("{} install {} --as installer --asset {}", product::COMMAND, repo, quoted(plan.asset.as_ref().map_or("", |a| a.name.as_str())));
             vec![NextStep::new(msg!(StepMakePlan), Some(command))]
         }
         Some(InstallBlock::AssetChanged | InstallBlock::AlreadyInstalled) => {
-            vec![NextStep::new(msg!(NextInspectAgain), Some(format!("{} inspect {}", product::COMMAND, plan.repo)))]
+            vec![NextStep::new(msg!(NextInspectAgain), Some(format!("{} inspect {repo}", product::COMMAND)))]
         }
         _ => Vec::new(),
     };
