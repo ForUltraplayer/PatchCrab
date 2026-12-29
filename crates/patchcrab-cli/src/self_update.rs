@@ -8,7 +8,8 @@ use crate::{
 use clap::Args;
 use patchcrab_core::install::InstallConsent;
 use patchcrab_core::self_update::{
-    OwnHost, SelfUpdateBlock, SelfUpdateOutcome, SelfUpdatePlan, SelfUpdateResult, execute_self_update, prepare_self_update, settle, start_installer,
+    OwnHost, SelfUpdateBlock, SelfUpdateOutcome, SelfUpdatePlan, SelfUpdateResult, execute_self_update, needs_recovery, prepare_self_update, settle,
+    start_installer,
 };
 use patchcrab_core::state::AppPaths;
 use patchcrab_core::update::{RunControl, RunLock};
@@ -27,6 +28,11 @@ pub struct SelfUpdateArgs {
     allow_system_changes: bool,
     #[arg(long)]
     progress_json: bool,
+}
+
+/// 자체 업데이트가 도중에 꺼져 앱이 열리지 않을 수 있음. 이때는 어떤 명령이든 실행하면 되돌린다.
+pub fn is_interrupted() -> bool {
+    needs_recovery(&OwnHost::here())
 }
 
 /// 지난번 자체 업데이트가 끝났는지 확인해 알린다.
@@ -92,7 +98,8 @@ pub async fn run(paths: &AppPaths, lang: Lang, json: bool, args: SelfUpdateArgs)
     signals.abort();
     // 설치 파일은 잠금이 남아 있으면 설치하지 않으므로 먼저 놓는다.
     drop(lock);
-    if result.outcome == SelfUpdateOutcome::ReadyToInstall && start_installer(paths, false)? {
+    if result.outcome == SelfUpdateOutcome::ReadyToInstall {
+        start_installer(paths, false)?;
         let next = msg!(NextSelfInstallerRuns);
         (result.next_action, result.next_action_i18n) = (Some(next.to_string()), Some(next));
     }

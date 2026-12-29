@@ -46,7 +46,7 @@ impl Staging {
         &self.0
     }
 
-    /// 지우지 않고 남긴다. 다른 정리가 놓쳐도 하루 뒤에는 남은 폴더로 지워진다.
+    /// 지우지 않고 남긴다. 자체 업데이트의 기록이 가리키는 동안은 남고, 그렇지 않으면 하루 뒤에 지워진다.
     pub fn keep(self) {
         std::mem::forget(self);
     }
@@ -167,19 +167,22 @@ fn protected_if_admin() -> Option<PathBuf> {
 }
 
 pub(crate) fn has_leftovers(paths: &AppPaths) -> bool {
-    leftovers(places(paths, protected_if_admin())).next().is_some() || ResumeStore::new(paths).has_stale()
+    let ready = crate::self_update::ready_folder(paths);
+    leftovers(places(paths, protected_if_admin())).any(|e| Some(e.path()) != ready) || ResumeStore::new(paths).has_stale()
 }
 
 /// 비정상 종료로 남은 임시 폴더를 지운다. PatchCrab이 만드는 이름만 대상이다.
 /// 이전 버전이나 다른 사용자의 PatchCrab이 받고 있을 수 있어 하루가 지난 것만 지운다.
 pub(crate) fn clean_leftovers(paths: &AppPaths) {
-    clean(places(paths, protected_if_admin()));
+    clean(places(paths, protected_if_admin()), crate::self_update::ready_folder(paths).as_deref());
     ResumeStore::new(paths).clean();
 }
 
-fn clean(places: Vec<(PathBuf, fn(&str) -> bool)>) {
+/// `ready`는 사용자가 나중에 실행하기로 한 설치 파일의 폴더이다.
+fn clean(places: Vec<(PathBuf, fn(&str) -> bool)>, ready: Option<&Path>) {
     const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
     leftovers(places)
+        .filter(|e| Some(e.path().as_path()) != ready)
         .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)))
         .for_each(|e| drop(fs::remove_dir_all(e.path())));
 }
@@ -214,12 +217,13 @@ mod tests {
         let kept = [
             make(&downloads, "sample-22222222-20260101010101123", 23),
             make(&downloads, "my-folder", 48),
+            make(&downloads, "self-update-20260101010101123", 48),
             make(&protected, "PatchCrab-20260101010101123-fedcba9876543210", 23),
             // 다른 프로그램의 폴더와, 모양이 다른 이름
             make(&protected, "sample-22222222-20260101010101123", 48),
             make(&protected, "PatchCrab-backup", 48),
         ];
-        clean(places(&paths, Some(protected)));
+        clean(places(&paths, Some(protected)), Some(&kept[2]));
         assert!(gone.iter().all(|folder| !folder.exists()));
         assert!(kept.iter().all(|folder| folder.exists()));
     }

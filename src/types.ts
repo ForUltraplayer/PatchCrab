@@ -1473,6 +1473,7 @@ export type SelfUpdateBlock =
   | "signature_invalid"
   | "app_running"
   | "folder_not_writable"
+  | "recovery_needed"
   | "system_conflict"
   | "elevation_missing"
   | "user_cancelled";

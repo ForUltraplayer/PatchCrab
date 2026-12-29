@@ -6,6 +6,7 @@
 //! 관리자 권한으로 받을 때는 쓰지 않는다. 이 폴더는 일반 권한의 다른 프로그램도 바꿀 수 있기 때문이다.
 
 use crate::state::{AppPaths, write_json_atomic};
+use crate::update::download::move_verified;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -141,7 +142,9 @@ impl ResumeStore {
             prefix_sha256: sha256.to_ascii_lowercase(),
             updated_at: Utc::now().to_rfc3339(),
         };
-        let moved = self.part_path(url).and_then(|part| fs::rename(file, part)).and_then(|()| self.save(&record));
+        // 받은 곳이 이미 보관하는 파일이면 정보만 쓴다.
+        let place = |part: PathBuf| if part == file { Ok(()) } else { move_verified(file, &part, sha256) };
+        let moved = self.part_path(url).and_then(place).and_then(|()| self.save(&record));
         if moved.is_err() {
             self.remove(url);
         }

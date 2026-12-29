@@ -325,12 +325,18 @@ pub async fn download_resumable(
         }
         let Partial { path, file, bytes, source, keep, .. } = partial;
         drop(file);
+        let received = result.is_ok();
         let finished = match result {
             Ok(final_url) => finish(&path, dest_path)
                 .await
                 .map(|sha256| DownloadResult { file_path: dest_path.to_path_buf(), bytes, sha256, final_url }),
             Err(failure) => Err(failure),
         };
+        // 다 받은 파일을 옮기지 못했을 뿐이면, 공간을 비우거나 권한을 고친 뒤 다시 받지 않도록 남긴다.
+        if let (Some(store), Some(expected), true) = (store, expected_sha256, received && finished.is_err()) {
+            store.keep_finished(url, &path, expected);
+            return finished;
+        }
         let resumable = keep.is_some()
             && source.is_some()
             && bytes > 0
@@ -347,16 +353,37 @@ pub async fn download_resumable(
 }
 
 async fn finish(part: &Path, dest: &Path) -> Result<String, DownloadFailure> {
-    let target = part.to_path_buf();
-    let sha256 = tokio::task::spawn_blocking(move || compute_file_sha256(&target))
-        .await
-        .map_err(|e| DownloadFailure::new(FailureKind::Disk, msg!(DownloadWriteFailed, detail = e)))?
-        .map_err(|e| DownloadFailure::new(FailureKind::Disk, msg!(DownloadWriteFailed, detail = e)))?;
-    if dest.exists() {
-        let _ = fs::remove_file(dest);
+    let (part, dest) = (part.to_path_buf(), dest.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        let sha256 = compute_file_sha256(&part).map_err(|e| DownloadFailure::new(FailureKind::Disk, msg!(DownloadWriteFailed, detail = e)))?;
+        move_verified(&part, &dest, &sha256).map_err(|e| DownloadFailure::disk(&e))?;
+        Ok(sha256)
+    })
+    .await
+    .map_err(|e| DownloadFailure::new(FailureKind::Disk, msg!(DownloadWriteFailed, detail = e)))?
+}
+
+/// 이름만 바꾸어 옮긴다. 이어받던 파일은 자료 폴더에 있어 받을 위치와 드라이브가 다를 수 있으므로, 그때는 복사한다.
+pub(crate) fn move_verified(from: &Path, to: &Path, sha256: &str) -> std::io::Result<()> {
+    if to.exists() {
+        let _ = fs::remove_file(to);
     }
-    fs::rename(part, dest).map_err(|e| DownloadFailure::disk(&e))?;
-    Ok(sha256)
+    match fs::rename(from, to) {
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => copy_verified(from, to, sha256),
+        done => done,
+    }
+}
+
+/// 받을 위치 옆에 복사해 SHA-256을 다시 확인한 뒤 놓는다. 원본은 다 옮긴 뒤에만 지우고, 실패하면 만들던 사본을 지운다.
+fn copy_verified(from: &Path, to: &Path, sha256: &str) -> std::io::Result<()> {
+    let copy = to.with_added_extension("copy");
+    fs::copy(from, &copy)
+        .and_then(|_| File::options().append(true).open(&copy)?.sync_all())
+        .and_then(|()| compute_file_sha256(&copy).map_err(std::io::Error::other))
+        .and_then(|now| if now.eq_ignore_ascii_case(sha256) { fs::rename(&copy, to) } else { Err(std::io::ErrorKind::InvalidData.into()) })
+        .inspect_err(|_| drop(fs::remove_file(&copy)))?;
+    let _ = fs::remove_file(from);
+    Ok(())
 }
 
 struct Request<'a> {

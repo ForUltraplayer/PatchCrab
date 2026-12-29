@@ -1,7 +1,7 @@
 //! @file apply.rs
 //! @brief 확인받은 자체 업데이트의 실행: 다운로드 · 검증 · 형태별 교체 · 설치 파일에 넘기기 · 다음에 시작할 때 결과 확인
 
-use super::swap::{self, Work};
+use super::swap::{self, Trouble, Work};
 use super::{OwnForm, OwnHost, OwnInstall, SelfUpdateAsset, SelfUpdateBlock, SelfUpdatePlan, load_plan};
 use crate::diagnostics::log::{Event, RunKind};
 use crate::diagnostics::run::Recorder;
@@ -15,7 +15,7 @@ use crate::update::resume::ResumeStore;
 use crate::update::runner::{self, ProgressWait, UpdateProgressEvent};
 use crate::update::staging::Staging;
 use crate::update::{HistoryOutcome, HistoryRecord, HistoryStore, RunControl, RunLock, RunningProcess, UpdateRuntime, sys, system, verify};
-use crate::{PatchCrabError, Result, product, version};
+use crate::{PatchCrabError, Result, paths, product, version};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -25,6 +25,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 설치 파일이 시작된 뒤 이 시간이 지나도 버전이 그대로이면 설치되지 않은 것으로 본다.
 const INSTALLER_LIMIT: chrono::Duration = chrono::Duration::minutes(10);
+/// 받아 둔 설치 파일을 나중에 실행하도록 보관하는 기간. 지나면 다시 받는다.
+const READY_LIMIT: chrono::Duration = chrono::Duration::days(7);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,7 +61,7 @@ pub struct SelfUpdateResult {
     pub next_steps: Vec<NextStep>,
 }
 
-/// 다음에 시작할 때 결과를 확인하려고 남기는 기록
+/// 다음에 시작할 때 결과를 확인하려고 남기는 기록. 같은 자료 폴더를 쓰는 다른 복사본은 이 기록을 처리하지 않는다.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Record {
     from: String,
@@ -67,6 +69,9 @@ struct Record {
     form: OwnForm,
     at: String,
     stage: Stage,
+    /// 업데이트한 설치 폴더나 파일. 0.2.0-rc.1의 기록에는 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    location: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     setup: Option<Setup>,
 }
@@ -91,13 +96,35 @@ impl Record {
         serde_json::from_str(&fs::read_to_string(paths.self_update_path()).ok()?).ok()
     }
 
+    fn is_for(&self, location: &Path) -> bool {
+        self.location.as_deref().is_none_or(|at| paths::key(&at.to_string_lossy()) == paths::key(&location.to_string_lossy()))
+    }
+
+    fn age(&self) -> Option<chrono::Duration> {
+        DateTime::parse_from_rfc3339(&self.at).ok().map(|at| Utc::now() - at.with_timezone(&Utc))
+    }
+
+    /// 아직 실행하지 않은 설치 파일이 있고 보관 기간이 지나지 않음
+    fn is_ready(&self) -> bool {
+        self.stage == Stage::Ready && self.age().is_some_and(|age| age < READY_LIMIT) && self.setup.as_ref().is_some_and(|s| s.path.is_file())
+    }
+
+    /// 이 프로그램이 만든 위치일 때만 설치 파일이 든 폴더
+    fn folder(&self, paths: &AppPaths) -> Option<&Path> {
+        self.setup.as_ref()?.path.parent().filter(|dir| dir.parent() == Some(&paths.downloads_staging_dir()))
+    }
+
     fn remove(self, paths: &AppPaths) {
-        // 폴더째 지우므로 이 프로그램이 만든 위치인지 확인한다.
-        if let Some(folder) = self.setup.as_ref().and_then(|s| s.path.parent()).filter(|dir| dir.parent() == Some(&paths.downloads_staging_dir())) {
+        if let Some(folder) = self.folder(paths) {
             let _ = fs::remove_dir_all(folder);
         }
         let _ = fs::remove_file(paths.self_update_path());
     }
+}
+
+/// 나중에 실행하려고 받아 둔 설치 파일의 폴더. 남은 임시 폴더를 정리할 때 뺀다.
+pub(crate) fn ready_folder(paths: &AppPaths) -> Option<PathBuf> {
+    Record::load(paths).filter(Record::is_ready)?.folder(paths).map(Path::to_path_buf)
 }
 
 struct Stop {
@@ -125,6 +152,25 @@ impl Stop {
             }
             _ => Self::new(None, msg!(SelfReplaceFailed, detail = e), msg!(NextCheckDisk)),
         }
+    }
+
+    /// 지난번에 바꾸던 파일을 되돌리지 못해 새로 바꿀 수 없음
+    fn unresolved(target: &Path, trouble: &Trouble) -> Self {
+        // 되돌리지 못한 이전 파일은 작업 폴더에만 있을 수 있어, 그 폴더를 옮기라고 안내하지 않는다.
+        let next = if matches!(trouble, Trouble::Io(_)) { msg!(NextSelfCloseApp) } else { msg!(NextSelfRecovery) };
+        Self::new(SelfUpdateBlock::RecoveryNeeded, recovery_message(target, trouble), next)
+    }
+
+    fn cancelled(reason: Message) -> Self {
+        Self { outcome: SelfUpdateOutcome::UserCancelled, ..Self::new(SelfUpdateBlock::UserCancelled, reason, None) }
+    }
+}
+
+fn recovery_message(target: &Path, trouble: &Trouble) -> Message {
+    let path = swap::work_folder(target);
+    match trouble {
+        Trouble::Io(e) => msg!(SelfRestoreFailed, path = path.display(), detail = e),
+        Trouble::Unclear | Trouble::Foreign => msg!(SelfRecoveryUnclear, path = path.display()),
     }
 }
 
@@ -204,6 +250,10 @@ pub async fn execute_self_update_with(
     let (result, record) = match ended {
         Ok(Some(setup)) => {
             let record = Record { stage: Stage::Ready, setup: Some(setup), ..replaced(&plan, to) };
+            // 이전에 받아 둔 다른 설치 파일은 새 기록이 덮어쓰면 찾을 수 없으므로 먼저 지운다.
+            if let Some(earlier) = Record::load(paths).filter(|earlier| earlier.folder(paths) != record.folder(paths)) {
+                earlier.remove(paths);
+            }
             (base(SelfUpdateOutcome::ReadyToInstall, msg!(SelfReadyToInstall), Some(msg!(NextSelfInstallerRuns))), Some(record))
         }
         Ok(None) => {
@@ -241,6 +291,7 @@ fn replaced(plan: &SelfUpdatePlan, to: &str) -> Record {
         form: plan.form.unwrap_or(OwnForm::WindowsPortable),
         at: Utc::now().to_rfc3339(),
         stage: Stage::Replaced,
+        location: plan.location.as_ref().map(Into::into),
         setup: None,
     }
 }
@@ -279,21 +330,18 @@ impl Run<'_> {
     }
 
     /// 설치 파일은 실행 중인 앱과 명령을 묻지 않고 끝낸다. 하던 일을 잃지 않게 다른 창이 열려 있으면 시작하지 않는다.
-    fn others_running(&self) -> Vec<RunningProcess> {
-        let own = [self.own.location.join(product::app_file()), self.own.location.join("bin").join(product::cli_file())]
-            .map(|file| crate::paths::key(&file.to_string_lossy()));
-        let running = self.runtime.mock_running.clone().unwrap_or_else(|| sys::running_processes_where(|path| own.contains(&crate::paths::key(path))));
-        running.into_iter().filter(|process| process.pid != std::process::id()).collect()
-    }
 
     async fn execute(&self) -> std::result::Result<Option<Setup>, Stop> {
         self.missing(self.plan.required_options.clone())?;
         self.emit("preflight", 0, 0, msg!(ProgressPreflight));
-        if self.own.form == OwnForm::WindowsInstaller && !self.others_running().is_empty() {
+        if self.own.form == OwnForm::WindowsInstaller && !others_running(&self.own.location, self.runtime.mock_running.as_deref()).is_empty() {
             return Err(Stop::new(SelfUpdateBlock::AppRunning, msg!(SelfAppRunning), msg!(NextSelfCloseApp)));
         }
         match self.own.form {
             OwnForm::WindowsInstaller => {
+                if let Some(setup) = self.earlier_setup() {
+                    return Ok(Some(setup));
+                }
                 // 관리자 권한으로 실행 중이어도 설치 파일은 일반 권한으로 실행하므로, 일반 권한으로 읽을 수 있는 폴더에 받는다.
                 let staging = self.staging(false)?;
                 let file = self.download(staging.path()).await?;
@@ -301,10 +349,22 @@ impl Run<'_> {
                 staging.keep();
                 Ok(Some(Setup { path: file, sha256: self.asset.sha256.clone() }))
             }
-            OwnForm::WindowsPortable => self.replace_folder(&self.own.location.clone()).await.map(|()| None),
+            OwnForm::WindowsPortable => self.replace_folder().await.map(|()| None),
             OwnForm::AppImage => self.replace_app_image().await.map(|()| None),
             OwnForm::Deb => self.install_deb().await.map(|()| None),
         }
+    }
+
+    /// "나중에"를 고른 뒤 다시 업데이트하면 받아 둔 설치 파일을 쓴다.
+    fn earlier_setup(&self) -> Option<Setup> {
+        let record = Record::load(self.paths).filter(|r| r.is_ready() && r.is_for(&self.own.location))?;
+        record.setup.filter(|s| s.sha256 == self.asset.sha256 && verify::compute_file_sha256(&s.path).is_ok_and(|now| now == s.sha256))
+    }
+
+    /// 되돌릴 수 없는 단계로 넘어가기 직전마다 부른다. 확인하는 동안 취소했으면 바꾸지 않는다.
+    fn check_cancelled(&self) -> std::result::Result<(), Stop> {
+        let stopped = self.control.cancel.load(Ordering::Relaxed) || self.control.stop_after_current.load(Ordering::Relaxed);
+        if stopped { Err(Stop::cancelled(msg!(SelfCancelled))) } else { Ok(()) }
     }
 
     fn staging(&self, as_admin: bool) -> std::result::Result<Staging, Stop> {
@@ -346,19 +406,14 @@ impl Run<'_> {
             failure: done.as_ref().err().map(|f| &f.message),
         });
         let done = done.map_err(|failure| match failure.kind {
-            FailureKind::Cancelled => {
-                Stop { outcome: SelfUpdateOutcome::UserCancelled, ..Stop::new(SelfUpdateBlock::UserCancelled, failure.message, None) }
-            }
+            FailureKind::Cancelled => Stop::cancelled(failure.message),
             FailureKind::Disk => Stop::new(None, failure.message, msg!(NextCheckDisk)),
             _ => Stop::new(None, failure.message, msg!(NextCheckNetwork)),
         })?;
         self.emit("verify", done.bytes, 0, msg!(ProgressVerify));
         verify::verify_sha256_or_delete(&done.file_path, &done.sha256, &asset.sha256)
             .map_err(|e| Stop::new(SelfUpdateBlock::AssetChanged, e.message(), msg!(NextMaybeTampered)))?;
-        // 받는 동안 멈추라고 했으면 바꾸기 전에 멈춘다.
-        if self.control.stop_after_current.load(Ordering::Relaxed) || self.control.cancel.load(Ordering::Relaxed) {
-            return Err(Stop { outcome: SelfUpdateOutcome::UserCancelled, ..Stop::new(SelfUpdateBlock::UserCancelled, msg!(SelfCancelled), None) });
-        }
+        self.check_cancelled()?;
         Ok(done.file_path)
     }
 
@@ -376,12 +431,12 @@ impl Run<'_> {
         if same { Ok(()) } else { Err(Stop::new(SelfUpdateBlock::WrongFile, msg!(SelfWrongFile), msg!(NextOpenReleasePage))) }
     }
 
-    async fn replace_folder(&self, root: &Path) -> std::result::Result<(), Stop> {
-        swap::recover(root).map_err(|e| Stop::folder(&e))?;
+    async fn replace_folder(&self) -> std::result::Result<(), Stop> {
+        let root = &self.own.location;
+        swap::recover(root).map_err(|e| Stop::unresolved(root, &e))?;
         let work = Work::new(root).map_err(|e| Stop::folder(&e))?;
         let ended = async {
             let zip = self.download(&work.dir().join("download")).await?;
-            self.emit("apply", self.asset.size, 0, msg!(SelfReplacing));
             let limits = self.runtime.zip_limits.clone().unwrap_or_default();
             let unpacked = verify::extract_zip_safely(&zip, &work.dir().join("unpacked"), &limits)
                 .map_err(|e| Stop::new(SelfUpdateBlock::WrongFile, e.message(), msg!(NextOpenReleasePage)))?;
@@ -390,27 +445,32 @@ impl Run<'_> {
                 return Err(Stop::new(SelfUpdateBlock::WrongFile, msg!(SelfWrongFile), msg!(NextOpenReleasePage)));
             }
             self.check_version(&app)?;
+            self.check_cancelled()?;
+            self.emit("apply", self.asset.size, 0, msg!(SelfReplacing));
             let new = swap::new_dir(work.dir());
             fs::rename(&unpacked, &new).and_then(|()| work.replace(&new, Path::new(&product::app_file()))).map_err(|e| Stop::folder(&e))
         }
         .await;
-        // 실행 중인 이전 파일은 지워지지 않으므로 다음에 시작할 때 다시 지운다.
-        let _ = swap::recover(root);
-        ended
+        // 실행 중인 이전 파일은 지워지지 않으므로 다음에 시작할 때 다시 지운다. 바꾸다가 실패했고 되돌리지도 못했으면 그것을 알린다.
+        match swap::recover(root) {
+            Err(trouble) => Err(Stop::unresolved(root, &trouble)),
+            Ok(_) => ended,
+        }
     }
 
     /// 파일 이름과 권한을 그대로 두고 내용만 바꾼다. 바탕 화면의 바로가기가 끊기지 않는다.
     async fn replace_app_image(&self) -> std::result::Result<(), Stop> {
         let file = &self.own.location;
-        let (Some(root), Some(name)) = (file.parent(), file.file_name()) else {
+        let Some(name) = file.file_name() else {
             return Err(Stop::new(SelfUpdateBlock::UnknownInstall, msg!(SelfUnknownInstall), None));
         };
-        swap::recover(root).map_err(|e| Stop::folder(&e))?;
-        let work = Work::new(root).map_err(|e| Stop::folder(&e))?;
+        swap::recover(file).map_err(|e| Stop::unresolved(file, &e))?;
+        let work = Work::new(file).map_err(|e| Stop::folder(&e))?;
         let ended = async {
             let received = self.download(&work.dir().join("download")).await?;
-            self.emit("apply", self.asset.size, 0, msg!(SelfReplacing));
             self.check_version(&received)?;
+            self.check_cancelled()?;
+            self.emit("apply", self.asset.size, 0, msg!(SelfReplacing));
             let new = swap::new_dir(work.dir());
             let place = || {
                 fs::set_permissions(&received, fs::metadata(file)?.permissions())?;
@@ -421,8 +481,10 @@ impl Run<'_> {
             place().map_err(|e| Stop::folder(&e))
         }
         .await;
-        let _ = swap::recover(root);
-        ended
+        match swap::recover(file) {
+            Err(trouble) => Err(Stop::unresolved(file, &trouble)),
+            Ok(_) => ended,
+        }
     }
 
     async fn install_deb(&self) -> std::result::Result<(), Stop> {
@@ -445,6 +507,8 @@ impl Run<'_> {
         if verify::compute_file_sha256(&path).ok().as_deref() != Some(self.asset.sha256.as_str()) {
             return Err(Stop::new(SelfUpdateBlock::AssetChanged, msg!(ResultDebChanged), msg!(NextSelfCheckAgain)));
         }
+        // 패키지를 읽고 모의 실행하는 동안에도 취소할 수 있다. apt를 시작한 뒤에는 멈추지 않는다.
+        self.check_cancelled()?;
         self.emit("apply", self.asset.size, 0, msg!(ProgressSystemRun, manager = "apt", name = &deb.name));
         let args = system::apt_command(others.iter().all(|c| c.to.is_some()), &action);
         let done = runner
@@ -462,33 +526,53 @@ impl Run<'_> {
     }
 }
 
-/// 받아 둔 설치 파일을 시작한다. 설치 파일은 이 프로그램이 끝나야 파일을 바꿀 수 있으므로, 참이면 바로 끝내야 한다.
-/// `reopen`이면 설치가 끝난 뒤 앱을 다시 연다.
-pub fn start_installer(paths: &AppPaths, reopen: bool) -> Result<bool> {
+/// 이 설치 폴더의 다른 앱 창과 명령
+fn others_running(root: &Path, mock: Option<&[RunningProcess]>) -> Vec<RunningProcess> {
+    let own = [root.join(product::app_file()), root.join("bin").join(product::cli_file())].map(|file| paths::key(&file.to_string_lossy()));
+    let running = mock.map_or_else(|| sys::running_processes_where(|path| own.contains(&paths::key(path))), <[_]>::to_vec);
+    running.into_iter().filter(|process| process.pid != std::process::id()).collect()
+}
+
+/// 받아 둔 설치 파일을 시작한다. 설치 파일은 이 프로그램이 끝나야 파일을 바꿀 수 있으므로, 성공하면 바로 끝내야 한다.
+/// 받아 둔 파일이 없거나 시작하지 못하면 오류이다. `reopen`이면 설치가 끝난 뒤 앱을 다시 연다.
+pub fn start_installer(paths: &AppPaths, reopen: bool) -> Result<()> {
     #[cfg(windows)]
     let launch = sys::spawn_without_admin;
     #[cfg(not(windows))]
     let launch = |_: &Path, _: &str| false;
-    start_installer_with(paths, reopen, &launch)
+    start_installer_with(paths, &OwnHost::here(), reopen, None, &launch)
 }
 
-pub(super) fn start_installer_with(paths: &AppPaths, reopen: bool, launch: &dyn Fn(&Path, &str) -> bool) -> Result<bool> {
-    let Some(mut record) = Record::load(paths).filter(|r| r.stage == Stage::Ready) else { return Ok(false) };
-    let Some(setup) = record.setup.clone() else { return Ok(false) };
-    // 설치 파일은 `run.lock`이 잠겨 있으면 설치하지 않고 끝난다. 다른 실행이 있으면 시작하기 전에 알린다.
-    drop(RunLock::hold(paths)?);
-    // 확인한 뒤 사용자가 누를 때까지 시간이 지났을 수 있으므로 실행하기 직전에 다시 확인한다.
-    if verify::compute_file_sha256(&setup.path).ok().as_deref() != Some(setup.sha256.as_str()) {
-        record.remove(paths);
-        return Err(PatchCrabError::Command(msg!(SelfSetupChanged)));
+pub(super) fn start_installer_with(
+    paths: &AppPaths,
+    host: &OwnHost,
+    reopen: bool,
+    running: Option<&[RunningProcess]>,
+    launch: &dyn Fn(&Path, &str) -> bool,
+) -> Result<()> {
+    // 두 창에서 함께 눌러도 한 번만 시작하도록, 잠근 뒤에 기록을 읽고 시작했다고 적은 뒤에 놓는다.
+    let lock = RunLock::hold(paths)?;
+    let changed = || PatchCrabError::Command(msg!(SelfSetupChanged));
+    let location = host.location().ok_or_else(changed)?;
+    let ready = Record::load(paths).filter(|r| r.stage == Stage::Ready && r.is_for(&location)).ok_or_else(changed)?;
+    // 받은 뒤에 연 다른 창이나 명령도 설치 파일이 묻지 않고 끝내므로, 실행하기 직전에 다시 확인한다.
+    if !others_running(&location, running).is_empty() {
+        return Err(PatchCrabError::Command(msg!(SelfAppRunning)));
     }
-    (record.stage, record.at) = (Stage::Started, Utc::now().to_rfc3339());
-    write_json_atomic(&paths.self_update_path(), &record)?;
+    let intact = ready.is_ready() && ready.setup.as_ref().is_some_and(|s| verify::compute_file_sha256(&s.path).is_ok_and(|now| now == s.sha256));
+    let Some(setup) = ready.setup.clone().filter(|_| intact) else {
+        ready.remove(paths);
+        return Err(changed());
+    };
+    write_json_atomic(&paths.self_update_path(), &Record { stage: Stage::Started, at: Utc::now().to_rfc3339(), ..ready.clone() })?;
+    // 설치 파일은 `run.lock`이 잠겨 있으면 설치하지 않고 끝난다.
+    drop(lock);
     // `/P`는 진행 화면만 보이고 묻지 않음, `/UPDATE`는 이전 버전을 지우지 않고 그 위에 설치함, `/R`은 끝난 뒤 앱을 실행함
     if launch(&setup.path, if reopen { "/P /UPDATE /R" } else { "/P /UPDATE" }) {
-        return Ok(true);
+        return Ok(());
     }
-    record.remove(paths);
+    // 시작하지 못한 설치 파일은 그대로 있으므로 다시 시도할 수 있게 둔다.
+    write_json_atomic(&paths.self_update_path(), &ready)?;
     Err(PatchCrabError::Command(msg!(SelfSetupNotStarted)))
 }
 
@@ -502,16 +586,19 @@ pub struct SettledSelfUpdate {
     pub message_i18n: Message,
 }
 
+/// 도중에 꺼진 교체가 있어 [`settle`]로 되돌려야 하는지. 아무것도 바꾸지 않는다.
+pub fn needs_recovery(host: &OwnHost) -> bool {
+    host.location().is_some_and(|location| swap::is_interrupted(&location))
+}
+
 /// 시작할 때 부른다. 도중에 꺼진 교체를 되돌리고, 설치 파일에 넘긴 업데이트가 끝났는지 확인한다.
 /// 다른 실행이 잠금을 쥐고 있으면 아무것도 하지 않는다.
 pub fn settle(paths: &AppPaths, host: &OwnHost) -> Option<SettledSelfUpdate> {
-    let folders = || host.exe.iter().flat_map(|exe| exe.ancestors().skip(1).take(2));
-    let record = Record::load(paths);
-    if record.is_none() && !folders().any(swap::has_work) {
+    let location = host.location()?;
+    if !swap::has_work(&location) && Record::load(paths).is_none() {
         return None;
     }
     let _lock = RunLock::hold(paths).ok()?;
-    let undone = folders().any(|folder| swap::recover(folder).unwrap_or(false));
     let said = |from: &str, to: Option<&str>, updated, message: Message| SettledSelfUpdate {
         from_version: from.to_string(),
         to_version: to.map(Into::into),
@@ -519,15 +606,20 @@ pub fn settle(paths: &AppPaths, host: &OwnHost) -> Option<SettledSelfUpdate> {
         message: message.to_string(),
         message_i18n: message,
     };
-    if undone {
-        return Some(said(&host.version, None, false, msg!(SelfUndone)));
+    match swap::recover(&location) {
+        Ok(true) => return Some(said(&host.version, None, false, msg!(SelfUndone))),
+        // 같은 폴더에 둔 다른 AppImage의 기록이면 그 파일을 실행할 때 되돌린다.
+        Err(Trouble::Foreign) if !location.is_dir() => {}
+        Err(trouble) => return Some(said(&host.version, None, false, recovery_message(&location, &trouble))),
+        Ok(false) => {}
     }
-    let record = record?;
+    let record = Record::load(paths).filter(|record| record.is_for(&location))?;
     let updated = version::reaches(&host.version, &record.to);
-    let waited = DateTime::parse_from_rfc3339(&record.at).map_or(INSTALLER_LIMIT, |at| Utc::now() - at.with_timezone(&Utc));
     let settled = match record.stage {
+        // "나중에"를 골랐다. 다른 명령을 실행하거나 앱을 다시 열어도 받아 둔 설치 파일을 남긴다.
+        Stage::Ready if !updated && record.is_ready() => return None,
         Stage::Ready => None,
-        Stage::Started if !updated && waited < INSTALLER_LIMIT => return None,
+        Stage::Started if !updated && record.age().is_some_and(|age| age < INSTALLER_LIMIT) => return None,
         _ if updated => Some(said(&record.from, Some(&record.to), true, msg!(SelfUpdated, version = &record.to))),
         _ => Some(said(&record.from, Some(&record.to), false, msg!(SelfNotUpdated, version = &record.to))),
     };

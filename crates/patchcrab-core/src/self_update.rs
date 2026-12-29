@@ -22,9 +22,10 @@ mod apply;
 mod swap;
 
 pub use apply::{
-    SelfUpdateOutcome, SelfUpdateProgress, SelfUpdateResult, SettledSelfUpdate, execute_self_update, execute_self_update_with, settle,
-    start_installer,
+    SelfUpdateOutcome, SelfUpdateProgress, SelfUpdateResult, SettledSelfUpdate, execute_self_update, execute_self_update_with, needs_recovery,
+    settle, start_installer,
 };
+pub(crate) use apply::ready_folder;
 
 pub(crate) const CHECKSUM_FILE: &str = "SHA256SUMS.txt";
 
@@ -80,6 +81,8 @@ pub enum SelfUpdateBlock {
     /// 앱이나 다른 창의 명령이 실행 중임
     AppRunning,
     FolderNotWritable,
+    /// 지난번에 바꾸던 파일이 남아 있어, 되돌리기 전에는 새로 바꾸지 않음
+    RecoveryNeeded,
     SystemConflict,
     ElevationMissing,
     UserCancelled,
@@ -143,6 +146,15 @@ impl OwnHost {
         Self { registered, ..Self::here() }
     }
 
+    /// 실행 중인 파일의 위치로 정한 설치 폴더나 파일. [`Self::install`]의 `location`과 같은 값이며, 설치 형태는 확인하지 않는다.
+    pub(crate) fn location(&self) -> Option<PathBuf> {
+        match (&self.fixed, self.exe.as_deref()) {
+            (Some(fixed), _) => Some(fixed.location.clone()),
+            (None, Some(exe)) if cfg!(windows) => windows_root(exe).map(Path::to_path_buf),
+            (None, exe) => exe.map(Path::to_path_buf),
+        }
+    }
+
     pub(crate) async fn install(&self, runtime: &UpdateRuntime) -> std::result::Result<OwnInstall, SelfUpdateBlock> {
         if let Some(fixed) = &self.fixed {
             return Ok(fixed.clone());
@@ -161,11 +173,16 @@ fn is_build_output(exe: &Path) -> bool {
     exe.parent().is_some_and(|dir| dir.join("deps").is_dir() && (dir.join(".fingerprint").is_dir() || dir.join("build").is_dir()))
 }
 
+/// 앱이 든 폴더. CLI는 그 안의 `bin`에 있다.
+fn windows_root(exe: &Path) -> Option<&Path> {
+    let folder = exe.parent()?;
+    if folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("bin")) { folder.parent() } else { Some(folder) }
+}
+
 /// 설치 파일과 무설치 ZIP은 같은 파일로 되어 있고, 설치한 폴더에만 제거 프로그램과 등록 정보가 있다.
 /// 둘 가운데 하나만 있으면 설치가 끝나지 않았거나 폴더를 옮긴 것이라 형태를 정하지 않는다.
 fn windows_install(exe: &Path, registered: &[PathBuf]) -> Option<OwnInstall> {
-    let folder = exe.parent()?;
-    let root = if folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("bin")) { folder.parent()? } else { folder };
+    let root = windows_root(exe)?;
     let own = [root.join(product::app_file()), root.join("bin").join(product::cli_file())];
     let key = |path: &Path| crate::paths::folder_key(&path.to_string_lossy());
     if !own.iter().all(|file| file.is_file()) || !own.iter().any(|file| key(file) == key(exe)) {

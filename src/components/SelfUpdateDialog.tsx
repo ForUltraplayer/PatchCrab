@@ -79,13 +79,15 @@ export function SelfUpdateDialog({ open, progress, onClose, onRunEnd }: SelfUpda
     }
   };
 
-  const finish = async () => {
+  const finish = async (next: "restart" | "install") => {
     setWorking("finish");
     setError(null);
     try {
-      await finishSelfUpdate();
+      await finishSelfUpdate(next === "install");
     } catch (err) {
       setError(errorText(err));
+      // 받아 둔 설치 파일이 그대로 있으면 새로 받지 않고, 없어졌으면 다시 받는다.
+      if (next === "install") setResult(null);
     } finally {
       setWorking(null);
     }
@@ -117,7 +119,7 @@ export function SelfUpdateDialog({ open, progress, onClose, onRunEnd }: SelfUpda
         <ActionButton data-testid="self-later" onClick={close}>
           {t("self.later")}
         </ActionButton>
-        <ActionButton data-testid="self-finish" className="ak-run-btn" disabled={working !== null} onClick={() => void finish()}>
+        <ActionButton data-testid="self-finish" className="ak-run-btn" disabled={working !== null} onClick={() => void finish(next)}>
           {t(next === "restart" ? "self.restart" : "self.install_close")}
         </ActionButton>
       </>

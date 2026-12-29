@@ -664,7 +664,7 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
     let paths = AppPaths::resolve();
-    // 목록을 읽거나 바꾸는 명령에서만 확인한다. 조회 명령은 파일을 바꾸지 않아야 한다.
+    // 목록을 읽거나 바꾸는 명령에서만 확인한다. 조회 명령은 파일을 바꾸지 않아야 한다. 자체 업데이트가 도중에 꺼졌을 때만 예외이다.
     let changes = matches!(
         cli.command,
         Commands::Scan
@@ -675,8 +675,11 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             | Commands::Rollback { dry_run: false, .. }
     );
     let changes = changes || matches!(&cli.command, Commands::Install(args) if args.runs());
-    if changes || matches!(cli.command, Commands::SelfUpdate(_)) {
+    let changes = changes || matches!(cli.command, Commands::SelfUpdate(_));
+    if changes || self_update::is_interrupted() {
         self_update::tell_settled(&paths, lang);
+    }
+    if changes {
         tell_interrupted(lang, recover(&paths).await);
     }
     let mut config = match load_config(&paths) {

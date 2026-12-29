@@ -682,10 +682,10 @@ export async function onSelfUpdateProgress(handler: (event: UpdateProgressEvent)
   return listen<UpdateProgressEvent>("self-update-progress", (event) => handler(event.payload));
 }
 
-/** 설치 파일을 시작하고 앱을 끝내거나 앱을 다시 시작한다. 저장하지 않은 입력이 없는지 확인한 뒤 부른다. */
-export async function finishSelfUpdate(): Promise<void> {
+/** `install`이면 설치 파일을 시작하고 앱을 끝내고, 아니면 앱을 다시 시작한다. 저장하지 않은 입력이 없는지 확인한 뒤 부른다. */
+export async function finishSelfUpdate(install: boolean): Promise<void> {
   requireDesktop();
-  return invoke("finish_self_update");
+  return invoke("finish_self_update", { install });
 }
 
 /** 지난번 자체 업데이트의 결과. 앱을 시작할 때 한 번 부르며, 한 번 가져가면 다음에는 없다. */

@@ -2181,6 +2181,41 @@ fn cli_self_update_runs_only_a_saved_plan() {
 }
 
 /// 직접 빌드한 파일은 예약에 등록하지 않으므로, 켜려고 해도 이 PC의 예약은 바뀌지 않는다.
+/// 자체 업데이트가 도중에 꺼져 앱이 없어진 무설치 폴더. 남아 있는 `bin`의 명령을 실행하면 조회 명령이어도 앱이 돌아온다.
+#[test]
+fn the_remaining_command_restores_an_interrupted_self_update() {
+    let (tmp, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let (app, name) = (format!("patchcrab-desktop{suffix}"), format!("pcrab{suffix}"));
+    // Linux에는 무설치 폴더가 없어 바꾸는 대상이 실행한 파일 하나이다.
+    let root = tmp.path().join("PatchCrab");
+    let cli = if cfg!(windows) { root.join("bin").join(&name) } else { root.join(&name) };
+    let target = if cfg!(windows) { root.clone() } else { cli.clone() };
+    let lost = if cfg!(windows) { app } else { "licenses.txt".to_string() };
+    let work = root.join(".patchcrab-update");
+    for folder in [cli.parent().unwrap(), &work.join("old"), &work.join("new")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::copy(env!("CARGO_BIN_EXE_pcrab"), &cli).unwrap();
+    std::fs::write(work.join("old").join(&lost), "previous app").unwrap();
+    std::fs::write(work.join("new").join(&lost), "new app").unwrap();
+    let journal = |text: serde_json::Value| std::fs::write(work.join("journal.json"), text.to_string()).unwrap();
+    let run = || {
+        let output = Command::new(&cli).args(["--lang", "en", "list", "--json"]).env("PATCHCRAB_DATA_DIR", data.path()).output().unwrap();
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    let owner = |target: &std::path::Path| serde_json::json!({ "product": "PatchCrab", "target": target });
+    journal(serde_json::json!({ "files": [&lost], "finished": false, "owner": owner(&tmp.path().join("Elsewhere")), "added": [] }));
+    run();
+    assert!(!root.join(&lost).exists() && work.join("old").join(&lost).is_file(), "다른 위치의 기록으로는 되돌리지 않는다.");
+
+    journal(serde_json::json!({ "files": [&lost], "finished": false, "owner": owner(&target), "added": [] }));
+    let said = run();
+    assert_eq!(std::fs::read_to_string(root.join(&lost)).unwrap(), "previous app");
+    assert!(said.contains("previous PatchCrab files were restored") && !work.exists(), "{said}");
+}
+
 #[test]
 fn cli_background_check_is_not_registered_for_a_development_build() {
     let tmp = tempfile::tempdir().unwrap();

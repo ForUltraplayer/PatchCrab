@@ -32,6 +32,13 @@ fn portable_zip(app: &str) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+fn code(error: &PatchCrabError) -> MessageCode {
+    match error {
+        PatchCrabError::Command(message) | PatchCrabError::Busy(message) => message.code,
+        other => other.message().code,
+    }
+}
+
 /// 릴리스에 무엇이 올라와 있는지
 struct Release {
     version: &'static str,
@@ -142,6 +149,25 @@ impl Pc {
 
     fn settle(&self, version: &str) -> Option<SettledSelfUpdate> {
         settle(&self.paths, &OwnHost { version: version.into(), ..self.host.clone() })
+    }
+
+    fn start(&self, reopen: bool, launch: &dyn Fn(&Path, &str) -> bool) -> std::result::Result<(), MessageCode> {
+        start_installer_with(&self.paths, &self.host, reopen, Some(&[]), launch).map_err(|e| code(&e))
+    }
+
+    fn record(&self) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(self.paths.self_update_path()).unwrap()).unwrap()
+    }
+
+    fn change_record(&self, key: &str, value: serde_json::Value) {
+        let mut record = self.record();
+        record[key] = value;
+        fs::write(self.paths.self_update_path(), record.to_string()).unwrap();
+    }
+
+    /// 받아 둔 설치 파일
+    fn setup(&self) -> PathBuf {
+        self.record()["setup"]["path"].as_str().unwrap().into()
     }
 
     fn history(&self) -> Vec<HistoryOutcome> {
@@ -261,6 +287,27 @@ async fn a_locked_file_restores_the_previous_version() {
     assert_eq!(done.outcome, SelfUpdateOutcome::Failed);
     assert!(pc.is_unchanged(), "{}", done.reason);
     assert!(pc.settle("0.2.0").is_none());
+}
+
+/// 무엇인지 모르는 작업 폴더가 있으면 그 안의 파일을 지우지 않고, 치울 때까지 새로 바꾸지 않는다.
+#[tokio::test]
+async fn an_unknown_work_folder_is_reported_and_blocks_the_next_update() {
+    for form in [OwnForm::WindowsPortable, OwnForm::AppImage] {
+        let body = if form == OwnForm::AppImage { b"PatchCrab 0.3.0".to_vec() } else { portable_zip("PatchCrab 0.3.0") };
+        let pc = Pc::new(form, Release::new(body)).await;
+        let plan = pc.plan().await;
+        let work = pc.dir.path().join("Tools/PatchCrab/.patchcrab-update");
+        fs::create_dir_all(work.join("old")).unwrap();
+        fs::write(work.join("old/original"), "mine").unwrap();
+        assert_eq!(pc.settle("0.2.0").unwrap().message_i18n.code, MessageCode::SelfRecoveryUnclear);
+        let refused = pc.run(&plan).await;
+        assert_eq!((refused.outcome, refused.block_code), (SelfUpdateOutcome::Failed, Some(SelfUpdateBlock::RecoveryNeeded)));
+        assert_eq!(fs::read_to_string(work.join("old/original")).unwrap(), "mine");
+        assert!(pc.is_unchanged());
+        fs::rename(&work, pc.dir.path().join("kept")).unwrap();
+        let done = pc.run(&plan).await;
+        assert_eq!(done.outcome, SelfUpdateOutcome::Updated, "{}", done.reason);
+    }
 }
 
 #[tokio::test]
@@ -413,6 +460,32 @@ printf '%s\n' "$*" >> "$D/log"
         assert!(!log(&pc)[0].contains("--no-remove"));
     }
 
+    /// 패키지를 읽거나 모의 실행하는 동안 취소하면 apt로 아무것도 바꾸지 않는다.
+    #[tokio::test]
+    async fn cancelling_while_the_package_is_checked_never_starts_apt() {
+        for script in ["dpkg-deb", "apt-get"] {
+            let (pc, runtime) = pc("patch-crab\n0.3.0\namd64\n").await;
+            let plan = pc.plan_with(&runtime).await;
+            let (root, control) = (pc.dir.path().join("distro"), RunControl::default());
+            let path = root.join("bin").join(script);
+            let body = fs::read_to_string(&path).unwrap().replacen("#!/bin/sh\n", "", 1);
+            let wait = format!("touch '{0}/checking'; while [ ! -e '{0}/cancelled' ]; do sleep 0.02; done", root.display());
+            crate::testing::write_script(&path, &format!("#!/bin/sh\n{wait}\n{body}"));
+            let cancel = control.cancel.clone();
+            let watch = std::thread::spawn(move || {
+                while !root.join("checking").exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                cancel.store(true, Ordering::Relaxed);
+                fs::write(root.join("cancelled"), "").unwrap();
+            });
+            let done = pc.run_with(&plan, NONE, control, runtime).await;
+            watch.join().unwrap();
+            assert_eq!((done.outcome, done.block_code), (SelfUpdateOutcome::UserCancelled, Some(SelfUpdateBlock::UserCancelled)), "{script}");
+            assert_eq!((log(&pc), pc.history()), (vec![], vec![]), "{script}");
+        }
+    }
+
     #[tokio::test]
     async fn only_the_registered_version_counts_as_updated() {
         for act in ["exit 0", "echo 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2; exit 100"] {
@@ -444,10 +517,10 @@ async fn an_installed_copy_hands_over_to_the_checked_setup() {
         true
     };
     let held = RunLock::hold(&pc.paths).unwrap();
-    assert!(start_installer_with(&pc.paths, true, &launch).is_err(), "잠금이 남아 있으면 설치 파일이 설치하지 않고 끝난다.");
+    assert!(pc.start(true, &launch).is_err(), "잠금이 남아 있으면 설치 파일이 설치하지 않고 끝난다.");
     drop(held);
-    assert!(start_installer_with(&pc.paths, true, &launch).unwrap());
-    assert!(!start_installer_with(&pc.paths, true, &launch).unwrap(), "두 번 시작하지 않는다.");
+    pc.start(true, &launch).unwrap();
+    assert_eq!(pc.start(true, &launch), Err(MessageCode::SelfSetupChanged), "두 번 시작하지 않고, 시작하지 않은 것을 알린다.");
     let calls = calls.into_inner().unwrap();
     assert_eq!((calls.len(), calls[0].1.as_str()), (1, "/P /UPDATE /R"));
     assert_eq!(fs::read(&calls[0].0).unwrap(), b"setup");
@@ -465,20 +538,59 @@ async fn a_setup_changed_after_the_check_is_not_run() {
     let text = fs::read_to_string(pc.paths.self_update_path()).unwrap();
     let setup: serde_json::Value = serde_json::from_str(&text).unwrap();
     fs::write(setup["setup"]["path"].as_str().unwrap(), "changed").unwrap();
-    assert!(start_installer_with(&pc.paths, false, &|_, _| panic!("실행하면 안 된다.")).is_err());
+    assert_eq!(pc.start(false, &|_, _| panic!("실행하면 안 된다.")), Err(MessageCode::SelfSetupChanged));
     assert!(pc.settle("0.2.0").is_none());
+    // 받아 둔 파일이 없어져도 다시 시작하는 것으로 넘어가지 않는다.
+    pc.run(&pc.plan().await).await;
+    fs::remove_file(pc.setup()).unwrap();
+    assert_eq!(pc.start(false, &|_, _| panic!("실행하면 안 된다.")), Err(MessageCode::SelfSetupChanged));
+}
+
+/// "나중에"를 고르면 앱을 다시 열거나 다른 명령을 실행해도 받아 둔 설치 파일이 남고, 다시 업데이트하면 그것을 쓴다.
+#[tokio::test]
+async fn a_setup_kept_for_later_survives_restarts_and_is_used_again() {
+    let pc = Pc::new(OwnForm::WindowsInstaller, Release::new(b"setup".to_vec())).await;
+    assert_eq!(pc.run(&pc.plan().await).await.outcome, SelfUpdateOutcome::ReadyToInstall);
+    let setup = pc.setup();
+    assert!(pc.settle("0.2.0").is_none() && pc.settle("0.2.0").is_none());
+    crate::update::staging::clean_leftovers(&pc.paths);
+    assert!(setup.is_file());
+
+    // 같은 자료 폴더를 쓰는 다른 복사본은 건드리지 않는다.
+    let elsewhere = OwnInstall { form: OwnForm::WindowsPortable, location: pc.dir.path().join("Elsewhere") };
+    let other = OwnHost { fixed: Some(elsewhere), version: "0.3.0".into(), ..pc.host.clone() };
+    assert!(settle(&pc.paths, &other).is_none() && setup.is_file());
+    assert!(start_installer_with(&pc.paths, &other, false, Some(&[]), &|_, _| panic!("실행하면 안 된다.")).is_err());
+
+    assert_eq!(pc.run(&pc.plan().await).await.outcome, SelfUpdateOutcome::ReadyToInstall);
+    assert_eq!(pc.setup(), setup, "새로 받지 않는다.");
+    // 시작하지 못했으면 다시 시도할 수 있다.
+    assert_eq!(pc.start(false, &|_, _| false), Err(MessageCode::SelfSetupNotStarted));
+    pc.start(false, &|file, _| file == setup).unwrap();
+
+    pc.run(&pc.plan().await).await;
+    pc.change_record("at", json!((Utc::now() - chrono::Duration::days(8)).to_rfc3339()));
+    assert!(pc.settle("0.2.0").is_none() && !pc.paths.self_update_path().exists(), "보관 기간이 지나면 지운다.");
+}
+
+/// 받은 뒤에 연 다른 창이나 명령은 설치 파일이 묻지 않고 끝낸다. 닫은 뒤에는 이어서 설치할 수 있다.
+#[tokio::test]
+async fn another_window_opened_after_the_download_stops_the_setup() {
+    let pc = Pc::new(OwnForm::WindowsInstaller, Release::new(b"setup".to_vec())).await;
+    pc.run(&pc.plan().await).await;
+    let other = RunningProcess { pid: 1, name: product::app_file(), ..Default::default() };
+    let refused = start_installer_with(&pc.paths, &pc.host, true, Some(&[other]), &|_, _| panic!("실행하면 안 된다."));
+    assert_eq!(code(&refused.unwrap_err()), MessageCode::SelfAppRunning);
+    pc.start(true, &|_, _| true).unwrap();
 }
 
 #[tokio::test]
 async fn an_installer_that_never_finished_is_reported_later() {
     let pc = Pc::new(OwnForm::WindowsInstaller, Release::new(b"setup".to_vec())).await;
     pc.run(&pc.plan().await).await;
-    assert!(start_installer_with(&pc.paths, false, &|_, args| args == "/P /UPDATE").unwrap());
-    let path = pc.paths.self_update_path();
-    let mut record: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    record["at"] = json!((Utc::now() - chrono::Duration::minutes(11)).to_rfc3339());
-    fs::write(&path, record.to_string()).unwrap();
+    pc.start(false, &|_, args| args == "/P /UPDATE").unwrap();
+    pc.change_record("at", json!((Utc::now() - chrono::Duration::minutes(11)).to_rfc3339()));
     let settled = pc.settle("0.2.0").unwrap();
-    assert!(!settled.updated && !path.exists());
+    assert!(!settled.updated && !pc.paths.self_update_path().exists());
     assert_eq!(pc.history(), [HistoryOutcome::NeedsVerification]);
 }

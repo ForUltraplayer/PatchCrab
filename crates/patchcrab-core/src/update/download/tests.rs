@@ -420,3 +420,42 @@ async fn a_finished_file_that_was_not_run_is_not_downloaded_again() {
     assert_eq!((result.unwrap().sha256, earlier(&events)), (expected, Some(20000)));
     assert_eq!(server.requests().len(), 1);
 }
+
+/// 다 받은 뒤 옮기지 못하면 받은 내용을 남겨, 문제를 고친 뒤 새로 받지 않는다.
+#[tokio::test]
+async fn a_finished_file_that_could_not_be_moved_is_kept() {
+    let server = Server::start(|_, _| whole(&body(), "")).await;
+    let pc = Restarted::new();
+    let expected = sha(&body());
+    let dest = pc.dir.path().join("run").join("file.exe");
+    std::fs::create_dir_all(dest.join("blocked")).unwrap();
+    assert_eq!(pc.get(&server, Some(&expected)).await.0.unwrap_err().kind, FailureKind::Disk);
+    std::fs::remove_dir_all(&dest).unwrap();
+    let (result, events) = pc.get(&server, Some(&expected)).await;
+    assert_eq!((result.unwrap().sha256, earlier(&events)), (expected, Some(20000)));
+    assert_eq!(std::fs::read(&dest).unwrap(), body());
+}
+
+#[test]
+fn a_copy_to_another_drive_is_checked_before_the_original_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("file.part"), dir.path().join("file.exe"));
+    std::fs::write(&from, body()).unwrap();
+    assert_eq!(copy_verified(&from, &to, &"0".repeat(64)).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    assert!(from.is_file() && !to.exists() && !dir.path().join("file.exe.copy").exists());
+    copy_verified(&from, &to, &sha(&body())).unwrap();
+    assert_eq!((from.exists(), std::fs::read(&to).unwrap()), (false, body()));
+}
+
+/// 시험용 임시 폴더와 다른 드라이브가 있는 PC에서는 실제로 옮긴다. Linux의 `/dev/shm`은 언제나 다른 파일 시스템이다.
+#[test]
+fn moves_between_real_drives() {
+    let other = if cfg!(windows) { std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")) } else { "/dev/shm".into() };
+    let (Ok(here), Ok(there)) = (tempfile::tempdir(), tempfile::tempdir_in(other)) else { return };
+    let (from, to) = (here.path().join("file.part"), there.path().join("file.exe"));
+    std::fs::write(&from, body()).unwrap();
+    println!("다른 드라이브: {}", std::fs::hard_link(&from, &to).is_err_and(|e| e.kind() == std::io::ErrorKind::CrossesDevices));
+    move_verified(&from, &to, &sha(&body())).unwrap();
+    assert_eq!((from.exists(), std::fs::read(&to).unwrap()), (false, body()));
+    assert_eq!(std::fs::read_dir(there.path()).unwrap().count(), 1);
+}

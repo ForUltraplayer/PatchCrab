@@ -38,18 +38,19 @@ pub(crate) async fn execute_self_update(
     Ok(core_execute(running.lock(), &paths, &plan_id, consent, control, Some(&progress)).await?)
 }
 
-/// 받아 둔 설치 파일을 시작하고 앱을 끝내거나, 이미 파일을 바꾸었으면 앱을 다시 시작한다. 성공하면 돌아오지 않는다.
+/// `install`이면 받아 둔 설치 파일을 시작하고 앱을 끝낸다. 아니면 이미 바꾼 파일로 앱을 다시 시작한다. 성공하면 돌아오지 않는다.
 #[tauri::command]
-pub(crate) fn finish_self_update(app_handle: tauri::AppHandle, state: tauri::State<'_, RunSlot>) -> Result<(), Message> {
+pub(crate) fn finish_self_update(app_handle: tauri::AppHandle, state: tauri::State<'_, RunSlot>, install: bool) -> Result<(), Message> {
     // 다른 프로그램을 바꾸는 중에 끝내면 그 프로그램이 망가질 수 있다.
     if state.current().is_some() {
         return Err(patchcrab_core::msg!(AnotherRunActive));
     }
-    if start_installer(&AppPaths::resolve(), true)? {
-        app_handle.exit(0);
-        return Ok(());
+    if !install {
+        app_handle.restart()
     }
-    app_handle.restart()
+    start_installer(&AppPaths::resolve(), true)?;
+    app_handle.exit(0);
+    Ok(())
 }
 
 /// 앱을 시작할 때 확인한 지난번 자체 업데이트의 결과. 화면이 한 번 가져가면 비운다.
