@@ -672,7 +672,7 @@
   "header.install": "GitHub에서 설치",
   "nav.label": "화면",
   "nav.apps": "설치된 프로그램",
-  "nav.discover": "찾기",
+  "nav.discover": "GitHub 둘러보기",
   "discover.search_label": "목록에서 찾기",
   "discover.hint": "GitHub 공개 정보로 만든 목록입니다. 배포 파일은 확인하지 않았습니다.",
   "discover.feeds": "목록 종류",

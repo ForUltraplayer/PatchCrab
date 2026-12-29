@@ -18,7 +18,7 @@
 | snap packages (Linux) | Snap store | What `snapd` sends when it asks for new versions | New version only, no security information |
 | apt packages (Linux) | Package lists on your PC | `check`: nothing<br>`refresh-index` or `Refresh package lists`: what `apt-get update` sends to the repositories | New version only, no security information |
 | Repository candidate search | GitHub Search API (`api.github.com`) | Name of the app being searched | Sent only when you click or run `suggest`, never linked automatically |
-| Discover list | List file in a public repository (`raw.githubusercontent.com/ForUltraplayer/patchcrab-catalog`) | Nothing (the whole list is downloaded and filtered on your PC) | Downloaded only when you open `Discover` or run `discover` and the saved list is over 24 hours old, or when you ask for the latest list · compared with installed apps by repository ID |
+| Browse GitHub list | List file in a public repository (`raw.githubusercontent.com/ForUltraplayer/patchcrab-catalog`) | Nothing (the whole list is downloaded and filtered on your PC) | Downloaded only when you open `Browse GitHub` or run `discover` and the saved list is over 24 hours old, or when you ask for the latest list · compared with installed apps by repository ID |
 
 - The full list of installed apps is never sent at once, and computer name, user name, and install paths are never sent.
 - Browser download history and browsing history are not read.

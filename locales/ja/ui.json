@@ -672,7 +672,7 @@
   "header.install": "GitHub からインストール",
   "nav.label": "画面",
   "nav.apps": "インストール済み",
-  "nav.discover": "見つける",
+  "nav.discover": "GitHub を探す",
   "discover.search_label": "この一覧を検索",
   "discover.hint": "GitHub の公開情報から作成した一覧です。配布ファイルは確認していません。",
   "discover.feeds": "一覧の種類",

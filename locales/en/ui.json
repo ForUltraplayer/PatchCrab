@@ -871,7 +871,7 @@
   "header.install": "Install from GitHub",
   "nav.label": "Views",
   "nav.apps": "Installed",
-  "nav.discover": "Discover",
+  "nav.discover": "Browse GitHub",
   "discover.search_label": "Search this list",
   "discover.hint": "A list built from public GitHub data. The files haven't been checked.",
   "discover.feeds": "Lists",

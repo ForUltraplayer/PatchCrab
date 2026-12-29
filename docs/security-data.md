@@ -18,7 +18,7 @@
 | snap 패키지(Linux) | snap 스토어 | `snapd`가 새 버전을 물을 때 보내는 값 | 새 버전 확인만 · 보안 정보 미조회 |
 | apt 패키지(Linux) | 이 PC의 패키지 목록 | `check`: 없음 · `refresh-index`나 `패키지 목록 새로 받기` 실행 시: `apt-get update`가 저장소에 보내는 값 | 새 버전 확인만 · 보안 정보 미조회 |
 | 저장소 후보 검색 | GitHub 검색 API(`api.github.com`) | 검색 대상 프로그램 이름 | 사용자 클릭 또는 `suggest` 실행 시에만 전송 · 자동 연결 없음 |
-| 찾기의 프로그램 목록 | 공개 저장소의 목록 파일(`raw.githubusercontent.com/ForUltraplayer/patchcrab-catalog`) | 없음(전체 목록 다운로드 후 로컬에서 거르기) | 화면의 `찾기`를 열거나 `discover`를 실행할 때, 받은 지 24시간이 지났거나 새 목록을 요청한 경우에만 다운로드 · 설치된 프로그램과 저장소 번호로 대조 |
+| GitHub 둘러보기의 프로그램 목록 | 공개 저장소의 목록 파일(`raw.githubusercontent.com/ForUltraplayer/patchcrab-catalog`) | 없음(전체 목록 다운로드 후 로컬에서 거르기) | 화면의 `GitHub 둘러보기`를 열거나 `discover`를 실행할 때, 받은 지 24시간이 지났거나 새 목록을 요청한 경우에만 다운로드 · 설치된 프로그램과 저장소 번호로 대조 |
 
 - 설치 목록 전체를 한 번에 보내지 않으며, 컴퓨터 이름 · 사용자 이름 · 설치 경로도 보내지 않음
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음

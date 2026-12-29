@@ -122,7 +122,7 @@
 | 백업 | backup | バックアップ |
 | 기록 | History | 履歴 |
 | 다운로드 압축 파일 | Downloaded archives | ダウンロード済みの圧縮ファイル |
-| 찾기 | Discover | 見つける |
+| GitHub 둘러보기 | Browse GitHub | GitHub を探す |
 | 인기 급상승 · 새 릴리스 · 인기 | Trending · New · Popular | 急上昇 · 新着 · 人気 |
 | 분류 | Category | カテゴリ |
 | 시험판 | prerelease | プレリリース |

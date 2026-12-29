@@ -909,7 +909,7 @@ pcrab list --source apt --outdated --json
 | 구분 | 기본 경로 | 테스트/격리 재정의 |
 |---|---|---|
 | 설정 (`config.json`) · 설정을 고치는 동안의 잠금 (`config.lock`) | `%APPDATA%\PatchCrab` | `PATCHCRAB_DATA_DIR` |
-| 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 찾기의 프로그램 목록 (`catalog.json`) · 무설치 버전 기록 (`portable-versions.json`) · 무설치 폴더에 넣은 파일의 목록 (`placed-files/`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) · 로그 (`logs/`) · 실행 잠금 (`run.lock`) · 실행 중 표시 (`running.json`) · 자체 업데이트의 결과를 확인할 기록 (`self-update.json`) · 정해진 간격으로 확인한 결과와 이미 알린 버전 (`background.json`) | `%LOCALAPPDATA%\PatchCrab` | `PATCHCRAB_DATA_DIR` |
+| 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · GitHub 둘러보기의 프로그램 목록 (`catalog.json`) · 무설치 버전 기록 (`portable-versions.json`) · 무설치 폴더에 넣은 파일의 목록 (`placed-files/`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) · 로그 (`logs/`) · 실행 잠금 (`run.lock`) · 실행 중 표시 (`running.json`) · 자체 업데이트의 결과를 확인할 기록 (`self-update.json`) · 정해진 간격으로 확인한 결과와 이미 알린 버전 (`background.json`) | `%LOCALAPPDATA%\PatchCrab` | `PATCHCRAB_DATA_DIR` |
 
 | Linux 구분 | 기본 경로 | 재정의 |
 |---|---|---|

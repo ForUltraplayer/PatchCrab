@@ -33,7 +33,7 @@ GitHub downloads, unzipped portable apps, and npm or uv tools have no single pla
 - **Finds where an app came from.** Install records and download marks link it to a GitHub repository or winget package. Look-alike names stay candidates.
 - **Warns before it runs anything.** It flags updates that remove the current version first, need administrator rights, involve a running app or a service that must stop, or use a file it can't verify.
 - **Rolls back where it can.** Portable apps from a backup, npm and uv tools by reinstalling the previous version. Installer and winget updates can't be rolled back, and you're told before you start.
-- **Installs from a GitHub link.** Paste a repository address, check the file for this PC, how it is verified, and its risks, then install. Your reason is kept with the app. You can also browse GitHub apps in `Discover` and install them after the same checks.
+- **Installs from a GitHub link.** Paste a repository address, check the file for this PC, how it is verified, and its risks, then install. Your reason is kept with the app. You can also look through apps in `Browse GitHub` and install them after the same checks.
 - **Lets you choose the version.** Pick a release other than the latest, or pin the one you have. Security fixes are still pointed out while an app is pinned.
 - **Same jobs in the app and the CLI.** `pcrab` has JSON output and a plan-then-confirm flow, so AI agents can use it.
 
