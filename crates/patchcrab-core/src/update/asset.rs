@@ -422,27 +422,44 @@ pub struct NewChoice {
     pub needs_selection: bool,
 }
 
-/// 새로 설치할 파일을 고른다. `wanted`가 없으면 설치 파일, 무설치 파일 순으로 찾는다.
-/// 설치된 프로그램이 없어 형태를 맞출 수 없으므로 배포 파일의 형태로 정한다.
-pub fn select_new_for_host(name: &str, assets: &[ReleaseAsset], wanted: Option<InstallForm>) -> Option<NewChoice> {
-    #[cfg(windows)]
-    return select_new_for_windows(name, assets, std::env::consts::ARCH, wanted);
-    #[cfg(not(windows))]
-    linux::select_new(
-        name,
-        assets,
-        linux::LinuxHost {
-            arch: std::env::consts::ARCH,
-            form: linux::InstalledForm::Folder,
-            musl_only: crate::detect::program::is_musl_only(),
-            is_static: false,
-        },
-        std::path::Path::new("/usr/bin/apt-get").is_file(),
-        wanted,
-    )
+/// 배포 파일을 받아 쓸 운영체제와 CPU
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// `arch`는 `std::env::consts::ARCH`와 같은 이름이다.
+    Windows { arch: &'a str },
+    /// `musl_only`는 C 라이브러리가 musl뿐인 배포판(Alpine 등), `has_apt`는 `.deb`를 설치할 수 있는 배포판이다.
+    Linux { arch: &'a str, musl_only: bool, has_apt: bool },
 }
 
-#[cfg(any(windows, test))]
+impl Target<'static> {
+    /// 이 PC
+    pub fn host() -> Self {
+        let arch = std::env::consts::ARCH;
+        if cfg!(windows) {
+            Self::Windows { arch }
+        } else {
+            Self::Linux { arch, musl_only: crate::detect::program::is_musl_only(), has_apt: std::path::Path::new("/usr/bin/apt-get").is_file() }
+        }
+    }
+}
+
+/// 이 PC에 새로 설치할 파일을 고른다.
+pub fn select_new_for_host(name: &str, assets: &[ReleaseAsset], wanted: Option<InstallForm>) -> Option<NewChoice> {
+    select_new(name, assets, Target::host(), wanted)
+}
+
+/// `target`에 새로 설치할 파일을 고른다. `wanted`가 없으면 설치 파일, 무설치 파일 순으로 찾는다.
+/// 설치된 프로그램이 없어 형태를 맞출 수 없으므로 배포 파일의 형태로 정한다.
+pub fn select_new(name: &str, assets: &[ReleaseAsset], target: Target<'_>, wanted: Option<InstallForm>) -> Option<NewChoice> {
+    match target {
+        Target::Windows { arch } => select_new_for_windows(name, assets, arch, wanted),
+        Target::Linux { arch, musl_only, has_apt } => {
+            let host = linux::LinuxHost { arch, form: linux::InstalledForm::Folder, musl_only, is_static: false };
+            linux::select_new(name, assets, host, has_apt, wanted)
+        }
+    }
+}
+
 fn select_new_for_windows(name: &str, assets: &[ReleaseAsset], arch: &str, wanted: Option<InstallForm>) -> Option<NewChoice> {
     let names = [name.to_string()];
     let of_kind = |kinds: &[AssetKind]| -> Vec<ReleaseAsset> {
@@ -472,7 +489,6 @@ fn select_new_for_windows(name: &str, assets: &[ReleaseAsset], arch: &str, wante
 }
 
 /// 이름이 CPU나 컴파일러 표시만 다른 짝이면 64비트와 MSVC로 만든 것을 고른다. Rust 프로그램이 이렇게 여러 벌을 올린다.
-#[cfg(any(windows, test))]
 fn prefer_usual_build(found: NewChoice) -> NewChoice {
     const PAIRS: [(&str, &str); 3] = [("-gnu", "-msvc"), ("i686", "x86_64"), ("win32", "win64")];
     let near: Vec<&AssetChoice> = found.candidates.iter().filter(|c| found.picked.score - c.score <= TIE_MARGIN).collect();
@@ -486,7 +502,6 @@ fn prefer_usual_build(found: NewChoice) -> NewChoice {
 }
 
 /// `UserSetup`과 `SystemSetup`처럼 설치 범위만 다른 파일이면 관리자 권한이 필요 없는 현재 사용자용을 고른다.
-#[cfg(any(windows, test))]
 fn prefer_user_scope(name: &str, found: NewChoice) -> NewChoice {
     let near: Vec<&AssetChoice> = found.candidates.iter().filter(|c| found.picked.score - c.score <= TIE_MARGIN).collect();
     let of = |scope| near.iter().filter(|c| asset_scope(&c.name, name) == Some(scope)).count();
@@ -518,7 +533,6 @@ pub fn has_only_other_formats(assets: &[ReleaseAsset], is_portable_install: bool
     }
 }
 
-#[cfg(any(windows, test))]
 fn windows_host<'a>(app: &AppEntry, arch: &'a str) -> WindowsHost<'a> {
     let form = if app.sources == [SourceKind::Portable] {
         WindowsForm::Portable
@@ -948,6 +962,20 @@ mod tests {
             digest: Some(format!("sha256:{}", "a".repeat(64))),
             content_type: None,
         }
+    }
+
+    /// 이 PC와 관계없이 정한 운영체제와 CPU의 파일을 고른다.
+    #[test]
+    fn picks_a_file_for_the_given_platform_not_for_this_pc() {
+        let files = ["tool-1.0-x86_64-pc-windows-msvc.zip", "tool-1.0-aarch64-pc-windows-msvc.zip", "tool-1.0-x86_64-unknown-linux-gnu.tar.gz", "tool_1.0_arm64.deb"];
+        let assets: Vec<_> = files.iter().map(|f| asset(f)).collect();
+        let pick = |target| select_new("tool", &assets, target, None).map(|c| (c.picked.name, c.form));
+        let linux = |arch, has_apt| Target::Linux { arch, musl_only: false, has_apt };
+        assert_eq!(pick(Target::Windows { arch: "x86_64" }), Some((files[0].into(), InstallForm::Portable)));
+        assert_eq!(pick(Target::Windows { arch: "aarch64" }), Some((files[1].into(), InstallForm::Portable)));
+        assert_eq!(pick(linux("x86_64", true)), Some((files[2].into(), InstallForm::Portable)));
+        assert_eq!(pick(linux("aarch64", true)), Some((files[3].into(), InstallForm::Deb)));
+        assert_eq!(pick(linux("aarch64", false)), None);
     }
 
     #[test]
