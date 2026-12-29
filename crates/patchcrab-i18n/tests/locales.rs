@@ -670,5 +670,12 @@ fn every_place_supports_the_same_languages() {
 
     let tauri: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root().join("src-tauri/tauri.conf.json")).unwrap()).unwrap();
     let installer = tauri["bundle"]["windows"]["nsis"]["languages"].as_array().unwrap();
-    assert_eq!(installer.len(), LANGS.len(), "tauri.conf.json");
+    // 설치 파일은 NSIS가 쓰는 이름으로 적는다. 언어를 더하면 여기에도 이름을 적는다.
+    let nsis_names = LANGS.map(|code| match code {
+        "ko" => "Korean",
+        "en" => "English",
+        "ja" => "Japanese",
+        _ => panic!("no NSIS language name for {code}"),
+    });
+    assert_eq!(installer.iter().map(|name| name.as_str().unwrap()).collect::<BTreeSet<_>>(), BTreeSet::from(nsis_names), "tauri.conf.json");
 }

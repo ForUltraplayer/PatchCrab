@@ -409,7 +409,7 @@ async function checkConfirm(lang, theme, size) {
   const row = await text('[data-app-id="game"] [data-col=version]');
   expect(name("exe-current"), row.includes("0.0.6.903") && !row.includes("0.0.6.212"), `최신인 항목이 업데이트처럼 표시됨: ${row}`);
 
-  expect(name("exe-current"), !(await evaluate(`[...document.querySelectorAll(".ak-detail-pane button")].some((b) => [${["ko", "en", "ja"].map((l) => JSON.stringify(TEXTS[l]["action.skip"])).join()}].includes(b.innerText))`)), "최신인데 버전 건너뛰기가 있음");
+  expect(name("exe-current"), !(await evaluate(`[...document.querySelectorAll(".ak-detail-pane button")].some((b) => [${LANGUAGES.map((l) => JSON.stringify(TEXTS[l]["action.skip"])).join()}].includes(b.innerText))`)), "최신인데 버전 건너뛰기가 있음");
 
   await go("list", "&select=player");
   if (size[0] === 560) {

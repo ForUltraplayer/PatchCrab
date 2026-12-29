@@ -52,8 +52,10 @@ fn release_files(version: &str) -> Vec<ReleaseAsset> {
 
 #[test]
 fn every_place_uses_the_same_product_name() {
-    ["ko", "en", "ja"].into_iter().for_each(|lang| {
-        assert_eq!(read_json(&format!("locales/{lang}/shared.json"))["app_name"], product::NAME, "{lang}");
+    fs::read_dir(root().join("locales")).unwrap().for_each(|folder| {
+        let file = folder.unwrap().path().join("shared.json");
+        let shared: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(shared["app_name"], product::NAME, "{}", file.display());
     });
     let tauri = read_json("src-tauri/tauri.conf.json");
     assert_eq!(tauri["productName"], product::NAME);
