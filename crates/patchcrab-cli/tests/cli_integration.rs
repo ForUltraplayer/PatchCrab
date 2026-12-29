@@ -55,6 +55,8 @@ fn sample_snapshot() -> InventorySnapshot {
             owner_url_hint: None,
             winget: None,
             github: Some(RepoLink {
+                repo_id: None,
+                repo_replaced: false,
                 owner: "new-org".into(),
                 repo: "alpha-tool".into(),
                 full_name: "new-org/alpha-tool".into(),
@@ -71,6 +73,7 @@ fn sample_snapshot() -> InventorySnapshot {
                 packages: Vec::new(),
             }),
             release: Some(ReleaseInfo {
+                id: None,
                 tag_name: "v1.2.0".into(),
                 display_version: "1.2.0".into(),
                 name: Some("v1.2.0".into()),
@@ -392,6 +395,8 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     let tmp = tempfile::tempdir().unwrap();
     let mut snap = sample_snapshot();
     snap.apps[0].github = Some(RepoLink {
+        repo_id: None,
+        repo_replaced: false,
         owner: "org".into(),
         repo: "alpha-tool".into(),
         full_name: "org/alpha-tool".into(),
@@ -451,6 +456,7 @@ fn cli_phase2_update_protect_rollback_and_history_contract() {
     // 이 운영체제에서 쓸 수 있는 배포 파일이 있는 경우 protected_app 코드로 차단되는지 확인
     snap.apps[0].release.as_mut().unwrap().assets.push(
         patchcrab_core::model::ReleaseAsset {
+            id: None,
             name: if cfg!(windows) { "AlphaTool-1.2.0-win-x64-setup.exe".into() } else { format!("AlphaTool-1.2.0-linux-{}", std::env::consts::ARCH) },
             size: 1024,
             download_url: "https://github.com/org/alpha-tool/releases/download/v1.2.0/AlphaTool-1.2.0-win-x64-setup.exe".into(),

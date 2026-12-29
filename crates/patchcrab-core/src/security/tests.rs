@@ -48,6 +48,8 @@ fn desktop_app(name: &str, version: &str) -> AppEntry {
 
 fn with_repo(mut app: AppEntry, repo: &str, latest: &str, age_days: i64, notes: &str) -> AppEntry {
     app.github = Some(RepoLink {
+        repo_id: None,
+        repo_replaced: false,
         owner: "demo".into(),
         repo: repo.into(),
         full_name: format!("demo/{repo}"),
@@ -61,6 +63,7 @@ fn with_repo(mut app: AppEntry, repo: &str, latest: &str, age_days: i64, notes: 
         packages: Vec::new(),
     });
     app.release = Some(ReleaseInfo {
+        id: None,
         tag_name: latest.into(),
         display_version: latest.into(),
         name: None,

@@ -260,6 +260,8 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
                 if curr_gh.packages.is_empty() {
                     curr_gh.packages = old_gh.packages.clone();
                 }
+                curr_gh.repo_id = old_gh.repo_id.or(curr_gh.repo_id);
+                curr_gh.repo_replaced = old_gh.repo_replaced;
             }
             if curr_gh.evidence == old_gh.evidence && (old_gh.owner_changed || old_gh.repo_renamed) {
                 curr_gh.owner = old_gh.owner.clone();

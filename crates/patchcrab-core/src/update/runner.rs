@@ -882,6 +882,8 @@ pub struct UpdateRuntime {
     pub read_signature: Option<ReadSignature>,
     /// 배포판의 명령 대신 쓸 가짜 명령
     pub system: Option<SystemRunner>,
+    /// 실행하기 직전에 GitHub를 다시 확인할 때 쓸 것
+    pub github: Option<crate::github::GitHubClient>,
 }
 
 pub type ReadSignature = Arc<dyn Fn(&Path) -> crate::model::SignatureInfo + Send + Sync>;
@@ -923,6 +925,11 @@ impl UpdateRuntime {
     /// 설치 파일이 로그를 쓰는 폴더. 가짜 설치 파일이면 이 PC의 임시 폴더를 읽지 않는다.
     pub(crate) fn installer_logs(&self) -> Option<PathBuf> {
         self.installer_log_dir.clone().or_else(|| self.mock_installer_command_override.is_none().then(std::env::temp_dir))
+    }
+
+    /// 저장해 둔 결과를 쓰지 않는 조회. 만들지 못하면 없는 것으로 본다.
+    pub(crate) fn github(&self) -> Option<crate::github::GitHubClient> {
+        self.github.clone().or_else(|| crate::github::GitHubClient::new(crate::state::ApiCache::default(), 0).ok())
     }
 
     pub(crate) fn system(&self) -> SystemRunner {
@@ -1430,6 +1437,9 @@ async fn prepare_plan(
             .as_ref()
             .filter(|g| g.owner_changed)
             .map(|g| {
+                if g.repo_replaced {
+                    return msg!(OwnerChangeReplaced, repo = &g.full_name);
+                }
                 let from: Param = match &g.original_full_name {
                     Some(name) => name.into(),
                     None => msg!(OwnerPrevious).into(),

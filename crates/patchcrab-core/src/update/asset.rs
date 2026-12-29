@@ -401,6 +401,17 @@ pub enum InstallForm {
     Deb,
 }
 
+impl InstallForm {
+    /// CLI의 `--as`에 쓰는 이름
+    pub fn option(self) -> &'static str {
+        match self {
+            Self::Installer => "installer",
+            Self::Portable => "portable",
+            Self::Deb => "deb",
+        }
+    }
+}
+
 /// 아직 설치하지 않은 프로그램에서 고른 배포 파일
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewChoice {
@@ -929,6 +940,7 @@ mod tests {
 
     pub(super) fn asset(name: &str) -> ReleaseAsset {
         ReleaseAsset {
+            id: None,
             name: name.into(),
             size: 1024,
             download_url: format!("https://github.com/acme/demo/releases/download/v2.0.0/{name}"),

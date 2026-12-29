@@ -43,12 +43,14 @@ pub enum InstallBlock {
     UserCancelled,
     ElevationMissing,
     AntivirusBlocked,
+    /// 사용자가 고른 저장소와 지금 GitHub에 있는 저장소의 번호가 다름
+    RepoMismatch,
 }
 
 impl InstallBlock {
     /// 사용자가 확인하거나 고르면 풀리는 이유
     pub fn requires_user(self) -> bool {
-        !matches!(self, Self::DiskSpaceLow | Self::SignatureInvalid | Self::AssetChanged | Self::NoProgram | Self::AntivirusBlocked)
+        !matches!(self, Self::DiskSpaceLow | Self::SignatureInvalid | Self::AssetChanged | Self::NoProgram | Self::AntivirusBlocked | Self::RepoMismatch)
     }
 }
 
@@ -136,6 +138,17 @@ pub struct InstallOptions {
     pub include_prerelease: bool,
     /// 설치하는 이유. 설치한 뒤 프로그램에 함께 기록한다.
     pub reason: Option<String>,
+    /// 사용자가 고른 저장소의 번호
+    pub expected_repo_id: Option<u64>,
+}
+
+impl InstallOptions {
+    /// 같은 조건으로 계획을 다시 만들 때 명령에 붙일 옵션
+    fn arguments(&self) -> String {
+        let form = self.form.map(|form| format!(" --as {}", form.option())).unwrap_or_default();
+        let dir = self.dir.as_ref().map(|dir| format!(" --dir {}", quoted(&dir.to_string_lossy()))).unwrap_or_default();
+        format!("{form}{dir}{}", if self.include_prerelease { " --prerelease" } else { "" })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +163,21 @@ pub struct InstallPlan {
     pub name: String,
     pub version: Option<String>,
     pub release: Option<ReleaseInfo>,
+    /// 사용자가 정한 태그
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_prerelease: bool,
+    /// 태그를 정했을 때 함께 확인한 최신 릴리스
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_release: Option<ReleaseInfo>,
+    /// GitHub가 저장소와 릴리스, 배포 파일에 붙인 번호
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<u64>,
     pub form: Option<InstallForm>,
     pub asset: Option<AssetChoice>,
     pub asset_candidates: Vec<AssetChoice>,
@@ -201,7 +229,12 @@ impl InstallPlanStore {
 
 /// 저장소를 확인하고 설치 계획을 만들어 저장한다. 파일은 받지 않는다.
 pub async fn prepare_install_plan(paths: &AppPaths, target: &RepoTarget, options: &InstallOptions) -> Result<InstallPlan> {
-    let looked = InspectOptions { form: options.form, asset: options.asset.clone(), include_prerelease: options.include_prerelease };
+    let looked = InspectOptions {
+        form: options.form,
+        asset: options.asset.clone(),
+        include_prerelease: options.include_prerelease,
+        expected_repo_id: options.expected_repo_id,
+    };
     let found = inspect::inspect(paths, target, &looked).await?;
     let config = crate::load_config(paths)?;
     let plan = plan_from(found, target, options, &config);
@@ -266,14 +299,18 @@ pub fn plan_from(found: RepoInspection, target: &RepoTarget, options: &InstallOp
 
     let present = found.installed.iter().find(|m| m.matched_by == MatchedBy::Repo && !m.files_missing);
     let code = |wanted| found.cautions.iter().any(|c| c.code == wanted);
-    let block = if code(CautionCode::OwnRepo) {
+    let block = if code(CautionCode::RepoMismatch) {
+        Some((InstallBlock::RepoMismatch, msg!(CautionRepoMismatch), None))
+    } else if code(CautionCode::OwnRepo) {
         Some((InstallBlock::OwnApp, msg!(InstallOwnApp), Some(msg!(NextInstallOwnRelease))))
     } else if let Some(app) = present {
         Some((InstallBlock::AlreadyInstalled, msg!(InstallAlreadyInstalled, name = &app.name), None))
     } else if found.packages.len() > 1 && found.release.is_none() {
         Some((InstallBlock::PackageSelectionRequired, msg!(InstallChoosePackage, packages = found.packages.join(", ")), None))
     } else if found.release.is_none() || found.repo.disabled {
-        Some((InstallBlock::NoRelease, msg!(CautionNoRelease), Some(msg!(NextInspectAgain))))
+        // 태그를 찾지 못한 것과 릴리스가 하나도 없는 것을 구분한다.
+        let missing_tag = found.cautions.iter().find(|c| c.code == CautionCode::TagNotFound).map(|c| c.message_i18n.clone());
+        Some((InstallBlock::NoRelease, missing_tag.unwrap_or_else(|| msg!(CautionNoRelease)), Some(msg!(NextInspectAgain))))
     } else if choice.is_none() {
         Some((InstallBlock::NoAsset, msg!(InstallNoFile), Some(msg!(NextOpenReleasePage))))
     } else if asset.is_none() {
@@ -324,11 +361,13 @@ pub fn plan_from(found: RepoInspection, target: &RepoTarget, options: &InstallOp
         }
         Some((InstallBlock::OwnApp, ..)) => vec![NextStep::new(msg!(NextInstallOwnRelease), Some(format!("{} self-update", product::COMMAND)))],
         Some((InstallBlock::AssetSelectionRequired, ..)) => {
-            let command = format!("{} install {} --asset <file>", product::COMMAND, target.arguments());
+            let command = format!("{} install {}{} --asset <file>", product::COMMAND, target.arguments(), options.arguments());
             vec![NextStep::new(msg!(StepChooseAsset), Some(command))]
         }
+        Some((InstallBlock::NoRelease, ..)) => found.similar_tag.iter().map(|similar| inspect::similar_tag_step(target, similar)).collect(),
         Some(_) => Vec::new(),
     };
+    let asset_id = asset.as_ref().and_then(|a| found.release.as_ref()?.assets.iter().find(|file| file.name == a.name)?.id);
     let (block_code, blocked, next) = block.map_or((None, None, None), |(code, reason, next)| (Some(code), Some(reason), next));
     InstallPlan {
         schema_version: SCHEMA_VERSION.to_string(),
@@ -359,6 +398,12 @@ pub fn plan_from(found: RepoInspection, target: &RepoTarget, options: &InstallOp
         readme_url: found.readme_url,
         next_command: next_steps.iter().find_map(|step| step.command.clone()),
         next_steps,
+        requested_tag: found.requested_tag,
+        include_prerelease: options.include_prerelease,
+        latest_release: found.latest_release,
+        repo_id: found.repo.id,
+        release_id: found.release.as_ref().and_then(|r| r.id),
+        asset_id,
         release: found.release,
     }
 }

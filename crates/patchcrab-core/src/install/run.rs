@@ -275,6 +275,7 @@ impl Run<'_> {
         let slug = backup::sanitize_path_segment(&self.plan.name);
         let staging = Staging::create(self.paths, &slug, running_as_admin, self.runtime.make_protected.as_ref())
             .map_err(|e| Stop::failed(None, msg!(TempFolderFailed, detail = e), msg!(NextCheckDisk)))?;
+        self.check_still_published().await?;
         // 관리자 권한이면 일반 권한의 프로그램이 바꿀 수 있는 폴더의 내용을 이어 쓰지 않는다.
         let store = (!running_as_admin).then(|| ResumeStore::new(self.paths));
         let file = self.download(&staging.path().join(&self.asset.name), store.as_ref()).await?;
@@ -288,6 +289,18 @@ impl Run<'_> {
             store.keep_finished(&self.asset.download_url, &file.file_path, &file.sha256);
         }
         placed
+    }
+
+    /// 계획에 적은 번호의 배포 파일이 그대로 있는지 확인한다. 저장소나 파일을 지우고 같은 이름으로 다시 올린 것을 받지 않는다.
+    async fn check_still_published(&self) -> std::result::Result<(), Stop> {
+        let (Some(id), asset) = (self.plan.asset_id, self.asset) else { return Ok(()) };
+        // GitHub의 요청 한도를 넘었거나 응답이 없으면 막지 않는다. 받은 파일의 해시와 크기는 어느 때나 계획과 대조한다.
+        let Some(client) = self.runtime.github() else { return Ok(()) };
+        let Ok(found) = client.asset_by_id(&self.plan.repo, id).await else { return Ok(()) };
+        let is_same = found.is_some_and(|now| {
+            now.name == asset.name && now.size == asset.size && (asset.digest.is_none() || crate::update::asset::parse_sha256_digest(now.digest.as_deref()) == asset.digest)
+        });
+        if is_same { Ok(()) } else { Err(Stop::failed(InstallBlock::AssetChanged, msg!(InstallAssetReplaced, file = &asset.name), msg!(NextInspectAgain))) }
     }
 
     /// 무설치 프로그램을 새 폴더에 둔다. 다 준비한 뒤 폴더째 옮기므로, 실패하면 설치할 곳에 아무것도 남지 않는다.
@@ -780,6 +793,7 @@ fn register(paths: &AppPaths, plan: &InstallPlan, asset: &AssetChoice, method: &
         sha256,
         kind: method.to_string(),
         location: placed.location.clone(),
+        repo_id: plan.repo_id,
         installed_at: now.to_rfc3339(),
     });
     setup::put(&mut config, key, record);
@@ -792,8 +806,9 @@ fn register(paths: &AppPaths, plan: &InstallPlan, asset: &AssetChoice, method: &
     detect::merge::apply_config_overrides(&mut app, &config);
     app.first_seen_at.get_or_insert_with(|| now.to_rfc3339());
     app.installed_at.get_or_insert_with(|| now.format("%Y-%m-%d").to_string());
-    app.release.clone_from(&plan.release);
-    app.check_meta.checked_at = Some(plan.created_at.clone());
+    // 사용자가 정한 태그는 최신이 아닐 수 있다. 최신 릴리스를 확인하지 못했으면 비워 두고 다음 확인 때 채운다.
+    app.release = if plan.requested_tag.is_some() { plan.latest_release.clone() } else { plan.release.clone() };
+    app.check_meta.checked_at = app.release.is_some().then(|| plan.created_at.clone());
     let id = app.id.clone();
     snapshot.apps.push(app);
     let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
@@ -837,7 +852,8 @@ fn finished(plan: &InstallPlan, run_id: String, placed: Placed, app: AppEntry, c
 
 fn stopped(plan: &InstallPlan, consent: InstallConsent, run_id: String, stop: Stop, checked: (Option<String>, Option<SignatureInfo>)) -> InstallResult {
     let (next_action, next_action_i18n) = sentence(stop.next);
-    let repo = RepoTarget { package: plan.package.clone(), ..RepoTarget::parse(&plan.repo).unwrap_or_default() }.arguments();
+    let target = RepoTarget { package: plan.package.clone(), tag: plan.requested_tag.clone(), ..RepoTarget::parse(&plan.repo).unwrap_or_default() };
+    let repo = format!("{}{}", target.arguments(), if plan.include_prerelease { " --prerelease" } else { "" });
     let run = |extra: String| format!("{} install {} --plan {} --yes{}{extra}", product::COMMAND, plan.repo, plan.plan_id, consent.options());
     let next_steps = match stop.code {
         // 필요한 옵션을 명령에 미리 붙이지 않는다. 붙이면 사용자에게 묻지 않고 그대로 실행하기 쉽다.

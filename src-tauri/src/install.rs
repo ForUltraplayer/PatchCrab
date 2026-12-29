@@ -28,6 +28,8 @@ pub(crate) struct InstallRequest {
     /// 무설치 프로그램을 둘 새 폴더
     dir: Option<String>,
     reason: Option<String>,
+    /// 찾기 화면에서 고른 저장소의 번호. 지금 GitHub에 있는 저장소와 다르면 설치하지 않는다.
+    expected_repo_id: Option<u64>,
 }
 
 impl InstallRequest {
@@ -49,7 +51,12 @@ pub(crate) struct InstallRunPayload {
 
 #[tauri::command]
 pub(crate) async fn inspect_repo(request: InstallRequest) -> Result<RepoInspection, Message> {
-    let options = InspectOptions { form: request.form, asset: request.asset.clone(), include_prerelease: request.include_prerelease };
+    let options = InspectOptions {
+        form: request.form,
+        asset: request.asset.clone(),
+        include_prerelease: request.include_prerelease,
+        expected_repo_id: request.expected_repo_id,
+    };
     Ok(inspect(&AppPaths::resolve(), &request.target()?, &options).await?)
 }
 
@@ -63,6 +70,7 @@ pub(crate) async fn prepare_install_plan(request: InstallRequest) -> Result<Inst
         dir: request.dir.filter(|d| !d.trim().is_empty()).map(PathBuf::from),
         include_prerelease: request.include_prerelease,
         reason,
+        expected_repo_id: request.expected_repo_id,
     };
     Ok(core_prepare(&AppPaths::resolve(), &target, &options).await?)
 }

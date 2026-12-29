@@ -134,7 +134,7 @@ See [docs/cli.md](cli.md) (Korean) for the full command table, options, `--lang`
 - **Checksum (SHA-256) verification catches file corruption and transit tampering only; it does not prevent attacks from a compromised publisher account or a malicious release uploaded directly.**
 - **Install scripts of npm and uv tools**: A package's install scripts may run during an update. Tools installed from another registry, git, or a local folder are not updated.
 - **Limits of updates that remove the current version first**: If the package information can't be read, PatchCrab says so, and you should back up what you need first. If an app is removed, PatchCrab shows how to reinstall it but doesn't restore it for you.
-- **Resume limits**: Downloads start over if you close and reopen PatchCrab. The size and progress of files that winget, npm, and uv download themselves aren't shown.
+- **Resume limits**: Partial downloads are kept for 7 days and resume after you reopen PatchCrab. They start over when PatchCrab runs as administrator or the server doesn't support resuming. The size and progress of files that winget, npm, and uv download themselves aren't shown.
 - **Diagnostics file limits**: Only secrets in known formats are hidden, so open the ZIP and check it before you share it.
 - **Apps PatchCrab doesn't close**: Games, apps with anti-cheat, Windows components, drivers, and runtimes such as Python. Close them yourself, then update. Services are stopped only when they clearly belong to the app and PatchCrab has administrator rights.
 - **Uninstall limits**: Settings and saved files may remain, and PatchCrab does not look for leftover folders. Only portable apps moved to the Recycle Bin can be restored. Drivers, runtimes, and Windows components are blocked.

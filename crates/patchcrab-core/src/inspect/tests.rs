@@ -143,8 +143,21 @@ async fn finds_the_asked_release_and_the_chosen_file() {
 
     let missing = look(&client, "https://github.com/acme/sample/releases/tag/v9", InspectOptions::default(), &[]).await;
     assert_eq!(codes(&missing), [CautionCode::TagNotFound]);
+    // 앞의 `v`만 다른 태그는 알려 주되 대신 고르지 않는다.
+    let bare = look(&client, "https://github.com/acme/sample/releases/tag/1.1.0", InspectOptions::default(), &[]).await;
+    assert_eq!((codes(&bare), bare.similar_tag.as_deref(), bare.installable), (vec![CautionCode::TagNotFound], Some("v1.1.0"), false));
+    assert_eq!(bare.next_command.as_deref(), Some("pcrab inspect acme/sample --tag v1.1.0"));
     let wrong = InspectOptions { asset: Some("other.zip".into()), ..Default::default() };
     assert!(inspect_with(&client, &AppConfig::default(), &[], &RepoTarget::parse("acme/sample").unwrap(), &wrong).await.is_err());
+}
+
+#[tokio::test]
+async fn a_chosen_prerelease_is_pointed_out() {
+    let file = format!("sample-{PLATFORM}.zip");
+    let client = github(repo(json!({})), Some(release("v1.2.0", 30, &[&file])), vec![release("v1.3.0-beta.1", 30, &[&file])]).await;
+    let found = look(&client, "https://github.com/acme/sample/releases/tag/v1.3.0-beta.1", InspectOptions::default(), &[]).await;
+    assert_eq!((codes(&found), found.installable), (vec![CautionCode::Prerelease], true));
+    assert_eq!(found.latest_release.unwrap().tag_name, "v1.2.0");
 }
 
 #[tokio::test]

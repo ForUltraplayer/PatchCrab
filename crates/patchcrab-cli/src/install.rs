@@ -228,7 +228,7 @@ fn print_inspection(lang: Lang, found: &RepoInspection) {
 pub async fn run_inspect(paths: &AppPaths, lang: Lang, json: bool, args: PickArgs) -> Result<u8> {
     let target = args.target()?;
     tell_first_scan(lang, paths);
-    let options = InspectOptions { form: args.form.map(Into::into), asset: args.asset, include_prerelease: args.prerelease };
+    let options = InspectOptions { form: args.form.map(Into::into), asset: args.asset, include_prerelease: args.prerelease, ..Default::default() };
     let found = inspect(paths, &target, &options).await?;
     if json {
         print_json(&found)?;
@@ -337,6 +337,7 @@ pub async fn run_install(paths: &AppPaths, lang: Lang, json: bool, args: Install
             dir,
             include_prerelease: args.pick.prerelease,
             reason,
+            ..Default::default()
         };
         let plan = prepare_install_plan(paths, &target, &options).await?;
         if json {

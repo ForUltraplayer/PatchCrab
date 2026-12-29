@@ -795,6 +795,12 @@ pub struct RepoLink {
     /// 릴리스 태그에서 찾은 패키지 이름
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<String>,
+    /// GitHub가 저장소에 붙인 번호. 처음 확인한 값을 유지한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<u64>,
+    /// 이름은 같지만 처음 확인한 저장소와 번호가 다름. 저장소를 지우고 같은 이름으로 다시 만들었을 수 있다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repo_replaced: bool,
     pub evidence: LinkEvidence,
 }
 
@@ -867,6 +873,9 @@ pub struct ReleaseAsset {
     pub digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// GitHub가 배포 파일에 붙인 번호. 파일을 지우고 같은 이름으로 다시 올리면 바뀐다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -901,12 +910,19 @@ pub struct ReleaseInfo {
     /// 태그 대신 비교에 쓴 배포 파일 이름의 버전
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_version: Option<String>,
+    /// GitHub가 릴리스에 붙인 번호
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
 }
 
 impl AppConfig {
     pub fn link_repo(&mut self, canonical_key: &str, full_name: String, package: Option<String>) {
         self.unlinked.remove(canonical_key);
         self.links.insert(canonical_key.to_string(), full_name);
+        // 사용자가 다시 연결했으면 지금 GitHub에 있는 저장소를 새로 확인한다.
+        if let Some(installed) = self.setups.get_mut(canonical_key).and_then(|s| s.installed.as_mut()) {
+            installed.repo_id = None;
+        }
         self.set_link_package(canonical_key, package);
     }
 
@@ -1471,6 +1487,8 @@ pub struct InstallRecord {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<u64>,
     pub installed_at: String,
 }
 

@@ -832,6 +832,8 @@ async fn check_single_app(
                 },
                 package: None,
                 packages: Vec::new(),
+                repo_id: None,
+                repo_replaced: false,
             },
             Ok(None) => return SingleCheckResult::NotLinked { error: None },
             Err(e) => return SingleCheckResult::NotLinked { error: Some(e) },
@@ -850,27 +852,8 @@ async fn check_single_app(
         )
         .await;
 
-    let mut updated_link = link;
-    if let Some(resolved_repo) = &release_outcome.resolved_full_name {
-        let orig = updated_link
-            .original_full_name
-            .clone()
-            .unwrap_or_else(|| updated_link.full_name.clone());
-        if !resolved_repo.eq_ignore_ascii_case(&orig) {
-            let (orig_owner, orig_repo) = split_full_name(&orig).unwrap_or(("", ""));
-            let (new_owner, new_repo) = split_full_name(resolved_repo).unwrap_or(("", ""));
-            updated_link.owner_changed = !orig_owner.eq_ignore_ascii_case(new_owner);
-            updated_link.repo_renamed = !orig_repo.eq_ignore_ascii_case(new_repo);
-            updated_link.original_full_name = Some(orig);
-            updated_link.owner = new_owner.to_string();
-            updated_link.repo = new_repo.to_string();
-            updated_link.full_name = resolved_repo.clone();
-            updated_link.html_url = format!("https://github.com/{resolved_repo}");
-        }
-    }
-
     SingleCheckResult::Resolved {
-        link: updated_link,
+        link: follow_repo(link, &release_outcome),
         release_outcome,
     }
 }
@@ -881,6 +864,38 @@ fn oldest_check_first(apps: &[AppEntry], targets: &mut [usize]) {
     targets.sort_by_cached_key(|&i| {
         apps[i].check_meta.checked_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok())
     });
+}
+
+/// 확인한 결과에 따라 연결을 지금의 이름으로 바꾸고, 소유자나 저장소 자체가 바뀌었는지 적는다.
+fn follow_repo(mut link: RepoLink, checked: &RepoCheckOutcome) -> RepoLink {
+    if let Some(resolved_repo) = &checked.resolved_full_name {
+        let orig = link
+            .original_full_name
+            .clone()
+            .unwrap_or_else(|| link.full_name.clone());
+        if !resolved_repo.eq_ignore_ascii_case(&orig) {
+            let (orig_owner, orig_repo) = split_full_name(&orig).unwrap_or(("", ""));
+            let (new_owner, new_repo) = split_full_name(resolved_repo).unwrap_or(("", ""));
+            link.owner_changed = !orig_owner.eq_ignore_ascii_case(new_owner);
+            link.repo_renamed = !orig_repo.eq_ignore_ascii_case(new_repo);
+            link.original_full_name = Some(orig);
+            link.owner = new_owner.to_string();
+            link.repo = new_repo.to_string();
+            link.full_name = resolved_repo.clone();
+            link.html_url = format!("https://github.com/{resolved_repo}");
+        } else if link.repo_replaced {
+            link.owner_changed = false;
+        }
+    }
+    if let Some(id) = checked.repo_id {
+        // 이름이 같아도 번호가 다르면 처음 연결한 저장소가 아니다. 소유자가 바뀐 것과 똑같이 사용자의 확인을 받는다.
+        link.repo_replaced = *link.repo_id.get_or_insert(id) != id;
+        if link.repo_replaced {
+            link.owner_changed = true;
+            link.original_full_name.get_or_insert_with(|| link.full_name.clone());
+        }
+    }
+    link
 }
 
 fn apply_release_outcome(app: &mut AppEntry, outcome: RepoCheckOutcome, now: DateTime<Utc>) {
@@ -2108,6 +2123,23 @@ mod tests {
             setup: None,
             check_meta: CheckMeta::default(),
         }
+    }
+
+    /// 같은 이름이라도 번호가 다르면 다른 저장소이다. 처음 연결한 번호를 기억하고 사용자의 확인을 받게 한다.
+    #[test]
+    fn a_repo_made_again_under_the_same_name_is_not_trusted() {
+        let seen = |id: u64, name: &str| RepoCheckOutcome { repo_id: Some(id), resolved_full_name: Some(name.into()), ..Default::default() };
+        let link: RepoLink = serde_json::from_value(serde_json::json!({"owner": "acme", "repo": "tool", "full_name": "acme/tool", "html_url": "https://github.com/acme/tool",
+            "original_full_name": null, "owner_changed": false, "repo_renamed": false, "evidence": {"kind": "user_manual"}}))
+        .unwrap();
+        let first = follow_repo(link, &seen(1, "acme/tool"));
+        assert_eq!((first.repo_id, first.owner_changed), (Some(1), false));
+        let again = follow_repo(first.clone(), &seen(2, "acme/tool"));
+        assert_eq!((again.repo_id, again.repo_replaced, again.owner_changed), (Some(1), true, true));
+        let back = follow_repo(again, &seen(1, "acme/tool"));
+        assert_eq!((back.repo_replaced, back.owner_changed), (false, false));
+        let moved = follow_repo(first, &seen(1, "other/tool"));
+        assert_eq!((moved.repo_replaced, moved.owner_changed, moved.full_name.as_str()), (false, true, "other/tool"));
     }
 
     /// 연결을 끊은 프로그램을 다시 연결한다. 제거 목록에 없는 스토어 프로그램은 ID를 확정하지 않고 자동 연결로 되돌린다.

@@ -1247,6 +1247,8 @@ export interface InstallRequest {
   dir?: string | null;
   /** 설치하는 이유. `prepare_install_plan`에서만 쓴다. */
   reason?: string | null;
+  /** 찾기 화면에서 고른 저장소의 번호. 지금 GitHub에 있는 저장소와 다르면 설치하지 않는다. */
+  expected_repo_id?: number | null;
 }
 
 export interface RepoFacts {
@@ -1272,6 +1274,7 @@ export type CautionCode =
   | "stale"
   | "moved"
   | "prerelease_only"
+  | "prerelease"
   | "no_release"
   | "tag_not_found"
   | "choose_package"
@@ -1284,7 +1287,8 @@ export type CautionCode =
   | "already_installed"
   | "same_name"
   | "same_repo"
-  | "own_repo";
+  | "own_repo"
+  | "repo_mismatch";
 
 export interface Caution {
   code: CautionCode;
@@ -1383,7 +1387,8 @@ export type InstallBlock =
   | "system_conflict"
   | "user_cancelled"
   | "elevation_missing"
-  | "antivirus_blocked";
+  | "antivirus_blocked"
+  | "repo_mismatch";
 
 export interface InstallPlan {
   schema_version: string;
@@ -1395,6 +1400,10 @@ export interface InstallPlan {
   name: string;
   version: string | null;
   release: ReleaseInfo | null;
+  /** 사용자가 정한 태그. 이때 `release`는 최신 릴리스가 아닐 수 있다. */
+  requested_tag?: string;
+  latest_release?: ReleaseInfo;
+  repo_id?: number;
   form: InstallForm | null;
   asset: AssetChoice | null;
   asset_candidates: AssetChoice[];

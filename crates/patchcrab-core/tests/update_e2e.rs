@@ -132,6 +132,8 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         owner_url_hint: None,
         winget: None,
         github: Some(RepoLink {
+            repo_id: None,
+            repo_replaced: false,
             owner: "new-org".into(),
             repo: "fake-portable".into(),
             full_name: "new-org/fake-portable".into(),
@@ -145,6 +147,7 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
             packages: Vec::new(),
         }),
         release: Some(ReleaseInfo {
+            id: None,
             tag_name: "v2.0.0".into(),
             display_version: "2.0.0".into(),
             name: None,
@@ -154,6 +157,7 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
             html_url: "https://github.com/new-org/fake-portable/releases/tag/v2.0.0".into(),
             release_notes: None,
             assets: vec![ReleaseAsset {
+                id: None,
                 name: format!("FakePortable-{PLATFORM}-portable.zip"),
                 size: 128,
                 download_url: asset_url,
@@ -477,6 +481,8 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
             ..Default::default()
         }),
         github: Some(RepoLink {
+            repo_id: None,
+            repo_replaced: false,
             owner: "acme".into(),
             repo: "fake".into(),
             full_name: "acme/fake".into(),
@@ -1530,6 +1536,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
     let base = spawn_asset_server(files).await;
 
     app.release = Some(ReleaseInfo {
+        id: None,
         tag_name: "v5.2".into(),
         display_version: "5.2".into(),
         name: None,
@@ -1539,6 +1546,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         html_url: "https://github.com/example/mirror/releases/tag/v5.2".into(),
         release_notes: None,
         assets: vec![ReleaseAsset {
+            id: None,
             name: format!("mirror-{PLATFORM}-v5.2.zip"),
             size: 128,
             download_url: format!("{base}/mirror-v5.2.zip"),
@@ -1612,6 +1620,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
     };
 
     let rel_v52 = ReleaseInfo {
+        id: None,
         tag_name: "v5.2".into(),
         display_version: "5.2".into(),
         name: None,
@@ -1658,6 +1667,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
     let base_v53 = spawn_asset_server(files_v53).await;
     let mut app_for_v53 = restored_v52;
     app_for_v53.release = Some(ReleaseInfo {
+        id: None,
         tag_name: "v5.3".into(),
         display_version: "5.3".into(),
         name: None,
@@ -1667,6 +1677,7 @@ async fn repro_portable_folder_version_no_pe_update_rescan_and_rollback() {
         html_url: "https://github.com/example/mirror/releases/tag/v5.3".into(),
         release_notes: None,
         assets: vec![ReleaseAsset {
+            id: None,
             name: format!("mirror-{PLATFORM}-v5.3.zip"),
             size: 128,
             download_url: format!("{base_v53}/mirror-v5.3.zip"),
@@ -1799,6 +1810,8 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         owner_url_hint: None,
         winget: None,
         github: Some(RepoLink {
+            repo_id: None,
+            repo_replaced: false,
             owner: "example".into(),
             repo: "mirror".into(),
             full_name: "example/mirror".into(),
@@ -1812,6 +1825,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
             packages: Vec::new(),
         }),
         release: Some(ReleaseInfo {
+            id: None,
             tag_name: "v5.2".into(),
             display_version: "5.2".into(),
             name: None,
@@ -1821,6 +1835,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
             html_url: "https://github.com/example/mirror/releases/tag/v5.2".into(),
             release_notes: None,
             assets: vec![ReleaseAsset {
+                id: None,
                 name: format!("mirror-{PLATFORM}-v5.2.zip"),
                 size: 128,
                 download_url: format!("{base}/mirror.zip"),
@@ -1957,6 +1972,8 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         owner_url_hint: None,
         winget: None,
         github: Some(RepoLink {
+            repo_id: None,
+            repo_replaced: false,
             owner: "example".into(),
             repo: "sample".into(),
             full_name: "example/sample".into(),
@@ -1970,6 +1987,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
             packages: Vec::new(),
         }),
         release: Some(ReleaseInfo {
+            id: None,
             tag_name: "v5.2".into(),
             display_version: "5.2".into(),
             name: None,
@@ -1979,6 +1997,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
             html_url: "https://github.com/example/sample/releases/tag/v5.2".into(),
             release_notes: None,
             assets: vec![ReleaseAsset {
+                id: None,
                 name: format!("sample-{PLATFORM}-v5.2.zip"),
                 size: 128,
                 download_url: format!("{base}/sample.zip"),
@@ -2137,6 +2156,7 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
     let base = spawn_asset_server(files).await;
 
     let rel_v52 = ReleaseInfo {
+        id: None,
         tag_name: "v5.2".into(),
         display_version: "5.2".into(),
         name: None,
@@ -2146,6 +2166,7 @@ async fn portable_single_file_no_pe_update_rescan_and_rollback() {
         html_url: "https://github.com/example/tool/releases/tag/v5.2".into(),
         release_notes: None,
         assets: vec![ReleaseAsset {
+            id: None,
             name: if cfg!(windows) { "tool-v5.2.exe".into() } else { format!("tool-v5.2-{PLATFORM}") },
             size: exe_v52.len() as u64,
             download_url: format!("{base}/tool-v5.2.exe"),

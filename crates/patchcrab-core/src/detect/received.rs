@@ -213,6 +213,7 @@ mod tests {
     fn with_release_file(mut app: AppEntry, name: &str) -> AppEntry {
         app.release = Some(ReleaseInfo {
             assets: vec![ReleaseAsset {
+                id: None,
                 name: own(name),
                 size: 1,
                 download_url: String::new(),

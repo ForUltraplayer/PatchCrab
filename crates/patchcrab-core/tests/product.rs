@@ -40,6 +40,7 @@ fn release_files(version: &str) -> Vec<ReleaseAsset> {
         })
         .chain(["SHA256SUMS.txt".to_string()])
         .map(|name| ReleaseAsset {
+            id: None,
             download_url: format!("{}/releases/download/v{version}/{name}", product::REPOSITORY),
             name,
             size: 1,

@@ -938,6 +938,8 @@ pub(crate) mod tests {
             owner_url_hint: None,
             winget: None,
             github: Some(RepoLink {
+                repo_id: None,
+                repo_replaced: false,
                 owner: "acme".into(),
                 repo: "demo".into(),
                 full_name: "acme/demo".into(),
@@ -1003,6 +1005,7 @@ pub(crate) mod tests {
         let now = Utc::now();
         let mut recent = base_app(Some("1.0.0"));
         recent.release = Some(ReleaseInfo {
+            id: None,
             tag_name: "v1.2.0".into(),
             display_version: "1.2.0".into(),
             name: None,
@@ -1019,6 +1022,7 @@ pub(crate) mod tests {
 
         let mut outdated = base_app(Some("1.0.0"));
         outdated.release = Some(ReleaseInfo {
+            id: None,
             tag_name: "v1.2.0".into(),
             display_version: "1.2.0".into(),
             name: None,
@@ -1040,6 +1044,7 @@ pub(crate) mod tests {
         let mut skipped = base_app(Some("1.0.0"));
         skipped.skipped_version = Some("1.2.0".into());
         skipped.release = Some(ReleaseInfo {
+            id: None,
             tag_name: "v1.2.0".into(),
             display_version: "1.2.0".into(),
             name: None,
@@ -1056,6 +1061,7 @@ pub(crate) mod tests {
 
         let mut bad = base_app(Some("1.0.0"));
         bad.release = Some(ReleaseInfo {
+            id: None,
             tag_name: "nightly-abc".into(),
             display_version: "nightly-abc".into(),
             name: None,
@@ -1115,6 +1121,8 @@ pub(crate) mod tests {
 
         // 게임 항목에 사용자가 저장소를 연결하면 일반 추적 목록으로 이동
         game.github = Some(RepoLink {
+            repo_id: None,
+            repo_replaced: false,
             owner: "acme".into(),
             repo: "sample-game".into(),
             full_name: "acme/sample-game".into(),
@@ -1129,6 +1137,7 @@ pub(crate) mod tests {
         });
         game.installed_version_raw = Some("1.0.0".into());
         game.release = Some(ReleaseInfo {
+            id: None,
             tag_name: "v1.1.0".into(),
             display_version: "1.1.0".into(),
             name: None,
@@ -1240,6 +1249,7 @@ pub(crate) mod tests {
 
     fn release(tag: &str, files: &[&str]) -> ReleaseInfo {
         ReleaseInfo {
+            id: None,
             tag_name: tag.into(),
             display_version: String::new(),
             name: None,
@@ -1251,6 +1261,7 @@ pub(crate) mod tests {
             assets: files
                 .iter()
                 .map(|name| crate::model::ReleaseAsset {
+                    id: None,
                     name: (*name).into(),
                     size: 1,
                     download_url: format!("https://github.com/acme/demo/releases/download/{tag}/{name}"),

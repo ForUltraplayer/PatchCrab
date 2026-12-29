@@ -242,6 +242,7 @@ mod tests {
 
     fn release(tag: &str, hash: &str) -> ReleaseInfo {
         ReleaseInfo {
+            id: None,
             tag_name: tag.into(),
             display_version: String::new(),
             name: None,
@@ -251,6 +252,7 @@ mod tests {
             html_url: String::new(),
             release_notes: None,
             assets: vec![ReleaseAsset {
+                id: None,
                 name: FILE.into(),
                 size: 1,
                 download_url: String::new(),

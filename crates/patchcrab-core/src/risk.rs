@@ -1298,6 +1298,8 @@ mod tests {
 
         tailremote.name = "Custom Remote Utility".into();
         tailremote.github = Some(crate::model::RepoLink {
+            repo_id: None,
+            repo_replaced: false,
             owner: "LewisOrton".into(),
             repo: "tailremote".into(),
             full_name: "LewisOrton/tailremote".into(),
@@ -1450,6 +1452,7 @@ mod tests {
             Some("3.25.0"),
         );
         app.release = Some(crate::model::ReleaseInfo {
+            id: None,
             tag_name: "3.25.0".into(),
             display_version: "3.25.0".into(),
             name: None,

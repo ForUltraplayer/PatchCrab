@@ -43,11 +43,16 @@ impl Pc {
         let url = serve(move |path| {
             let base = own.get().cloned().unwrap_or_default();
             match path {
-                "/repos/acme/sample" => (200, json!({"full_name": "acme/sample", "html_url": "https://github.com/acme/sample", "stargazers_count": 5,
+                "/repos/acme/sample" => (200, json!({"id": 7, "full_name": "acme/sample", "html_url": "https://github.com/acme/sample", "stargazers_count": 5,
                     "pushed_at": Utc::now().to_rfc3339()}).to_string().into_bytes()),
-                "/repos/acme/sample/releases/latest" => (200, json!({"tag_name": "v1.2.0", "name": null, "published_at": published, "prerelease": false, "draft": false,
-                    "html_url": "https://github.com/acme/sample/releases/tag/v1.2.0", "body": null, "assets": [{"name": file, "size": body.len(),
-                    "browser_download_url": format!("{base}/file"), "digest": digest.as_ref().map(|d| format!("sha256:{d}"))}]}).to_string().into_bytes()),
+                "/repos/acme/sample/releases/latest" | "/repos/acme/sample/releases/tags/v1.1.0" => {
+                    let (tag, id) = if path.ends_with("latest") { ("v1.2.0", 12) } else { ("v1.1.0", 11) };
+                    (200, json!({"id": id, "tag_name": tag, "name": null, "published_at": published, "prerelease": false, "draft": false,
+                    "html_url": format!("https://github.com/acme/sample/releases/tag/{tag}"), "body": null, "assets": [{"id": id * 10, "name": file, "size": body.len(),
+                    "browser_download_url": format!("{base}/file"), "digest": digest.as_ref().map(|d| format!("sha256:{d}"))}]}).to_string().into_bytes())
+                }
+                "/repos/acme/sample/releases/assets/120" => (200, json!({"id": 120, "name": file, "size": body.len(),
+                    "browser_download_url": format!("{base}/file"), "digest": digest.as_ref().map(|d| format!("sha256:{d}"))}).to_string().into_bytes()),
                 "/file" => {
                     count.fetch_add(1, Ordering::Relaxed);
                     (200, body.clone())
@@ -79,9 +84,13 @@ impl Pc {
     }
 
     async fn plan(&self, options: InstallOptions) -> InstallPlan {
-        let target = RepoTarget::parse("https://github.com/acme/sample").unwrap();
+        self.plan_for("https://github.com/acme/sample", options).await
+    }
+
+    async fn plan_for(&self, target: &str, options: InstallOptions) -> InstallPlan {
+        let target = RepoTarget::parse(target).unwrap();
         let options = InstallOptions { dir: options.dir.or(Some(self.target())), ..options };
-        let looked = InspectOptions { form: options.form, asset: options.asset.clone(), include_prerelease: false };
+        let looked = InspectOptions { form: options.form, asset: options.asset.clone(), expected_repo_id: options.expected_repo_id, ..Default::default() };
         let config = crate::load_config(&self.paths).unwrap();
         let found = inspect::inspect_with(&self.client, &config, &self.apps(), &target, &looked).await.unwrap();
         let plan = plan_from(found, &target, &options, &config);
@@ -93,6 +102,7 @@ impl Pc {
         let lock = RunLock::hold(&self.paths).unwrap();
         let runtime = UpdateRuntime {
             allow_insecure_localhost: true,
+            github: Some(self.client.clone()),
             mock_running_as_admin: Some(false),
             read_signature: Some(Arc::new(|_| SignatureInfo { status: SignatureStatus::Unsigned, signer: None, reason_code: None })),
             settle_grace: Some(Duration::from_millis(400)),
@@ -158,6 +168,43 @@ async fn a_portable_app_is_installed_registered_and_tracked() {
     assert_eq!(pc.plan(InstallOptions::default()).await.block_code, Some(InstallBlock::AlreadyInstalled));
 }
 
+const OLDER: &str = "https://github.com/acme/sample/releases/tag/v1.1.0";
+
+/// 이전 릴리스를 골라 설치해도 그 버전을 최신으로 보이지 않는다. 지운 파일은 받지 않고, 다시 해 보라는 명령에는 고른 태그가 남는다.
+#[tokio::test]
+async fn an_older_release_is_not_shown_as_the_latest() {
+    let body = zip(&[(&exe_name("sample"), &program(b"v1.1"))]);
+    let pc = Pc::new(&format!("sample-{PLATFORM}.zip"), body, 30, None).await;
+    let plan = pc.plan_for(OLDER, InstallOptions::default()).await;
+    assert_eq!((plan.version.as_deref(), plan.requested_tag.as_deref()), (Some("1.1.0"), Some("v1.1.0")));
+    assert_eq!((plan.repo_id, plan.release_id, plan.asset_id), (Some(7), Some(11), Some(110)));
+    assert_eq!(plan.latest_release.as_ref().map(|r| r.tag_name.as_str()), Some("v1.2.0"));
+
+    // 가짜 GitHub에는 이 번호의 파일이 없다.
+    let removed = pc.run(&plan, ALL, UpdateRuntime::default()).await;
+    assert_eq!((removed.block_code, removed.reason_i18n.code), (Some(InstallBlock::AssetChanged), MessageCode::InstallAssetReplaced));
+    assert_eq!(removed.next_command.as_deref(), Some("pcrab inspect acme/sample --tag v1.1.0"));
+    assert_eq!(pc.downloads.load(Ordering::Relaxed), 0);
+
+    let same = InstallPlan { asset_id: Some(120), ..plan };
+    InstallPlanStore::new(&pc.paths).save(&same).unwrap();
+    let done = pc.run(&same, ALL, UpdateRuntime::default()).await;
+    assert_eq!(done.outcome, HistoryOutcome::Succeeded, "{}", done.reason);
+    let app = &pc.apps()[0];
+    assert_eq!((app.installed_version_display.as_deref(), app.status), (Some("1.1.0"), AppStatus::Outdated));
+    assert_eq!(app.github.as_ref().unwrap().repo_id, Some(7));
+}
+
+/// 다른 번호의 저장소는 이름이 같아도 설치하지 않는다.
+#[tokio::test]
+async fn a_repo_other_than_the_chosen_one_is_refused() {
+    let pc = Pc::new(&format!("sample-{PLATFORM}.zip"), zip(&[("a", b"x")]), 30, None).await;
+    let plan = pc.plan(InstallOptions { expected_repo_id: Some(8), ..Default::default() }).await;
+    assert_eq!((plan.block_code, plan.next_command.clone()), (Some(InstallBlock::RepoMismatch), None));
+    assert_eq!(pc.run(&plan, ALL, UpdateRuntime::default()).await.block_code, Some(InstallBlock::RepoMismatch));
+    assert_eq!(pc.plan(InstallOptions { expected_repo_id: Some(7), ..Default::default() }).await.block_code, None);
+}
+
 #[tokio::test]
 async fn nothing_is_left_when_an_install_stops() {
     let good = || zip(&[(&exe_name("sample"), &program(b"x"))]);
@@ -206,7 +253,7 @@ async fn an_untrusted_signature_needs_consent_and_a_broken_one_is_refused() {
     };
     let lock = RunLock::hold(&pc.paths).unwrap();
     let run = async |runtime: UpdateRuntime, consent| {
-        let runtime = UpdateRuntime { allow_insecure_localhost: true, mock_running_as_admin: Some(false), ..runtime };
+        let runtime = UpdateRuntime { allow_insecure_localhost: true, github: Some(pc.client.clone()), mock_running_as_admin: Some(false), ..runtime };
         execute_install_plan_with_runtime(&lock, &pc.paths, &plan.plan_id, consent, RunControl::default(), &runtime, None).await.unwrap()
     };
     let asked = run(signed(SignatureReasonCode::SignatureNotValid), InstallConsent::default()).await;

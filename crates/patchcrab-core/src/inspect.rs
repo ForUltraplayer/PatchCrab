@@ -96,6 +96,7 @@ pub enum CautionCode {
     Stale,
     Moved,
     PrereleaseOnly,
+    Prerelease,
     NoRelease,
     TagNotFound,
     ChoosePackage,
@@ -109,6 +110,7 @@ pub enum CautionCode {
     SameName,
     SameRepo,
     OwnRepo,
+    RepoMismatch,
 }
 
 /// 설치하기 전에 사용자가 알아야 할 것
@@ -184,6 +186,15 @@ pub struct RepoInspection {
     pub inspected_at: String,
     pub repo: RepoFacts,
     pub release: Option<ReleaseInfo>,
+    /// 사용자가 정한 태그. 이때 `release`는 최신 릴리스가 아닐 수 있다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_tag: Option<String>,
+    /// 찾는 태그가 없을 때 앞의 `v`만 다른 태그
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similar_tag: Option<String>,
+    /// 태그를 정했을 때 함께 확인한 최신 릴리스. 확인하지 못했으면 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_release: Option<ReleaseInfo>,
     /// 확인한 패키지. 고르지 않았으면 릴리스 태그에서 읽은 이름이고, 패키지로 나뉘지 않은 저장소이면 없다.
     #[serde(default)]
     pub package: Option<String>,
@@ -219,6 +230,8 @@ pub struct InspectOptions {
     pub form: Option<InstallForm>,
     pub asset: Option<String>,
     pub include_prerelease: bool,
+    /// 사용자가 고른 저장소의 번호. 지금 GitHub에 있는 저장소와 다르면 설치하지 않는다.
+    pub expected_repo_id: Option<u64>,
 }
 
 pub(crate) fn elevation_of(kind: AssetKind, name: &str, app_name: &str) -> Elevation {
@@ -319,18 +332,31 @@ pub async fn inspect_with(
     let (owner, repo_name) = split_full_name(&repo.full_name).ok_or_else(|| PatchCrabError::InvalidInput(msg!(RepoInputInvalid)))?;
     let include_prerelease = options.include_prerelease || config.include_prerelease;
     let found = client
-        .find_release(owner, repo_name, target.tag.as_deref(), target.package.as_deref(), include_prerelease)
+        .find_release(owner, repo_name, target.tag.as_deref(), target.package.as_deref(), include_prerelease, Some(&repo))
         .await
         .map_err(PatchCrabError::GitHub)?;
 
     // 파일을 고르기 전에 패키지를 정한다. 이름이 비슷한 파일이 여럿이면 저장소 이름과 패키지 이름으로 고른 것이 다를 수 있다.
     let package = target.package.clone().or_else(|| Some(version::split_package_tag(&found.release.as_ref()?.tag_name)?.0.to_string()));
     let name = program_name(&repo.full_name, package.as_deref());
+    // 정한 태그가 최신이 아닐 수 있다. 설치한 뒤 그 버전을 최신으로 보이지 않도록 최신 릴리스도 확인해 둔다.
+    let latest_release = match &found.release {
+        Some(_) if target.tag.is_some() => client
+            .find_release(owner, repo_name, None, package.as_deref(), config.include_prerelease, Some(&repo))
+            .await
+            .ok()
+            .and_then(|latest| latest.release),
+        _ => None,
+    };
 
     let mut cautions = Vec::new();
     let mut warn = |code, message| cautions.push(Caution::new(code, message));
     let is_own = product::REPOSITORY.to_ascii_lowercase().ends_with(&format!("/{}", repo.full_name.to_ascii_lowercase()));
     let installed = find_installed(apps, &repo.full_name, &asked, package.as_deref(), &found.packages);
+    let is_other_repo = options.expected_repo_id.is_some_and(|expected| repo.id != Some(expected));
+    if is_other_repo {
+        warn(CautionCode::RepoMismatch, msg!(CautionRepoMismatch));
+    }
     if is_own {
         warn(CautionCode::OwnRepo, msg!(CautionOwnRepo));
     }
@@ -366,13 +392,16 @@ pub async fn inspect_with(
         None if found.packages.len() > 1 => {
             warn(CautionCode::ChoosePackage, msg!(CautionChoosePackage, packages = found.packages.join(", ")));
         }
-        None => match &target.tag {
-            Some(tag) => warn(CautionCode::TagNotFound, msg!(CautionTagNotFound, tag = tag)),
-            None => warn(CautionCode::NoRelease, msg!(CautionNoRelease)),
+        None => match (&target.tag, &found.similar_tag) {
+            (Some(tag), Some(similar)) => warn(CautionCode::TagNotFound, msg!(CautionTagSimilar, tag = tag, similar = similar)),
+            (Some(tag), None) => warn(CautionCode::TagNotFound, msg!(CautionTagNotFound, tag = tag)),
+            (None, _) => warn(CautionCode::NoRelease, msg!(CautionNoRelease)),
         },
         Some(release) => {
             if found.prerelease_only {
                 warn(CautionCode::PrereleaseOnly, msg!(CautionPrereleaseOnly));
+            } else if release.prerelease || version::is_prerelease_tag(&release.tag_name) {
+                warn(CautionCode::Prerelease, msg!(CautionPrerelease));
             }
             if is_recent {
                 warn(CautionCode::RecentRelease, msg!(CautionRecentRelease, age = release.age_days.unwrap_or(0)));
@@ -418,8 +447,14 @@ pub async fn inspect_with(
         }
     }
 
-    let installable = !is_own && present.is_none() && !repo.disabled && recommended.is_some();
-    let next_steps = next_steps(target, options, present, installable, choice.as_ref().is_some_and(|c| c.needs_selection));
+    let installable = !is_own && !is_other_repo && present.is_none() && !repo.disabled && recommended.is_some();
+    let next_steps = if is_other_repo {
+        Vec::new()
+    } else if let Some(similar) = &found.similar_tag {
+        vec![similar_tag_step(target, similar)]
+    } else {
+        next_steps(target, options, present, installable, choice.as_ref().is_some_and(|c| c.needs_selection))
+    };
     let signature = |name: &str| {
         let lower = name.to_ascii_lowercase();
         [".sig", ".asc", ".minisig", ".sigstore", ".sigstore.json", ".intoto.jsonl"].iter().any(|ext| lower.ends_with(ext))
@@ -462,10 +497,20 @@ pub async fn inspect_with(
         next_steps,
         package,
         packages: found.packages,
+        requested_tag: target.tag.clone(),
+        similar_tag: found.similar_tag,
+        latest_release,
         release: found.release,
         repo,
         choice,
     })
+}
+
+/// 앞의 `v`만 다른 태그를 다시 확인하는 명령. 저절로 바꾸지 않고 사용자가 정하게 한다.
+pub(crate) fn similar_tag_step(target: &RepoTarget, similar: &str) -> NextStep {
+    let similar = RepoTarget { tag: Some(similar.to_string()), ..target.clone() };
+    let command = format!("{} inspect {}", product::COMMAND, similar.arguments());
+    NextStep::new(msg!(StepUseSimilarTag, tag = similar.tag.as_deref().unwrap_or_default()), Some(command))
 }
 
 fn next_steps(
@@ -476,12 +521,7 @@ fn next_steps(
     choose_asset: bool,
 ) -> Vec<NextStep> {
     let asset = options.asset.as_ref().map(|name| format!(" --asset {}", quoted(name))).unwrap_or_default();
-    let form = match options.form {
-        Some(InstallForm::Installer) => " --as installer",
-        Some(InstallForm::Portable) => " --as portable",
-        Some(InstallForm::Deb) => " --as deb",
-        None => "",
-    };
+    let form = options.form.map(|form| format!(" --as {}", form.option())).unwrap_or_default();
     let prerelease = if options.include_prerelease { " --prerelease" } else { "" };
     let command = format!("{} install {}{asset}{form}{prerelease}", product::COMMAND, target.arguments());
     if let Some(app) = present {
