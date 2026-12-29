@@ -230,13 +230,16 @@ enum FileArch {
     X86,
 }
 
+/// `arm64`를 `arm-64`처럼 나누어 쓴 것. `charm-64`처럼 앞에 글자가 이어지면 다른 이름이다.
+static SPLIT_ARM64_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^a-z])arm[-_]64").expect("valid arch regex"));
+
 fn file_arch(lower: &str) -> Option<FileArch> {
     let has = |marks: &[&str]| marks.iter().any(|m| lower.contains(m));
-    if has(&["arm64", "aarch64"]) {
+    if has(&["arm64", "aarch64"]) || SPLIT_ARM64_RE.is_match(lower) {
         Some(FileArch::Arm64)
     } else if has(&["armv7"]) {
         Some(FileArch::Arm32)
-    } else if has(&["x64", "x86_64", "amd64", "win64"]) {
+    } else if has(&["x64", "x86_64", "x86-64", "amd64", "win64"]) {
         Some(FileArch::X64)
     } else if has(&["x86", "win32", "ia32", "i686", "i386"]) {
         Some(FileArch::X86)
@@ -485,15 +488,23 @@ fn select_new_for_windows(name: &str, assets: &[ReleaseAsset], arch: &str, wante
         Some(InstallForm::Deb) => None,
         None => installer().or_else(portable),
     }
-    .map(prefer_usual_build)
+    .map(|found| prefer_usual_build(name, found))
 }
 
 /// 이름이 CPU나 컴파일러 표시만 다른 짝이면 64비트와 MSVC로 만든 것을 고른다. Rust 프로그램이 이렇게 여러 벌을 올린다.
-fn prefer_usual_build(found: NewChoice) -> NewChoice {
+/// 이름이 같은 `.zip`과 `.exe`가 함께 있으면 `.zip`을 고른다. 이런 `.exe`는 설치 파일일 때가 많은데 이름만으로는 알 수 없다.
+/// `Sample-CLI-…`처럼 `CLI`만 덧붙인 짝에서는 저장소 이름의 프로그램을 고른다.
+fn prefer_usual_build(name: &str, found: NewChoice) -> NewChoice {
     const PAIRS: [(&str, &str); 3] = [("-gnu", "-msvc"), ("i686", "x86_64"), ("win32", "win64")];
     let near: Vec<&AssetChoice> = found.candidates.iter().filter(|c| found.picked.score - c.score <= TIE_MARGIN).collect();
     let names: Vec<String> = near.iter().map(|c| c.name.to_ascii_lowercase()).collect();
-    let has_better = |name: &String| PAIRS.iter().any(|(less, more)| name.contains(less) && names.contains(&name.replace(less, more)));
+    let stem = |file: &str| file.strip_suffix(".exe").or(file.strip_suffix(".zip")).unwrap_or(file).to_string();
+    let has_cli_name = name.to_ascii_lowercase().contains("cli");
+    let has_better = |file: &String| {
+        PAIRS.iter().any(|(less, more)| file.contains(less) && names.contains(&file.replace(less, more)))
+            || file.strip_suffix(".exe").is_some_and(|stem| !stem.contains("portable") && names.contains(&format!("{stem}.zip")))
+            || (!has_cli_name && file.contains("-cli-") && names.iter().any(|other| stem(other) == stem(&file.replacen("-cli-", "-", 1))))
+    };
     let left: Vec<&AssetChoice> = near.iter().zip(&names).filter(|(_, name)| !has_better(name)).map(|(c, _)| *c).collect();
     match left.as_slice() {
         [one] if found.needs_selection => NewChoice { picked: (*one).clone(), needs_selection: false, ..found },
@@ -1000,6 +1011,58 @@ mod tests {
         assert_eq!(pick("Sample", &["sample.dmg", "sample.deb"], None), None);
         let builds = ["fd-v10-i686-pc-windows-msvc.zip", "fd-v10-x86_64-pc-windows-gnu.zip", "fd-v10-x86_64-pc-windows-msvc.zip"];
         assert_eq!(pick("fd", &builds, None), some(builds[2], Portable, false));
+    }
+
+    /// `localsend/localsend` v1.19.1에 올라온 파일 전체. CPU를 `arm-64`와 `x86-64`로 나누어 쓰고, 설치 파일에 설치 파일이라는 표시가 없다.
+    const LOCALSEND: [&str; 23] = [
+        "LocalSend-1.19.1-android-arm32v7.apk", "LocalSend-1.19.1-android-arm64v8.apk", "LocalSend-1.19.1-android-google-play.apk",
+        "LocalSend-1.19.1-android-x64.apk", "LocalSend-1.19.1-linux-arm-64.deb", "LocalSend-1.19.1-linux-arm-64.tar.gz",
+        "LocalSend-1.19.1-linux-x86-64.AppImage", "LocalSend-1.19.1-linux-x86-64.AppImage.zsync", "LocalSend-1.19.1-linux-x86-64.deb",
+        "LocalSend-1.19.1-linux-x86-64.rpm", "LocalSend-1.19.1-linux-x86-64.tar.gz", "LocalSend-1.19.1-windows-arm-64.zip",
+        "LocalSend-1.19.1-windows-x86-64.exe", "LocalSend-1.19.1-windows-x86-64.zip", "LocalSend-1.19.1.dmg",
+        "LocalSend-CLI-1.19.1-linux-arm-64-musl.tar.gz", "LocalSend-CLI-1.19.1-linux-arm-64.tar.gz", "LocalSend-CLI-1.19.1-linux-x86-64-musl.tar.gz",
+        "LocalSend-CLI-1.19.1-linux-x86-64.tar.gz", "LocalSend-CLI-1.19.1-macos-arm-64.tar.gz", "LocalSend-CLI-1.19.1-macos-x86-64.tar.gz",
+        "LocalSend-CLI-1.19.1-windows-arm-64.exe", "LocalSend-CLI-1.19.1-windows-x86-64.exe",
+    ];
+
+    #[test]
+    fn a_release_that_writes_arm_64_offers_only_files_for_this_cpu() {
+        let assets: Vec<_> = LOCALSEND.iter().map(|name| asset(name)).collect();
+        let found = |arch, wanted| {
+            let found = select_new_for_windows("localsend", &assets, arch, wanted)?;
+            let mut names: Vec<_> = found.candidates.into_iter().map(|c| c.name).collect();
+            names.sort();
+            Some((found.picked.name, found.form, found.needs_selection, names))
+        };
+        let (zip, exe, cli) = ("LocalSend-1.19.1-windows-x86-64.zip", "LocalSend-1.19.1-windows-x86-64.exe", "LocalSend-CLI-1.19.1-windows-x86-64.exe");
+        let on_x64 = Some((zip.to_string(), InstallForm::Portable, false, vec![exe.to_string(), zip.into(), cli.into()]));
+        assert_eq!(found("x86_64", None), on_x64);
+        assert_eq!(found("x86_64", Some(InstallForm::Portable)), on_x64);
+        assert_eq!(found("x86_64", Some(InstallForm::Installer)), None, "이름만으로는 설치 파일을 찾을 수 없다.");
+
+        let (zip, cli) = ("LocalSend-1.19.1-windows-arm-64.zip", "LocalSend-CLI-1.19.1-windows-arm-64.exe");
+        assert_eq!(found("aarch64", None), Some((zip.into(), InstallForm::Portable, false, vec![zip.into(), cli.into()])));
+
+        for (name, arch) in [
+            ("sample-arm-64.zip", Some(FileArch::Arm64)), ("sample_arm_64.zip", Some(FileArch::Arm64)), ("sample-x86-64.zip", Some(FileArch::X64)),
+            ("sample-x86.zip", Some(FileArch::X86)), ("charm-64bit.zip", None),
+        ] {
+            assert_eq!(file_arch(name), arch, "{name}");
+        }
+    }
+
+    /// 같은 이름의 ZIP이 없거나 이름에 무설치라고 적힌 실행 파일은 그대로 후보로 둔다.
+    #[test]
+    fn a_zip_is_preferred_only_over_an_unmarked_program_file_of_the_same_name() {
+        let pick = |name: &str, files: &[&str]| {
+            let assets: Vec<_> = files.iter().map(|f| asset(f)).collect();
+            select_new_for_windows(name, &assets, "x86_64", None).map(|c| (c.picked.name, c.needs_selection)).unwrap()
+        };
+        assert_eq!(pick("sample", &["sample-x64.exe", "sample-x64.zip"]), ("sample-x64.zip".into(), false));
+        assert!(pick("sample", &["sample-x64.exe", "sample-tools-x64.zip"]).1);
+        assert!(pick("sample", &["sample-portable-x64.exe", "sample-portable-x64.zip"]).0.ends_with(".zip"));
+        assert_eq!(pick("sample", &["sample-x64.exe"]), ("sample-x64.exe".into(), false));
+        assert_eq!(pick("sample-cli", &["sample-cli-x64.zip", "sample-x64.zip"]), ("sample-cli-x64.zip".into(), false));
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub struct LinuxHost<'a> {
 }
 
 const ARCHES: [(&str, &[&str]); 9] = [
-    ("aarch64", &["aarch64", "arm64", "armv8"]),
+    ("aarch64", &["aarch64", "arm64", "arm-64", "arm_64", "armv8"]),
     ("arm", &["armv7", "armv7l", "armv6", "armv6l", "armv5", "armhf", "armel", "arm", "arm32", "armv7hf"]),
     ("x86_64", &["x86_64", "amd64", "x64", "linux64", "64bit", "x86-64"]),
     ("x86", &["i386", "i486", "i586", "i686", "x86", "386", "ia32", "linux32", "32bit"]),
@@ -41,8 +41,8 @@ const ARCHES: [(&str, &[&str]); 9] = [
     ("mips", &["mips", "mips64", "mipsle", "mips64le", "mips64el", "mipsel", "mips64r6", "mips64r6el", "mipsr6", "mipsr6el"]),
 ];
 
-/// `linuxmusl`처럼 붙여 쓴 것도 나눈다. `x86_64`는 하나로 둔다.
-static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"x86[_-]64|linux(?:32|64)?|darwin|macos|musl|[a-z]+\d*[a-z]*\d*[a-z]*|\d+[a-z]*").expect("valid word regex"));
+/// `linuxmusl`처럼 붙여 쓴 것도 나눈다. `x86_64`와 `arm-64`는 하나로 둔다.
+static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"x86[_-]64|arm[_-]64|linux(?:32|64)?|darwin|macos|musl|[a-z]+\d*[a-z]*\d*[a-z]*|\d+[a-z]*").expect("valid word regex"));
 
 fn words(lower: &str) -> Vec<&str> {
     WORDS.find_iter(lower).map(|m| m.as_str()).collect()
@@ -303,6 +303,22 @@ mod tests {
             (Folder, "x86_64", &go, "sample_Linux_x86_64.tar.gz"),
         ] {
             assert_eq!(pick("Sample", form, arch, files), (Some(expected.into()), false), "{form:?} {arch}");
+        }
+    }
+
+    /// `arm-64`를 32비트 ARM으로 읽지 않는다.
+    #[test]
+    fn reads_a_cpu_name_split_by_a_hyphen() {
+        use InstalledForm::{AppImage, Deb, Folder};
+        let files = [
+            "LocalSend-1.19.1-linux-arm-64.deb", "LocalSend-1.19.1-linux-arm-64.tar.gz", "LocalSend-1.19.1-linux-x86-64.AppImage", "LocalSend-1.19.1-linux-x86-64.deb",
+            "LocalSend-1.19.1-linux-x86-64.tar.gz", "LocalSend-1.19.1-windows-arm-64.zip", "LocalSend-1.19.1-windows-x86-64.zip",
+        ];
+        for (form, arch, expected) in [
+            (Deb, "aarch64", Some(files[0])), (Folder, "aarch64", Some(files[1])), (AppImage, "aarch64", None), (AppImage, "x86_64", Some(files[2])),
+            (Deb, "x86_64", Some(files[3])), (Folder, "x86_64", Some(files[4])), (Folder, "arm", None),
+        ] {
+            assert_eq!(pick("LocalSend", form, arch, &files), (expected.map(String::from), false), "{form:?} {arch}");
         }
     }
 

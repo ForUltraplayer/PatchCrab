@@ -131,8 +131,8 @@ pub fn archive_stem(name: &str) -> Option<&str> {
 }
 
 /// 배포 파일 이름에 붙는 운영체제와 CPU 표시
-const PLATFORM_WORDS: [&str; 19] = [
-    "linux", "linux64", "linux32", "x86_64", "x86-64", "x86", "x64", "amd64", "aarch64", "arm64", "armv7", "gnu", "musl", "unknown", "static",
+const PLATFORM_WORDS: [&str; 21] = [
+    "linux", "linux64", "linux32", "x86_64", "x86-64", "x86", "x64", "amd64", "aarch64", "arm64", "arm-64", "arm_64", "armv7", "gnu", "musl", "unknown", "static",
     "portable", "glibc", "appimage", "64bit",
 ];
 
