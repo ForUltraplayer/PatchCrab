@@ -265,9 +265,12 @@ export function DetailPane({
   const noteInputRef = useRef<HTMLInputElement>(null);
   const [noteDraft, setNoteDraft] = useState(app.note ?? "");
   const [noteError, setNoteError] = useState<string | null>(null);
-  const [choosing, setChoosing] = useState(false);
+  // 저장소나 패키지를 바꾸면 이전 릴리스 목록에서 고른 것이 맞지 않으므로, 어느 저장소에서 고르는 중인지 함께 기억한다.
+  const releaseSource = [app.id, app.github?.full_name, app.github?.package].join("|");
+  const [choosingFrom, setChoosingFrom] = useState<string | null>(null);
+  const choosing = choosingFrom === releaseSource;
 
-  useEffect(() => setChoosing(false), [app.id]);
+  useEffect(() => setChoosingFrom(null), [releaseSource]);
 
   useEffect(() => {
     setNoteDraft(app.note ?? "");
@@ -498,7 +501,7 @@ export function DetailPane({
         </p>
       )}
 
-      {app.package && <PackageCommand key={app.id} pkg={app.package} />}
+      {app.package && <PackageCommand key={`package-${app.id}`} pkg={app.package} />}
 
       {app.received_file && (
         <ReceivedFiles app={app} busy={busy} onSetShown={onSetReceivedShown} onOpenProgram={onOpenProgram} />
@@ -722,7 +725,7 @@ export function DetailPane({
           </ActionButton>
         )}
         {canChooseVersion(app) && (
-          <ActionButton data-testid="choose-version" disabled={busy} style={{ borderColor: "var(--a-border)", fontWeight: 400 }} aria-expanded={choosing} onClick={() => setChoosing((open) => !open)}>
+          <ActionButton data-testid="choose-version" disabled={busy} style={{ borderColor: "var(--a-border)", fontWeight: 400 }} aria-expanded={choosing} onClick={() => setChoosingFrom(choosing ? null : releaseSource)}>
             {t("action.choose_version")}
           </ActionButton>
         )}
@@ -825,7 +828,8 @@ export function DetailPane({
         )}
       </div>
 
-      {choosing && canChooseVersion(app) && <VersionSwitch key={app.id} app={app} busy={busy || checking} onReview={onSwitchVersion} />}
+      {/* 같은 부모 아래의 key가 겹치면 React가 이전 칸을 지우지 못해 다시 그릴 때마다 쌓인다. */}
+      {choosing && canChooseVersion(app) && <VersionSwitch key={`version-${releaseSource}`} app={app} busy={busy || checking} onReview={onSwitchVersion} />}
 
       {/* 업데이트 영향 및 직접 변경. 여러 런타임을 묶은 항목에는 하나의 영향을 말할 수 없다. */}
       {!bundle && <div
@@ -1231,7 +1235,7 @@ export function DetailPane({
       )}
 
       {(canLinkWinget(app) || wingetActions(app).linked || wingetActions(app).restore) && (
-        <WingetLink key={app.id} app={app} busy={busy} autoFind={qaFindWinget} onSetWingetId={onSetWingetId} />
+        <WingetLink key={`winget-${app.id}`} app={app} busy={busy} autoFind={qaFindWinget} onSetWingetId={onSetWingetId} />
       )}
 
       {/* 다운로드 기록 기반 출처 후보 (미확정) */}
