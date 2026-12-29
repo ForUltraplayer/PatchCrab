@@ -115,7 +115,7 @@ See [docs/cli.md](cli.md) (Korean) for the full command table, options, `--lang`
 - The Windows installer asks whether to add the `pcrab` command to your PATH. If you don't choose it, PATH isn't changed. The `deb` installs `/usr/bin/pcrab`.
 - If WebView2 is missing, the installer downloads it from Microsoft, which is the only time installing needs the internet. The portable ZIP doesn't install it but shows where to get it.
 - PatchCrab isn't updated together with other apps. Update it separately with `Check for PatchCrab updates` or `pcrab self-update`. It only installs stable versions, and your settings and history are kept.
-- If a self-update was interrupted and the app won't open, run `pcrab.exe` in the `bin` folder once. It restores the previous version.
+- If a self-update was interrupted and the app won't open, open a terminal in the PatchCrab folder and run `.\bin\pcrab.exe self-update`. It restores the previous version.
 - If you use the portable ZIP and turned on the background check, turn it off before deleting the folder. Otherwise the scheduled task stays behind.
 - Uninstall from Windows `Settings` → `Apps`. Your settings, history, and backups are kept. To delete them too, select the option in the uninstaller and confirm once more.
 - If you used the portable ZIP, delete the folder you extracted, and delete the folders above if you no longer need the data. Without the backups, portable apps you updated can't be rolled back.

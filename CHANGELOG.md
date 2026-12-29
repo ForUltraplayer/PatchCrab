@@ -6,7 +6,7 @@
 
 - Windows에서 백그라운드 확인 예약을 계정마다 따로 등록합니다. 다른 계정이 먼저 켠 PC에서도 켤 수 있고, 실패하면 어느 단계에서 왜 실패했는지 보여 줍니다.
 - 백그라운드 확인을 끈 뒤 예약이 실제로 없어졌는지 확인하고, 남아 있거나 확인하지 못하면 알립니다.
-- 자체 업데이트가 도중에 꺼져도 앱이 남습니다. 앱이나 `pcrab`을 다시 실행하면 되돌리고, 알 수 없는 파일이 있으면 지우지 않습니다.
+- 자체 업데이트가 도중에 꺼져도 앱이 남습니다. 앱을 열거나 `pcrab self-update`를 실행하면 되돌리고, 알 수 없는 파일이 있으면 지우지 않습니다.
 - 설정과 데이터 폴더가 PatchCrab과 다른 드라이브에 있어도 자체 업데이트를 합니다.
 - 자체 업데이트에서 `나중에`를 고르면 받아 둔 설치 파일을 7일 동안 보관합니다.
 - 자체 업데이트는 정식 버전만 받습니다.
@@ -19,7 +19,7 @@
 
 - On Windows, each account now has its own background check schedule. You can turn it on even if another account did first, and if it fails, you see which step failed and why.
 - After you turn off the background check, PatchCrab makes sure the schedule is gone and tells you if it isn't or can't be confirmed.
-- The app survives an interrupted self-update. Opening the app or running `pcrab` restores it, and files PatchCrab doesn't recognize are never deleted.
+- The app survives an interrupted self-update. Opening the app or running `pcrab self-update` restores it, and files PatchCrab doesn't recognize are never deleted.
 - Self-update works when PatchCrab and its data folder are on different drives.
 - If you choose `Later` during a self-update, the downloaded installer is kept for 7 days.
 - Self-update only offers stable versions.
