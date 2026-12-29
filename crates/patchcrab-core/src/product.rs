@@ -21,6 +21,12 @@ pub const DEB_PACKAGE: &str = "patch-crab";
 /// 외부에 요청할 때 보내는 프로그램 이름과 버전
 pub const USER_AGENT: &str = concat!("PatchCrab/", env!("CARGO_PKG_VERSION"));
 
+/// 공식 릴리스가 아닌 빌드의 표시(`dev · <커밋 7자>`). 공식 릴리스이면 비어 있다. 버전을 비교하거나 진단 파일에 적을 때는 쓰지 않는다.
+pub const BUILD_LABEL: &str = env!("PATCHCRAB_BUILD_LABEL");
+pub const IS_OFFICIAL_RELEASE: bool = BUILD_LABEL.is_empty();
+/// `pcrab --version`에 적는 버전. 공식 릴리스가 아니면 뒤에 [`BUILD_LABEL`]이 붙는다.
+pub const VERSION_LINE: &str = env!("PATCHCRAB_VERSION_LINE");
+
 /// 앱의 실행 파일 이름. Windows에서는 뒤에 `.exe`가 붙는다.
 const APP_FILE: &str = "patchcrab-desktop";
 

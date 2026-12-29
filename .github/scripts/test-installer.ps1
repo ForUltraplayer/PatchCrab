@@ -268,7 +268,9 @@ try {
     Assert-That ((Get-UserPath) -ceq $seed) 'silent install keeps PATH' (Get-UserPath)
     Assert-That (-not (Test-Path $data)) 'install writes no data' $data
     $shown = & "$home1\bin\pcrab.exe" --version
-    Assert-That ($LASTEXITCODE -eq 0 -and $shown -eq "pcrab $Version") 'installed pcrab --version' "$shown"
+    # 공식 릴리스가 아닌 빌드는 뒤에 `(dev · <커밋>)`이 붙는다. 공식 릴리스에는 붙으면 안 된다.
+    $suffix = if ($env:PATCHCRAB_OFFICIAL_RELEASE -eq '1') { '' } else { '( \(dev .+\))?' }
+    Assert-That ($LASTEXITCODE -eq 0 -and $shown -match "^pcrab $([regex]::Escape($Version))$suffix$") 'installed pcrab --version' "$shown"
 
     $app = Start-Process "$home1\patchcrab-desktop.exe" -PassThru
     $deadline = (Get-Date).AddSeconds(60)

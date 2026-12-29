@@ -173,6 +173,19 @@ import type {
 
 type SourceFilter = "all" | "github" | "winget" | "system" | "tools" | "unmanaged" | "unknown_origin";
 
+/** 공식 릴리스가 아닌 빌드의 표시 */
+function BuildBadge({ label }: { label: string }) {
+  return (
+    <span
+      data-testid="build-badge"
+      className="shrink-0 rounded px-1.5 whitespace-nowrap tabular-nums"
+      style={{ fontSize: 11, lineHeight: "18px", border: "1px solid var(--a-border)", color: "var(--a-ink-subtle)" }}
+    >
+      {label}
+    </span>
+  );
+}
+
 function matchesSourceFilter(management: ManagementChannel, filter: SourceFilter): boolean {
   if (filter === "all") return true;
   if (filter === "github") return management === "github" || management === "both";
@@ -356,6 +369,7 @@ export function App() {
   const [diagnosticsTarget, setDiagnosticsTarget] = useState<{ appId?: string } | null>(null);
   const [reportsOpen, setReportsOpen] = useState(false);
   const [logDir, setLogDir] = useState("");
+  const [buildLabel, setBuildLabel] = useState("");
   const [updateStage, setUpdateStage] = useState<UpdateModalStage>(qaUpdateParam ?? "confirm");
   const [updatePlan, setUpdatePlan] = useState<UpdatePlan | null>(null);
   const [confirmBaseIds, setConfirmBaseIds] = useState<string[]>([]);
@@ -519,6 +533,7 @@ export function App() {
         setPrivilege(initial.other_account ? "other_account" : initial.running_as_admin ? "admin" : null);
         setReportsOpen(initial.reports_open);
         setLogDir(initial.log_dir);
+        setBuildLabel(initial.is_official_release ? "" : initial.build_label);
         setConfig(initial.config);
         if (qaState === "empty") {
           setSnapshot(null);
@@ -3135,10 +3150,11 @@ export function App() {
             >
               <span className="truncate">{t("footer.keys")}</span>
               {notice && (
-                <span className="shrink-0" style={{ color: "var(--a-ink)" }}>
+                <span className="ml-auto shrink-0" style={{ color: "var(--a-ink)" }}>
                   {notice}
                 </span>
               )}
+              {buildLabel && <BuildBadge label={buildLabel} />}
             </footer>
           </section>
 
@@ -3423,6 +3439,12 @@ export function App() {
           setSelfOpen(true);
         }}
       />
+
+      {buildLabel && (loading || !snapshot || snapshot.apps.length === 0) && (
+        <div className="pointer-events-none fixed right-3 bottom-2">
+          <BuildBadge label={buildLabel} />
+        </div>
+      )}
 
       <InstallDialog
         open={installOpen}

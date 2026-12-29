@@ -338,7 +338,20 @@ async function checkConfirm(lang, theme, size) {
   const name = (scene) => `${prefix}-${lang}-${scene}-${size[0]}${theme === "dark" ? "-dark" : ""}`;
   const go = (sample, query) => open(sample, lang, theme, size, query);
 
+  // 공식 릴리스가 아닌 빌드의 표시. 잘리거나 다른 글자와 겹치지 않아야 한다.
+  for (const [scene, sample] of [["build-badge", "devbuild"], ["build-badge-empty", "firstdev"]]) {
+    await go(sample);
+    await capture(name(scene));
+    const fits = await evaluate(`(() => {
+      const badge = document.querySelector("[data-testid=build-badge]");
+      const [box, before] = [badge, badge.previousElementSibling].map((e) => e?.getBoundingClientRect());
+      const inside = box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+      return inside && badge.scrollWidth <= badge.clientWidth && (!before || before.right <= box.left);
+    })()`);
+    expect(name(scene), fits && (await text("[data-testid=build-badge]")) === "dev · 1a2b3c4", "개발 빌드 표시가 잘리거나 겹침");
+  }
   await go("list");
+  expect(name("list"), (await count("[data-testid=build-badge]")) === 0, "공식 릴리스에 개발 빌드 표시가 보임");
   await capture(name("list"));
   expect(name("list"), (await text("[data-testid=removes-first-excluded-note]")).includes("1"), "먼저 지우는 업데이트 제외 안내 없음");
   expect(name("list"), (await count("[data-testid=removes-first-badge]")) === 1 && (await count("[data-testid=manual-badge]")) === 2, "먼저 지우는 항목이나 직접 업데이트할 항목의 표시가 없음");

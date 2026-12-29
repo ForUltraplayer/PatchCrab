@@ -31,6 +31,7 @@ use patchcrab_core::uninstall::{
     prepare_uninstall as core_prepare_uninstall, preview_uninstall as core_preview_uninstall,
 };
 use patchcrab_core::{
+    product,
     BatchSuggestOptions, BatchSuggestReport, WingetDescriptionUpdate, check_updates,
     fetch_single_winget_description, hydrate_snapshot_for_view, icons,
     link_repos_batch as core_link_repos_batch, load_config, msg,
@@ -148,6 +149,9 @@ struct InitialPayload {
     /// 저장소를 공개한 뒤에만 제보하기 단추를 보여 준다.
     reports_open: bool,
     log_dir: String,
+    is_official_release: bool,
+    /// 공식 릴리스가 아닌 빌드의 표시. 공식 릴리스이면 비어 있다.
+    build_label: &'static str,
     /// 화면이 Linux 문장과 출처 탭을 고르는 값
     platform: &'static str,
     snapshot: Option<InventorySnapshot>,
@@ -200,6 +204,8 @@ fn load_initial_state() -> Result<InitialPayload, Message> {
         other_account: sys::is_other_account(),
         reports_open: bundle::REPORTS_OPEN,
         log_dir: log_dir(&paths).display().to_string(),
+        is_official_release: product::IS_OFFICIAL_RELEASE,
+        build_label: product::BUILD_LABEL,
         platform: std::env::consts::OS,
         config,
         snapshot,
@@ -712,6 +718,8 @@ fn update_settings(
         other_account: sys::is_other_account(),
         reports_open: bundle::REPORTS_OPEN,
         log_dir: log_dir(&paths).display().to_string(),
+        is_official_release: product::IS_OFFICIAL_RELEASE,
+        build_label: product::BUILD_LABEL,
         platform: std::env::consts::OS,
         config,
         snapshot,

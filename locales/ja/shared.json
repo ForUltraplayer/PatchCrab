@@ -953,7 +953,7 @@
   "core.self_development_build": "開発用ビルドのため、セルフ更新できません。",
   "core.self_asset_missing": "新しいリリースに、このインストール形式の配布ファイルがありません。",
   "core.self_checksum_missing": "新しいリリースに配布ファイルの SHA-256 が見つからないため、更新しません。",
-  "core.self_package_order": "apt がインストール済みのバージョン ({installed}) を {latest} より新しいと判断するため、自動では更新できません。",
+  "core.self_package_order": "インストールされているバージョン ({installed}) が apt では {latest} より新しいと判断されるため、自動では更新できません。",
   "core.self_checksum_conflict": "リリースに記載された SHA-256 と GitHub が計算した値が異なるため、更新しません。",
   "core.self_changed_since_plan": "計画の作成後に {app} のバージョンまたは場所が変わりました。",
   "core.self_app_running": "別の {app} のウィンドウまたはコマンドが実行中のため、開始しませんでした。",

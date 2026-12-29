@@ -121,6 +121,8 @@ export async function loadInitialState(): Promise<InitialPayload> {
       other_account: data.other_account ?? false,
       reports_open: data.reports_open ?? false,
       log_dir: data.platform === "linux" ? "~/.local/share/patchcrab/logs" : "%LOCALAPPDATA%\\PatchCrab\\logs",
+      is_official_release: !data.build_label,
+      build_label: data.build_label ?? "",
       platform: data.platform ?? "windows",
       config: data.config,
       snapshot: data.snapshot,
@@ -134,6 +136,8 @@ export async function loadInitialState(): Promise<InitialPayload> {
     other_account: false,
     reports_open: false,
     log_dir: "%LOCALAPPDATA%\\PatchCrab\\logs",
+    is_official_release: true,
+    build_label: "",
     platform: "windows",
     config: {
       schema_version: "2.0",

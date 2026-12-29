@@ -652,6 +652,9 @@ export interface InitialPayload {
   /** 저장소를 공개한 뒤에만 제보하기 단추를 보여 준다. */
   reports_open: boolean;
   log_dir: string;
+  is_official_release: boolean;
+  /** 공식 릴리스가 아닌 빌드의 표시(`dev · <커밋>`) */
+  build_label: string;
   platform: Platform;
   snapshot: InventorySnapshot | null;
   summary: ScanSummary | null;
@@ -1208,7 +1211,7 @@ export interface WingetDescriptionUpdate {
 
 export interface QaPayload
   extends Pick<InitialPayload, "config" | "snapshot" | "summary">,
-    Partial<Pick<InitialPayload, "running_as_admin" | "other_account" | "reports_open" | "platform">> {
+    Partial<Pick<InitialPayload, "running_as_admin" | "other_account" | "reports_open" | "build_label" | "platform">> {
   icons?: Record<string, string>;
   qaInstallProgress?: UpdateProgressEvent;
   qaSelfProgress?: UpdateProgressEvent;

@@ -124,7 +124,8 @@ verify_app() {
   icon=$(sed -n 's/^Icon=//p' "$desktop")
   check "deb libraries" "$exe" bash -c '! ldd "$1" | grep "not found"' _ "$exe"
   check "deb desktop file" "$desktop: $(grep -E '^(Name|Exec|Icon|Categories)=' "$desktop" | paste -sd' ')" desktop-file-validate "$desktop"
-  check "deb command" "$(/usr/bin/pcrab --version 2>&1)" /usr/bin/pcrab --version
+  # 공식 릴리스에는 개발 빌드 표시가 붙으면 안 된다.
+  check "deb command" "$(/usr/bin/pcrab --version 2>&1)" bash -c 'shown=$(/usr/bin/pcrab --version) && { [ "$PATCHCRAB_OFFICIAL_RELEASE" != 1 ] || ! grep -q dev <<< "$shown"; }'
   check "deb licenses" "$(grep -c '/licenses/' <<< "$files") files" grep -q '/licenses/THIRD-PARTY.txt$' <<< "$files"
   check "deb icons" "$(grep "/$icon.png" <<< "$files" | paste -sd' ')" grep -q "/hicolor/128x128/apps/$icon.png" <<< "$files"
 

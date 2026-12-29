@@ -1191,6 +1191,8 @@ export const SAMPLES = {
     summary: { ...base.summary, ...counted(APPS), outdated: counted(APPS).outdated - 1, needs_check: 1 },
   },
   list: { ...base, running_as_admin: true, qaUninstall: uninstall, qaHistory: history },
+  devbuild: { ...base, build_label: "dev · 1a2b3c4" },
+  firstdev: { ...base, snapshot: null, summary: null, build_label: "dev · 1a2b3c4" },
   interrupted: {
     ...base,
     qaInterrupted: {

@@ -54,7 +54,7 @@ const EXIT_PARTIAL_FAILURE: u8 = 20;
 #[derive(Debug, Parser)]
 #[command(
     name = "pcrab",
-    version
+    version = patchcrab_core::product::VERSION_LINE
 )]
 struct Cli {
     #[arg(long, global = true)]
