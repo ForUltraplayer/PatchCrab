@@ -19,10 +19,10 @@
 | Stop keeping backups | `Settings` → turn off `Keep backups after updating` → `Save` (updated portable apps and npm · uv tools can't be rolled back) |
 | Create a diagnostics file | `Save diagnostics` at the bottom of `Settings` or on a failed result → check the files and hidden details → `Save` (the folder opens when it's done) |
 | Security-fix evidence | Select an entry marked `Security fix` → read the reason at the top of the detail pane → expand `Evidence` |
-| Install from a GitHub link | Click `Install from GitHub` in the top bar → enter the repository and click `Check` → read the version, file, and cautions → `Review install` → read and tick the confirmations → `Install` |
+| Install from a GitHub link | Click `Browse GitHub` in the top bar → `Install from link` → enter the repository and click `Check` → read the version, file, and cautions → `Review install` → read and tick the confirmations → `Install` |
 | Install reason and setup notes | Select an app → `Add install reason` or `Add setup note` under `Setup` in the details → fill it in and click `Save` (notes only; the app's settings aren't changed) |
-| Find new apps | Click `Browse GitHub` in the top bar → choose `Trending`, `New`, `Popular`, or `All` → filter by category and system → `Review and install` → continue as with `Install from GitHub` |
-| Choose the version to install | In `Install from GitHub`, check a repository → `Choose another version` → pick one (turn on `Show prereleases` for prereleases) → `Review install` |
+| Find new apps | Click `Browse GitHub` in the top bar → choose `Trending`, `New`, `Popular`, or `All` → filter by category and system → `Review and install` → continue as with `Install from link` |
+| Choose the version to install | In `Install from link`, check a repository → `Choose another version` → pick one (turn on `Show prereleases` for prereleases) → `Review install` |
 | Switch to another version | Select an app → `Choose another version` in the details → pick one → `Review change` → read the warnings, then run (older versions work for portable apps only) |
 | Pin or unpin a version | Select an app → `Keep this version` in the details; `Unpin` to undo |
 | Update PatchCrab | `Settings` → `Check for PatchCrab updates` → check the version and file, then click `Update` → restart or install when asked |

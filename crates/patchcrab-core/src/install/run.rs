@@ -68,6 +68,9 @@ pub struct InstallResult {
     pub location: Option<String>,
     pub executable_path: Option<String>,
     pub warnings: Vec<Message>,
+    /// 무설치로 고른 파일이 설치 파일일 때, 같은 릴리스에서 대신 고를 수 있는 무설치 ZIP
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable_asset: Option<String>,
     pub next_command: Option<String>,
     pub next_steps: Vec<NextStep>,
 }
@@ -284,8 +287,8 @@ impl Run<'_> {
             Some(InstallForm::Deb) => self.run_deb(&file).await,
             _ => self.place(&staging, &file),
         };
-        // 확인만 받으면 되는 파일은 남겨 두어 다시 받지 않게 한다.
-        if let (Err(Stop { code: Some(InstallBlock::ConfirmationRequired), .. }), Some(store)) = (&placed, &store) {
+        // 확인만 받으면 되는 파일은 남겨 두어 다시 받지 않게 한다. 설치 파일로 밝혀진 것은 새 계획에서 해시를 다시 대조하고 쓴다.
+        if let (Err(Stop { code: Some(InstallBlock::ConfirmationRequired | InstallBlock::AssetIsInstaller), .. }), Some(store)) = (&placed, &store) {
             store.keep_finished(&self.asset.download_url, &file.file_path, &file.sha256);
         }
         placed
@@ -314,8 +317,9 @@ impl Run<'_> {
             _ => {
                 let pe = pe_version::read_pe_metadata(&file.file_path);
                 if cfg!(windows) && detect::received::is_installer(&file.file_path, pe.as_ref()) {
-                    let next = msg!(NextOpenReleasePage);
-                    return Err(Stop::failed(InstallBlock::AssetIsInstaller, msg!(InstallFileIsInstaller), next));
+                    // 폴더에 두는 데만 동의한 파일이므로 실행하지 않는다. 설치 파일로 새 계획을 만들어 확인받아야 실행한다.
+                    let (reason, next) = (msg!(InstallFileIsInstaller, file = &self.asset.name), msg!(NextInstallAsInstaller));
+                    return Err(Stop::failed(InstallBlock::AssetIsInstaller, reason, next));
                 }
                 // 업데이트할 때 같은 이름의 파일을 바꾸므로, 버전과 플랫폼이 없는 이름으로 둔다.
                 let extension = if self.asset.kind == AssetKind::AppImage { ".AppImage" } else { std::env::consts::EXE_SUFFIX };
@@ -857,13 +861,20 @@ fn stopped(plan: &InstallPlan, consent: InstallConsent, run_id: String, stop: St
     let target = RepoTarget { package: plan.package.clone(), tag: plan.requested_tag.clone(), ..RepoTarget::parse(&plan.repo).unwrap_or_default() };
     let repo = format!("{}{}", target.arguments(), if plan.include_prerelease { " --prerelease" } else { "" });
     let pin = if plan.pin { " --pin" } else { "" };
+    let portable_asset = (stop.code == Some(InstallBlock::AssetIsInstaller)).then(|| portable_zip(plan)).flatten();
     let run = |extra: String| format!("{} install {} --plan {} --yes{}{extra}", product::COMMAND, plan.repo, plan.plan_id, consent.options());
     let next_steps = match stop.code {
         // 필요한 옵션을 명령에 미리 붙이지 않는다. 붙이면 사용자에게 묻지 않고 그대로 실행하기 쉽다.
         Some(InstallBlock::ConfirmationRequired) => vec![NextStep::new(msg!(NextConfirmOptions), Some(run(String::new())))],
         Some(InstallBlock::AssetIsInstaller) => {
-            let command = format!("{} install {}{pin} --as installer --asset {}", product::COMMAND, repo, quoted(plan.asset.as_ref().map_or("", |a| a.name.as_str())));
-            vec![NextStep::new(msg!(StepMakePlan), Some(command))]
+            let repo_id = plan.repo_id.map(|id| format!(" --repo-id {id}")).unwrap_or_default();
+            let reason = plan.reason.as_ref().map(|reason| format!(" --reason {}", quoted(reason))).unwrap_or_default();
+            let again = |form: InstallForm, file: &str| {
+                Some(format!("{} install {repo}{repo_id}{pin}{reason} --as {} --asset {}", product::COMMAND, form.option(), quoted(file)))
+            };
+            let installer = again(InstallForm::Installer, plan.asset.as_ref().map_or("", |a| a.name.as_str()));
+            let portable = portable_asset.as_ref().map(|zip| NextStep::new(msg!(StepUsePortableFile, file = zip), again(InstallForm::Portable, zip)));
+            [NextStep::new(msg!(StepInstallAsInstaller), installer)].into_iter().chain(portable).collect()
         }
         Some(InstallBlock::AssetChanged | InstallBlock::AlreadyInstalled) => {
             vec![NextStep::new(msg!(NextInspectAgain), Some(format!("{} inspect {repo}", product::COMMAND)))]
@@ -880,6 +891,7 @@ fn stopped(plan: &InstallPlan, consent: InstallConsent, run_id: String, stop: St
         next_action_i18n,
         failure: stop.failure.map(|f| *f),
         exit_code: stop.exit_code,
+        portable_asset,
         next_command: next_steps.iter().find_map(|s| s.command.clone()),
         next_steps,
         ..base(plan, run_id, checked)
@@ -911,9 +923,16 @@ fn base(plan: &InstallPlan, run_id: String, (sha256, signature): (Option<String>
         location: None,
         executable_path: None,
         warnings: Vec::new(),
+        portable_asset: None,
         next_command: None,
         next_steps: Vec::new(),
     }
+}
+
+/// 같은 릴리스에서 하나로 정할 수 있는 무설치 ZIP
+fn portable_zip(plan: &InstallPlan) -> Option<String> {
+    let found = crate::update::asset::select_new_for_host(&plan.name, &plan.release.as_ref()?.assets, Some(InstallForm::Portable))?;
+    (!found.needs_selection && found.picked.kind == AssetKind::PortableZip).then_some(found.picked.name)
 }
 
 /// 로그와 기록에 남긴다. 확인을 받지 않아 시작하지 않은 것은 기록에 남기지 않는다.
@@ -931,7 +950,7 @@ fn record(paths: &AppPaths, rec: &Recorder, method: &str, result: &mut InstallRe
         reason: Some(&result.reason_i18n),
     }));
     rec.finish(None, 0);
-    if matches!(result.block_code, Some(InstallBlock::ConfirmationRequired | InstallBlock::AlreadyInstalled)) {
+    if matches!(result.block_code, Some(InstallBlock::ConfirmationRequired | InstallBlock::AssetIsInstaller | InstallBlock::AlreadyInstalled)) {
         return;
     }
     let app_id = result.app_id.as_deref().unwrap_or(&result.plan_id);

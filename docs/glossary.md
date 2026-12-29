@@ -122,7 +122,8 @@
 | 백업 | backup | バックアップ |
 | 기록 | History | 履歴 |
 | 다운로드 압축 파일 | Downloaded archives | ダウンロード済みの圧縮ファイル |
-| GitHub 둘러보기 | Browse GitHub | GitHub を探す |
+| GitHub 둘러보기 | Browse GitHub | GitHub で探す |
+| 링크로 설치(단추) · GitHub에서 설치(창 제목) | Install from link · Install from GitHub | リンクからインストール · GitHub からインストール |
 | 인기 급상승 · 새 릴리스 · 인기 | Trending · New · Popular | 急上昇 · 新着 · 人気 |
 | 분류 | Category | カテゴリ |
 | 시험판 | prerelease | プレリリース |

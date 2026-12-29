@@ -7,6 +7,8 @@ use crate::model::{AppConfig, AppEntry, DownloadsFileKind, ReceivedCopy, Receive
 use crate::paths::folder_key;
 use crate::state::normalize_exe_path_key;
 use regex::Regex;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -50,8 +52,17 @@ fn file_kind(exe_path: &Path, pe: Option<&PeMetadata>) -> DownloadsFileKind {
 }
 
 /// 바로 실행하는 프로그램이 아니라 설치 파일인지. 파일 이름과 파일에 적힌 정보로 본다.
+/// NSIS로 만든 것이라는 사실만으로는 정하지 않는다. 무설치 프로그램을 NSIS로 묶어 한 파일로 배포하기도 한다.
 pub(crate) fn is_installer(path: &Path, pe: Option<&PeMetadata>) -> bool {
-    file_kind(path, pe) == DownloadsFileKind::Installer
+    file_kind(path, pe) == DownloadsFileKind::Installer || is_wix_bundle(path)
+}
+
+/// WiX로 만든 설치 묶음. 버전 정보에는 프로그램 이름만 적지만 실행 파일 머리의 구역 이름이 정해져 있다.
+fn is_wix_bundle(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(4096).read_to_end(&mut head));
+    let section = b".wixburn";
+    read.is_ok() && head.starts_with(b"MZ") && head.windows(section.len()).any(|w| w == section)
 }
 
 /// 목록 전체를 보고 "받은 파일"을 다시 정한다. 저장소 연결이나 설정이 바뀔 때마다 부른다.

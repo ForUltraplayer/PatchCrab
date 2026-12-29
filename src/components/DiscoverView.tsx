@@ -2,8 +2,8 @@
  * @file DiscoverView.tsx
  * @brief 찾기 화면: GitHub 프로그램 목록을 종류, 분류, 운영체제로 거르고 설치 전 확인 창을 엶
  */
-import { useEffect, useRef, useState } from "react";
-import { RefreshCw, Star } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, RefreshCw, Star } from "lucide-react";
 import { openCatalog, openExternalUrl } from "../api.ts";
 import { DEFAULT_FILTER, SYSTEMS, activeFeed, blurb, findItems, shownFeeds, systemLabels, type DiscoverFilter, type System } from "../discover.ts";
 import { formatDateShort, formatDateTime, safeHttpsUrl } from "../format.ts";
@@ -97,6 +97,7 @@ export function DiscoverView({
   filter,
   onFilter,
   onClearQuery,
+  onInstallLink,
   onInstall,
   onShowApp,
 }: {
@@ -106,6 +107,8 @@ export function DiscoverView({
   filter: DiscoverFilter;
   onFilter: (next: DiscoverFilter) => void;
   onClearQuery: () => void;
+  /** 목록에 없는 저장소의 주소를 직접 넣어 설치 */
+  onInstallLink: () => void;
   onInstall: (item: CatalogItem) => void;
   onShowApp: (appId: string) => void;
 }) {
@@ -146,24 +149,40 @@ export function DiscoverView({
     </ActionButton>
   );
 
+  // 목록을 받지 못해도 주소로 설치할 수 있게 항상 보여 준다.
+  const installButton = (
+    <ActionButton small data-testid="open-install" onClick={onInstallLink}>
+      <Link aria-hidden="true" size={12} />
+      <span>{t("discover.install_link")}</span>
+    </ActionButton>
+  );
+  const toolbar = (children: ReactNode) => (
+    <div className="ak-list-filters shrink-0" style={{ backgroundColor: "var(--a-surface)", borderBottom: "1px solid var(--a-border)" }}>
+      {children}
+    </div>
+  );
+
   if (!view) {
     return (
-      <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center" data-testid="discover-view">
-        {error ? (
-          <>
-            <p role="alert" className="m-0 break-words" style={{ color: "var(--a-check)" }}>
-              {error}
-            </p>
-            {refreshButton}
-          </>
-        ) : (
-          <>
-            <progress aria-label={t("discover.loading")} className="ak-progress h-2 w-56" />
-            <p role="status" className="m-0" style={{ color: "var(--a-ink-muted)" }}>
-              {t("discover.loading")}
-            </p>
-          </>
-        )}
+      <main className="flex min-h-0 flex-1 flex-col" data-testid="discover-view">
+        {toolbar(<span className="ak-discover-time">{installButton}</span>)}
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          {error ? (
+            <>
+              <p role="alert" className="m-0 break-words" style={{ color: "var(--a-check)" }}>
+                {error}
+              </p>
+              {refreshButton}
+            </>
+          ) : (
+            <>
+              <progress aria-label={t("discover.loading")} className="ak-progress h-2 w-56" />
+              <p role="status" className="m-0" style={{ color: "var(--a-ink-muted)" }}>
+                {t("discover.loading")}
+              </p>
+            </>
+          )}
+        </div>
       </main>
     );
   }
@@ -174,53 +193,56 @@ export function DiscoverView({
   const problem = error ?? messageText(view.refresh_error_i18n, view.refresh_error);
   return (
     <main className="flex min-h-0 flex-1 flex-col" data-testid="discover-view">
-      <div className="ak-list-filters shrink-0" style={{ backgroundColor: "var(--a-surface)", borderBottom: "1px solid var(--a-border)" }}>
-        <div role="group" aria-label={t("discover.feeds")} className="flex flex-wrap items-center gap-1">
-          {shownFeeds(view).map((key) => (
-            <button
-              key={key}
-              type="button"
-              data-feed={key}
-              aria-pressed={feed === key}
-              onClick={() => onFilter({ ...filter, feed: key })}
-              className="ak-transition inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md px-2.5 font-medium whitespace-nowrap"
-              style={{ fontSize: 13, border: 0, backgroundColor: feed === key ? "var(--a-surface-subtle)" : "transparent", color: feed === key ? "var(--a-ink)" : "var(--a-ink-muted)" }}
-            >
-              {t(`discover.feed.${key}`)}
-            </button>
-          ))}
-        </div>
-        <label className="ak-sort">
-          <span style={{ color: "var(--a-ink-subtle)" }}>{t("discover.category")}</span>
-          <select data-testid="discover-category" className="ak-select" value={filter.category} onChange={(e) => onFilter({ ...filter, category: e.target.value as CatalogCategory | "" })}>
-            <option value="">{t("tab.all")}</option>
-            {categories.map((category) => (
-              <option key={category} value={category}>
-                {t(`category.${category}`)}
-              </option>
+      {toolbar(
+        <>
+          <div role="group" aria-label={t("discover.feeds")} className="flex flex-wrap items-center gap-1">
+            {shownFeeds(view).map((key) => (
+              <button
+                key={key}
+                type="button"
+                data-feed={key}
+                aria-pressed={feed === key}
+                onClick={() => onFilter({ ...filter, feed: key })}
+                className="ak-transition inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md px-2.5 font-medium whitespace-nowrap"
+                style={{ fontSize: 13, border: 0, backgroundColor: feed === key ? "var(--a-surface-subtle)" : "transparent", color: feed === key ? "var(--a-ink)" : "var(--a-ink-muted)" }}
+              >
+                {t(`discover.feed.${key}`)}
+              </button>
             ))}
-          </select>
-        </label>
-        <label className="ak-sort">
-          <span style={{ color: "var(--a-ink-subtle)" }}>{t("discover.system")}</span>
-          <select data-testid="discover-system" className="ak-select" value={filter.system} onChange={(e) => onFilter({ ...filter, system: e.target.value as System })}>
-            {SYSTEMS.map((system) => (
-              <option key={system} value={system}>
-                {system === "this_pc" ? t("discover.this_pc") : system === "all" ? t("tab.all") : system === "windows" ? "Windows" : "Linux"}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span role="status" data-testid="discover-count" className="tabular-nums" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
-          {t("sort.count", { count: items.length })}
-        </span>
-        <span className="ak-discover-time">
-          <span data-testid="discover-time" className="tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
-            {t("discover.updated", { time: formatDateTime(view.generated_at) })}
+          </div>
+          <label className="ak-sort">
+            <span style={{ color: "var(--a-ink-subtle)" }}>{t("discover.category")}</span>
+            <select data-testid="discover-category" className="ak-select" value={filter.category} onChange={(e) => onFilter({ ...filter, category: e.target.value as CatalogCategory | "" })}>
+              <option value="">{t("tab.all")}</option>
+              {categories.map((category) => (
+                <option key={category} value={category}>
+                  {t(`category.${category}`)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="ak-sort">
+            <span style={{ color: "var(--a-ink-subtle)" }}>{t("discover.system")}</span>
+            <select data-testid="discover-system" className="ak-select" value={filter.system} onChange={(e) => onFilter({ ...filter, system: e.target.value as System })}>
+              {SYSTEMS.map((system) => (
+                <option key={system} value={system}>
+                  {system === "this_pc" ? t("discover.this_pc") : system === "all" ? t("tab.all") : system === "windows" ? "Windows" : "Linux"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span role="status" data-testid="discover-count" className="tabular-nums" style={{ fontSize: 13, color: "var(--a-ink-muted)" }}>
+            {t("sort.count", { count: items.length })}
           </span>
-          {refreshButton}
-        </span>
-      </div>
+          <span className="ak-discover-time">
+            <span data-testid="discover-time" className="tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
+              {t("discover.updated", { time: formatDateTime(view.generated_at) })}
+            </span>
+            {refreshButton}
+            {installButton}
+          </span>
+        </>,
+      )}
       <div ref={listRef} className="app-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3" style={{ fontSize: 13 }}>
         <div className="flex flex-col gap-2">
           {view.removed_installed.map((removed) => (

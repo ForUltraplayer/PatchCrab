@@ -509,7 +509,52 @@ async fn an_installer_that_asks_for_rights_needs_consent_first() {
     assert!(asked.next_command.unwrap().contains("--allow-unsigned"), "이미 받은 확인은 다시 적는다.");
 }
 
-/// 이름만으로는 무설치 프로그램처럼 보이는 설치 파일을 폴더에 넣어 두지 않는다.
+/// 이름만으로는 무설치 프로그램처럼 보이는 설치 파일은 폴더에 넣지도 실행하지도 않는다. 설치 파일로 만든 계획을 확인받아야 실행하고 목록에 등록한다.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_program_file_that_is_an_installer_runs_only_after_an_installer_plan() {
+    let (file, zip) = ("Sample-1.2.0-windows-x86-64.exe", "Sample-1.2.0-windows-x86-64.zip");
+    let pc = Pc::new(file, b"MZ .text .wixburn installer".to_vec(), 30, None).await;
+    let options = InstallOptions { asset: Some(file.into()), reason: Some("Share files at home".into()), pin: true, ..Default::default() };
+    let mut plan = pc.plan(options.clone()).await;
+    assert_eq!((plan.form, plan.target_dir.is_some(), plan.elevation), (Some(InstallForm::Portable), true, Some(Elevation::NotNeeded)));
+    let files = &mut plan.release.as_mut().unwrap().assets;
+    let other = crate::model::ReleaseAsset { name: zip.into(), ..files[0].clone() };
+    files.push(other);
+    InstallPlanStore::new(&pc.paths).save(&plan).unwrap();
+    let runtime = || fake_installer(&pc, "echo x>\"%~dp0done.txt\"\r\nexit /b 0", vec![entry("Sample 1.2.0", "1.2.0")]);
+    let ran = pc.dir.path().join("done.txt");
+
+    // 다른 확인을 모두 받았어도 설치 파일을 실행하는 데 동의한 것은 아니다.
+    let asked = pc.run(&plan, ALL, runtime()).await;
+    assert_eq!((asked.outcome, asked.block_code), (HistoryOutcome::Failed, Some(InstallBlock::AssetIsInstaller)), "{}", asked.reason);
+    assert!(!ran.exists() && pc.left().is_empty() && pc.apps().is_empty());
+    assert!(HistoryStore::new(pc.paths.history_path()).load().unwrap().is_empty(), "아직 아무것도 하지 않았으므로 실패로 기록하지 않는다.");
+    assert_eq!((asked.reason_i18n.code, asked.next_action_i18n.unwrap().code), (MessageCode::InstallFileIsInstaller, MessageCode::NextInstallAsInstaller));
+    assert_eq!(asked.portable_asset.as_deref(), Some(zip));
+    let command = |form, file| format!("pcrab install acme/sample --repo-id 7 --pin --reason 'Share files at home' --as {form} --asset {file}");
+    let commands: Vec<_> = asked.next_steps.iter().filter_map(|s| s.command.clone()).collect();
+    assert_eq!(commands, [command("installer", file), command("portable", zip)]);
+
+    let plan = pc.plan(InstallOptions { form: Some(InstallForm::Installer), ..options }).await;
+    let kind = plan.asset.as_ref().map(|a| a.kind);
+    assert_eq!((plan.form, plan.target_dir.clone(), kind), (Some(InstallForm::Installer), None, Some(crate::update::asset::AssetKind::InstallerExe)));
+    assert_eq!((plan.elevation, plan.block_code), (Some(Elevation::Possible), None));
+    let asked = pc.run(&plan, InstallConsent::default(), runtime()).await;
+    assert_eq!(asked.block_code, Some(InstallBlock::ConfirmationRequired));
+    assert!(!ran.exists());
+
+    let done = pc.run(&plan, ALL, runtime()).await;
+    assert_eq!((done.outcome, ran.exists()), (HistoryOutcome::Succeeded, true), "{}", done.reason);
+    assert_eq!(pc.downloads.load(Ordering::Relaxed), 1, "받아서 확인한 파일을 다시 받지 않는다.");
+    let app = &pc.apps()[0];
+    assert_eq!((app.name.as_str(), app.github.as_ref().unwrap().full_name.as_str(), app.pin.is_some()), ("Sample 1.2.0", "acme/sample", true));
+    assert_eq!(app.canonical_key, r"reg:arp\user\x64\sample 1.2.0");
+    let setup = app.setup.as_ref().unwrap();
+    assert_eq!((setup.reason.as_deref(), setup.installed.as_ref().unwrap().kind.as_str()), (Some("Share files at home"), "githubinstaller"));
+    assert!(!pc.target().exists());
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn folder_names_avoid_reserved_words() {

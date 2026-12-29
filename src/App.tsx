@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Download,
   ExternalLink,
   FileX2,
   FolderDown,
@@ -1824,26 +1823,6 @@ export function App() {
           <button
             type="button"
             disabled={loading}
-            data-testid="open-install"
-            onClick={() => {
-              dismissError();
-              setInstallPreset(null);
-              setInstallOpen(true);
-            }}
-            className="ak-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5"
-            style={{
-              fontSize: 13,
-              backgroundColor: "var(--a-surface)",
-              border: "1px solid var(--a-accent)",
-              color: "var(--a-accent)",
-            }}
-          >
-            <Download aria-hidden="true" size={14} />
-            <span>{t("header.install")}</span>
-          </button>
-          <button
-            type="button"
-            disabled={loading}
             onClick={() => {
               dismissError();
               void refreshHistory();
@@ -2108,6 +2087,11 @@ export function App() {
           filter={discoverFilter}
           onFilter={setDiscoverFilter}
           onClearQuery={() => setDiscoverQuery("")}
+          onInstallLink={() => {
+            dismissError();
+            setInstallPreset(null);
+            setInstallOpen(true);
+          }}
           onInstall={(item) => {
             dismissError();
             setInstallPreset({ repo: item.repo, repoId: item.repo_id });

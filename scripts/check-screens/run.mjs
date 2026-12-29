@@ -228,6 +228,12 @@ const release = async () => {
   await sleep(200);
 };
 const sent = (command) => evaluate(`window.sentCommands.filter(([name]) => name === ${JSON.stringify(command)}).map(([, args]) => args)`);
+/** 링크로 설치하는 단추는 GitHub 둘러보기 화면에 있다. */
+const openInstall = async () => {
+  await evaluate("[...document.querySelectorAll('.ak-nav')].at(-1).click()");
+  await sleep(200);
+  await click("[data-testid=open-install]");
+};
 const count = (selector) => evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
 const BODY = "[data-testid=update-body]";
 const BOXES = "dialog[open] .ak-checks input";
@@ -1300,7 +1306,7 @@ async function checkAdded(lang, theme, size) {
 
   // 목록 정렬
   await go("stage2", "");
-  await shot("added-list", (await count("[data-testid=open-install]")) === 1 && (await count("[data-testid=sort]")) === 1, "설치 단추나 정렬 선택이 없음");
+  await shot("added-list", (await count("[data-testid=open-install]")) === 0 && (await count("[data-testid=sort]")) === 1, "설치된 프로그램 화면에 링크로 설치하는 단추가 있거나 정렬 선택이 없음");
   const sameLine = (a, b) =>
     evaluate(`(() => { const [a, b] = ${JSON.stringify([a, b])}.map((s) => document.querySelector(s).getBoundingClientRect()); return Math.abs(a.top + a.height / 2 - b.top - b.height / 2) < 3; })()`);
   expect(name("added-list"), await sameLine(".ak-search", "[data-testid=open-settings]"), "설정 단추가 검색 칸과 다른 줄에 있음");
@@ -1355,7 +1361,7 @@ async function checkAdded(lang, theme, size) {
 
   // GitHub 링크로 설치
   const flow = (execute, extra = {}) =>
-    mock({ inspect_repo: STAGE2.inspection, prepare_install_plan: STAGE2.installPlan, execute_install_plan: execute, cancel_update_run: true, ...extra });
+    mock({ open_catalog: VERSIONED.catalog, inspect_repo: STAGE2.inspection, prepare_install_plan: STAGE2.installPlan, execute_install_plan: execute, cancel_update_run: true, ...extra });
   const payload = (result) => ({ result, ...STAGE2.inventory });
   const toFindings = async () => {
     await choose("[data-testid=install-repo]", "example-labs/canvas-note");
@@ -1369,7 +1375,7 @@ async function checkAdded(lang, theme, size) {
 
   await go("stage2running", "");
   await flow({ held: payload(STAGE2.install.confirm) });
-  await click("[data-testid=open-install]");
+  await openInstall();
   await shot("install-empty", await disabled("[data-testid=install-check]"), "주소 없이 확인할 수 있음");
   await toFindings();
   await shot("install-findings", (await text("[data-testid=finding-release]")).includes("v1.4.0") && (await count("[data-testid=installed-match]")) === 1 && (await count("[data-testid=cautions]")) === 1, "확인한 결과가 빠짐");
@@ -1413,7 +1419,7 @@ async function checkAdded(lang, theme, size) {
   // 설치한 뒤 목록을 읽지 못하면 결과는 두고, 다시 읽은 다음에 목록에서 보게 한다.
   await go("stage2", "");
   await flow({ result: STAGE2.install.done, snapshot: null, summary: null }, { load_initial_state: { error: { code: "scan_required" } } });
-  await click("[data-testid=open-install]");
+  await openInstall();
   await toFindings();
   await toPlan();
   await tick("recent");
@@ -1438,7 +1444,7 @@ async function checkAdded(lang, theme, size) {
   // 계획을 만드는 동안에는 입력을 바꿀 수 없다.
   await go("stage2", "");
   await flow(null, { prepare_install_plan: { held: STAGE2.installPlan } });
-  await click("[data-testid=open-install]");
+  await openInstall();
   await toFindings();
   await click("[data-testid=install-review]");
   expect(name("install-options"), (await disabled("[data-testid=install-folder]")) && (await disabled("[data-testid=install-reason]")), "계획을 만드는 동안 폴더나 이유를 바꿀 수 있음");
@@ -1446,7 +1452,7 @@ async function checkAdded(lang, theme, size) {
 
   await go("stage2installing", "");
   await flow({ held: payload(STAGE2.install.done) });
-  await click("[data-testid=open-install]");
+  await openInstall();
   await toFindings();
   await toPlan();
   await tick("recent");
@@ -1455,15 +1461,54 @@ async function checkAdded(lang, theme, size) {
   expect(name("install-applying"), (await text("[data-testid=run-progress]")).includes(SHARED[lang]["core.progress_install_place"]), "압축 파일을 설치하는데 설치 파일을 실행한다고 함");
   await shot("install-applying", (await count("[data-testid=install-cancel]")) === 0 && (await text("[data-testid=install-dialog]")).includes(t("update.not_cancellable")), "설치 중에 취소 단추가 보임");
 
+  // 무설치로 고른 파일이 설치 파일이면 실행하지 않고, 설치 파일로 만든 새 계획을 확인받은 뒤에만 실행한다.
+  const { inspection: unmarked, portable, installer, found, done } = STAGE2.unmarked;
+  const toInstaller = async (replanned) => {
+    await go("stage2", "");
+    await flow({ held: payload(found) }, { inspect_repo: unmarked, prepare_install_plan: portable });
+    await openInstall();
+    await toFindings();
+    await choose("[data-testid=install-asset]", portable.asset.name);
+    await toPlan();
+    await tick("recent");
+    await click("[data-testid=install-run]");
+    // 받는 동안 다음 답을 바꾼다. 앞서 기다리는 실행은 그대로 끝난다.
+    await evaluate("window.finishFirst = window.releaseHeld");
+    await flow({ held: payload(done) }, { inspect_repo: unmarked, prepare_install_plan: replanned });
+    await evaluate("window.finishFirst()");
+    await sleep(250);
+  };
+  await toInstaller(installer);
+  const [asked] = (await sent("prepare_install_plan")).map((args) => args.request);
+  expect(name("install-found-installer"), asked?.form === "installer" && asked.asset === portable.asset.name && asked.expected_repo_id === 7 && asked.reason === portable.reason && !("dir" in asked), `설치 파일로 만든 계획의 요청이 다름: ${JSON.stringify(asked)}`);
+  expect(name("install-found-installer"), (await sent("execute_install_plan")).length === 0 && (await consents()) === "recent:0" && (await disabled("[data-testid=install-run]")), `확인받지 않고 설치 파일을 실행하거나 앞서 한 확인을 넘겨씀: ${await consents()}`);
+  await shot("install-found-installer", (await count("[data-testid=install-found-installer]")) === 1 && (await count("[data-testid=install-folder]")) === 0 && (await text("[data-testid=plan-folder]")).includes(t("install.folder_installer")) && (await text("[data-testid=install-run]")) === t("install.run_installer"), "설치 파일이라는 안내나 실행 단추가 없거나 폴더를 물음");
+  await tick("recent");
+  await click("[data-testid=install-run]");
+  await release();
+  const [ran] = await sent("execute_install_plan");
+  expect(name("install-installer-done"), ran?.planId === installer.plan_id && JSON.stringify(ran.consent) === '{"allow_recent":true}', `확인받은 설치 파일 계획을 실행하지 않음: ${JSON.stringify(ran)}`);
+  await shot("install-installer-done", (await count("[data-testid=install-result][data-outcome=succeeded]")) === 1 && (await count("[data-testid=install-show]")) === 1, "설치하고 등록한 결과가 없음");
+
+  await toInstaller(installer);
+  await flow(null, { prepare_install_plan: STAGE2.installPlan });
+  await click("[data-testid=install-use-zip]");
+  await sleep(120);
+  const [zipped] = (await sent("prepare_install_plan")).map((args) => args.request);
+  expect(name("install-use-zip"), zipped?.form === "portable" && zipped.asset === found.portable_asset && (await count("[data-testid=install-found-installer]")) === 0 && (await count("[data-testid=plan-folder]")) === 1, `무설치 ZIP으로 바꾸지 못함: ${JSON.stringify(zipped)}`);
+
+  await toInstaller({ error: { code: "catalog_refresh_failed", params: { detail: "HTTP 503" } } });
+  await shot("install-replan-error", (await count("[data-testid=install-dialog-error]")) === 1 && (await count("[data-testid=install-retry]")) === 1 && (await sent("execute_install_plan")).length === 0, "새 계획을 만들지 못했을 때 이유나 다시 시도가 없음");
+
   await go("stage2", "");
   await flow(payload(STAGE2.install.done), { prepare_install_plan: STAGE2.blockedPlan });
-  await click("[data-testid=open-install]");
+  await openInstall();
   await toFindings();
   await toPlan();
   await shot("install-blocked", (await count("[data-testid=install-blocked]")) === 1 && (await count("[data-testid=install-run]")) === 0, "막힌 계획을 실행할 수 있음");
   await go("stage2", "");
   await flow(payload(STAGE2.install.done), { inspect_repo: { error: { code: "repo_not_found" } } });
-  await click("[data-testid=open-install]");
+  await openInstall();
   await toFindings();
   await shot("install-error", (await count("[data-testid=install-dialog-error]")) === 1, "확인 오류가 창 안에 없음");
 
@@ -1716,7 +1761,7 @@ async function checkVersions(lang, theme, size) {
   const fresh = { ...STAGE2.inspection, installed: [] };
   await go("versions");
   await mock({ inspect_repo: fresh, list_releases: VERSIONED.installListing, prepare_install_plan: VERSIONED.olderPlan });
-  await click("[data-testid=open-install]");
+  await openInstall();
   await choose("[data-testid=install-repo]", "example-labs/canvas-note");
   await click("[data-testid=install-check]");
   await sleep(120);
@@ -1777,8 +1822,22 @@ async function checkVersions(lang, theme, size) {
   await mock({ open_catalog: VERSIONED.catalog });
   expect(name("discover-expired"), (await count("[data-feed=trending]")) === 0, "내용이 없는 목록이 보임");
   await shot("discover-expired", (await count("[data-testid=discover-expired]")) === 1 && (await count("[data-testid=discover-problem]")) === 1 && (await text("[data-testid=discover-removed]")).includes(words("catalog_removed_reason.archived_or_removed")) && (await count("[data-testid=discover-card]")) > 0, "지난 목록의 안내가 없거나 목록이 사라짐");
+  await shot("discover-link", (await count("[data-testid=open-install]")) === 1 && (await evaluate("(() => { const b = document.querySelector('[data-testid=open-install]').getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && b.height > 0; })()")), "링크로 설치하는 단추가 없거나 화면 밖에 있음");
   await click("[data-testid=discover-refresh]");
   expect(name("discover-expired"), (await sent("open_catalog"))[0]?.refresh === true && (await count("[data-testid=discover-expired]")) === 0, "새 목록을 받지 않음");
+
+  // 목록을 불러오는 중이거나 받지 못해도 주소로 설치할 수 있다.
+  await go("versions");
+  await mock({ open_catalog: { held: VERSIONED.catalog } });
+  await evaluate("[...document.querySelectorAll('.ak-nav')].at(-1).click()");
+  await sleep(200);
+  await shot("discover-loading", (await count("[data-testid=open-install]")) === 1 && (await count("main progress")) === 1, "불러오는 동안 링크로 설치하는 단추가 없음");
+  await go("versions");
+  await mock({ open_catalog: { error: { code: "catalog_refresh_failed", params: { detail: "HTTP 503" } } } });
+  await openInstall();
+  expect(name("discover-error"), (await count("[data-testid=install-repo]")) === 1, "목록을 받지 못하면 링크로 설치할 수 없음");
+  await press("Escape");
+  await shot("discover-error", (await count("[data-testid=open-install]")) === 1 && (await count("[data-testid=discover-refresh]")) === 1, "목록을 받지 못했을 때 단추가 없음");
 }
 
 async function checkLinux(lang, size) {

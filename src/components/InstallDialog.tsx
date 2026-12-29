@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, AlertTriangle, XCircle } from "lucide-react";
 import { cancelUpdateRun, executeInstallPlan, inspectRepo, openExternalUrl, pickFolder, prepareInstallPlan } from "../api.ts";
-import { allConfirmed, consentFor, findingCautions, mergeRequired, needsConfirmation, planCautions } from "../flow.ts";
+import { allConfirmed, consentFor, findingCautions, foundInstaller, mergeRequired, needsConfirmation, planCautions, replanRequest } from "../flow.ts";
 import { formatDateShort, safeHttpsUrl } from "../format.ts";
 import { errorText, messageText, t } from "../i18n.ts";
 import type {
@@ -60,6 +60,8 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
   const [working, setWorking] = useState<"inspect" | "plan" | "run" | "reload" | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 받아 보니 설치 파일이라 새로 만든 계획을 확인받는 중 */
+  const [installer, setInstaller] = useState<ReturnType<typeof foundInstaller>>(null);
   /** 늦게 온 이전 답이 새 입력의 화면을 덮지 않게 한다. */
   const requestRef = useRef(0);
   const runningRef = useRef(false);
@@ -70,6 +72,13 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
     setUnlisted(false);
     setRequired([]);
     setTicked(new Set());
+    setInstaller(null);
+  };
+
+  const showPlan = (next: InstallPlan) => {
+    clearPlan();
+    setPlan(next);
+    setRequired(next.required_options);
   };
 
   const reset = () => {
@@ -148,10 +157,16 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
           expected_repo_id: expectedId,
           pin: Boolean(inspection?.requested_tag) && pin,
         }),
+      showPlan,
+    );
+
+  const usePortable = (current: InstallPlan, zip: string) =>
+    ask(
+      "plan",
+      () => prepareInstallPlan({ ...replanRequest(current, "portable", zip), dir: dir.trim() || null }),
       (next) => {
-        clearPlan();
-        setPlan(next);
-        setRequired(next.required_options);
+        setAsset(zip);
+        showPlan(next);
       },
     );
 
@@ -167,7 +182,13 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
       onFinished(payload);
       if (needsConfirmation(payload.result)) setRequired((shown) => mergeRequired(shown, payload.result.required_options));
       setResult(payload.result);
-      setUnlisted(payload.snapshot === null);
+      const found = foundInstaller(payload.result);
+      setUnlisted(payload.snapshot === null && !found);
+      if (found) {
+        // 앞서 한 확인은 폴더에 두는 설치에 대한 것이므로 넘기지 않고, 새 계획의 확인을 처음부터 받는다.
+        showPlan(await prepareInstallPlan(replanRequest(plan, "installer", found.file)));
+        setInstaller(found);
+      }
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -189,8 +210,8 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
         {working === "plan" ? t("common.checking") : t("install.review")}
       </ActionButton>
     ) : stage === "plan" && plan && !plan.block_code ? (
-      <ActionButton data-testid="install-run" className="ak-run-btn" disabled={!allConfirmed(required, ticked)} onClick={() => void run()}>
-        {t("install.run")}
+      <ActionButton data-testid="install-run" className="ak-run-btn" disabled={working !== null || !allConfirmed(required, ticked)} onClick={() => void run()}>
+        {t(installer ? "install.run_installer" : "install.run")}
       </ActionButton>
     ) : stage === "result" && result?.app_id && unlisted ? (
       <ActionButton data-testid="install-reload" className="ak-run-btn" disabled={working !== null} onClick={() => void ask("reload", onReload, (listed) => setUnlisted(!listed))}>
@@ -241,7 +262,7 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
   return (
     <FlowDialog
       open={open}
-      title={t("header.install")}
+      title={t("install.title")}
       testId="install-dialog"
       locked={stage === "running"}
       error={error}
@@ -370,6 +391,22 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
           <div className="font-semibold break-words" style={{ fontSize: 15 }}>
             {plan.name} {plan.version}
           </div>
+          {installer && (
+            <Banner
+              data-testid="install-found-installer"
+              role="status"
+              actions={
+                installer.zip && (
+                  <ActionButton small data-testid="install-use-zip" disabled={working !== null} onClick={() => void usePortable(plan, installer.zip!)}>
+                    {t("install.use_zip")}
+                  </ActionButton>
+                )
+              }
+            >
+              <div className="font-semibold">{t("install.found_installer")}</div>
+              <div>{t("install.found_installer_hint")}</div>
+            </Banner>
+          )}
           {plan.block_code ? (
             <Banner data-testid="install-blocked" role="alert">
               <div>{messageText(plan.blocked_reason_i18n, plan.blocked_reason)}</div>

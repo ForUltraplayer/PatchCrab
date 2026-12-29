@@ -8,6 +8,9 @@ import type {
   ConsentKind,
   InstallConsent,
   InstallFailure,
+  InstallForm,
+  InstallPlan,
+  InstallRequest,
   InstallResult,
   Message,
   RequiredConsent,
@@ -32,6 +35,26 @@ export function mergeRequired(shown: RequiredConsent[], added: RequiredConsent[]
 /** 확인만 받으면 같은 계획을 다시 실행할 수 있는 결과 */
 export function needsConfirmation(result: Pick<InstallResult | SelfUpdateResult, "block_code">): boolean {
   return result.block_code === "confirmation_required";
+}
+
+/** 무설치로 고른 파일이 설치 파일로 밝혀진 결과. 실행하지 않았으므로 설치 파일로 새 계획을 만들어 확인받는다. */
+export function foundInstaller(result: Pick<InstallResult, "block_code" | "artifact_name" | "portable_asset">): { file: string; zip: string | null } | null {
+  return result.block_code === "asset_is_installer" && result.artifact_name ? { file: result.artifact_name, zip: result.portable_asset ?? null } : null;
+}
+
+/** 저장소와 릴리스, 설치 이유는 그대로 두고 파일과 설치 방법만 바꾼 계획의 요청. 폴더는 설치 파일에 쓸 수 없어 넣지 않는다. */
+export function replanRequest(plan: InstallPlan, form: InstallForm, asset: string): InstallRequest {
+  return {
+    repo: plan.repo,
+    tag: plan.requested_tag ?? null,
+    package: plan.package,
+    asset,
+    form,
+    include_prerelease: plan.include_prerelease ?? false,
+    reason: plan.reason,
+    expected_repo_id: plan.repo_id ?? null,
+    pin: plan.pin ?? false,
+  };
 }
 
 /** 성공한 자체 업데이트를 마무리하는 방법. 마무리할 것이 없으면 `null`이다. */

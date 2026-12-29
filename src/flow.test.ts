@@ -4,8 +4,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allConfirmed, consentFor, failureMessage, findingCautions, mergeRequired, needsConfirmation, nextStep, planCautions, selfFinish } from "./flow.ts";
-import type { Caution, ConsentKind, InstallFailure, RequiredConsent } from "./types.ts";
+import { allConfirmed, consentFor, failureMessage, findingCautions, foundInstaller, mergeRequired, needsConfirmation, nextStep, planCautions, replanRequest, selfFinish } from "./flow.ts";
+import type { Caution, ConsentKind, InstallFailure, InstallPlan, RequiredConsent } from "./types.ts";
 
 const consent = (kind: ConsentKind, message = kind): RequiredConsent => ({ kind, option: `--allow-${kind}`, message, message_i18n: { code: message } });
 
@@ -34,6 +34,28 @@ test("detects a pending confirmation and how a self-update finishes", () => {
   assert.equal(selfFinish({ outcome: "ready_to_install" }), "install");
   assert.equal(selfFinish({ outcome: "failed" }), null);
   assert.equal(selfFinish({ outcome: "user_cancelled" }), null);
+});
+
+test("asks for a new installer plan when a program file turns out to be an installer", () => {
+  const file = "LocalSend-1.19.1-windows-x86-64.exe";
+  const zip = "LocalSend-1.19.1-windows-x86-64.zip";
+  assert.deepEqual(foundInstaller({ block_code: "asset_is_installer", artifact_name: file, portable_asset: zip }), { file, zip });
+  assert.deepEqual(foundInstaller({ block_code: "asset_is_installer", artifact_name: file }), { file, zip: null });
+  assert.equal(foundInstaller({ block_code: "confirmation_required", artifact_name: file }), null);
+  // 같은 계획에 확인만 더해서는 설치 파일을 실행하지 않는다.
+  assert.equal(needsConfirmation({ block_code: "asset_is_installer" }), false);
+  const plan = { repo: "localsend/localsend", package: null, requested_tag: "v1.19.1", repo_id: 7, reason: "Share files", pin: true, target_dir: "C:\\Apps\\LocalSend" } as InstallPlan;
+  assert.deepEqual(replanRequest(plan, "installer", file), {
+    repo: "localsend/localsend",
+    tag: "v1.19.1",
+    package: null,
+    asset: file,
+    form: "installer",
+    include_prerelease: false,
+    reason: "Share files",
+    expected_repo_id: 7,
+    pin: true,
+  });
 });
 
 test("drops cautions that another part of the screen already states", () => {

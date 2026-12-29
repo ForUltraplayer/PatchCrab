@@ -1476,6 +1476,7 @@ export interface InstallPlan {
   requested_tag?: string;
   latest_release?: ReleaseInfo;
   pin?: boolean;
+  include_prerelease?: boolean;
   repo_id?: number;
   form: InstallForm | null;
   asset: AssetChoice | null;
@@ -1509,7 +1510,10 @@ export interface InstallResult {
   name: string;
   version: string | null;
   outcome: HistoryOutcome;
-  /** `confirmation_required`이면 `required_options`를 확인받아 같은 계획을 다시 실행한다. 받은 파일은 남아 있다. */
+  /**
+   * `confirmation_required`이면 `required_options`를 확인받아 같은 계획을 다시 실행한다. 받은 파일은 남아 있다.
+   * `asset_is_installer`이면 같은 파일을 설치 파일로 설치하는 계획을 새로 만들어 확인받는다. 이때도 다시 받지 않는다.
+   */
   block_code: InstallBlock | null;
   required_options: RequiredConsent[];
   reason: string;
@@ -1526,6 +1530,8 @@ export interface InstallResult {
   location: string | null;
   executable_path: string | null;
   warnings: Message[];
+  /** `asset_is_installer`일 때 같은 릴리스에서 대신 고를 수 있는 무설치 ZIP */
+  portable_asset?: string;
   next_command: string | null;
   next_steps: NextStep[];
 }

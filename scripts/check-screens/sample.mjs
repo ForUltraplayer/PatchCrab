@@ -818,6 +818,19 @@ const installResult = (fields) => ({
   ...fields,
 });
 
+// 이름에 설치 파일이라는 표시가 없는 .exe와 같은 이름의 ZIP을 함께 올린 릴리스
+const UNMARKED = "canvas-note-1.4.0-windows-x86-64.exe";
+const UNMARKED_ZIP = UNMARKED.replace(".exe", ".zip");
+const unmarkedPlan = {
+  ...installPlan,
+  asset: { ...installPlan.asset, name: UNMARKED, size: 19900000, kind: "portable_exe" },
+  verification: { kind: "github_digest", expected_sha256: "a".repeat(64), checksum_asset_name: null, warning: null },
+  cautions: [],
+  required_options: [consent("recent", "confirm_recent", { age: 1 })],
+  repo_id: 7,
+};
+const unmarkedInstaller = { ...unmarkedPlan, plan_id: "install-sample-2", form: "installer", target_dir: null, elevation: "possible", asset: { ...unmarkedPlan.asset, kind: "installer_exe" } };
+
 const RUNTIME = ".NET 11 Desktop Runtime (x64)";
 const failure = {
   code: "missing_component",
@@ -1047,6 +1060,27 @@ export const STAGE2 = {
     next_action_i18n: message("next_choose_empty_folder", { path: `${installPlan.target_dir}-2` }),
   },
   install: INSTALL_ANSWERS,
+  unmarked: {
+    inspection: {
+      ...inspection,
+      assets: [
+        { ...inspection.assets[0], name: UNMARKED_ZIP },
+        { ...inspection.assets[0], name: UNMARKED, size: 19900000, kind: "portable_exe", recommended: false },
+      ],
+      recommended_asset: UNMARKED_ZIP,
+    },
+    portable: unmarkedPlan,
+    installer: unmarkedInstaller,
+    found: installResult({
+      block_code: "asset_is_installer",
+      reason_i18n: message("install_file_is_installer", { file: UNMARKED }),
+      next_action: "x",
+      next_action_i18n: message("next_install_as_installer"),
+      artifact_name: UNMARKED,
+      portable_asset: UNMARKED_ZIP,
+    }),
+    done: { ...INSTALL_ANSWERS.done, plan_id: unmarkedInstaller.plan_id, artifact_name: UNMARKED, location: "C:\\Program Files\\Canvas Note" },
+  },
   selfPlan,
   self: SELF_ANSWERS,
   background: {

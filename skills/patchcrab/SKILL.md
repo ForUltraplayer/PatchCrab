@@ -49,6 +49,8 @@ pcrab discover --query "<what it should do>" --json
 
    Exit code 11 means it stopped for a confirmation. Some checks, such as the signature, are only possible after the download. Explain the new `required_options`, ask, and run it again only if the user agrees. The finished download is kept, so it isn't downloaded twice.
 
+   If `block_code` is `asset_is_installer`, the file turned out to be an installer and hasn't been run. Tell the user, and ask whether to run it. If they agree, make the new plan in `next_command` and go back to step 4. If `portable_asset` is set, offer that ZIP as the other choice.
+
 6. Read `outcome`. Only `succeeded` means it is installed. For anything else, report `reason`, `failure` and `next_action` as they are. The app is now in the list under `app_id`.
 
 ## Set it up
