@@ -1493,9 +1493,7 @@ impl GitHubClient {
             candidates.push(format!("v{trimmed}"));
         }
         if let Some(package) = package {
-            // 패키지 이름의 `@`와 `/`는 URL 경로 한 칸에 넣는다.
-            let prefix = package.replace('@', "%40").replace('/', "%2F");
-            candidates = candidates.iter().map(|v| format!("{prefix}%40{v}")).collect();
+            candidates = candidates.iter().map(|v| format!("{package}@{v}")).collect();
         }
         for t in candidates {
             if let Some(found) = self.release_at(owner, repo, &t).await? {
@@ -1505,13 +1503,16 @@ impl GitHubClient {
         Ok(None)
     }
 
-    /// `encoded`와 정확히 같은 태그의 릴리스
-    async fn release_at(&self, owner: &str, repo: &str, encoded: &str) -> Result<Option<ReleaseInfo>, Message> {
-        let url = format!("{}/repos/{owner}/{repo}/releases/tags/{encoded}", self.api_base);
+    /// `tag`와 정확히 같은 태그의 릴리스. 답으로 온 릴리스의 태그가 다르면 없는 것으로 본다.
+    async fn release_at(&self, owner: &str, repo: &str, tag: &str) -> Result<Option<ReleaseInfo>, Message> {
+        if !is_tag_name(tag) {
+            return Ok(None);
+        }
+        let url = format!("{}/repos/{owner}/{repo}/releases/tags/{}", self.api_base, encode_tag(tag));
         match self.get_json_with_redirects(&url, None).await {
             Ok(HttpFetchResult::Ok { body, .. }) => {
                 let parsed: ApiReleaseResponse = serde_json::from_str(&body).map_err(|e| msg!(TagReleaseUnreadable, detail = e))?;
-                Ok(Some(to_release_info(parsed, Utc::now(), self.allow_insecure_for_tests)))
+                Ok((parsed.tag_name == tag).then(|| to_release_info(parsed, Utc::now(), self.allow_insecure_for_tests)))
             }
             Ok(HttpFetchResult::NotModified { .. }) | Err(HttpFetchError::NotFound) => Ok(None),
             Err(e) => Err(fetch_message(e)),
@@ -1572,11 +1573,15 @@ impl GitHubClient {
         facts: Option<&RepoFacts>,
     ) -> Result<FoundRelease, Message> {
         if let Some(tag) = tag {
-            if let Some(release) = self.release_at(owner, repo, &encode_tag(tag)).await? {
+            // 앞에 `v`를 붙여 다시 찾지도 않는다.
+            if !is_tag_name(tag) {
+                return Ok(FoundRelease::default());
+            }
+            if let Some(release) = self.release_at(owner, repo, tag).await? {
                 return Ok(FoundRelease { release: Some(release), ..FoundRelease::default() });
             }
             for similar in similar_tags(tag, package) {
-                if self.release_at(owner, repo, &encode_tag(&similar)).await?.is_some() {
+                if self.release_at(owner, repo, &similar).await?.is_some() {
                     return Ok(FoundRelease { similar_tag: Some(similar), ..FoundRelease::default() });
                 }
             }
@@ -1770,9 +1775,16 @@ enum RepoLookup<'a> {
     Known(&'a RepoFacts),
 }
 
+/// Git 태그로 있을 수 있는 이름인지. `\`와 `..`는 주소를 읽을 때 폴더를 옮기는 것으로 바뀌어, 다른 저장소나 다른 릴리스를 가리킬 수 있다.
+pub(crate) fn is_tag_name(tag: &str) -> bool {
+    !tag.is_empty() && tag != "." && !tag.contains("..") && !tag.contains(|c: char| c == '\\' || c.is_control())
+}
+
 /// 태그를 URL 경로 한 칸에 넣는다.
 fn encode_tag(tag: &str) -> String {
-    tag.replace('%', "%25").replace('@', "%40").replace('/', "%2F").replace('#', "%23").replace('?', "%3F")
+    tag.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") })
+        .collect()
 }
 
 /// `tag`와 버전이 같을 수 있는 다른 표기. 있는지 찾아 알려 주기만 한다.
@@ -1984,7 +1996,8 @@ fn is_fresh(rfc3339: &str, now: DateTime<Utc>, ttl_secs: i64) -> bool {
     let Ok(dt) = DateTime::parse_from_rfc3339(rfc3339) else {
         return false;
     };
-    (now - dt.with_timezone(&Utc)).num_seconds() < ttl_secs
+    // 시계가 앞서 있던 때에 적은 시각은 오래된 것으로 본다.
+    (0..ttl_secs).contains(&(now - dt.with_timezone(&Utc)).num_seconds())
 }
 
 fn normalize_ident(raw: &str) -> String {
@@ -2177,6 +2190,48 @@ mod tests {
         let facts = client.repo_facts("acme", "mono").await.unwrap();
         client.find_release("acme", "mono", None, None, false, Some(&facts)).await.unwrap();
         assert_eq!(count(&seen, "/repos/acme/mono"), 1);
+    }
+
+    /// 태그로 저장소 주소를 바꿔 다른 저장소나 다른 릴리스를 받게 하지 못한다.
+    #[tokio::test]
+    async fn a_tag_never_reaches_another_repo_or_release() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let base = spawn_mock_server(move |path, _| {
+            log.lock().unwrap().push(path.clone());
+            match path.as_str() {
+                "/repos/evil/repo/releases/tags/v1.0" | "/repos/trusted/app/releases/tags/v1.0" => (200, vec![], release_json("v1.0", "")),
+                "/repos/trusted/app/releases/latest" => (200, vec![], release_json("v9.0", "")),
+                // 다른 릴리스로 답하는 서버
+                "/repos/trusted/app/releases/tags/v2.0" => (200, vec![], release_json("v2.0.1", "")),
+                "/repos/trusted/app/releases/tags/release%2F1.0%2Bb%20%231" => (200, vec![], release_json("release/1.0+b #1", "")),
+                _ => (404, vec![], "{}".into()),
+            }
+        })
+        .await;
+        let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 3600).unwrap();
+        let find = async |tag: &str| client.find_release("trusted", "app", Some(tag), None, false, None).await.unwrap();
+        for tag in [r"..\..\..\..\evil\repo\releases\tags\v1.0", r"v1.0\..\..\latest", "..", ".", "a/../../latest", "v1.0\n", "v1.0\u{1b}[2J", "\u{7f}", ""] {
+            let found = find(tag).await;
+            assert_eq!((found.release, found.similar_tag), (None, None), "{tag:?}");
+            assert_eq!(client.release_at("trusted", "app", tag).await.unwrap(), None, "{tag:?}");
+            assert_eq!(client.fetch_release_by_tag("trusted", "app", Some(r"..\x"), "1.0").await.unwrap(), None);
+        }
+        assert_eq!(*seen.lock().unwrap(), Vec::<String>::new(), "쓸 수 없는 태그로는 요청하지 않는다.");
+        assert_eq!(find("v2.0").await.release, None);
+        for tag in ["v1.0", "release/1.0+b #1"] {
+            assert_eq!(find(tag).await.release.map(|r| r.tag_name).as_deref(), Some(tag));
+        }
+        assert_eq!(encode_tag("%2e%2e@한"), "%252e%252e%40%ED%95%9C");
+    }
+
+    /// 시계가 앞서 있던 때에 저장한 값은 시계를 맞춘 뒤 바로 다시 확인한다.
+    #[test]
+    fn a_time_in_the_future_is_not_fresh() {
+        let now = Utc::now();
+        let at = |secs: i64| is_fresh(&(now + chrono::Duration::seconds(secs)).to_rfc3339(), now, 60);
+        assert_eq!([at(0), at(-59), at(-60), at(5), at(86_400)], [true, true, false, false, false]);
+        assert!(!is_fresh("yesterday", now, 60));
     }
 
     #[tokio::test]

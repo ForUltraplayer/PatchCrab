@@ -234,6 +234,9 @@ async fn a_pinned_portable_app_moves_only_to_the_chosen_older_version() {
     };
     let Err(crate::PatchCrabError::NotFound(missing)) = choose("1.0.0").await else { panic!("앞의 v를 저절로 붙이지 않는다.") };
     assert_eq!(missing.code, MessageCode::CautionTagSimilar);
+    for tag in [r"..\..\..\..\evil\repo\releases\tags\v1.0", r"v1.0\..\..\latest"] {
+        assert!(matches!(choose(tag).await, Err(crate::PatchCrabError::NotFound(m)) if m.code == MessageCode::CautionTagNotFound), "{tag}");
+    }
     assert!(choose("v1.2.0").await.is_err(), "이미 설치된 버전이다.");
     let plan = choose("v1.0.0").await.unwrap();
     let item = &plan.items[0];
@@ -262,6 +265,53 @@ async fn a_pinned_portable_app_moves_only_to_the_chosen_older_version() {
 
     crate::unpin_app(&pc.paths, &id, false).unwrap();
     assert!(pc.apps()[0].pin.is_none());
+}
+
+/// 이전 버전으로 바꿨지만 버전을 확인하지 못해도 요청한 고정은 적용한다. 백업을 보관하지 않아도 확인할 때까지는 백업을 지우지 않는다.
+#[tokio::test]
+async fn an_unconfirmed_downgrade_is_still_pinned_and_keeps_its_backup() {
+    use crate::update::runner::prepare_version_plan_with;
+    use crate::update::{BlockCode, UpdateExecuteOptions, VersionRequest, backup, execute_update_plan_with_runtime, prepare_update_plan_with_client};
+    let body = zip(&[(&exe_name("sample"), &program(b"any"))]);
+    let pc = Pc::new(&format!("sample-{PLATFORM}.zip"), body, 30, None).await;
+    let plan = pc.plan(InstallOptions::default()).await;
+    let id = pc.run(&plan, ALL, UpdateRuntime::default()).await.app_id.unwrap();
+    let mut config = crate::edit_config(&pc.paths, false).unwrap();
+    config.keep_backups = false;
+    config.write().unwrap();
+    drop(config);
+
+    let none = std::collections::HashMap::new();
+    let runtime = UpdateRuntime {
+        allow_insecure_localhost: true,
+        github: Some(pc.client.clone()),
+        mock_running_processes: Some(vec![]),
+        mock_running_as_admin: Some(false),
+        mock_reprobed_version: Some("1.2.0".into()),
+        ..Default::default()
+    };
+    let request = VersionRequest { tag: "v1.0.0".into(), pin: true };
+    let plan = prepare_version_plan_with(&pc.paths, &id, &request, &none, &pc.client, Some(&runtime)).await.unwrap();
+    let options = UpdateExecuteOptions { allow_downgrade: true, ..Default::default() };
+    let done = execute_update_plan_with_runtime(&pc.paths, &plan.plan_id, &options, RunControl::default(), &runtime, None).await.unwrap().results.remove(0);
+    assert_eq!((done.outcome, done.can_rollback), (HistoryOutcome::NeedsVerification, false), "{}", done.reason);
+
+    let pin = pc.apps()[0].pin.clone().unwrap();
+    assert_eq!((pin.pin.tag.as_deref(), pin.pin.version.as_str(), pin.matches), (Some("v1.0.0"), "1.0.0", false));
+    assert_eq!(crate::load_config(&pc.paths).unwrap().pinned_versions.len(), 1);
+    let next = prepare_update_plan_with_client(&pc.paths, std::slice::from_ref(&id), &none, Some(&pc.client), Some(&runtime)).await.unwrap();
+    assert_eq!(next.items[0].block_code, Some(BlockCode::Pinned), "다음 업데이트가 다시 최신 버전으로 바꾸지 않는다.");
+
+    let left = || backup::list_active_backups_for_app(&pc.paths.backups_dir(), &id);
+    let [kept] = &left()[..] else { panic!("{:?}", left()) };
+    assert_eq!((Some(&kept.backup_id), kept.delete_after.as_deref()), (done.backup_id.as_ref(), Some("v1.0.0")));
+    drop(RunLock::acquire(&pc.paths).await.unwrap());
+    assert_eq!(left().len(), 1, "목록의 버전이 그대로이면 지우지 않는다.");
+    let mut app = pc.apps().remove(0);
+    app.installed_version_raw = Some("1.0.0".into());
+    pc.save(vec![app]);
+    drop(RunLock::acquire(&pc.paths).await.unwrap());
+    assert_eq!(left().len(), 0);
 }
 
 /// 다른 번호의 저장소는 이름이 같아도 설치하지 않는다.
@@ -531,11 +581,11 @@ async fn a_program_file_that_is_an_installer_runs_only_after_an_installer_plan()
     assert!(!ran.exists() && pc.left().is_empty() && pc.apps().is_empty());
     assert!(HistoryStore::new(pc.paths.history_path()).load().unwrap().is_empty(), "아직 아무것도 하지 않았으므로 실패로 기록하지 않는다.");
     assert_eq!((asked.reason_i18n.code, asked.next_action_i18n.unwrap().code), (MessageCode::InstallFileIsInstaller, MessageCode::NextInstallAsInstaller));
-    assert_eq!(asked.portable_asset.as_deref(), Some(zip));
-    let command = |form, file| format!("pcrab install acme/sample --repo-id 7 --pin --reason 'Share files at home' --as {form} --asset {file}");
+    assert_eq!(asked.other_asset.as_deref(), Some(zip));
+    let command = |options: &str, file| format!("pcrab install acme/sample --repo-id 7 --pin --reason 'Share files at home' {options} --asset {file}");
     let commands: Vec<_> = asked.next_steps.iter().filter_map(|s| s.command.clone()).collect();
     let dir = quoted(&pc.target().to_string_lossy());
-    assert_eq!(commands, [command("installer", file), format!("{} --dir {dir}", command("portable", zip))]);
+    assert_eq!(commands, [command("--as installer", file), command(&format!("--dir {dir}"), zip)]);
 
     let plan = pc.plan(InstallOptions { form: Some(InstallForm::Installer), ..options }).await;
     let kind = plan.asset.as_ref().map(|a| a.kind);

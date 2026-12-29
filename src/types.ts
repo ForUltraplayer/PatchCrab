@@ -1530,8 +1530,6 @@ export interface InstallResult {
   location: string | null;
   executable_path: string | null;
   warnings: Message[];
-  /** `asset_is_installer`일 때 같은 릴리스에서 대신 고를 수 있는 무설치 ZIP */
-  portable_asset?: string;
   next_command: string | null;
   next_steps: NextStep[];
 }

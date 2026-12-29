@@ -1077,7 +1077,7 @@ export const STAGE2 = {
       next_action: "x",
       next_action_i18n: message("next_install_as_installer"),
       artifact_name: UNMARKED,
-      portable_asset: UNMARKED_ZIP,
+      other_asset: UNMARKED_ZIP,
     }),
     done: { ...INSTALL_ANSWERS.done, plan_id: unmarkedInstaller.plan_id, artifact_name: UNMARKED, location: "C:\\Program Files\\Canvas Note" },
   },

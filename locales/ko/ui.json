@@ -729,7 +729,6 @@
   "install.run_installer": "설치 파일 실행",
   "install.found_installer": "받은 파일은 설치 파일입니다. 아직 실행하지 않았습니다.",
   "install.found_installer_hint": "실행하면 프로그램을 설치하고 목록에 등록합니다. 설치 위치는 설치 파일이 정합니다.",
-  "install.use_zip": "무설치 ZIP으로 설치",
   "install.admin": "관리자 권한",
   "install.admin_none": "필요 없음",
   "install.confirm_heading": "설치 전 확인",

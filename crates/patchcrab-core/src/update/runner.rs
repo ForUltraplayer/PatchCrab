@@ -2255,8 +2255,8 @@ pub(crate) async fn run_plan(
             rec.services_restored(&res.services);
         }
         inventory_dirty |= apply_verified_version(&mut snapshot.apps[app_idx], &res, paths, &config);
-        if let Some(switch) = item.switch.as_ref().filter(|_| matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired)) {
-            move_pin(paths, &mut snapshot.apps[app_idx], switch);
+        if let Some(switch) = &item.switch {
+            inventory_dirty |= move_pin(paths, &mut snapshot.apps[app_idx], switch, &res);
         }
         record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
         results.push(res);
@@ -2451,15 +2451,25 @@ fn apply_verified_version(app: &mut AppEntry, res: &UpdateItemResult, paths: &Ap
 }
 
 /// 고른 버전으로 바꾼 뒤 고정도 그 버전으로 옮긴다. 저장하지 못하면 고정한 버전과 다르다고 표시될 뿐이다.
-fn move_pin(paths: &AppPaths, app: &mut AppEntry, switch: &VersionSwitch) {
-    let Ok(mut config) = crate::edit_config(paths, false) else { return };
-    let version = app.current_version().map_or_else(|| switch.release.version_raw().to_string(), str::to_string);
-    let Some(pin) = switch::moved_pin(switch, config.pinned_versions.get(&app.canonical_key), &version) else { return };
-    config.pinned_versions.insert(app.canonical_key.clone(), pin.clone());
-    if config.write().is_ok() {
-        app.pin = Some(PinStatus { pin, state: PinState::default(), matches: true });
-        crate::status::evaluate_pin(app);
+/// 버전을 확인하지 못했어도 파일을 바꾼 흔적이 있으면 옮긴다. 옮기지 않으면 다음 업데이트에서 다시 최신 버전으로 바뀐다.
+fn move_pin(paths: &AppPaths, app: &mut AppEntry, switch: &VersionSwitch, res: &UpdateItemResult) -> bool {
+    let confirmed = matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired);
+    // 무설치 프로그램은 파일을 모두 바꾼 뒤에만 이 결과로 끝난다. 설치 파일은 아무것도 설치하지 않고 끝났을 수 있다.
+    let replaced = res.method == UpdateMethod::GithubPortable || matches!(res.install_sign, Some(InstallSign::RegistryWritten | InstallSign::FileChanged));
+    if !confirmed && !(res.outcome == HistoryOutcome::NeedsVerification && replaced) {
+        return false;
     }
+    let Ok(mut config) = crate::edit_config(paths, false) else { return false };
+    // 확인하지 못했으면 목록에는 바꾸기 전의 버전이 남아 있다.
+    let version = app.current_version().filter(|_| confirmed).map_or_else(|| version::display_version(switch.release.version_raw()), str::to_string);
+    let Some(pin) = switch::moved_pin(switch, config.pinned_versions.get(&app.canonical_key), &version) else { return false };
+    config.pinned_versions.insert(app.canonical_key.clone(), pin.clone());
+    if config.write().is_err() {
+        return false;
+    }
+    app.pin = Some(PinStatus { pin, state: PinState::default(), matches: true });
+    crate::status::evaluate_pin(app);
+    true
 }
 
 /// 코드가 없는 이전 형식의 문장은 원문으로 쓴다.
@@ -4307,8 +4317,8 @@ where
             };
 
             // 파일을 모두 바꾼 뒤에만 적는다. 바꾸다 꺼졌거나 복원하지 못한 백업은 표시가 없어 저절로 지워지지 않는다.
-            // 이전 버전으로 바꿀 때는 버전을 확인한 뒤에 적는다. 지금 버전이 이미 목표보다 높아 바꾸지 못했어도 지울 수 있다.
-            if !config.keep_backups && !item.is_downgrade() {
+            // 이전 버전으로 바꾼 백업은 `sweep`이 설치된 버전이 실제로 바뀐 것을 확인한 뒤에 지운다.
+            if !config.keep_backups {
                 bk.delete_after = item.to_version.clone();
                 // 저장하지 못하면 백업이 남을 뿐이고, 사용자가 목록에서 지울 수 있다.
                 let _ = backup::save_backup_meta(&bk);
@@ -4358,9 +4368,9 @@ where
                 overlay_outcome.preserved_config_files,
             );
             result.leftover_files = leftover_files;
-            if !config.keep_backups && item.is_downgrade() && result.outcome == HistoryOutcome::Succeeded {
-                bk.delete_after = item.to_version.clone();
-                let _ = backup::save_backup_meta(&bk);
+            // 되돌리기는 백업을 보관할 때만 제공하지만, 확인하지 못한 이전 버전의 백업이 남아 있다는 것은 알린다.
+            if !config.keep_backups && item.is_downgrade() && result.outcome != HistoryOutcome::Succeeded {
+                result.backup_id = Some(bk.backup_id.clone());
             }
             if matches!(
                 result.outcome,
@@ -5807,6 +5817,38 @@ mod tests {
         );
         assert_eq!(mismatch.outcome, HistoryOutcome::NeedsVerification);
         assert!(mismatch.reason.contains("배포 파일과 달라"));
+    }
+
+    /// 버전을 확인하지 못한 결과에서는 무언가 바뀐 흔적이 있을 때만 요청한 고정을 적용한다.
+    #[test]
+    fn a_requested_pin_needs_a_sign_that_something_was_installed() {
+        use HistoryOutcome::{Failed, NeedsVerification, RebootRequired, Succeeded, UserCancelled};
+        use UpdateMethod::{GithubInstaller, GithubPortable};
+        let release: crate::model::ReleaseInfo = serde_json::from_value(serde_json::json!({"tag_name": "v5.0", "display_version": "5.0", "name": null, "published_at": null, "prerelease": false, "draft": false,
+            "html_url": "", "age_days": null, "assets": []}))
+        .unwrap();
+        let switch = VersionSwitch { release, downgrade: true, pin: true, cautions: vec![] };
+        for (outcome, method, sign, expected) in [
+            (Succeeded, GithubPortable, None, Some("5.1")),
+            (RebootRequired, GithubInstaller, None, Some("5.1")),
+            (NeedsVerification, GithubPortable, None, Some("5.0")),
+            (NeedsVerification, GithubInstaller, Some(InstallSign::FileChanged), Some("5.0")),
+            (NeedsVerification, GithubInstaller, Some(InstallSign::RegistryWritten), Some("5.0")),
+            (NeedsVerification, GithubInstaller, Some(InstallSign::NotFound), None),
+            (NeedsVerification, GithubInstaller, None, None),
+            (Failed, GithubPortable, None, None),
+            (UserCancelled, GithubInstaller, None, None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let paths = AppPaths::from_root(tmp.path().join("data"));
+            let mut app = crate::detect::merge::new_entry("mirror", "portable:mirror".into(), SourceKind::Portable);
+            app.installed_version_raw = Some("5.1".into());
+            let res = UpdateItemResult { outcome, method, install_sign: sign, ..failed(msg!(NextCheckDisk)) };
+            let moved = move_pin(&paths, &mut app, &switch, &res);
+            let saved = crate::load_config(&paths).unwrap().pinned_versions.remove("portable:mirror").map(|pin| pin.version);
+            assert_eq!((moved, saved.as_deref()), (expected.is_some(), expected), "{outcome:?} {method:?} {sign:?}");
+            assert_eq!(app.pin.map(|p| p.pin.version).as_deref(), expected);
+        }
     }
 
     fn failed(reason: Message) -> UpdateItemResult {

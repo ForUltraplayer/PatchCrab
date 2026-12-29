@@ -1491,11 +1491,11 @@ async function checkAdded(lang, theme, size) {
   await shot("install-installer-done", (await count("[data-testid=install-result][data-outcome=succeeded]")) === 1 && (await count("[data-testid=install-show]")) === 1, "설치하고 등록한 결과가 없음");
 
   await toInstaller(installer);
-  await flow(null, { prepare_install_plan: STAGE2.installPlan });
-  await click("[data-testid=install-use-zip]");
+  const buttons = await evaluate("[...document.querySelectorAll('dialog[open] button')].map((b) => b.innerText.trim()).join('|')");
+  expect(name("install-found-installer"), buttons === [t("common.cancel"), t("install.run_installer")].join("|"), `취소와 설치 파일 실행 말고 다른 단추가 있음: ${buttons}`);
+  await click("[data-testid=install-dismiss]");
   await sleep(120);
-  const [zipped] = (await sent("prepare_install_plan")).map((args) => args.request);
-  expect(name("install-use-zip"), zipped?.form === "portable" && zipped.asset === found.portable_asset && (await count("[data-testid=install-found-installer]")) === 0 && (await count("[data-testid=plan-folder]")) === 1, `무설치 ZIP으로 바꾸지 못함: ${JSON.stringify(zipped)}`);
+  expect(name("install-found-installer"), (await count("dialog[open]")) === 0 && (await sent("execute_install_plan")).length === 0, "취소했는데 창이 남거나 설치 파일을 실행함");
 
   await toInstaller({ error: { code: "catalog_refresh_failed", params: { detail: "HTTP 503" } } });
   await shot("install-replan-error", (await count("[data-testid=install-dialog-error]")) === 1 && (await count("[data-testid=install-retry]")) === 1 && (await sent("execute_install_plan")).length === 0, "새 계획을 만들지 못했을 때 이유나 다시 시도가 없음");

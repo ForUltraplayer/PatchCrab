@@ -254,6 +254,16 @@ pub struct ApiCache {
     pub release_digests: HashMap<String, CachedReleaseDigest>,
 }
 
+impl ApiCache {
+    /// 저장해 둔 저장소의 정보를 버려 다음에 GitHub에서 다시 읽게 한다. 이름을 바꾼 저장소는 지금 이름으로도 찾는다.
+    pub(crate) fn forget_repo(&mut self, full_name: &str) {
+        self.repos.retain(|key, entry| {
+            let asked = key.split('#').next().unwrap_or_default();
+            !asked.eq_ignore_ascii_case(full_name) && !entry.full_name.eq_ignore_ascii_case(full_name)
+        });
+    }
+}
+
 impl Default for ApiCache {
     fn default() -> Self {
         Self {

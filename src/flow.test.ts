@@ -38,9 +38,7 @@ test("detects a pending confirmation and how a self-update finishes", () => {
 
 test("asks for a new installer plan when a program file turns out to be an installer", () => {
   const file = "LocalSend-1.19.1-windows-x86-64.exe";
-  const zip = "LocalSend-1.19.1-windows-x86-64.zip";
-  assert.deepEqual(foundInstaller({ block_code: "asset_is_installer", artifact_name: file, portable_asset: zip }), { file, zip });
-  assert.deepEqual(foundInstaller({ block_code: "asset_is_installer", artifact_name: file }), { file, zip: null });
+  assert.equal(foundInstaller({ block_code: "asset_is_installer", artifact_name: file }), file);
   assert.equal(foundInstaller({ block_code: "confirmation_required", artifact_name: file }), null);
   // 같은 계획에 확인만 더해서는 설치 파일을 실행하지 않는다.
   assert.equal(needsConfirmation({ block_code: "asset_is_installer" }), false);

@@ -928,7 +928,6 @@
   "install.run_installer": "Run installer",
   "install.found_installer": "The downloaded file is an installer. It hasn't been run yet.",
   "install.found_installer_hint": "Run it to install the app and add it to your list. The installer chooses the location.",
-  "install.use_zip": "Use portable ZIP instead",
   "install.admin": "Administrator rights",
   "install.admin_none": "Not needed",
   "install.confirm_heading": "Before installing",

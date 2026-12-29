@@ -919,7 +919,7 @@ impl AppConfig {
     pub fn link_repo(&mut self, canonical_key: &str, full_name: String, package: Option<String>) {
         self.unlinked.remove(canonical_key);
         self.links.insert(canonical_key.to_string(), full_name);
-        // 사용자가 다시 연결했으면 지금 GitHub에 있는 저장소를 새로 확인한다.
+        // 사용자가 다시 연결했으면 지금 GitHub에 있는 저장소를 새로 확인한다. 목록과 저장해 둔 응답은 `save_links_and_refresh`가 비운다.
         if let Some(installed) = self.setups.get_mut(canonical_key).and_then(|s| s.installed.as_mut()) {
             installed.repo_id = None;
         }
@@ -962,6 +962,12 @@ impl RepoLink {
                 .original_full_name
                 .as_deref()
                 .is_some_and(|o| o.eq_ignore_ascii_case(full_name))
+    }
+
+    /// 처음 확인한 번호와, 그 번호와 견주어 알아낸 변경을 지운다. 다음에 확인한 저장소를 처음 연결한 저장소로 삼는다.
+    pub(crate) fn forget_identity(&mut self) {
+        (self.repo_id, self.original_full_name) = (None, None);
+        (self.repo_replaced, self.owner_changed, self.repo_renamed) = (false, false, false);
     }
 
     /// 저장소 이름이 바뀌어도 그대로인 조회 키. 바뀌기 전 이름이 있으면 그 이름이다.

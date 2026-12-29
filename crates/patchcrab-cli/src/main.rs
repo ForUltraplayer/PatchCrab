@@ -29,7 +29,7 @@ use patchcrab_core::update::system::SystemRunner;
 use patchcrab_core::uninstall::{execute_uninstall, prepare_uninstall};
 use patchcrab_core::{
     PatchCrabError, BatchSuggestOptions, check_updates, find_winget_candidates, hydrate_snapshot_for_view, load_config,
-    edit_config, msg, refresh, register_manual_app, risk as core_risk, save_config_and_refresh, save_scanned, scan_inventory_with_paths,
+    edit_config, msg, refresh, register_manual_app, risk as core_risk, save_config_and_refresh, save_links_and_refresh, save_scanned, scan_inventory_with_paths,
     set_app_note, set_link_package, set_origin_hidden, set_received_shown, set_winget_id, split_full_name, status, suggest_all_repos, suggest_repos,
     unregister_manual_app, version,
 };
@@ -1323,7 +1323,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             if !dry_run {
                 let mut config = edit_config(&paths, false)?;
                 config.link_repo(&app.canonical_key, normalized, package);
-                save_config_and_refresh(&paths, config)?;
+                save_links_and_refresh(&paths, config, std::slice::from_ref(&app.canonical_key))?;
             }
             output_mutation(lang, cli.json, "link", dry_run, Some(app.id), before, after)?;
             Ok(EXIT_OK)
@@ -1652,7 +1652,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             {
                 let mut cfg = edit_config(&paths, false)?;
                 cfg.link_repo(&app.canonical_key, repo_full.clone(), None);
-                save_config_and_refresh(&paths, cfg)?;
+                save_links_and_refresh(&paths, cfg, std::slice::from_ref(&app.canonical_key))?;
             }
             if cli.json {
                 print_json(&RegisterOutput {

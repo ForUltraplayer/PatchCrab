@@ -729,7 +729,6 @@
   "install.run_installer": "インストーラーを実行",
   "install.found_installer": "ダウンロードしたファイルはインストーラーです。まだ実行していません。",
   "install.found_installer_hint": "実行するとアプリをインストールし、一覧に登録します。インストール先はインストーラーが決めます。",
-  "install.use_zip": "ポータブル版 ZIP を使う",
   "install.admin": "管理者権限",
   "install.admin_none": "不要",
   "install.confirm_heading": "インストール前の確認",

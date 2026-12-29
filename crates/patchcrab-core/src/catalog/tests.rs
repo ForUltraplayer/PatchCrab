@@ -105,6 +105,23 @@ fn values_that_could_mislead_are_dropped() {
     assert!(Catalog::read("<html>").is_err() && Catalog::read(&catalog(Utc::now(), vec![]).to_string()).is_err());
 }
 
+/// 되풀이된 값은 화면의 목록에서 키가 겹치고, 제어 문자는 터미널의 화면을 바꾼다.
+#[test]
+fn repeated_values_and_control_characters_are_dropped() {
+    let mut one = entry(1, "acme/one");
+    one["forms"] = json!(["portable", "installer", "portable", "flatpak"]);
+    one["platforms"] = json!(["windows-x64", "windows-x64", "linux-x64"]);
+    let mut list = catalog(Utc::now(), vec![one, entry(2, "acme/two")]);
+    list["feeds"] = json!({"trending": [2, 1, 2], "new_releases": [1, 1], "popular": [2, 2, 1, 1]});
+    let removed = |id: u64, repo: &str| json!({"repo_id": id, "repo": repo, "reason": "archived\u{1b}[31m"});
+    list["removed"] = json!([removed(7, "acme/\u{1b}gone\u{7}"), removed(7, "acme/again"), removed(8, "acme/\u{1b}[2Jevil"), removed(9, "acme/x\ny"), removed(10, "plain")]);
+    let read = Catalog::read(&list.to_string()).unwrap();
+    assert_eq!(read.entries[0].forms, [PackageForm::Portable, PackageForm::Installer]);
+    assert_eq!(read.entries[0].platforms, [Platform::WindowsX64, Platform::LinuxX64]);
+    assert_eq!((read.feeds.trending, read.feeds.new_releases, read.feeds.popular), (vec![2, 1], vec![1], vec![2, 1]));
+    assert_eq!(read.removed.iter().map(|r| (r.repo_id, r.repo.as_str(), r.reason.as_str())).collect::<Vec<_>>(), [(7, "acme/gone", "archived[31m")]);
+}
+
 /// 공개 목록은 언어별 README를 저장소 안의 경로로 적는다. 저장소 밖으로 나가는 값은 버린다.
 #[test]
 fn readme_paths_become_links_inside_the_repository() {

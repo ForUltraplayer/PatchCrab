@@ -777,7 +777,7 @@ message_codes! {
     StepReviewFindings => "확인한 내용을 사용자에게 보여 주고 설치해도 되는지 물어보세요.",
     StepMakePlan => "동의를 받으면 설치 계획을 만드세요.",
     StepInstallAsInstaller => "설치 파일 실행에 동의를 받으면 설치 계획을 다시 만드세요.",
-    StepUsePortableFile => "설치 파일을 실행하지 않으려면 무설치 파일로 계획을 만드세요: {file}",
+    StepTryOtherFile => "이 설치 파일을 실행하지 않으려면 같은 릴리스의 다른 파일을 확인하세요: {file}",
     StepChooseAsset => "배포 파일 목록에서 하나를 골라 다시 실행하세요.",
     StepUseSimilarTag => "{tag} 릴리스 확인",
     StepShowPlan => "계획과 필요한 확인 항목을 사용자에게 보여 주고 승인을 받으세요.",

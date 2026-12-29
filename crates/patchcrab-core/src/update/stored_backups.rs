@@ -285,7 +285,14 @@ pub(crate) fn sweep(_lock: &RunLock, paths: &AppPaths) {
     remove_found(&root, found, |f| {
         let Some((record, target)) = f.record.as_ref().and_then(|r| Some((r, r.delete_after.as_ref()?))) else { return false };
         let installed = apps.iter().find(|a| a.id == record.app_id).and_then(|a| a.installed_version_raw.as_deref());
-        installed.is_some_and(|v| matches!(version::compare_versions(v, target), VersionCompare::Equal | VersionCompare::Newer))
+        // 이전 버전으로 바꾸면 바꾸기 전의 버전도 목표보다 높다. 목록의 버전이 그대로이면 바뀐 것을 아직 확인하지 못한 것이다.
+        let is_unconfirmed = |v: &str| {
+            record.from_version.as_deref().is_some_and(|from| {
+                !matches!(version::compare_versions(from, target), VersionCompare::Equal | VersionCompare::Older)
+                    && (from == v || version::compare_versions(from, v) == VersionCompare::Equal)
+            })
+        };
+        installed.is_some_and(|v| matches!(version::compare_versions(v, target), VersionCompare::Equal | VersionCompare::Newer) && !is_unconfirmed(v))
     });
 }
 
@@ -664,6 +671,23 @@ mod tests {
         pc.save_app(base_app(Some("3.0")));
         sweep(&RunLock::hold(&pc.paths).unwrap(), &pc.paths);
         assert_eq!(pc.list().backups.iter().map(|b| &b.backup_id).collect::<Vec<_>>(), [&kept]);
+    }
+
+    /// 이전 버전으로 바꾼 백업은 목록의 버전이 바뀐 것을 확인하기 전에는 원래 파일의 하나뿐인 사본일 수 있다.
+    #[test]
+    fn a_downgrade_backup_waits_until_the_version_really_changed() {
+        for (installed, gone) in [(None, false), (Some("3.0"), false), (Some("v3.0.0"), false), (Some("1.9"), false), (Some("2.0"), true), (Some("3.1"), true)] {
+            let pc = Pc::new();
+            pc.write(&[("app.dll", "3")]);
+            let made = pc.update("3.0", &[("app.dll", "2")]);
+            let mut record = records(&pc).remove(0);
+            record.delete_after = Some("v2.0".into());
+            backup::save_backup_meta(&record).unwrap();
+            pc.save_app(base_app(installed));
+            sweep(&RunLock::hold(&pc.paths).unwrap(), &pc.paths);
+            let left: Vec<_> = pc.list().backups.into_iter().map(|b| b.backup_id).collect();
+            assert_eq!(left, if gone { vec![] } else { vec![made] }, "{installed:?}");
+        }
     }
 
     #[test]

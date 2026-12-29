@@ -87,6 +87,37 @@ fn reads_the_repo_from_any_github_address() {
     }
 }
 
+/// 링크나 옵션의 태그로 다른 저장소의 릴리스를 이 저장소의 것처럼 보여 주지 못한다.
+#[tokio::test]
+async fn a_tag_that_points_elsewhere_is_never_looked_up() {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&asked);
+    let base = serve(move |path| {
+        log.lock().unwrap().push(path.to_string());
+        match path {
+            "/repos/acme/sample" => (200, repo(json!({})).to_string().into_bytes()),
+            "/repos/evil/repo/releases/tags/v1.0" => (200, release("v1.0", 30, &["evil-x64.exe"]).to_string().into_bytes()),
+            "/repos/acme/sample/releases/latest" => (200, release("v9.0", 30, &["sample-x64.exe"]).to_string().into_bytes()),
+            _ => (404, b"{}".to_vec()),
+        }
+    })
+    .await;
+    let client = GitHubClient::with_base_url(base, None, ApiCache::default(), 0).unwrap();
+    for (link, tag) in [
+        ("..%5C..%5C..%5C..%5Cevil%5Crepo%5Creleases%5Ctags%5Cv1.0", r"..\..\..\..\evil\repo\releases\tags\v1.0"),
+        ("v1.0%5C..%5C..%5Clatest", r"v1.0\..\..\latest"),
+        ("v1.0%1B%5B2J", "v1.0\u{1b}[2J"),
+    ] {
+        for kind in [format!("tag/{link}"), format!("download/{link}/a.zip")] {
+            assert!(RepoTarget::parse(&format!("https://github.com/acme/sample/releases/{kind}")).is_err(), "{kind}");
+        }
+        let target = RepoTarget { tag: Some(tag.into()), ..RepoTarget::parse("acme/sample").unwrap() };
+        let found = inspect_with(&client, &AppConfig::default(), &[], &target, &InspectOptions::default()).await.unwrap();
+        assert_eq!((found.release.is_none(), found.installable, codes(&found).contains(&CautionCode::TagNotFound)), (true, false, true), "{tag}");
+    }
+    assert!(asked.lock().unwrap().iter().all(|path| path.starts_with("/repos/acme/sample") && !path.contains("/releases/tags/") && !path.contains("evil")), "{asked:?}");
+}
+
 #[test]
 fn outside_names_stay_one_argument() {
     assert_eq!(quoted("Sample-1.2_x64.zip"), "Sample-1.2_x64.zip");

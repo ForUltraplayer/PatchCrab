@@ -61,7 +61,7 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** 받아 보니 설치 파일이라 새로 만든 계획을 확인받는 중 */
-  const [installer, setInstaller] = useState<ReturnType<typeof foundInstaller>>(null);
+  const [installer, setInstaller] = useState(false);
   /** 늦게 온 이전 답이 새 입력의 화면을 덮지 않게 한다. */
   const requestRef = useRef(0);
   const runningRef = useRef(false);
@@ -72,7 +72,7 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
     setUnlisted(false);
     setRequired([]);
     setTicked(new Set());
-    setInstaller(null);
+    setInstaller(false);
   };
 
   const showPlan = (next: InstallPlan) => {
@@ -160,16 +160,6 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
       showPlan,
     );
 
-  const usePortable = (current: InstallPlan, zip: string) =>
-    ask(
-      "plan",
-      () => prepareInstallPlan({ ...replanRequest(current, "portable", zip), dir: dir.trim() || null }),
-      (next) => {
-        setAsset(zip);
-        showPlan(next);
-      },
-    );
-
   const run = async () => {
     if (!plan || runningRef.current) return;
     runningRef.current = true;
@@ -186,8 +176,8 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
       setUnlisted(payload.snapshot === null && !found);
       if (found) {
         // 앞서 한 확인은 폴더에 두는 설치에 대한 것이므로 넘기지 않고, 새 계획의 확인을 처음부터 받는다.
-        showPlan(await prepareInstallPlan(replanRequest(plan, "installer", found.file)));
-        setInstaller(found);
+        showPlan(await prepareInstallPlan(replanRequest(plan, "installer", found)));
+        setInstaller(true);
       }
     } catch (err) {
       setError(errorText(err));
@@ -253,8 +243,16 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
       )
     ) : (
       <>
-        <CloseButton onClick={close} />
-        {stage === "plan" && <ActionButton onClick={clearPlan}>{t("install.back")}</ActionButton>}
+        {stage === "plan" && installer ? (
+          <ActionButton data-testid="install-dismiss" onClick={close}>
+            {t("common.cancel")}
+          </ActionButton>
+        ) : (
+          <>
+            <CloseButton onClick={close} />
+            {stage === "plan" && <ActionButton onClick={clearPlan}>{t("install.back")}</ActionButton>}
+          </>
+        )}
         {primary}
       </>
     );
@@ -317,6 +315,7 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
                 refused ? null : choosing || inspection.requested_tag ? (
                   <>
                     <VersionPicker
+                      key={`${inspection.repo.full_name}|${packageName}`}
                       target={inspection.repo.full_name}
                       packageName={packageName || null}
                       value={inspection.requested_tag ?? ""}
@@ -392,17 +391,7 @@ export function InstallDialog({ open, preset, linux, progress, onClose, onFinish
             {plan.name} {plan.version}
           </div>
           {installer && (
-            <Banner
-              data-testid="install-found-installer"
-              role="status"
-              actions={
-                installer.zip && (
-                  <ActionButton small data-testid="install-use-zip" disabled={working !== null} onClick={() => void usePortable(plan, installer.zip!)}>
-                    {t("install.use_zip")}
-                  </ActionButton>
-                )
-              }
-            >
+            <Banner data-testid="install-found-installer" role="status">
               <div className="font-semibold">{t("install.found_installer")}</div>
               <div>{t("install.found_installer_hint")}</div>
             </Banner>

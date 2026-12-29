@@ -68,9 +68,9 @@ pub struct InstallResult {
     pub location: Option<String>,
     pub executable_path: Option<String>,
     pub warnings: Vec<Message>,
-    /// 무설치로 고른 파일이 설치 파일일 때, 같은 릴리스에서 대신 고를 수 있는 무설치 ZIP
+    /// 무설치로 고른 파일이 설치 파일일 때, 같은 릴리스에서 대신 확인해 볼 ZIP. 열어 보지 않았으므로 설치 파일이 들어 있을 수도 있다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub portable_asset: Option<String>,
+    pub other_asset: Option<String>,
     pub next_command: Option<String>,
     pub next_steps: Vec<NextStep>,
 }
@@ -860,7 +860,7 @@ fn stopped(plan: &InstallPlan, consent: InstallConsent, run_id: String, stop: St
     let target = RepoTarget { package: plan.package.clone(), tag: plan.requested_tag.clone(), ..RepoTarget::parse(&plan.repo).unwrap_or_default() };
     let repo = format!("{}{}", target.arguments(), if plan.include_prerelease { " --prerelease" } else { "" });
     let pin = if plan.pin { " --pin" } else { "" };
-    let portable_asset = (stop.code == Some(InstallBlock::AssetIsInstaller)).then(|| portable_zip(plan)).flatten();
+    let other_asset = (stop.code == Some(InstallBlock::AssetIsInstaller)).then(|| other_zip(plan)).flatten();
     let run = |extra: String| format!("{} install {} --plan {} --yes{}{extra}", product::COMMAND, plan.repo, plan.plan_id, consent.options());
     let next_steps = match stop.code {
         // 필요한 옵션을 명령에 미리 붙이지 않는다. 붙이면 사용자에게 묻지 않고 그대로 실행하기 쉽다.
@@ -868,16 +868,12 @@ fn stopped(plan: &InstallPlan, consent: InstallConsent, run_id: String, stop: St
         Some(InstallBlock::AssetIsInstaller) => {
             let repo_id = plan.repo_id.map(|id| format!(" --repo-id {id}")).unwrap_or_default();
             let reason = plan.reason.as_ref().map(|reason| format!(" --reason {}", quoted(reason))).unwrap_or_default();
-            let again = |form: InstallForm, file: &str| {
-                Some(format!("{} install {repo}{repo_id}{pin}{reason} --as {} --asset {}", product::COMMAND, form.option(), quoted(file)))
-            };
-            let installer = again(InstallForm::Installer, plan.asset.as_ref().map_or("", |a| a.name.as_str()));
-            // 무설치로 바꿀 때는 이 계획에서 정한 폴더를 그대로 쓴다.
+            let again = |options: &str, file: &str| Some(format!("{} install {repo}{repo_id}{pin}{reason}{options} --asset {}", product::COMMAND, quoted(file)));
+            let installer = again(" --as installer", plan.asset.as_ref().map_or("", |a| a.name.as_str()));
+            // ZIP은 열어 보기 전에는 무엇이 들었는지 알 수 없어 방법을 정하지 않는다. 폴더에 두게 되면 이 계획에서 정한 폴더를 쓴다.
             let dir = plan.target_dir.as_ref().map(|dir| format!(" --dir {}", quoted(dir))).unwrap_or_default();
-            let portable = portable_asset.as_ref().map(|zip| {
-                NextStep::new(msg!(StepUsePortableFile, file = zip), again(InstallForm::Portable, zip).map(|command| command + &dir))
-            });
-            [NextStep::new(msg!(StepInstallAsInstaller), installer)].into_iter().chain(portable).collect()
+            let other = other_asset.as_ref().map(|zip| NextStep::new(msg!(StepTryOtherFile, file = zip), again(&dir, zip)));
+            [NextStep::new(msg!(StepInstallAsInstaller), installer)].into_iter().chain(other).collect()
         }
         Some(InstallBlock::AssetChanged | InstallBlock::AlreadyInstalled) => {
             vec![NextStep::new(msg!(NextInspectAgain), Some(format!("{} inspect {repo}", product::COMMAND)))]
@@ -894,7 +890,7 @@ fn stopped(plan: &InstallPlan, consent: InstallConsent, run_id: String, stop: St
         next_action_i18n,
         failure: stop.failure.map(|f| *f),
         exit_code: stop.exit_code,
-        portable_asset,
+        other_asset,
         next_command: next_steps.iter().find_map(|s| s.command.clone()),
         next_steps,
         ..base(plan, run_id, checked)
@@ -926,14 +922,14 @@ fn base(plan: &InstallPlan, run_id: String, (sha256, signature): (Option<String>
         location: None,
         executable_path: None,
         warnings: Vec::new(),
-        portable_asset: None,
+        other_asset: None,
         next_command: None,
         next_steps: Vec::new(),
     }
 }
 
-/// 같은 릴리스에서 하나로 정할 수 있는 무설치 ZIP
-fn portable_zip(plan: &InstallPlan) -> Option<String> {
+/// 같은 릴리스에서 이 프로그램의 것으로 하나만 정할 수 있는 ZIP
+fn other_zip(plan: &InstallPlan) -> Option<String> {
     let found = crate::update::asset::select_new_for_host(&plan.name, &plan.release.as_ref()?.assets, Some(InstallForm::Portable))?;
     (!found.needs_selection && found.picked.kind == AssetKind::PortableZip).then_some(found.picked.name)
 }

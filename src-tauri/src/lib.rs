@@ -37,7 +37,7 @@ use patchcrab_core::{
     BatchSuggestOptions, BatchSuggestReport, WingetDescriptionUpdate, check_updates,
     fetch_single_winget_description, hydrate_snapshot_for_view, icons,
     link_repos_batch as core_link_repos_batch, load_config, msg,
-    edit_config, register_manual_app as core_register_manual_app, save_config_and_refresh,
+    edit_config, register_manual_app as core_register_manual_app, save_config_and_refresh, save_links_and_refresh,
     find_winget_candidates as core_find_winget_candidates, set_link_package as core_set_link_package,
     set_received_shown as core_set_received_shown, set_winget_id as core_set_winget_id,
     set_app_note as core_set_app_note, set_origin_hidden as core_set_origin_hidden,
@@ -512,7 +512,7 @@ async fn link_repo(app_id: String, repo: String) -> Result<CheckPayload, Message
         .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
 
     config.link_repo(&app.canonical_key, normalized, None);
-    let refreshed = save_config_and_refresh(&paths, config)?
+    let refreshed = save_links_and_refresh(&paths, config, std::slice::from_ref(&app.canonical_key))?
         .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
 
     let (snapshot, summary) =

@@ -42,7 +42,7 @@ pub enum Category {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Platform {
     #[serde(rename = "windows-x64")]
     WindowsX64,
@@ -78,7 +78,7 @@ impl Platform {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PackageForm {
     Installer,
@@ -263,6 +263,17 @@ fn is_web_url(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|url| url.scheme() == "https" && url.username().is_empty() && url.host_str().is_some())
 }
 
+/// `owner/repo`만으로 된 이름
+fn is_repo_name(name: &str) -> bool {
+    split_full_name(name).is_some_and(|(owner, repo)| name == format!("{owner}/{repo}"))
+}
+
+/// 처음 나온 것만 순서대로 남긴다. 화면은 이 값을 목록의 키로 쓴다.
+fn keep_first<T: Copy + Eq + std::hash::Hash>(list: &mut Vec<T>) {
+    let mut seen = HashSet::new();
+    list.retain(|item| seen.insert(*item));
+}
+
 impl Catalog {
     /// 형식을 확인하고, 화면과 명령에 그대로 쓸 수 없는 값을 버린다.
     fn read(text: &str) -> std::result::Result<Self, Message> {
@@ -280,7 +291,7 @@ impl Catalog {
             return Err(msg!(CatalogUnreadable, detail = "generated_at · expires_at"));
         }
         let mut seen = HashSet::new();
-        catalog.entries.retain(|e| split_full_name(&e.repo).is_some_and(|(owner, repo)| e.repo == format!("{owner}/{repo}")) && seen.insert(e.repo_id));
+        catalog.entries.retain(|e| is_repo_name(&e.repo) && seen.insert(e.repo_id));
         catalog.entries.truncate(MAX_ENTRIES);
         for entry in &mut catalog.entries {
             entry.name = clean_text(&entry.name);
@@ -290,6 +301,8 @@ impl Catalog {
             entry.blurbs.values_mut().for_each(|text| *text = clean_text(text));
             entry.platforms.retain(|p| *p != Platform::Unknown);
             entry.forms.retain(|f| *f != PackageForm::Unknown);
+            keep_first(&mut entry.platforms);
+            keep_first(&mut entry.forms);
             entry.localized_readmes = std::mem::take(&mut entry.localized_readmes)
                 .into_iter()
                 .filter_map(|(lang, value)| Some((lang, readme_url(&value, &entry.repo)?)))
@@ -299,7 +312,10 @@ impl Catalog {
                 entry.name = entry.repo.rsplit('/').next().unwrap_or(&entry.repo).to_string();
             }
         }
-        catalog.removed.iter_mut().for_each(|r| r.reason = clean_text(&r.reason));
+        [&mut catalog.feeds.trending, &mut catalog.feeds.new_releases, &mut catalog.feeds.popular].into_iter().for_each(keep_first);
+        let mut seen = HashSet::new();
+        catalog.removed.iter_mut().for_each(|r| (r.repo, r.reason) = (clean_text(&r.repo), clean_text(&r.reason)));
+        catalog.removed.retain(|r| is_repo_name(&r.repo) && seen.insert(r.repo_id));
         if catalog.entries.is_empty() {
             return Err(msg!(CatalogUnreadable, detail = "entries"));
         }

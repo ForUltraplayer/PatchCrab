@@ -973,7 +973,7 @@
   "core.step_review_findings": "Show the findings to the user and ask whether to install.",
   "core.step_make_plan": "Once they agree, make an install plan.",
   "core.step_install_as_installer": "Once they agree to run the installer, make a new install plan.",
-  "core.step_use_portable_file": "To avoid running an installer, make a plan with the portable file instead: {file}",
+  "core.step_try_other_file": "To avoid running this installer, try another file from the same release: {file}",
   "core.step_choose_asset": "Pick one of the listed files and run this again.",
   "core.step_use_similar_tag": "Check release {tag}",
   "core.step_show_plan": "Show the plan and the confirmations it needs to the user, and get approval.",

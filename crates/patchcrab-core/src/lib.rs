@@ -1382,7 +1382,7 @@ pub async fn link_repos_batch(
         .load()?
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(ScanRequired)))?;
 
-    let mut target_ids = HashSet::new();
+    let (mut target_ids, mut keys) = (HashSet::new(), Vec::new());
     for (app_id, repo) in links {
         let Some((owner, name)) = split_full_name(repo) else {
             return Err(PatchCrabError::InvalidInput(msg!(RepoFormatInvalid, repo = repo)));
@@ -1394,9 +1394,10 @@ pub async fn link_repos_batch(
             .ok_or_else(|| PatchCrabError::NotFound(Message::external(app_id)))?;
         config.link_repo(&app.canonical_key, format!("{owner}/{name}"), None);
         target_ids.insert(app.id.clone());
+        keys.push(app.canonical_key.clone());
     }
 
-    let refreshed = save_config_and_refresh(paths, config)?
+    let refreshed = save_links_and_refresh(paths, config, &keys)?
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(InventoryUpdateFailed)))?;
 
     check_updates_with_filter(
@@ -1423,9 +1424,22 @@ pub fn edit_config(paths: &AppPaths, dry_run: bool) -> Result<ConfigEdit> {
 
 /// 고친 설정을 저장하고 인벤토리가 있으면 상태를 재평가해 반영한다.
 pub fn save_config_and_refresh(paths: &AppPaths, config: ConfigEdit) -> Result<Option<InventorySnapshot>> {
+    save_links_and_refresh(paths, config, &[])
+}
+
+/// `relinked`는 사용자가 방금 저장소를 연결한 프로그램의 키이다. 같은 저장소를 다시 연결해도 이전에 확인한 번호와 응답을 버리고,
+/// 지금 GitHub에 있는 저장소를 처음 연결한 것으로 본다.
+pub fn save_links_and_refresh(paths: &AppPaths, config: ConfigEdit, relinked: &[String]) -> Result<Option<InventorySnapshot>> {
+    if !relinked.is_empty() {
+        let store = CacheStore::new(paths.cache_path());
+        let mut cache = store.load()?;
+        relinked.iter().filter_map(|key| config.links.get(key)).for_each(|repo| cache.forget_repo(repo));
+        store.save(&cache)?;
+    }
     config.write()?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     if let Some(mut snap) = inv_store.load()? {
+        snap.apps.iter_mut().filter(|app| relinked.contains(&app.canonical_key)).filter_map(|app| app.github.as_mut()).for_each(RepoLink::forget_identity);
         apply_config(paths, &mut snap, &config);
         inv_store.save(&snap)?;
         return Ok(Some(snap));
@@ -2201,6 +2215,58 @@ mod tests {
         assert_eq!((back.repo_replaced, back.owner_changed), (false, false));
         let moved = follow_repo(first, &seen(1, "other/tool"));
         assert_eq!((moved.repo_replaced, moved.owner_changed, moved.full_name.as_str()), (false, true, "other/tool"));
+    }
+
+    /// 같은 이름의 저장소를 사용자가 다시 연결하면, 지금 GitHub에 있는 저장소를 새로 확인해 그 번호를 기억한다.
+    #[test]
+    fn linking_the_same_repo_again_accepts_the_one_there_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(tmp.path().join("data"));
+        let replaced = |name: &str| {
+            let mut app = detect::merge::new_entry(name, format!("portable:{name}"), SourceKind::Portable);
+            app.github = Some(RepoLink {
+                repo_id: Some(1),
+                repo_replaced: true,
+                owner_changed: true,
+                original_full_name: Some("acme/tool".into()),
+                ..detect::merge::make_link("acme", "tool", LinkEvidence::UserManual)
+            });
+            app
+        };
+        let (mine, other) = (replaced("mine"), replaced("other"));
+        let mut config = edit_config(&paths, false).unwrap();
+        for app in [&mine, &other] {
+            config.link_repo(&app.canonical_key, "acme/tool".into(), None);
+        }
+        config.write().unwrap();
+        drop(config);
+        let snap: InventorySnapshot = serde_json::from_value(serde_json::json!({"schema_version": SCHEMA_VERSION, "scanned_at": Utc::now().to_rfc3339(),
+            "checked_at": null, "min_release_age_days": 3, "winget_error": null, "warnings": [], "apps": []})).unwrap();
+        InventoryStore::new(paths.inventory_path()).save(&InventorySnapshot { apps: vec![mine.clone(), other], ..snap }).unwrap();
+        let mut cache = ApiCache::default();
+        for (key, name) in [("acme/tool", "acme/tool"), ("acme/tool#cli", "acme/tool"), ("old/tool", "Acme/Tool"), ("acme/tools", "acme/tools")] {
+            let entry = serde_json::from_value(serde_json::json!({"full_name": name, "html_url": "", "include_prerelease": false, "repo_id": 1, "repo_fetched_at": Utc::now().to_rfc3339()})).unwrap();
+            cache.repos.insert(key.into(), entry);
+        }
+        CacheStore::new(paths.cache_path()).save(&cache).unwrap();
+
+        // 다른 설정만 고칠 때는 경고와 저장한 응답이 그대로이다.
+        let kept = save_config_and_refresh(&paths, edit_config(&paths, false).unwrap()).unwrap().unwrap();
+        assert!(kept.apps.iter().all(|a| a.github.as_ref().is_some_and(|g| g.repo_replaced && g.repo_id == Some(1))));
+
+        let mut config = edit_config(&paths, false).unwrap();
+        config.link_repo(&mine.canonical_key, "acme/tool".into(), None);
+        let linked = save_links_and_refresh(&paths, config, std::slice::from_ref(&mine.canonical_key)).unwrap().unwrap();
+        let link = |snap: &InventorySnapshot, name: &str| snap.apps.iter().find(|a| a.name == name).unwrap().github.clone().unwrap();
+        let again = link(&linked, "mine");
+        assert_eq!((again.repo_id, again.repo_replaced, again.owner_changed, again.original_full_name.clone()), (None, false, false, None));
+        assert!(link(&linked, "other").repo_replaced, "다시 연결하지 않은 프로그램에는 계속 알린다.");
+        assert_eq!(CacheStore::new(paths.cache_path()).load().unwrap().repos.into_keys().collect::<Vec<_>>(), ["acme/tools"]);
+
+        let seen = |id: u64| RepoCheckOutcome { repo_id: Some(id), resolved_full_name: Some("acme/tool".into()), ..Default::default() };
+        let now = follow_repo(again, &seen(2));
+        assert_eq!((now.repo_id, now.owner_changed), (Some(2), false));
+        assert!(follow_repo(now, &seen(3)).repo_replaced, "그 뒤에 또 바뀌면 다시 알린다.");
     }
 
     /// 저장소를 바꾸면 winget의 새 버전이 바로 사라지고, 사용자가 winget을 다시 고르면 되돌아온다. 이전 버전이 저장한 목록도 열 때 고쳐진다.

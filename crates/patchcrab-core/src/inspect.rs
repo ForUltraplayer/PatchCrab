@@ -4,7 +4,7 @@
 //! 읽기만 하고 아무것도 받거나 실행하지 않는다. 서명은 파일을 받아야 확인할 수 있어 설치할 때 확인한다.
 
 use crate::detect::zone::{self, GitHubUrlMatch, same_program_name};
-use crate::github::{AdvisoryFetch, GitHubClient, RepoFacts};
+use crate::github::{AdvisoryFetch, GitHubClient, RepoFacts, is_tag_name};
 use crate::message::Message;
 use crate::model::{AppConfig, AppEntry, InstallScope, InventorySnapshot, LookupError, ReleaseAsset, ReleaseInfo, SCHEMA_VERSION};
 use crate::state::{AppPaths, CacheStore, InventoryStore};
@@ -42,7 +42,12 @@ impl RepoTarget {
             [_, _, "releases", "download", tag, _] => Some(tag.to_string()),
             _ => None,
         };
-        Ok(Self { owner, repo, tag: tag.map(|tag| percent_decode(&tag)), package: None })
+        let tag = tag.map(|tag| percent_decode(&tag));
+        // 주소를 풀면 다른 저장소를 가리키는 태그가 든 링크는 읽지 않는다.
+        if tag.as_deref().is_some_and(|tag| !is_tag_name(tag)) {
+            return Err(invalid());
+        }
+        Ok(Self { owner, repo, tag, package: None })
     }
 
     pub fn full_name(&self) -> String {

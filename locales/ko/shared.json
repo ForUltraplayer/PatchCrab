@@ -934,7 +934,7 @@
   "core.step_review_findings": "확인한 내용을 사용자에게 보여 주고 설치해도 되는지 물어보세요.",
   "core.step_make_plan": "동의를 받으면 설치 계획을 만드세요.",
   "core.step_install_as_installer": "설치 파일 실행에 동의를 받으면 설치 계획을 다시 만드세요.",
-  "core.step_use_portable_file": "설치 파일을 실행하지 않으려면 무설치 파일로 계획을 만드세요: {file}",
+  "core.step_try_other_file": "이 설치 파일을 실행하지 않으려면 같은 릴리스의 다른 파일을 확인하세요: {file}",
   "core.step_choose_asset": "배포 파일 목록에서 하나를 골라 다시 실행하세요.",
   "core.step_use_similar_tag": "{tag} 릴리스 확인",
   "core.step_show_plan": "계획과 필요한 확인 항목을 사용자에게 보여 주고 승인을 받으세요.",

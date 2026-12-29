@@ -38,8 +38,8 @@ export function needsConfirmation(result: Pick<InstallResult | SelfUpdateResult,
 }
 
 /** 무설치로 고른 파일이 설치 파일로 밝혀진 결과. 실행하지 않았으므로 설치 파일로 새 계획을 만들어 확인받는다. */
-export function foundInstaller(result: Pick<InstallResult, "block_code" | "artifact_name" | "portable_asset">): { file: string; zip: string | null } | null {
-  return result.block_code === "asset_is_installer" && result.artifact_name ? { file: result.artifact_name, zip: result.portable_asset ?? null } : null;
+export function foundInstaller(result: Pick<InstallResult, "block_code" | "artifact_name">): string | null {
+  return result.block_code === "asset_is_installer" ? result.artifact_name : null;
 }
 
 /** 저장소와 릴리스, 설치 이유는 그대로 두고 파일과 설치 방법만 바꾼 계획의 요청. 폴더는 설치 파일에 쓸 수 없어 넣지 않는다. */

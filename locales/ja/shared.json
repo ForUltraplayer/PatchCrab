@@ -934,7 +934,7 @@
   "core.step_review_findings": "確認結果をユーザーに見せ、インストールしてよいか確認してください。",
   "core.step_make_plan": "同意を得たら、インストール計画を作成してください。",
   "core.step_install_as_installer": "インストーラーの実行に同意を得たら、インストール計画を作り直してください。",
-  "core.step_use_portable_file": "インストーラーを実行しない場合は、ポータブル版のファイルで計画を作成してください: {file}",
+  "core.step_try_other_file": "このインストーラーを実行しない場合は、同じリリースの別のファイルを確認してください: {file}",
   "core.step_choose_asset": "一覧からファイルを選び、もう一度実行してください。",
   "core.step_use_similar_tag": "リリース {tag} を確認",
   "core.step_show_plan": "計画と必要な確認項目をユーザーに見せ、承認を得てください。",
