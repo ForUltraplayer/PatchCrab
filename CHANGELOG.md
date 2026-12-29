@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
+0.2.0 정식 버전입니다. GitHub 주소로 새 프로그램을 설치하고, PatchCrab 자신도 업데이트할 수 있습니다.
+
+- GitHub 주소로 저장소를 확인하고 새 프로그램을 설치합니다(`pcrab inspect`, `pcrab install`). 설치하기 전에 계획과 위험을 보여 주고, 설치하면 바로 목록에 등록합니다.
+- 프로그램을 설치한 이유와 설치한 뒤 바꾼 설정을 기록합니다(`pcrab setup-log`).
+- AI 에이전트가 따를 안내를 넣었습니다(`pcrab agent-guide`).
+- PatchCrab이 스스로 업데이트합니다(`pcrab self-update`). 무설치 ZIP과 AppImage는 바꾸지 못하면 이전 파일로 되돌립니다. 저절로 업데이트하지는 않습니다.
+- 정해진 간격으로 새 버전을 확인해 알립니다(`pcrab background`). 직접 켜기 전에는 꺼져 있습니다.
+- 목록을 상태순, 이름순, 최근 설치 · 추가순으로 정렬합니다.
+- 앱을 다시 켠 뒤에도 받던 파일을 이어받습니다.
+- 설치에 실패하면 종료 코드와 설치 로그에서 이유를 찾아 알려 줍니다.
+- 새 화면과 안내 문구는 한국어, 영어, 일본어로 표시합니다. 사용 안내(한국어, 영어)에 새 기능을 더했습니다.
+
+0.2.0-rc.1 이후 바뀐 점
+
 - Windows에서 백그라운드 확인 예약을 계정마다 따로 등록합니다. 다른 계정이 먼저 켠 PC에서도 켤 수 있고, 실패하면 어느 단계에서 왜 실패했는지 보여 줍니다.
 - 백그라운드 확인을 끈 뒤 예약이 실제로 없어졌는지 확인하고, 남아 있거나 확인하지 못하면 알립니다.
 - 자체 업데이트가 도중에 꺼져도 앱이 남습니다. 앱을 열거나 `pcrab self-update`를 실행하면 되돌리고, 알 수 없는 파일이 있으면 지우지 않습니다.
@@ -17,6 +33,30 @@
 - 공식 릴리스가 아닌 빌드는 화면과 `pcrab --version`에 `dev`와 커밋을 표시합니다.
 - 시험판 `deb`는 이제 정식판보다 낮은 버전으로 등록됩니다.
 
+시험판: Windows 11 ARM64, Linux(Ubuntu 24.04).
+
+알려진 점
+
+- `deb`로 설치한 0.2.0-rc.1은 0.2.0으로 스스로 업데이트하지 못합니다. 게시한 0.2.0-rc.1 `deb`는 위 변경 전에 만든 파일이라, Debian 패키지 규칙이 이 버전을 0.2.0보다 높게 보기 때문입니다. `sudo apt-get install --allow-downgrades ./PatchCrab_0.2.0_linux_<x64 또는 arm64>.deb`로 설치하세요.
+- 0.1.0은 스스로 업데이트하지 못하므로, 0.2.0은 릴리스 페이지에서 받아 설치합니다.
+- 코드 서명이 없어 Windows가 경고할 수 있습니다. 실행하기 전에 `SHA256SUMS.txt`와 비교하세요.
+- GitHub CLI로 로그인하지 않으면 한 시간에 저장소 약 30개까지 확인할 수 있습니다.
+- 영어와 일본어 번역은 원어민 검토를 받지 않았습니다.
+
+The final 0.2.0 release. You can install new apps from a GitHub address, and PatchCrab can update itself.
+
+- Checks a GitHub repository and installs its app (`pcrab inspect`, `pcrab install`). You see the plan and its risks first, and the app is added to your list right away.
+- Keeps why an app was installed and what was set up afterwards (`pcrab setup-log`).
+- Includes a guide for AI agents (`pcrab agent-guide`).
+- PatchCrab can update itself (`pcrab self-update`). The portable ZIP and AppImage restore the previous files if replacing them fails. It never updates on its own.
+- Can check for new versions on a schedule and notify you (`pcrab background`). Off until you turn it on.
+- Sorts the list by status, by name, or by most recently installed or added.
+- Resumes downloads after the app is restarted.
+- Finds the reason for a failed install in its exit code and log.
+- New screens and messages are available in English, Korean, and Japanese. The user guides (English and Korean) cover the new features.
+
+Changes since 0.2.0-rc.1
+
 - On Windows, each account now has its own background check schedule. You can turn it on even if another account did first, and if it fails, you see which step failed and why.
 - After you turn off the background check, PatchCrab makes sure the schedule is gone and tells you if it isn't or can't be confirmed.
 - The app survives an interrupted self-update. Opening the app or running `pcrab self-update` restores it, and files PatchCrab doesn't recognize are never deleted.
@@ -29,6 +69,16 @@
 - Settings you change during a background check are no longer lost.
 - Builds that aren't official releases show `dev` and the commit in the app and in `pcrab --version`.
 - Pre-release `deb` packages now rank below the final version.
+
+Previews: Windows 11 ARM64 and Linux (Ubuntu 24.04).
+
+Known issues
+
+- A `deb` install of 0.2.0-rc.1 can't update itself to 0.2.0. The published 0.2.0-rc.1 `deb` was built before that change, so Debian package rules rank it above 0.2.0. Install it with `sudo apt-get install --allow-downgrades ./PatchCrab_0.2.0_linux_<x64 or arm64>.deb`.
+- 0.1.0 can't update itself, so download 0.2.0 from the releases page.
+- There is no code signature, so Windows may show a warning. Compare the file with `SHA256SUMS.txt` before you run it.
+- Without signing in with GitHub CLI, about 30 repositories can be checked per hour.
+- The English and Japanese translations haven't been reviewed by native speakers.
 
 ## [0.2.0-rc.1] - 2026-12-29
 
