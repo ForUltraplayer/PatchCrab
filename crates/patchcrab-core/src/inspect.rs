@@ -543,7 +543,8 @@ fn next_steps(
 ) -> Vec<NextStep> {
     let asset = options.asset.as_ref().map(|name| format!(" --asset {}", quoted(name))).unwrap_or_default();
     let form = options.form.map(|form| format!(" --as {}", form.option())).unwrap_or_default();
-    let prerelease = if options.include_prerelease { " --prerelease" } else { "" };
+    let repo_id = options.expected_repo_id.map(|id| format!(" --repo-id {id}")).unwrap_or_default();
+    let prerelease = format!("{}{repo_id}", if options.include_prerelease { " --prerelease" } else { "" });
     let command = format!("{} install {}{asset}{form}{prerelease}", product::COMMAND, target.arguments());
     if let Some(app) = present {
         return vec![NextStep::new(msg!(StepUpdateInstead), Some(format!("{} update {}", product::COMMAND, app.app_id)))];

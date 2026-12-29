@@ -44,6 +44,8 @@ const EXAMPLES: &[&str] = &[
     "ignore sample-app-1a2b3c4d --json",
     "pin sample-app-1a2b3c4d --reason \"{note}\" --json",
     "pin sample-app-1a2b3c4d --undo --json",
+    "discover --feed popular --json",
+    "discover --category developer --platform linux --query editor --json",
     "releases owner/repo --json",
     "releases sample-app-1a2b3c4d --prerelease --json",
     "inspect https://github.com/owner/repo --json",

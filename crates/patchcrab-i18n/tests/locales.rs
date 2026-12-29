@@ -4,6 +4,7 @@
 use patchcrab_core::message::MessageCode;
 use patchcrab_core::model::*;
 use patchcrab_core::update::backup::HistoryOutcome;
+use patchcrab_core::catalog::{Category, PackageForm};
 use patchcrab_core::msg;
 use patchcrab_core::releases::Relation;
 use patchcrab_core::update::runner::{NotRunReason, UpdateMethod, VerificationKind};
@@ -311,6 +312,9 @@ fn every_core_code_has_text_in_every_language() {
     // 화면과 CLI가 함께 쓰는 묶음
     let shared = [
         ("pin_state", all!(PinState { Current, UpdateAvailable, SecurityFix, Mismatch })),
+        ("category", all!(Category { Productivity, Developer, Media, Utilities, System, Network, Security, Other })),
+        // 이 버전이 모르는 형식은 목록을 읽을 때 뺀다.
+        ("package_form", codes(&[PackageForm::Installer, PackageForm::Portable, PackageForm::AppImage, PackageForm::Deb])),
         ("relation", all!(Relation { Older, Installed, Newer })),
         ("status", all!(AppStatus { Outdated, Recent, NeedsCheck, UpToDate, Untracked, Ignored })),
         ("status_code", status_code),

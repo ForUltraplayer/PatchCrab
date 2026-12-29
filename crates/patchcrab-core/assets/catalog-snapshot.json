@@ -1,0 +1,1200 @@
+{
+ "schema_version": "1",
+ "generated_at": "2026-12-29T07:39:39Z",
+ "expires_at": "2027-01-28T07:39:39Z",
+ "feeds": {
+  "trending": [],
+  "new_releases": [
+   13807606,
+   205042455,
+   134017286,
+   377496562,
+   184456251,
+   79162682,
+   41215835,
+   340181518,
+   7377936,
+   699532645,
+   212613049,
+   340547520,
+   578822531,
+   115446081,
+   16408992,
+   299354207
+  ],
+  "popular": [
+   184456251,
+   299354207,
+   578822531,
+   16408992,
+   340547520,
+   699532645,
+   14712850,
+   13807606,
+   134017286,
+   246335987,
+   13233158,
+   377496562,
+   53631945,
+   130464961,
+   79162682,
+   542284380
+  ]
+ },
+ "removed": [],
+ "entries": [
+  {
+   "repo_id": 79162682,
+   "repo": "laurent22/joplin",
+   "name": "joplin",
+   "description": "Joplin - the privacy-focused note taking app with sync capabilities for Windows, macOS, Linux, Android and iOS.",
+   "blurbs": {
+    "en": "Notes and to-dos in Markdown, with sync and end-to-end encryption",
+    "ko": "마크다운으로 쓰는 메모와 할 일. 기기 간 동기화와 종단 간 암호화 지원",
+    "ja": "Markdown で書くノートと ToDo。同期とエンドツーエンド暗号化に対応"
+   },
+   "category": "productivity",
+   "kind": "app",
+   "stars": 57872,
+   "created_at": "2017-01-16T21:49:41Z",
+   "latest_tag": "v3.7.27",
+   "latest_published_at": "2026-12-20T20:51:45Z",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "appimage",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://joplinapp.org"
+  },
+  {
+   "repo_id": 266231149,
+   "repo": "logseq/logseq",
+   "name": "logseq",
+   "description": "A privacy-first, open-source platform for knowledge management and collaboration. Download link:  http://github.com/logseq/logseq/releases. roadmap: https://logseq.io/p/NX4mc_ggEV",
+   "blurbs": {
+    "en": "Outliner for linked notes and personal knowledge",
+    "ko": "메모를 서로 연결해 정리하는 아웃라이너",
+    "ja": "ノート同士をつないで整理するアウトライナー"
+   },
+   "category": "productivity",
+   "kind": "app",
+   "stars": 46115,
+   "created_at": "2020-05-23T00:06:06Z",
+   "latest_tag": "2.0.4",
+   "latest_published_at": "2026-12-04T15:04:03Z",
+   "license": "AGPL-3.0",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "appimage"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://logseq.com"
+  },
+  {
+   "repo_id": 377496562,
+   "repo": "AppFlowy-IO/AppFlowy",
+   "name": "AppFlowy",
+   "description": "Bring projects, wikis, and teams together with AI. AppFlowy is the AI collaborative workspace where you achieve more without losing control of your data. The leading open source Notion alternative.",
+   "blurbs": {
+    "en": "Workspace for documents, boards, and databases",
+    "ko": "문서, 보드, 데이터베이스를 한곳에서 다루는 작업 공간",
+    "ja": "ドキュメント、ボード、データベースをまとめて扱うワークスペース"
+   },
+   "category": "productivity",
+   "kind": "app",
+   "stars": 81049,
+   "created_at": "2021-06-16T12:56:48Z",
+   "latest_tag": "0.16.0",
+   "latest_published_at": "2026-12-23T00:41:54Z",
+   "license": "AGPL-3.0",
+   "platforms": [
+    "windows-x64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "appimage",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://appflowy.com"
+  },
+  {
+   "repo_id": 115446081,
+   "repo": "Zettlr/Zettlr",
+   "name": "Zettlr",
+   "description": "Your One-Stop Publication Workbench",
+   "blurbs": {
+    "en": "Markdown editor for academic writing, with citations",
+    "ko": "인용을 지원하는 학술 글쓰기용 마크다운 편집기",
+    "ja": "引用に対応した学術文書向けの Markdown エディター"
+   },
+   "category": "productivity",
+   "kind": "app",
+   "stars": 14079,
+   "created_at": "2017-12-26T18:34:19Z",
+   "latest_tag": "v4.11.1",
+   "latest_published_at": "2026-12-11T18:06:27Z",
+   "license": "GPL-3.0",
+   "platforms": [
+    "windows-x64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "appimage",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://www.zettlr.com"
+  },
+  {
+   "repo_id": 205326947,
+   "repo": "espanso/espanso",
+   "name": "espanso",
+   "description": "A Privacy-first, Cross-platform Text Expander written in Rust",
+   "blurbs": {
+    "en": "Expands short triggers into longer text in any app",
+    "ko": "짧은 약어를 어느 프로그램에서나 긴 문장으로 바꿔 입력",
+    "ja": "短い略語をどのアプリでも長い文章に展開"
+   },
+   "category": "productivity",
+   "kind": "app",
+   "stars": 15033,
+   "created_at": "2019-08-30T07:16:58Z",
+   "latest_tag": "v2.4.1",
+   "latest_published_at": "2026-09-02T17:17:57Z",
+   "license": "GPL-3.0",
+   "platforms": [
+    "windows-x64",
+    "linux-x64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "appimage",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://espanso.org"
+  },
+  {
+   "repo_id": 53631945,
+   "repo": "BurntSushi/ripgrep",
+   "name": "ripgrep",
+   "description": "ripgrep recursively searches directories for a regex pattern while respecting your gitignore",
+   "blurbs": {
+    "en": "Fast recursive text search that respects .gitignore",
+    "ko": ".gitignore를 따르는 빠른 텍스트 검색 명령",
+    "ja": ".gitignore に従う高速なテキスト検索コマンド"
+   },
+   "category": "developer",
+   "kind": "cli",
+   "stars": 71364,
+   "created_at": "2016-03-11T02:02:33Z",
+   "latest_tag": "16.0.0",
+   "latest_published_at": "2026-11-22T22:59:48Z",
+   "license": "Unlicense",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {}
+  },
+  {
+   "repo_id": 212613049,
+   "repo": "cli/cli",
+   "name": "cli",
+   "description": "GitHub’s official command line tool",
+   "blurbs": {
+    "en": "GitHub from the command line",
+    "ko": "터미널에서 쓰는 GitHub 공식 명령",
+    "ja": "ターミナルで使う GitHub 公式コマンド"
+   },
+   "category": "developer",
+   "kind": "cli",
+   "stars": 47890,
+   "created_at": "2019-10-03T15:24:53Z",
+   "latest_tag": "v2.108.0",
+   "latest_published_at": "2026-12-16T21:45:37Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://cli.github.com"
+  },
+  {
+   "repo_id": 134017286,
+   "repo": "jesseduffield/lazygit",
+   "name": "lazygit",
+   "description": "simple terminal UI for git commands",
+   "blurbs": {
+    "en": "Terminal interface for Git",
+    "ko": "터미널에서 화면을 보며 쓰는 Git 도구",
+    "ja": "ターミナルで画面を見ながら操作する Git ツール"
+   },
+   "category": "developer",
+   "kind": "cli",
+   "stars": 84792,
+   "created_at": "2018-05-19T00:53:06Z",
+   "latest_tag": "v0.69.0",
+   "latest_published_at": "2026-12-25T13:45:39Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {}
+  },
+  {
+   "repo_id": 16408992,
+   "repo": "neovim/neovim",
+   "name": "neovim",
+   "description": "Vim-fork focused on extensibility and usability",
+   "blurbs": {
+    "en": "Vim-based text editor built for extensibility",
+    "ko": "확장하기 쉬운 Vim 계열 텍스트 편집기",
+    "ja": "拡張しやすい Vim 系テキストエディター"
+   },
+   "category": "developer",
+   "kind": "cli",
+   "stars": 104641,
+   "created_at": "2014-01-31T13:39:22Z",
+   "latest_tag": "v0.13.0",
+   "latest_published_at": "2026-12-09T17:42:01Z",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "appimage"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://neovim.io"
+  },
+  {
+   "repo_id": 340547520,
+   "repo": "zed-industries/zed",
+   "name": "zed",
+   "description": "Code at the speed of thought – Zed is a high-performance, multiplayer code editor from the creators of Atom and Tree-sitter.",
+   "blurbs": {
+    "en": "Code editor with real-time collaboration",
+    "ko": "실시간 공동 작업을 지원하는 코드 편집기",
+    "ja": "リアルタイムの共同編集に対応したコードエディター"
+   },
+   "category": "developer",
+   "kind": "app",
+   "stars": 97794,
+   "created_at": "2021-02-20T03:01:06Z",
+   "latest_tag": "v1.33.0",
+   "latest_published_at": "2026-12-16T17:49:42Z",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://zed.dev"
+  },
+  {
+   "repo_id": 144590939,
+   "repo": "VSCodium/vscodium",
+   "name": "vscodium",
+   "description": "binary releases of VS Code without MS branding/telemetry/licensing",
+   "blurbs": {
+    "en": "VS Code builds without Microsoft telemetry",
+    "ko": "Microsoft 사용 정보 수집을 뺀 VS Code 빌드",
+    "ja": "Microsoft のテレメトリを除いた VS Code のビルド"
+   },
+   "category": "developer",
+   "kind": "app",
+   "stars": 34644,
+   "created_at": "2018-08-13T14:26:58Z",
+   "latest_tag": "1.143.17232",
+   "latest_published_at": "2026-10-28T08:54:31Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "appimage",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://vscodium.com"
+  },
+  {
+   "repo_id": 268424739,
+   "repo": "helix-editor/helix",
+   "name": "helix",
+   "description": "A post-modern modal text editor.",
+   "blurbs": {
+    "en": "Modal terminal editor with built-in language support",
+    "ko": "언어 지원이 내장된 터미널 편집기",
+    "ja": "言語サポートを内蔵したターミナルエディター"
+   },
+   "category": "developer",
+   "kind": "cli",
+   "stars": 47485,
+   "created_at": "2020-06-01T04:26:56Z",
+   "latest_tag": "25.07.1",
+   "latest_published_at": "2025-07-18T15:13:19Z",
+   "license": "MPL-2.0",
+   "platforms": [
+    "windows-x64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "appimage",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://helix-editor.com"
+  },
+  {
+   "repo_id": 130464961,
+   "repo": "sharkdp/bat",
+   "name": "bat",
+   "description": "A cat(1) clone with wings.",
+   "blurbs": {
+    "en": "cat with syntax highlighting and Git changes",
+    "ko": "구문 강조와 Git 변경 표시를 더한 cat",
+    "ja": "シンタックスハイライトと Git の変更表示を備えた cat"
+   },
+   "category": "developer",
+   "kind": "cli",
+   "stars": 61964,
+   "created_at": "2018-04-21T10:52:23Z",
+   "latest_tag": "v0.27.0",
+   "latest_published_at": "2026-11-28T07:21:06Z",
+   "license": "Apache-2.0",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {
+    "ja": "https://github.com/sharkdp/bat/blob/master/doc/README-ja.md",
+    "ko": "https://github.com/sharkdp/bat/blob/master/doc/README-ko.md"
+   }
+  },
+  {
+   "repo_id": 13807606,
+   "repo": "junegunn/fzf",
+   "name": "fzf",
+   "description": ":cherry_blossom: A command-line fuzzy finder",
+   "blurbs": {
+    "en": "Fuzzy finder for lists, files, and command history",
+    "ko": "목록, 파일, 명령 기록을 대충 입력해도 찾아 주는 검색 도구",
+    "ja": "一覧、ファイル、コマンド履歴をあいまい検索するツール"
+   },
+   "category": "developer",
+   "kind": "cli",
+   "stars": 85111,
+   "created_at": "2013-10-23T16:04:23Z",
+   "latest_tag": "v0.77.0",
+   "latest_published_at": "2026-12-26T15:57:30Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://junegunn.github.io/fzf/"
+  },
+  {
+   "repo_id": 542284380,
+   "repo": "usebruno/bruno",
+   "name": "bruno",
+   "description": "Opensource IDE For Exploring and Testing API's (lightweight alternative to Postman/Insomnia)",
+   "blurbs": {
+    "en": "API client that keeps requests as files in your project",
+    "ko": "요청을 프로젝트 안의 파일로 저장하는 API 클라이언트",
+    "ja": "リクエストをプロジェクト内のファイルに保存する API クライアント"
+   },
+   "category": "developer",
+   "kind": "app",
+   "stars": 49064,
+   "created_at": "2022-09-27T20:51:45Z",
+   "latest_tag": "v4.4.0",
+   "latest_published_at": "2026-11-24T17:37:49Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "appimage",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {
+    "ja": "https://github.com/usebruno/bruno/blob/main/docs/readme/readme_ja.md",
+    "ko": "https://github.com/usebruno/bruno/blob/main/docs/readme/readme_kr.md"
+   },
+   "homepage": "https://www.usebruno.com/"
+  },
+  {
+   "repo_id": 699532645,
+   "repo": "astral-sh/uv",
+   "name": "uv",
+   "description": "An extremely fast Python package and project manager, written in Rust.",
+   "blurbs": {
+    "en": "Python package and project manager",
+    "ko": "Python 패키지와 프로젝트 관리 도구",
+    "ja": "Python のパッケージとプロジェクトを管理するツール"
+   },
+   "category": "developer",
+   "kind": "cli",
+   "stars": 94018,
+   "created_at": "2023-10-02T20:24:11Z",
+   "latest_tag": "0.14.0",
+   "latest_published_at": "2026-12-17T22:59:47Z",
+   "license": "Apache-2.0",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://docs.astral.sh/uv"
+  },
+  {
+   "repo_id": 13233158,
+   "repo": "obsproject/obs-studio",
+   "name": "obs-studio",
+   "description": "OBS Studio - Free and open source software for live streaming and screen recording",
+   "blurbs": {
+    "en": "Screen recording and live streaming",
+    "ko": "화면 녹화와 실시간 방송",
+    "ja": "画面録画とライブ配信"
+   },
+   "category": "media",
+   "kind": "app",
+   "stars": 81931,
+   "created_at": "2013-10-01T02:40:31Z",
+   "latest_tag": "33.0.3",
+   "latest_published_at": "2026-11-22T02:06:35Z",
+   "license": "GPL-2.0",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://obsproject.com"
+  },
+  {
+   "repo_id": 41215835,
+   "repo": "HandBrake/HandBrake",
+   "name": "HandBrake",
+   "description": "HandBrake's development repository ",
+   "blurbs": {
+    "en": "Converts video to widely supported formats",
+    "ko": "영상을 널리 쓰는 형식으로 변환",
+    "ja": "動画を一般的な形式に変換"
+   },
+   "category": "media",
+   "kind": "app",
+   "stars": 25633,
+   "created_at": "2015-08-22T16:32:28Z",
+   "latest_tag": "1.12.0",
+   "latest_published_at": "2026-12-20T19:02:19Z",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64"
+   ],
+   "forms": [
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://handbrake.fr"
+  },
+  {
+   "repo_id": 72343657,
+   "repo": "mifi/lossless-cut",
+   "name": "lossless-cut",
+   "description": "The swiss army knife of lossless video/audio editing",
+   "blurbs": {
+    "en": "Cuts video and audio without re-encoding",
+    "ko": "다시 인코딩하지 않고 영상과 소리를 자르는 도구",
+    "ja": "再エンコードせずに動画と音声をカット"
+   },
+   "category": "media",
+   "kind": "app",
+   "stars": 47741,
+   "created_at": "2016-10-30T10:49:56Z",
+   "latest_tag": "v3.70.2",
+   "latest_published_at": "2026-10-28T06:48:01Z",
+   "license": "GPL-2.0",
+   "platforms": [
+    "linux-x64"
+   ],
+   "forms": [
+    "appimage"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://losslesscut.app/"
+  },
+  {
+   "repo_id": 7377936,
+   "repo": "d2phap/ImageGlass",
+   "name": "ImageGlass",
+   "description": "🏞 A fast, open-source, modern image viewer for 90+ formats – including WEBP, GIF, SVG, AVIF, JXL, HEIC and more – built for smooth browsing across Windows, macOS, and Linux.",
+   "blurbs": {
+    "en": "Image viewer that supports many formats",
+    "ko": "여러 형식을 지원하는 이미지 뷰어",
+    "ja": "多くの形式に対応した画像ビューアー"
+   },
+   "category": "media",
+   "kind": "app",
+   "stars": 15515,
+   "created_at": "2012-12-30T16:13:14Z",
+   "latest_tag": "10.1.0.1221",
+   "latest_published_at": "2026-12-18T15:56:55Z",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "appimage"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://imageglass.org"
+  },
+  {
+   "repo_id": 90902132,
+   "repo": "flameshot-org/flameshot",
+   "name": "flameshot",
+   "description": "Powerful yet simple to use screenshot software :desktop_computer: :camera_flash:",
+   "blurbs": {
+    "en": "Screenshots with built-in annotation",
+    "ko": "바로 표시와 글을 넣을 수 있는 화면 캡처",
+    "ja": "その場で書き込みができるスクリーンショット"
+   },
+   "category": "media",
+   "kind": "app",
+   "stars": 32033,
+   "created_at": "2017-05-10T19:44:51Z",
+   "latest_tag": "v15.0.0",
+   "latest_published_at": "2026-11-07T16:42:38Z",
+   "license": "GPL-3.0",
+   "platforms": [
+    "windows-x64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "appimage"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://flameshot.org"
+  },
+  {
+   "repo_id": 13428264,
+   "repo": "ShareX/ShareX",
+   "name": "ShareX",
+   "description": "ShareX is a free and open-source application that enables users to capture or record any area of their screen with a single keystroke. It also supports uploading images, text, and various file types to a wide range of destinations.",
+   "blurbs": {
+    "en": "Screen capture, recording, and file sharing",
+    "ko": "화면 캡처, 녹화, 파일 공유",
+    "ja": "画面キャプチャ、録画、ファイル共有"
+   },
+   "category": "media",
+   "kind": "app",
+   "stars": 42807,
+   "created_at": "2013-10-08T23:32:10Z",
+   "latest_tag": "v22.5.0",
+   "latest_published_at": "2026-11-26T18:27:47Z",
+   "license": "GPL-3.0",
+   "platforms": [
+    "windows-x64"
+   ],
+   "forms": [
+    "installer",
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://getsharex.com"
+  },
+  {
+   "repo_id": 184456251,
+   "repo": "microsoft/PowerToys",
+   "name": "PowerToys",
+   "description": "Microsoft PowerToys is a collection of utilities that supercharge productivity and customization on Windows",
+   "blurbs": {
+    "en": "Extra Windows tools from Microsoft",
+    "ko": "Microsoft가 만든 Windows 추가 도구 모음",
+    "ja": "Microsoft 製の Windows 追加ツール集"
+   },
+   "category": "utilities",
+   "kind": "app",
+   "stars": 143196,
+   "created_at": "2019-05-01T17:44:02Z",
+   "latest_tag": "v0.103.3551",
+   "latest_published_at": "2026-12-22T08:01:18Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {}
+  },
+  {
+   "repo_id": 257526212,
+   "repo": "Flow-Launcher/Flow.Launcher",
+   "name": "Flow.Launcher",
+   "description": ":mag: Quick file search & app launcher for Windows with community-made plugins",
+   "blurbs": {
+    "en": "Keyboard launcher for apps, files, and plugins",
+    "ko": "키보드로 프로그램과 파일을 여는 실행기. 플러그인 지원",
+    "ja": "キーボードでアプリやファイルを開くランチャー。プラグイン対応"
+   },
+   "category": "utilities",
+   "kind": "app",
+   "stars": 16488,
+   "created_at": "2020-04-21T08:12:15Z",
+   "latest_tag": "v2.1.4",
+   "latest_published_at": "2026-09-20T11:11:21Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64"
+   ],
+   "forms": [
+    "installer",
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://flowlauncher.com"
+  },
+  {
+   "repo_id": 88064357,
+   "repo": "QL-Win/QuickLook",
+   "name": "QuickLook",
+   "description": "Bring macOS “Quick Look” feature to Windows",
+   "blurbs": {
+    "en": "Previews files with the space bar",
+    "ko": "스페이스 바로 파일 미리 보기",
+    "ja": "スペースキーでファイルをプレビュー"
+   },
+   "category": "utilities",
+   "kind": "app",
+   "stars": 26541,
+   "created_at": "2017-04-12T14:57:38Z",
+   "latest_tag": "4.6.0",
+   "latest_published_at": "2026-11-30T16:48:16Z",
+   "license": "GPL-3.0",
+   "platforms": [
+    "windows-x64"
+   ],
+   "forms": [
+    "installer",
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://quicklook.fluenteam.app"
+  },
+  {
+   "repo_id": 246335987,
+   "repo": "ventoy/Ventoy",
+   "name": "Ventoy",
+   "description": "A new bootable USB solution.",
+   "blurbs": {
+    "en": "Makes a USB drive that boots ISO files directly",
+    "ko": "ISO 파일을 그대로 부팅하는 USB 만들기",
+    "ja": "ISO ファイルを直接起動できる USB を作成"
+   },
+   "category": "utilities",
+   "kind": "app",
+   "stars": 82665,
+   "created_at": "2020-03-10T15:19:19Z",
+   "latest_tag": "v1.1.19",
+   "latest_published_at": "2026-12-04T11:46:38Z",
+   "license": "GPL-3.0",
+   "platforms": [
+    "windows-x64",
+    "linux-x64"
+   ],
+   "forms": [
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://www.ventoy.net"
+  },
+  {
+   "repo_id": 1076980,
+   "repo": "peazip/PeaZip",
+   "name": "PeaZip",
+   "description": "Free Zip / Unzip software and Rar file extractor. Cross-platform file and archive manager. Features volume spanning, compression, authenticated encryption. Supports 7Z, 7-Zip sfx, ACE, ARJ, Brotli, BZ2, CAB, CHM, CPIO, DEB, GZ, ISO, JAR, LHA/LZH, NSIS, OOo, PAQ/LPAQ, PEA, QUAD, RAR, RPM, split, TAR, Z, ZIP, ZIPX, Zstandard.",
+   "blurbs": {
+    "en": "Archive manager for ZIP, 7Z, TAR, and more",
+    "ko": "ZIP, 7Z, TAR 등을 다루는 압축 프로그램",
+    "ja": "ZIP、7Z、TAR などに対応した圧縮・解凍ソフト"
+   },
+   "category": "utilities",
+   "kind": "app",
+   "stars": 8374,
+   "created_at": "2010-11-13T08:47:03Z",
+   "latest_tag": "11.5.0",
+   "latest_published_at": "2026-12-05T08:14:24Z",
+   "license": "LGPL-3.0",
+   "platforms": [
+    "windows-x64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://peazip.github.io"
+  },
+  {
+   "repo_id": 578822531,
+   "repo": "localsend/localsend",
+   "name": "localsend",
+   "description": "An open-source cross-platform alternative to AirDrop",
+   "blurbs": {
+    "en": "Sends files to nearby devices without the internet",
+    "ko": "인터넷 없이 가까운 기기로 파일 보내기",
+    "ja": "インターネットなしで近くのデバイスにファイルを送信"
+   },
+   "category": "network",
+   "kind": "app",
+   "stars": 107052,
+   "created_at": "2022-12-16T00:46:07Z",
+   "latest_tag": "v1.19.1",
+   "latest_published_at": "2026-12-12T13:22:09Z",
+   "license": "Apache-2.0",
+   "platforms": [
+    "windows-x64",
+    "linux-x64"
+   ],
+   "forms": [
+    "portable",
+    "appimage",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://localsend.org"
+  },
+  {
+   "repo_id": 299354207,
+   "repo": "rustdesk/rustdesk",
+   "name": "rustdesk",
+   "description": "An open-source remote desktop application designed for self-hosting, as an alternative to TeamViewer.",
+   "blurbs": {
+    "en": "Remote desktop that you can host yourself",
+    "ko": "직접 서버를 둘 수 있는 원격 데스크톱",
+    "ja": "自分でサーバーを用意できるリモートデスクトップ"
+   },
+   "category": "network",
+   "kind": "app",
+   "stars": 138278,
+   "created_at": "2020-09-28T15:36:08Z",
+   "latest_tag": "1.5.5",
+   "latest_published_at": "2026-12-08T11:40:02Z",
+   "license": "AGPL-3.0",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "appimage",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {
+    "ja": "https://github.com/rustdesk/rustdesk/blob/master/docs/README-JP.md",
+    "ko": "https://github.com/rustdesk/rustdesk/blob/master/docs/README-KR.md"
+   },
+   "homepage": "https://rustdesk.com"
+  },
+  {
+   "repo_id": 14712850,
+   "repo": "syncthing/syncthing",
+   "name": "syncthing",
+   "description": "Open Source Continuous File Synchronization",
+   "blurbs": {
+    "en": "Syncs folders directly between your devices",
+    "ko": "기기끼리 폴더를 직접 동기화",
+    "ja": "デバイス間でフォルダーを直接同期"
+   },
+   "category": "network",
+   "kind": "cli",
+   "stars": 92293,
+   "created_at": "2013-11-26T09:48:21Z",
+   "latest_tag": "v2.2.0",
+   "latest_published_at": "2026-12-08T10:17:33Z",
+   "license": "MPL-2.0",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://syncthing.net/"
+  },
+  {
+   "repo_id": 474961035,
+   "repo": "fujiapple852/trippy",
+   "name": "trippy",
+   "description": "A network diagnostic tool ",
+   "blurbs": {
+    "en": "Network diagnosis that combines traceroute and ping",
+    "ko": "traceroute와 ping을 합친 네트워크 진단 도구",
+    "ja": "traceroute と ping を組み合わせたネットワーク診断ツール"
+   },
+   "category": "network",
+   "kind": "cli",
+   "stars": 8304,
+   "created_at": "2022-03-28T10:56:29Z",
+   "latest_tag": "0.13.0",
+   "latest_published_at": "2025-05-05T12:35:13Z",
+   "license": "Apache-2.0",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "deb"
+   ],
+   "has_digest": false,
+   "localized_readmes": {},
+   "homepage": "https://trippy.rs"
+  },
+  {
+   "repo_id": 52729242,
+   "repo": "keepassxreboot/keepassxc",
+   "name": "keepassxc",
+   "description": "KeePassXC is a cross-platform community-driven port of the Windows application “KeePass Password Safe”.",
+   "blurbs": {
+    "en": "Password manager that stores everything in a local file",
+    "ko": "비밀번호를 PC의 파일에 저장하는 관리 프로그램",
+    "ja": "パスワードを PC 上のファイルに保存する管理アプリ"
+   },
+   "category": "security",
+   "kind": "app",
+   "stars": 30934,
+   "created_at": "2016-02-28T15:52:40Z",
+   "latest_tag": "2.8.0",
+   "latest_published_at": "2026-10-21T21:57:23Z",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "appimage"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://keepassxc.org/"
+  },
+  {
+   "repo_id": 187403699,
+   "repo": "FiloSottile/age",
+   "name": "age",
+   "description": "A simple, modern and secure encryption tool (and Go library) with small explicit keys, no config options, and UNIX-style composability.",
+   "blurbs": {
+    "en": "Simple file encryption",
+    "ko": "간단한 파일 암호화 도구",
+    "ja": "シンプルなファイル暗号化ツール"
+   },
+   "category": "security",
+   "kind": "cli",
+   "stars": 25141,
+   "created_at": "2019-05-18T20:44:54Z",
+   "latest_tag": "v1.4.0",
+   "latest_published_at": "2026-12-01T14:22:08Z",
+   "license": "BSD-3-Clause",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://age-encryption.org"
+  },
+  {
+   "repo_id": 119190187,
+   "repo": "gitleaks/gitleaks",
+   "name": "gitleaks",
+   "description": "Find secrets with Gitleaks 🔑",
+   "blurbs": {
+    "en": "Finds secrets committed to Git repositories",
+    "ko": "Git 저장소에 들어간 비밀 값 찾기",
+    "ja": "Git リポジトリに含まれた秘密情報を検出"
+   },
+   "category": "security",
+   "kind": "cli",
+   "stars": 32223,
+   "created_at": "2018-01-27T18:19:31Z",
+   "latest_tag": "v8.30.1",
+   "latest_published_at": "2026-03-21T02:17:58Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://gitleaks.io"
+  },
+  {
+   "repo_id": 61176492,
+   "repo": "lostindark/DriverStoreExplorer",
+   "name": "DriverStoreExplorer",
+   "description": "Driver Store Explorer",
+   "blurbs": {
+    "en": "Lists and removes stored Windows driver packages",
+    "ko": "Windows에 저장된 드라이버 패키지 조회와 삭제",
+    "ja": "Windows に保存されたドライバーパッケージの表示と削除"
+   },
+   "category": "system",
+   "kind": "app",
+   "stars": 12477,
+   "created_at": "2016-06-15T04:03:33Z",
+   "latest_tag": "v1.0.75",
+   "latest_published_at": "2026-11-06T06:57:49Z",
+   "license": "GPL-2.0",
+   "platforms": [
+    "windows-x64"
+   ],
+   "forms": [
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {
+    "ja": "https://github.com/lostindark/DriverStoreExplorer/blob/master/README_JA.md",
+    "ko": "https://github.com/lostindark/DriverStoreExplorer/blob/master/README_KO.md"
+   }
+  },
+  {
+   "repo_id": 99942769,
+   "repo": "LibreHardwareMonitor/LibreHardwareMonitor",
+   "name": "LibreHardwareMonitor",
+   "description": "Libre Hardware Monitor is free software that can monitor the temperature sensors, fan speeds, voltages, load and clock speeds of your computer.",
+   "blurbs": {
+    "en": "Shows temperatures, fan speeds, and voltages",
+    "ko": "온도, 팬 속도, 전압 표시",
+    "ja": "温度、ファン速度、電圧を表示"
+   },
+   "category": "system",
+   "kind": "app",
+   "stars": 9771,
+   "created_at": "2017-08-10T16:19:30Z",
+   "latest_tag": "v0.9.6",
+   "latest_published_at": "2026-02-14T11:44:20Z",
+   "license": "MPL-2.0",
+   "platforms": [
+    "windows-x64"
+   ],
+   "forms": [
+    "portable"
+   ],
+   "has_digest": true,
+   "localized_readmes": {}
+  },
+  {
+   "repo_id": 205042455,
+   "repo": "ClementTsang/bottom",
+   "name": "bottom",
+   "description": "Yet another cross-platform graphical process/system monitor.",
+   "blurbs": {
+    "en": "System monitor for the terminal",
+    "ko": "터미널에서 보는 시스템 모니터",
+    "ja": "ターミナルで使うシステムモニター"
+   },
+   "category": "system",
+   "kind": "cli",
+   "stars": 14483,
+   "created_at": "2019-08-28T23:43:30Z",
+   "latest_tag": "0.16.1",
+   "latest_published_at": "2026-12-25T21:36:59Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "installer",
+    "portable",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {},
+   "homepage": "https://bottom.pages.dev"
+  },
+  {
+   "repo_id": 340181518,
+   "repo": "fastfetch-cli/fastfetch",
+   "name": "fastfetch",
+   "description": "A maintained, feature-rich and performance oriented, neofetch like system information tool.",
+   "blurbs": {
+    "en": "Shows system information in the terminal",
+    "ko": "터미널에 시스템 정보 표시",
+    "ja": "ターミナルにシステム情報を表示"
+   },
+   "category": "system",
+   "kind": "cli",
+   "stars": 25762,
+   "created_at": "2021-02-18T21:25:19Z",
+   "latest_tag": "2.73.1",
+   "latest_published_at": "2026-12-19T14:30:40Z",
+   "license": "MIT",
+   "platforms": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+   ],
+   "forms": [
+    "portable",
+    "deb"
+   ],
+   "has_digest": true,
+   "localized_readmes": {}
+  }
+ ]
+}

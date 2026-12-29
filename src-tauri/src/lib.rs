@@ -5,6 +5,7 @@ mod install;
 mod notify;
 mod own;
 
+use patchcrab_core::catalog::{self, CatalogView};
 use patchcrab_core::detect::zone::{self, GitHubUrlMatch};
 use patchcrab_core::diagnostics::bundle::{self, Bundle};
 use patchcrab_core::diagnostics::log::{Event, Log, install_panic_hook, log_dir};
@@ -692,6 +693,12 @@ fn set_pinned(app_id: String, pinned: bool, reason: Option<String>) -> Result<Ch
     reload_view(&paths)
 }
 
+/// 찾기 화면을 열거나 사용자가 새로 고칠 때만 부른다.
+#[tauri::command]
+async fn open_catalog(refresh: bool) -> Result<CatalogView, Message> {
+    Ok(catalog::open(&AppPaths::resolve(), refresh).await?)
+}
+
 #[tauri::command]
 async fn list_releases(target: String, package: Option<String>, include_prerelease: bool, page: u32) -> Result<ReleaseListing, Message> {
     let query = ReleaseQuery { include_prerelease, page, ..ReleaseQuery::default() };
@@ -1304,6 +1311,7 @@ pub fn run() {
             set_skipped_version,
             set_pinned,
             list_releases,
+            open_catalog,
             update_settings,
             prepare_update_plan,
             execute_update_plan,

@@ -76,6 +76,10 @@ impl AppPaths {
         self.cache_dir.join("icons")
     }
 
+    pub fn catalog_path(&self) -> PathBuf {
+        self.cache_dir.join("catalog.json")
+    }
+
     pub fn plans_dir(&self) -> PathBuf {
         self.cache_dir.join("plans")
     }

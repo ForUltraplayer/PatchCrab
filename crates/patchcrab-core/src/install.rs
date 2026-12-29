@@ -150,7 +150,8 @@ impl InstallOptions {
         let form = self.form.map(|form| format!(" --as {}", form.option())).unwrap_or_default();
         let dir = self.dir.as_ref().map(|dir| format!(" --dir {}", quoted(&dir.to_string_lossy()))).unwrap_or_default();
         let flag = |on: bool, name: &'static str| if on { name } else { "" };
-        format!("{form}{dir}{}{}", flag(self.include_prerelease, " --prerelease"), flag(self.pin, " --pin"))
+        let repo_id = self.expected_repo_id.map(|id| format!(" --repo-id {id}")).unwrap_or_default();
+        format!("{form}{dir}{repo_id}{}{}", flag(self.include_prerelease, " --prerelease"), flag(self.pin, " --pin"))
     }
 }
 

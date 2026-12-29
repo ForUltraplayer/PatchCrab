@@ -2,6 +2,7 @@
 //! @brief PatchCrab AI 에이전트용 CLI (세 언어 표시 · JSON 스키마 버전 · 안정적 ID · dry-run)
 
 mod background;
+mod discover;
 mod help;
 mod install;
 mod releases;
@@ -203,6 +204,8 @@ enum Commands {
     },
 
     Releases(releases::ReleasesArgs),
+
+    Discover(discover::DiscoverArgs),
 
     /// 설치하기 전에 GitHub 저장소를 확인한다. 아무것도 받거나 바꾸지 않는다.
     Inspect(install::PickArgs),
@@ -1481,6 +1484,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
         }
 
         Commands::Releases(args) => releases::run(&paths, lang, cli.json, args).await,
+        Commands::Discover(args) => discover::run(&paths, lang, cli.json, args).await,
 
         Commands::Dirs { action } => match action.unwrap_or(DirsAction::List) {
             DirsAction::List => {

@@ -4,6 +4,7 @@
 #[macro_use]
 pub mod message;
 pub mod background;
+pub mod catalog;
 pub mod detect;
 pub mod diagnostics;
 pub mod github;

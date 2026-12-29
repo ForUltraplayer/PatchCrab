@@ -51,6 +51,8 @@ pub struct PickArgs {
     form: Option<FormArg>,
     #[arg(long)]
     prerelease: bool,
+    #[arg(long)]
+    repo_id: Option<u64>,
 }
 
 impl PickArgs {
@@ -73,7 +75,7 @@ pub struct InstallArgs {
     #[arg(long)]
     pin: bool,
     // 계획에 정해진 것을 실행할 때 다시 고르면 확인받은 내용과 달라진다.
-    #[arg(long, conflicts_with_all = ["tag", "package", "asset", "form", "prerelease", "dir", "reason", "pin"], requires = "yes")]
+    #[arg(long, conflicts_with_all = ["tag", "package", "asset", "form", "prerelease", "dir", "reason", "pin", "repo_id"], requires = "yes")]
     plan: Option<String>,
     #[arg(long, requires = "plan")]
     yes: bool,
@@ -230,7 +232,7 @@ fn print_inspection(lang: Lang, found: &RepoInspection) {
 pub async fn run_inspect(paths: &AppPaths, lang: Lang, json: bool, args: PickArgs) -> Result<u8> {
     let target = args.target()?;
     tell_first_scan(lang, paths);
-    let options = InspectOptions { form: args.form.map(Into::into), asset: args.asset, include_prerelease: args.prerelease, ..Default::default() };
+    let options = InspectOptions { form: args.form.map(Into::into), asset: args.asset, include_prerelease: args.prerelease, expected_repo_id: args.repo_id };
     let found = inspect(paths, &target, &options).await?;
     if json {
         print_json(&found)?;
@@ -343,7 +345,7 @@ pub async fn run_install(paths: &AppPaths, lang: Lang, json: bool, args: Install
             include_prerelease: args.pick.prerelease,
             reason,
             pin: args.pin,
-            ..Default::default()
+            expected_repo_id: args.pick.repo_id,
         };
         let plan = prepare_install_plan(paths, &target, &options).await?;
         if json {
