@@ -1223,10 +1223,21 @@ export const VERSIONED = {
   ]),
   catalog: CATALOG,
 };
+/** 저장소를 직접 연결했고, winget은 같은 등록에 다른 제작자의 패키지를 이어 둔 프로그램 */
+const RELINKED = githubApp("battery-hub", "Battery Hub", "1.1.5", "1.1.5", 6, {
+  status: "up_to_date",
+  status_reason_i18n: message("up_to_date"),
+  sources: ["registry", "winget"],
+  registry_arp_id: "ARP\\User\\X64\\battery-hub",
+  other_winget: { package_id: "OtherMaker.BatteryHub", installed_version: "1.1.5", available_version: "2.1.4", source: "winget", local_identifier: null, found_by_id: true },
+});
+RELINKED.github.evidence = { kind: "user_manual" };
+RELINKED.origin.evidence_code = "user_manual";
 const versions = { ...base, snapshot: { ...base.snapshot, apps: VERSION_APPS }, summary: { ...base.summary, ...counted(VERSION_APPS) } };
 
 export const SAMPLES = {
   versions: { ...versions, qaCatalog: CATALOG },
+  relinked: { ...versions, snapshot: { ...versions.snapshot, apps: [RELINKED, ...VERSION_APPS] }, summary: { ...base.summary, ...counted([RELINKED, ...VERSION_APPS]) } },
   catalogold: {
     ...versions,
     qaCatalog: {

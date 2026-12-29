@@ -358,8 +358,20 @@ impl InventoryStore {
         if !self.0.exists() {
             return Ok(None);
         }
-        let text = fs::read_to_string(&self.0)?;
-        Ok(Some(serde_json::from_str(&text)?))
+        Ok(Some(Self::parse(&fs::read(&self.0)?)?))
+    }
+
+    /// 이전 버전이 저장한 목록에는 직접 연결한 저장소가 있어도 다른 제작자의 winget 새 버전이 남아 있다. 계획과 실행도 저장된 목록을 쓰므로 읽을 때 고친다.
+    pub(crate) fn parse(bytes: &[u8]) -> Result<InventorySnapshot> {
+        let mut snapshot: InventorySnapshot = serde_json::from_slice(bytes)?;
+        let now = chrono::Utc::now();
+        for app in snapshot.apps.iter_mut().filter(|a| a.winget.is_some()) {
+            app.choose_winget();
+            if app.winget.is_none() {
+                crate::status::evaluate_app(app, snapshot.min_release_age_days, now);
+            }
+        }
+        Ok(snapshot)
     }
 
     pub fn save(&self, snapshot: &InventorySnapshot) -> Result<()> {

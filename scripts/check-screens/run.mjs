@@ -1675,6 +1675,43 @@ async function checkVersions(lang, theme, size) {
   await reveal("[data-testid=version-switch]");
   await shot("version-error", (await text("[data-testid=version-error]")) === words("version_pick.error").replace("{detail}", "HTTP 503"), "릴리스를 읽지 못한 까닭이 없음");
 
+  // 다시 그려도 버전을 고르는 칸은 하나이고, 저장소나 프로그램이 바뀌면 이전 선택이 남지 않는다.
+  const { snapshot: linked, summary: linkedSummary } = SAMPLES.relinked;
+  const withRepo = (full_name) => ({
+    snapshot: { ...linked, apps: linked.apps.map((a) => (a.id === "battery-hub" ? { ...a, github: { ...a.github, repo: full_name.split("/")[1], full_name, html_url: `https://github.com/${full_name}` } } : a)) },
+    summary: linkedSummary,
+  });
+  const pickers = () => count("[data-testid=version-switch]");
+  await go("relinked", "&select=battery-hub");
+  await reveal("[data-testid=winget-pin]");
+  await shot("relinked", (await text(".ak-detail-pane")).includes("OtherMaker.BatteryHub") && (await count("[data-app-id=battery-hub]")) === 1 && !(await text(".ak-detail-pane")).includes("2.1.4"), "직접 연결한 저장소 대신 winget의 버전을 보여 주거나, 쓰지 않는 winget 패키지를 알리지 않음");
+  await mock({ list_releases: VERSIONED.listing, set_pinned: withRepo("example-labs/battery-hub"), set_protection: withRepo("example-labs/battery-hub") });
+  await click("[data-testid=choose-version]");
+  await sleep(120);
+  const drawn = [await pickers()];
+  for (const id of ["sample-mixer", "sample-suite", "sample-mixer"]) {
+    await evaluate(`document.querySelector('.ak-row:has([data-app-id=${id}]) input[type=checkbox]').click()`);
+    await sleep(60);
+    drawn.push(await pickers());
+  }
+  await mock({ list_releases: VERSIONED.listing, set_pinned: withRepo("example-labs/battery-hub") });
+  await click("[data-testid=pin]");
+  await sleep(150);
+  drawn.push(await pickers());
+  await choose("[data-testid=version-select]", "v1.4.0");
+  await reveal("[data-testid=version-switch]");
+  await shot("version-single", drawn.every((n) => n === 1) && (await pickers()) === 1, `버전을 고르는 칸이 다시 그릴 때마다 늘어남: ${drawn}`);
+  await mock({ list_releases: VERSIONED.listing, set_pinned: withRepo("example-labs/battery-monitor") });
+  await click("[data-testid=pin]");
+  await sleep(150);
+  expect(name("version-single"), (await pickers()) === 0, "저장소를 바꿨는데 이전 저장소의 버전 칸이 남음");
+  await click("[data-testid=choose-version]");
+  await sleep(120);
+  expect(name("version-single"), (await pickers()) === 1 && (await evaluate("document.querySelector('[data-testid=version-select]').value")) === "" && (await sent("list_releases")).length === 1, "바뀐 저장소의 릴리스를 새로 읽지 않음");
+  await click("[data-app-id=sample-mixer]");
+  await sleep(120);
+  expect(name("version-single"), (await pickers()) === 0 && (await sent("list_releases")).length === 1, "다른 프로그램으로 옮겼는데 버전 칸이 남거나 릴리스를 물음");
+
   // 설치할 버전 고르기
   const fresh = { ...STAGE2.inspection, installed: [] };
   await go("versions");

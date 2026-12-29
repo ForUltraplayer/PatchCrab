@@ -225,6 +225,10 @@ test("winget can be unlinked and linked again only on entries that can be matche
   const unlinked = { registry_arp_id: "arp", winget_unlinked: true, unlinked_winget_id: "Sample.App" };
   assert.deepEqual(wingetActions(app("c", "low", unlinked)), { linked: null, restore: "Sample.App" });
   assert.deepEqual(wingetActions(app("d", "low", { ...unlinked, unlinked_winget_id: null })), { linked: null, restore: null });
+  // 직접 연결한 저장소를 먼저 쓰느라 쓰지 않는 패키지도 다시 고를 수 있다. 제거 목록에 없으면 고른 ID를 저장할 수 없다.
+  const unused = { registry_arp_id: "arp", other_winget: { package_id: "Other.App" } as AppEntry["other_winget"] };
+  assert.deepEqual(wingetActions(app("e", "low", { ...unused, sources: ["registry", "winget"] })), { linked: null, restore: "Other.App" });
+  assert.deepEqual(wingetActions(app("f", "low", { ...unused, sources: ["winget"] })), { linked: null, restore: null });
 });
 
 test("only a confirmed absence of files is flagged", () => {

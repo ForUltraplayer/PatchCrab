@@ -127,7 +127,7 @@ fn find_moves_by_id(previous: &[AppEntry], renames: &[(String, String)], current
     let keys = |apps: &[AppEntry]| apps.iter().map(|a| a.canonical_key.clone()).collect::<HashSet<_>>();
     let (before, after) = (keys(previous), keys(current));
     let id = |app: &AppEntry| {
-        let winget = app.winget.as_ref().filter(|w| !matches!(w.confirmed_match, Some(m) if m != WingetMatch::Matched))?;
+        let winget = app.listed_winget().filter(|w| !matches!(w.confirmed_match, Some(m) if m != WingetMatch::Matched))?;
         Some(winget.package_id.to_ascii_lowercase()).filter(|id| !id.is_empty())
     };
     let gone: Vec<_> = previous
@@ -282,12 +282,14 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
                 app.suggest_checked_at = old.suggest_checked_at.clone();
             }
         }
-        if let (Some(curr), Some(old_winget)) = (&mut app.winget, &old.winget)
+        let installed = app.installed_version_raw.clone();
+        if let (Some(curr), Some(old_winget)) = (app.listed_winget_mut(), old.listed_winget())
             && curr.package_id == old_winget.package_id
         {
             if curr.lookup_failed {
-                *curr = earlier_winget(curr, old_winget, &old.installed_version_raw, &app.installed_version_raw, &listed_at);
+                *curr = earlier_winget(curr, old_winget, &old.installed_version_raw, &installed, &listed_at);
             }
+            curr.installer_repo = curr.installer_repo.take().or_else(|| old_winget.installer_repo.clone());
             if curr.available_version == old_winget.available_version
                 && curr.installed_version == old_winget.installed_version
             {
@@ -303,9 +305,9 @@ fn carry_over(snapshot: &mut InventorySnapshot, previous: InventorySnapshot, ren
             app.unlinked_winget_id = old.unlinked_winget_id.clone();
         }
         if winget_list_failed
-            && app.winget.is_none()
+            && app.listed_winget().is_none()
             && !app.winget_unlinked
-            && let Some(before) = old.winget.as_ref().filter(|w| w.confirmed_match.is_none())
+            && let Some(before) = old.listed_winget().filter(|w| w.confirmed_match.is_none())
         {
             app.winget = Some(earlier_winget(before, before, &old.installed_version_raw, &app.installed_version_raw, &listed_at));
             if app.github.is_none() {

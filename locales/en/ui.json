@@ -450,6 +450,7 @@
   "winget.unlink": "Unlink winget",
   "winget.unlink_hint": "Unlinking also turns off automatic winget matching.",
   "winget.unlinked": "Automatic matching is off. Unlinked ID:",
+  "winget.not_used": "Updates come from the GitHub repository you linked. Unused winget ID:",
   "winget.restore": "Use winget again",
   "uninstall.section": "Uninstall app",
   "uninstall.title": "Uninstall app",

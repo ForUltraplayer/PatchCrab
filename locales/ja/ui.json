@@ -387,6 +387,7 @@
   "winget.unlink": "winget のリンクを解除",
   "winget.unlink_hint": "解除すると winget の自動照合もオフになります。",
   "winget.unlinked": "自動照合はオフです。解除した ID:",
+  "winget.not_used": "手動でリンクした GitHub リポジトリで更新を確認します。使用しない winget ID:",
   "winget.restore": "winget を再び使う",
   "uninstall.section": "アプリのアンインストール",
   "uninstall.title": "アプリのアンインストール",

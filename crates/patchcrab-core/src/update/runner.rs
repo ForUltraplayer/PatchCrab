@@ -1191,6 +1191,7 @@ async fn prepare_plan(
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(ScanRequired)))?;
 
     let config = load_config(paths).unwrap_or_default();
+    crate::prefer_linked_repos(&mut snapshot.apps, &config);
     let mut chosen_version = None;
     if let Some(request) = request {
         let [app_id] = app_ids else { return Err(PatchCrabError::InvalidInput(msg!(OneAppPerVersion))) };
@@ -1854,10 +1855,11 @@ pub async fn execute_update_plan_with_runtime(
     on_progress: Option<&(dyn Fn(UpdateProgressEvent) + Send + Sync)>,
 ) -> Result<UpdateRunSummary> {
     let plan = PlanStore::new(paths.plans_dir()).load(plan_id)?;
-    let snapshot = InventoryStore::new(paths.inventory_path())
+    let mut snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(InventoryMissing)))?;
     let config = load_config(paths).unwrap_or_default();
+    crate::prefer_linked_repos(&mut snapshot.apps, &config);
     run_plan(paths, plan, snapshot, config, consent.into(), control, runtime, on_progress).await
 }
 

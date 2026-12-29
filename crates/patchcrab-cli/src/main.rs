@@ -2763,6 +2763,9 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
             println!("  {}", tr!(lang, "detail.winget_confirmed", result = label(lang, "winget_match", result)));
         }
     }
+    if let Some(other) = &app.other_winget {
+        println!("{}", tr!(lang, "detail.winget_not_used", id = &other.package_id));
+    }
     if app.winget_unlinked {
         println!("{}", tr!(lang, "detail.winget_unlinked", id = app.unlinked_winget_id.as_deref().unwrap_or("-")));
     }

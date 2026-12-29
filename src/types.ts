@@ -516,6 +516,8 @@ export interface AppEntry {
   /** 사용자가 winget 연결을 끊음. 다시 연결할 때 `unlinked_winget_id`를 쓴다. */
   winget_unlinked?: boolean;
   unlinked_winget_id?: string | null;
+  /** 직접 연결한 GitHub 저장소를 먼저 쓰느라 쓰지 않는 winget 패키지 */
+  other_winget?: WingetInfo | null;
   /** 등록 정보에 설치 폴더가 없어 다른 근거로 찾은 폴더. `install_location`이 있으면 없다. */
   found_location?: FoundLocation | null;
   /** 설치 이유, PatchCrab으로 설치한 정보, 설치한 뒤 바꾼 설정 */

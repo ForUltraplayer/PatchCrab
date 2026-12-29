@@ -148,6 +148,7 @@ pub fn merge_sources(
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            other_winget: None,
             found_location: None,
             setup: None,
             check_meta: CheckMeta::default(),
@@ -302,6 +303,7 @@ pub fn merge_sources(
                 superseded_by: None,
                 winget_unlinked: false,
                 unlinked_winget_id: None,
+                other_winget: None,
                 found_location: None,
                 setup: None,
                 check_meta: CheckMeta::default(),
@@ -478,6 +480,7 @@ pub fn merge_sources(
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            other_winget: None,
             found_location: None,
             setup: None,
             check_meta: CheckMeta::default(),
@@ -597,6 +600,7 @@ pub(crate) fn new_entry(name: &str, canonical_key: String, source: SourceKind) -
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        other_winget: None,
         found_location: None,
         setup: None,
         check_meta: CheckMeta::default(),
@@ -804,7 +808,12 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
             .github
             .as_ref()
             .is_some_and(|g| g.full_name.eq_ignore_ascii_case(manual_full));
-        if !already_same {
+        if already_same {
+            // 자동으로 찾은 저장소를 사용자가 다시 고른 것도 직접 연결한 것이다.
+            if let Some(link) = &mut app.github {
+                link.evidence = LinkEvidence::UserManual;
+            }
+        } else {
             app.github = Some(RepoLink {
                 repo_id: None,
                 repo_replaced: false,
@@ -845,13 +854,14 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
         app.installed_version_raw = None;
         app.installed_version_display = None;
     }
+    app.choose_winget();
     // 연결을 끊었거나, 확정을 취소했거나, 다른 ID로 바꾼 경우 winget의 조회 결과를 지운다.
     app.winget_unlinked = config.unlinked_winget.contains(&app.canonical_key);
-    if app.winget.as_ref().is_some_and(|w| {
+    if app.listed_winget().is_some_and(|w| {
         app.winget_unlinked
             || w.confirmed_match.is_some() && config.winget_ids.get(&app.canonical_key) != Some(&w.package_id)
     }) {
-        let removed = app.winget.take();
+        let removed = app.winget.take().or(app.other_winget.take());
         app.unlinked_winget_id = removed.map(|w| w.package_id).filter(|id| !id.is_empty());
         app.descriptions.retain(|d| d.source != "winget_package_description");
     }

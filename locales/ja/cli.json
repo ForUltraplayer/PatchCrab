@@ -187,6 +187,7 @@
   "detail.winget": "winget: {id} (現在 {installed}、提供 {available})",
   "detail.winget_confirmed": "手動で確定した ID: {result}",
   "detail.winget_unlinked": "winget: リンク解除済み ({id})",
+  "detail.winget_not_used": "winget: 手動でリンクしたリポジトリを優先するため不使用 ({id})",
   "detail.missing_file": "見つからないファイル: {path}",
   "detail.release": "リリース: {tag} ({date})",
   "detail.release_page": "リリースページ: {url}",

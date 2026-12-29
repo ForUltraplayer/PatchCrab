@@ -242,7 +242,7 @@ async fn scan_inventory_with(
     {
         warnings.push(msg!(AptIndexOld, date = received.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()));
     }
-    for info in apps.iter_mut().filter_map(|a| a.winget.as_mut()) {
+    for info in apps.iter_mut().filter_map(AppEntry::listed_winget_mut) {
         info.lookup_failed = !winget.upgrades_read;
         info.checked_at = winget.upgrades_read.then(|| now.to_rfc3339());
     }
@@ -330,6 +330,7 @@ async fn scan_inventory_with(
 
 fn attach_confirmed_winget(app: &mut AppEntry, info: WingetInfo, now: DateTime<Utc>) {
     app.winget = Some(WingetInfo { checked_at: (!info.lookup_failed).then(|| now.to_rfc3339()), ..info });
+    app.other_winget = None;
     if !app.sources.contains(&SourceKind::Winget) {
         app.sources.push(SourceKind::Winget);
     }
@@ -569,11 +570,14 @@ async fn run_check(
         .await
         .map_err(|e| PatchCrabError::Command(msg!(AsyncTaskFailed, detail = e)))?;
     for app in &mut snapshot.apps {
-        if let (Some(winget), Some(check)) = (&mut app.winget, winget_checks.get(&app.id)) {
+        if let Some(check) = winget_checks.get(&app.id)
+            && let Some(winget) = app.listed_winget_mut()
+        {
             winget.upgrade_behavior = check.behavior;
             winget.installer = check.installer;
             winget.installer_locales = check.installer_locales.clone();
             winget.found_by_id = check.found_by_id;
+            winget.installer_repo = check.installer_repo.clone();
         }
     }
 
@@ -1479,6 +1483,17 @@ pub(crate) fn finish_judgements(apps: &mut [AppEntry], config: &AppConfig) {
     }
 }
 
+/// 자동으로 찾은 저장소를 사용자가 같은 주소로 다시 골랐는지는 설정에만 있다. 이전 버전이 저장한 목록이면 winget의 새 버전이 남아 있으므로,
+/// 목록을 보여 주거나 계획을 만들고 실행하기 전에 맞춘다. 맞춘 목록은 다음에 저장할 때 남는다.
+pub(crate) fn prefer_linked_repos(apps: &mut [AppEntry], config: &AppConfig) {
+    for app in apps.iter_mut().filter(|a| a.winget.is_some() && config.links.contains_key(&a.canonical_key)) {
+        detect::merge::apply_config_overrides(app, config);
+        if app.winget.is_none() {
+            status::evaluate_app(app, config.min_release_age_days, Utc::now());
+        }
+    }
+}
+
 /// 구버전 또는 미채움 `inventory.json`을 읽기 전용으로 보강해 뷰(CLI/GUI)에 제공한다.
 /// `origin-records.json`과 `cache.json`의 기존 캐시를 읽어 메모·숨김·서명·출처 후보·요약을 반영한다.
 pub fn hydrate_snapshot_for_view(
@@ -1486,6 +1501,7 @@ pub fn hydrate_snapshot_for_view(
     config: &AppConfig,
     snapshot: &mut InventorySnapshot,
 ) {
+    prefer_linked_repos(&mut snapshot.apps, config);
     let mut origin_data =
         origin::OriginRecordStore::new(paths.origin_records_path()).load_readonly();
     let cache = CacheStore::new(paths.cache_path())
@@ -1704,13 +1720,15 @@ pub fn set_received_shown(
 }
 
 pub fn load_app(paths: &AppPaths, app_id: &str) -> Result<AppEntry> {
-    InventoryStore::new(paths.inventory_path())
+    let mut app = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(ScanRequired)))?
         .apps
         .into_iter()
         .find(|a| a.id == app_id)
-        .ok_or_else(|| PatchCrabError::NotFound(Message::external(app_id)))
+        .ok_or_else(|| PatchCrabError::NotFound(Message::external(app_id)))?;
+    prefer_linked_repos(std::slice::from_mut(&mut app), &load_config(paths)?);
+    Ok(app)
 }
 
 /// 같은 이름의 winget 패키지를 찾아 설치본과 대조한다. 연결은 하지 않는다.
@@ -1769,7 +1787,7 @@ async fn set_winget_id_with(
 
     // winget 응답을 기다리는 동안 끝난 다른 저장을 덮어쓰지 않도록 다시 읽는다.
     let mut config = edit_config(paths, dry_run)?;
-    let before = config.winget_ids.get(&app.canonical_key).cloned().or_else(|| Some(app.winget.as_ref()?.package_id.clone()));
+    let before = config.winget_ids.get(&app.canonical_key).cloned().or_else(|| Some(app.listed_winget()?.package_id.clone()));
     let after = info.as_ref().map(|i| i.package_id.clone());
     if dry_run {
         return Ok((app, before, after));
@@ -2161,6 +2179,7 @@ mod tests {
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            other_winget: None,
             found_location: None,
             setup: None,
             check_meta: CheckMeta::default(),
@@ -2182,6 +2201,58 @@ mod tests {
         assert_eq!((back.repo_replaced, back.owner_changed), (false, false));
         let moved = follow_repo(first, &seen(1, "other/tool"));
         assert_eq!((moved.repo_replaced, moved.owner_changed, moved.full_name.as_str()), (false, true, "other/tool"));
+    }
+
+    /// 저장소를 바꾸면 winget의 새 버전이 바로 사라지고, 사용자가 winget을 다시 고르면 되돌아온다. 이전 버전이 저장한 목록도 열 때 고쳐진다.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn changing_the_repo_drops_another_makers_winget_version_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(tmp.path().join("data"));
+        let exe = tmp.path().join("winget.cmd");
+        let entry = r"ARP\User\X64\{11111111-2222-3333-4444-555555555555}_is1";
+        let listed = format!(
+            "Battery Hub [OtherMaker.BatteryHub]\r\nVersion: 1.1.5\r\nLocal Identifier: {entry}\r\nInstaller Category: exe\r\nOrigin Source: winget\r\nAvailable Upgrades:\r\n  winget [2.1.4]\r\n"
+        );
+        std::fs::write(tmp.path().join("list.txt"), listed).unwrap();
+        std::fs::write(&exe, "@type \"%~dp0list.txt\"\r\n").unwrap();
+        let mut app = untracked_entry("hub-1", "Battery Hub", "Acme", "1.1.5");
+        (app.registry_arp_id, app.sources) = (Some(entry.into()), vec![SourceKind::Registry, SourceKind::Winget]);
+        app.winget = Some(WingetInfo { package_id: "OtherMaker.BatteryHub".into(), available_version: Some("2.1.4".into()), found_by_id: Some(true), ..Default::default() });
+        status::evaluate_app(&mut app, 3, Utc::now());
+        assert_eq!((app.status, app.latest_version_display.as_deref()), (AppStatus::Outdated, Some("2.1.4")));
+        let (key, old_app) = (app.canonical_key.clone(), app.clone());
+        let mut snapshot: InventorySnapshot = serde_json::from_value(serde_json::json!({
+            "schema_version": SCHEMA_VERSION, "scanned_at": "2026-12-28T00:00:00Z", "checked_at": null,
+            "min_release_age_days": 3, "winget_error": null, "warnings": [], "apps": [app]
+        }))
+        .unwrap();
+        let store = InventoryStore::new(paths.inventory_path());
+        store.save(&snapshot).unwrap();
+
+        let mut config = edit_config(&paths, false).unwrap();
+        config.link_repo(&key, "acme/battery-monitor".into(), None);
+        let linked = save_config_and_refresh(&paths, config).unwrap().unwrap().apps.remove(0);
+        assert_eq!((linked.status, linked.management, linked.latest_version_raw.as_deref()), (AppStatus::NeedsCheck, ManagementChannel::Github, None));
+        assert_eq!(linked.other_winget.unwrap().package_id, "OtherMaker.BatteryHub");
+
+        // 이전 버전이 저장한 목록. 자동으로 찾은 저장소를 사용자가 다시 고른 것도 직접 연결한 것이다.
+        let found = LinkEvidence::RegistryUrl { field: "URLInfoAbout".into(), url: "https://github.com/acme/battery-monitor".into() };
+        for evidence in [LinkEvidence::UserManual, found] {
+            let github = linked.github.clone().map(|link| RepoLink { evidence, ..link });
+            snapshot.apps = vec![AppEntry { github, management: ManagementChannel::Both, ..old_app.clone() }];
+            store.save(&snapshot).unwrap();
+            let mut read = store.load().unwrap().unwrap();
+            hydrate_snapshot_for_view(&paths, &load_config(&paths).unwrap(), &mut read);
+            let shown = &read.apps[0];
+            assert_eq!((shown.status, shown.management, shown.latest_version_raw.as_deref()), (AppStatus::NeedsCheck, ManagementChannel::Github, None));
+        }
+
+        let (chosen, before, _) = set_winget_id_with(&paths, "hub-1", Some("OtherMaker.BatteryHub"), false, exe.to_string_lossy().into()).await.unwrap();
+        assert_eq!(before.as_deref(), Some("OtherMaker.BatteryHub"));
+        assert_eq!((chosen.management, chosen.latest_version_display.as_deref(), chosen.other_winget.is_none()), (ManagementChannel::Both, Some("2.1.4"), true));
+        let (off, ..) = set_winget_id_with(&paths, "hub-1", None, false, exe.to_string_lossy().into()).await.unwrap();
+        assert_eq!((off.management, off.winget_unlinked, off.other_winget.is_none()), (ManagementChannel::Github, true, true));
     }
 
     /// 연결을 끊은 프로그램을 다시 연결한다. 제거 목록에 없는 스토어 프로그램은 ID를 확정하지 않고 자동 연결로 되돌린다.

@@ -1214,6 +1214,9 @@ pub struct WingetInfo {
     /// 업데이트 명령과 같은 `--id --exact` 조회로 설치본을 찾았는지. 조회하지 않았거나 실패했으면 `None`이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found_by_id: Option<bool>,
+    /// 설치 파일을 받는 GitHub 저장소(`owner/repo`). GitHub에서 받지 않으면 빈 문자열이고, 아직 읽지 않았으면 `None`이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_repo: Option<String>,
     /// 사용자가 확정한 ID이면 설치본과 대조한 결과. winget이 스스로 연결한 항목은 `None`이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_match: Option<WingetMatch>,
@@ -1223,6 +1226,21 @@ pub struct WingetInfo {
     /// 마지막 조회에 실패함. `checked_at`이 있으면 그때의 결과를 유지한 것이다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lookup_failed: bool,
+}
+
+impl WingetInfo {
+    /// 패키지와 저장소의 제작자가 같은지. 설치 파일을 받는 저장소나 ID의 게시자가 저장소의 소유자와 같아야 한다.
+    /// 프로그램 이름만 같은 것은 근거로 쓰지 않는다. 복제한 저장소도 이름은 같다.
+    fn has_same_owner(&self, link: &RepoLink) -> bool {
+        let publisher = self.package_id.split('.').next();
+        let host = self.installer_repo.as_deref().and_then(|repo| repo.split('/').next());
+        let original = link.original_full_name.as_deref().and_then(|name| name.split('/').next());
+        [publisher, host]
+            .into_iter()
+            .flatten()
+            .filter(|name| !name.is_empty())
+            .any(|name| name.eq_ignore_ascii_case(&link.owner) || original.is_some_and(|owner| name.eq_ignore_ascii_case(owner)))
+    }
 }
 
 /// 이름으로 찾은 winget 패키지와 설치본 대조 결과. 자동으로 연결하지 않는다.
@@ -1433,6 +1451,9 @@ pub struct AppEntry {
     /// 연결을 끊기 전의 winget 패키지. 다시 연결할 때와, winget으로만 삭제할 수 있는 프로그램을 삭제할 때 쓴다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlinked_winget_id: Option<String>,
+    /// winget이 스스로 이었지만 쓰지 않는 패키지. 사용자가 직접 연결한 GitHub 저장소와 같은 제작자의 것인지 알 수 없을 때 `winget` 대신 여기에 둔다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_winget: Option<WingetInfo>,
     /// 등록 정보에 설치 폴더가 없어 다른 근거로 찾은 폴더. 삭제나 백업의 범위로는 쓰지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found_location: Option<FoundLocation>,
@@ -1564,6 +1585,27 @@ impl AppEntry {
             Some(release) if release.is_valid(self) => Some(&release.version),
             _ => self.installed_version_raw.as_deref(),
         }
+    }
+
+    /// winget이 이 설치본에 이은 패키지. 업데이트에 쓰지 않는 것도 포함한다.
+    pub fn listed_winget(&self) -> Option<&WingetInfo> {
+        self.winget.as_ref().or(self.other_winget.as_ref())
+    }
+
+    pub fn listed_winget_mut(&mut self) -> Option<&mut WingetInfo> {
+        self.winget.as_mut().or(self.other_winget.as_mut())
+    }
+
+    /// 사용자가 직접 연결한 저장소를 winget의 자동 연결보다 먼저 쓴다. 등록 이름만 같은 다른 제작자의 패키지로 업데이트하지 않게 한다.
+    /// 저장소와 제작자가 같거나 사용자가 winget ID도 확정했으면 둘을 함께 쓴다. 조건이 바뀔 수 있어 상태를 정할 때마다 다시 정한다.
+    pub fn choose_winget(&mut self) {
+        self.winget = self.winget.take().or(self.other_winget.take());
+        let Some(link) = self.github.as_ref().filter(|link| link.evidence == LinkEvidence::UserManual) else { return };
+        if self.winget.as_ref().is_some_and(|w| w.confirmed_match.is_none() && !w.has_same_owner(link)) {
+            self.other_winget = self.winget.take();
+            self.descriptions.retain(|d| d.source != "winget_package_description");
+        }
+        self.management = self.management_channel();
     }
 
     /// 버전을 고정했고 보안 수정도 없어, 업데이트를 권하지 않고 조용히 두는 프로그램

@@ -411,7 +411,7 @@ async fn starts_a_service_left_stopped_by_an_interrupted_run() {
 async fn judged(pc: &Pc, mut app: AppEntry) -> AppEntry {
     let winget = app.winget.as_mut().unwrap();
     let version = winget.available_version.clone().unwrap();
-    let (behavior, installer, locales) = read_manifest(winget, &version, None, Some(&pc.path("manifests-cache"))).await;
+    let (behavior, installer, locales, _) = read_manifest(winget, &version, None, Some(&pc.path("manifests-cache"))).await;
     (winget.upgrade_behavior, winget.installer, winget.installer_locales) = (Some(behavior), installer, locales);
     evaluate_app(&mut app, 3, "2026-12-26T00:00:00Z".parse().unwrap());
     app

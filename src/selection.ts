@@ -195,7 +195,7 @@ export function wingetActions(app: AppEntry) {
   const known = Boolean(app.registry_arp_id);
   return {
     linked: (known && app.winget?.package_id) || null,
-    restore: (known && app.winget_unlinked && app.unlinked_winget_id) || null,
+    restore: (known && ((app.winget_unlinked && app.unlinked_winget_id) || (app.other_winget && app.sources.includes("registry") && app.other_winget.package_id))) || null,
   };
 }
 

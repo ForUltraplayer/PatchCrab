@@ -169,7 +169,7 @@ export function WingetLink({
           </>
         ) : restore ? (
           <p className="m-0 mt-1 break-words">
-            {t("winget.unlinked")} <strong className="inline-block break-all">{restore}</strong>
+            {t(app.other_winget ? "winget.not_used" : "winget.unlinked")} <strong className="inline-block break-all">{restore}</strong>
           </p>
         ) : (
           <p className="m-0 mt-1" style={{ fontSize: 12, color: "var(--a-ink-muted)" }}>

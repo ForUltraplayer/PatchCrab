@@ -255,6 +255,7 @@ fn summary(app: &AppEntry, is_public: &dyn Fn(&str) -> bool) -> Value {
         "ignored": app.ignored,
         "protected": app.protected,
         "winget": app.winget,
+        "other_winget": app.other_winget,
         "github": github,
         "release_tag": app.release.as_ref().filter(|_| github.is_some()).map(|r| &r.tag_name),
         "package": app.package.as_ref().map(|p| json!({

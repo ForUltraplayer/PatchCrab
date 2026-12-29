@@ -947,6 +947,7 @@ mod tests {
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            other_winget: None,
             found_location: None,
             setup: None,
             check_meta: CheckMeta::default(),

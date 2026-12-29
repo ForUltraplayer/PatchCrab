@@ -32,6 +32,7 @@ pub struct WingetCheck {
     pub installer: Option<InstallerFacts>,
     pub installer_locales: Vec<String>,
     pub found_by_id: Option<bool>,
+    pub installer_repo: Option<String>,
 }
 
 /// 비어 있는 곳은 조회하지 않는다. 시험에서는 가짜 winget과 폴더로 바꿔 끼운다.
@@ -43,7 +44,7 @@ pub struct WingetCheckSource<'a> {
 
 /// 확인할 항목. winget의 정보에 범위가 없으면 제거 목록에서 읽은 범위를 쓴다. winget도 제거 목록의 위치를 범위로 쓴다.
 pub fn target(app: &AppEntry) -> Option<(String, WingetInfo)> {
-    let mut info = app.winget.clone()?;
+    let mut info = app.listed_winget().cloned()?;
     if info.installed_scope.is_none() {
         info.installed_scope = app.registry_arp_id.as_deref().and_then(scope::of_entry).map(|s| format!("{s:?}"));
     }
@@ -62,17 +63,17 @@ pub async fn check_updates(
         let (cache_dir, winget_exe) = (source.cache_dir.map(Path::to_path_buf), source.winget_exe.clone());
         set.spawn(async move {
             let _permit = limit.acquire_owned().await;
-            let known = info.upgrade_behavior.filter(|_| info.installer.is_some_and(|f| f.format.is_some()));
-            let (behavior, installer, installer_locales) = match (known, info.available_version.as_deref()) {
-                (Some(known), _) => (known, info.installer, info.installer_locales.clone()),
+            let known = info.upgrade_behavior.filter(|_| info.installer.is_some_and(|f| f.format.is_some()) && info.installer_repo.is_some());
+            let (behavior, installer, installer_locales, installer_repo) = match (known, info.available_version.as_deref()) {
+                (Some(known), _) => (known, info.installer, info.installer_locales.clone(), info.installer_repo.clone()),
                 (None, Some(version)) => {
                     match read_manifest(&info, version, client.as_ref(), cache_dir.as_deref()).await {
                         // 이번에 읽지 못해도 같은 버전에서 이미 확인한 방식은 버리지 않는다.
-                        (_, None, _) => (info.upgrade_behavior.unwrap_or(UpgradeBehavior::Unknown), None, Vec::new()),
+                        (_, None, ..) => (info.upgrade_behavior.unwrap_or(UpgradeBehavior::Unknown), info.installer, info.installer_locales.clone(), info.installer_repo.clone()),
                         read => read,
                     }
                 }
-                (None, None) => (UpgradeBehavior::Unknown, None, Vec::new()),
+                (None, None) => (UpgradeBehavior::Unknown, None, Vec::new(), info.installer_repo.clone()),
             };
             let found_by_id = match (info.found_by_id, winget_exe) {
                 (None, Some(exe)) if winget::is_catalog_package_id(&info.package_id) => {
@@ -83,7 +84,7 @@ pub async fn check_updates(
                 }
                 (known, _) => known,
             };
-            (app_id, WingetCheck { behavior: Some(behavior), installer, installer_locales, found_by_id })
+            (app_id, WingetCheck { behavior: Some(behavior), installer, installer_locales, found_by_id, installer_repo })
         });
     }
     set.join_all().await.into_iter().collect()
@@ -119,7 +120,7 @@ pub async fn read_manifest(
     client: Option<&GitHubClient>,
     cache_dir: Option<&Path>,
 ) -> Judged {
-    let unread = (UpgradeBehavior::Unknown, None, Vec::new());
+    let unread = (UpgradeBehavior::Unknown, None, Vec::new(), None);
     let Some(dir) = manifest_dir(&info.package_id, version) else {
         return unread;
     };
@@ -155,8 +156,8 @@ fn newest_file(dir: &Path) -> Option<String> {
     fs::read_to_string(newest.1).ok()
 }
 
-/// 업데이트 방식, 설치 권한과 범위, 쓸 수 있는 설치 파일의 언어
-type Judged = (UpgradeBehavior, Option<InstallerFacts>, Vec<String>);
+/// 업데이트 방식, 설치 권한과 범위, 쓸 수 있는 설치 파일의 언어, 설치 파일을 받는 GitHub 저장소
+type Judged = (UpgradeBehavior, Option<InstallerFacts>, Vec<String>, Option<String>);
 
 struct Installer {
     architecture: String,
@@ -168,6 +169,7 @@ struct Installer {
     packaged_service: bool,
     locale: String,
     released: Option<NaiveDate>,
+    repo: String,
 }
 
 impl Installer {
@@ -180,10 +182,10 @@ impl Installer {
 /// 항목마다 값이 다를 수 있다. 설치된 범위 · 종류 · 구조로 좁히고도 값이 갈리면 정하지 않는다.
 fn judge(manifest: &str, info: &WingetInfo, os_arch: &str) -> Judged {
     let Ok(docs) = YamlLoader::load_from_str(manifest) else {
-        return (UpgradeBehavior::Unknown, None, Vec::new());
+        return (UpgradeBehavior::Unknown, None, Vec::new(), None);
     };
     let Some(nodes) = docs.first().and_then(|root| root["Installers"].as_vec()) else {
-        return (UpgradeBehavior::Unknown, None, Vec::new());
+        return (UpgradeBehavior::Unknown, None, Vec::new(), None);
     };
     let root = &docs[0];
     let candidates: Vec<Installer> = nodes
@@ -232,7 +234,8 @@ fn judge(manifest: &str, info: &WingetInfo, os_arch: &str) -> Judged {
     let mut locales: Vec<String> = usable.iter().map(|i| i.locale.clone()).collect();
     locales.sort();
     locales.dedup();
-    (behavior, facts, locales)
+    let repo = (!candidates.is_empty()).then(|| common(&usable, |i| Some(i.repo.clone())).unwrap_or_default());
+    (behavior, facts, locales, repo)
 }
 
 /// 맞는 설치 파일의 값이 모두 같을 때만 그 값을 돌려준다.
@@ -325,7 +328,16 @@ fn read_installer(root: &Yaml, node: &Yaml) -> Installer {
             .is_some_and(|list| list.iter().any(|c| matches!(c.as_str(), Some("packagedServices" | "localSystemServices")))),
         locale: field("InstallerLocale").unwrap_or_default().trim().to_string(),
         released: field("ReleaseDate").and_then(|date| date.trim().parse().ok()),
+        repo: field("InstallerUrl").and_then(release_repo).unwrap_or_default(),
     }
+}
+
+/// `https://github.com/owner/repo/releases/...`의 `owner/repo`
+fn release_repo(url: &str) -> Option<String> {
+    let url = url::Url::parse(url.trim()).ok().filter(|url| url.host_str() == Some("github.com"))?;
+    let mut path = url.path_segments()?;
+    let (owner, repo) = (path.next()?, path.next()?);
+    (path.next() == Some("releases")).then(|| format!("{}/{}", owner.to_ascii_lowercase(), repo.to_ascii_lowercase()))
 }
 
 fn runs_on(architecture: &str, os_arch: &str) -> bool {
@@ -389,6 +401,22 @@ ReleaseNotes: 'Line one
         assert_eq!(behavior_for(&harmless, &msi, "x86_64"), UpgradeBehavior::Unknown);
     }
 
+    /// 설치 파일을 받는 저장소로 직접 연결한 저장소와 같은 프로그램인지 가린다.
+    #[test]
+    fn reads_the_repository_that_the_installer_comes_from() {
+        let repo = |urls: &[&str]| {
+            let nodes = urls.iter().map(|url| format!("- Architecture: x64\n  InstallerUrl: {url}\n")).collect::<String>();
+            judge(&format!("InstallerType: inno\nInstallers:\n{nodes}"), &installed(None, "exe", None), "x86_64").3
+        };
+        let file = "https://github.com/OtherMaker/Demo/releases/download/v2.1.4/setup.exe";
+        assert_eq!(repo(&[file, file]).as_deref(), Some("othermaker/demo"));
+        // GitHub가 아니거나 둘로 갈리면 빈 문자열이다. 읽지 못한 것과 구분해 다시 읽지 않는다.
+        assert_eq!(repo(&["https://example.test/setup.exe"]).as_deref(), Some(""));
+        assert_eq!(repo(&[file, "https://github.com/acme/demo/releases/download/v1/setup.exe"]).as_deref(), Some(""));
+        assert_eq!(repo(&["https://github.com.example.test/acme/demo/releases/setup.exe"]).as_deref(), Some(""));
+        assert_eq!(judge("", &installed(None, "exe", None), "x86_64").3, None);
+    }
+
     #[test]
     fn root_value_applies_unless_the_entry_overrides_it() {
         let yaml = "\
@@ -431,7 +459,7 @@ Installers:
         let info = installed(Some("Machine"), "exe", None);
         let read = |version: &'static str| read_manifest(&info, version, None, Some(dir.path()));
         assert_eq!(read("1.2.0").await.0, UpgradeBehavior::UninstallPrevious);
-        assert_eq!(read("1.3.0").await, (UpgradeBehavior::Unknown, None, Vec::new()));
+        assert_eq!(read("1.3.0").await, (UpgradeBehavior::Unknown, None, Vec::new(), None));
         for bad in ["", "../1.2.0", "1.2.0/x", "1.2.0?x", "Un known"] {
             assert_eq!(manifest_dir("Acme.Sample", bad), None, "{bad}");
         }

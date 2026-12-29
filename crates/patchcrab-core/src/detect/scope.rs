@@ -96,7 +96,7 @@ pub fn of_entry(arp_id: &str) -> Option<InstallScope> {
 
 /// 근거가 하나라도 서로 다르면 어느 쪽이 맞는지 정하지 않는다.
 pub fn judge(app: &AppEntry, folders: &KnownFolders) -> InstallScopeInfo {
-    let winget = app.winget.as_ref().and_then(|w| w.installed_scope.as_deref()).and_then(|scope| {
+    let winget = app.listed_winget().and_then(|w| w.installed_scope.as_deref()).and_then(|scope| {
         match scope.trim().to_ascii_lowercase().as_str() {
             "machine" => Some(InstallScope::Machine),
             "user" => Some(InstallScope::User),

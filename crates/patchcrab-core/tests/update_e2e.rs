@@ -208,6 +208,7 @@ fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, 
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        other_winget: None,
         found_location: None,
         setup: None,
         check_meta: CheckMeta::default(),
@@ -539,6 +540,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        other_winget: None,
         found_location: None,
         setup: None,
         check_meta: CheckMeta::default(),
@@ -558,6 +560,20 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
     .unwrap();
     // 양쪽에 있으면 winget 기본
     assert_eq!(plan.items[0].method, UpdateMethod::Winget);
+
+    // 직접 연결한 저장소와 제작자가 다른 패키지로는 업데이트하지 않는다.
+    let other = AppPaths::from_root(tmp.path().join("other"));
+    let mut changed = InventoryStore::new(paths.inventory_path()).load().unwrap().unwrap().apps;
+    changed[0].winget.as_mut().unwrap().package_id = "OtherMaker.Fake".into();
+    let mut config = patchcrab_core::load_config(&other).unwrap();
+    config.links.insert(changed[0].canonical_key.clone(), "acme/fake".into());
+    std::fs::create_dir_all(&other.data_dir).unwrap();
+    std::fs::write(other.config_path(), serde_json::to_string(&config).unwrap()).unwrap();
+    save_snap(&other, changed);
+    let quiet = UpdateRuntime { mock_running_processes: Some(vec![]), ..fixed_runtime() };
+    let own = prepare_update_plan_with_client(&other, &["fake-wg-11111111".into()], &HashMap::new(), None, Some(&quiet)).await.unwrap();
+    assert_eq!((own.items[0].method, own.items[0].winget_id.as_deref()), (UpdateMethod::GithubInstaller, None));
+    assert_ne!(own.items[0].to_version.as_deref(), Some("2.0.0"));
     assert!(!plan.items[0].can_rollback);
 
     // 종료 코드 0이지만 버전이 안 바뀌면 NeedsVerification
@@ -977,6 +993,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        other_winget: None,
         found_location: None,
         setup: None,
         check_meta: CheckMeta::default(),
@@ -1889,6 +1906,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        other_winget: None,
         found_location: None,
         setup: None,
         check_meta: CheckMeta::default(),
@@ -2052,6 +2070,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
         superseded_by: None,
         winget_unlinked: false,
         unlinked_winget_id: None,
+        other_winget: None,
         found_location: None,
         setup: None,
         check_meta: CheckMeta::default(),

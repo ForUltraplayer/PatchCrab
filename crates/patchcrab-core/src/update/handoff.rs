@@ -14,7 +14,7 @@
 use crate::diagnostics::run::Interruption;
 use crate::message::Message;
 use crate::model::{AppConfig, InventorySnapshot};
-use crate::state::AppPaths;
+use crate::state::{AppPaths, InventoryStore};
 use crate::update::run_lock::RunLock;
 use crate::update::runner::{
     AppConsents, RunControl, UpdatePlan, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
@@ -304,12 +304,15 @@ async fn check(request: &Path, expected_sha256: &str, runtime: &UpdateRuntime) -
     if sha256(&inventory) != request.inventory_sha256 || config.as_deref().map(sha256) != request.config_sha256 {
         return Err(changed());
     }
+    let config: AppConfig = config.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let mut snapshot = InventoryStore::parse(&inventory)?;
+    crate::prefer_linked_repos(&mut snapshot.apps, &config);
     Ok(Job {
         _lock: lock,
         paths,
         plan: request.plan,
-        snapshot: serde_json::from_slice(&inventory)?,
-        config: config.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default(),
+        snapshot,
+        config,
         consents: request.consents,
     })
 }

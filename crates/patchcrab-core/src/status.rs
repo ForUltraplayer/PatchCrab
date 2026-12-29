@@ -287,6 +287,7 @@ pub(crate) fn mark_unchanged(apps: &mut [AppEntry], history: &[HistoryRecord]) {
 
 /// 하나의 프로그램 항목에 대해 상태, 사유, 표시용 최신 버전을 판정한다.
 pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
+    app.choose_winget();
     judge_status(app, min_release_age_days, now);
     evaluate_pin(app);
 }
@@ -1029,6 +1030,7 @@ pub(crate) mod tests {
             superseded_by: None,
             winget_unlinked: false,
             unlinked_winget_id: None,
+            other_winget: None,
             found_location: None,
             setup: None,
             check_meta: CheckMeta::default(),
@@ -1350,6 +1352,59 @@ pub(crate) mod tests {
         assert_eq!(app.status_reason_i18n.as_ref().unwrap().code, crate::message::MessageCode::TagPackageNoRelease);
     }
 
+    /// 직접 연결한 저장소의 최신이 설치된 1.1.5인데, winget이 같은 등록에 다른 제작자의 2.1.4를 이어 둔 프로그램
+    #[test]
+    fn a_repo_the_user_linked_wins_over_another_makers_winget_package() {
+        let judge = |latest: Option<&str>, change: &dyn Fn(&mut AppEntry)| {
+            let mut app = base_app(Some("1.1.5"));
+            app.registry_arp_id = Some(r"ARP\User\X64\{11111111-2222-3333-4444-555555555555}_is1".into());
+            app.sources = vec![SourceKind::Registry, SourceKind::Winget];
+            app.release = latest.map(|tag| release(tag, &[]));
+            app.winget = Some(crate::model::WingetInfo {
+                package_id: "OtherMaker.Demo".into(),
+                installed_version: Some("1.1.5".into()),
+                available_version: Some("2.1.4".into()),
+                found_by_id: Some(true),
+                ..Default::default()
+            });
+            change(&mut app);
+            evaluate_app(&mut app, 3, Utc::now());
+            app
+        };
+        let own = judge(Some("v1.1.5"), &|_| ());
+        assert_eq!((own.status, own.latest_version_display.as_deref()), (AppStatus::UpToDate, Some("1.1.5")));
+        assert_eq!((own.management, own.winget.is_none()), (ManagementChannel::Github, true));
+        assert_eq!(own.other_winget.as_ref().unwrap().package_id, "OtherMaker.Demo");
+
+        // 새 버전이 있을 때도 winget이 아니라 그 저장소에서 받는다. 릴리스를 아직 읽지 못했으면 winget의 버전으로 채우지 않는다.
+        let newer = judge(Some("v1.2.0"), &|_| ());
+        assert_eq!((newer.status, newer.latest_version_display.as_deref()), (AppStatus::Outdated, Some("1.2.0")));
+        assert_eq!(runner::choose_update_method(&newer).unwrap(), UpdateMethod::GithubInstaller);
+        let unread = judge(None, &|_| ());
+        assert_eq!((unread.status, unread.latest_version_raw), (AppStatus::NeedsCheck, None));
+
+        // 제작자가 같거나, winget이 그 저장소에서 받거나, 사용자가 ID를 확정했거나, 저장소를 자동으로 찾은 것이면 지금처럼 함께 쓴다.
+        let both: [&dyn Fn(&mut AppEntry); 4] = [
+            &|a| a.winget.as_mut().unwrap().package_id = "Acme.Demo".into(),
+            &|a| a.winget.as_mut().unwrap().installer_repo = Some("acme/demo".into()),
+            &|a| a.winget.as_mut().unwrap().confirmed_match = Some(WingetMatch::Matched),
+            &|a| a.github.as_mut().unwrap().evidence = LinkEvidence::RegistryUrl { field: "URLInfoAbout".into(), url: "https://github.com/acme/demo".into() },
+        ];
+        for (at, change) in both.into_iter().enumerate() {
+            let app = judge(Some("v1.1.5"), change);
+            assert_eq!((app.status, app.latest_version_display.as_deref(), app.management), (AppStatus::Outdated, Some("2.1.4"), ManagementChannel::Both), "{at}");
+            assert!(app.other_winget.is_none(), "{at}");
+            assert_eq!(runner::choose_update_method(&app).unwrap(), UpdateMethod::Winget, "{at}");
+        }
+        // 복제한 저장소는 이름이 같으므로 이름만 같은 것은 근거가 아니다. 저장소 연결을 끊으면 winget을 다시 쓴다.
+        let copied = judge(Some("v1.1.5"), &|a| a.winget.as_mut().unwrap().installer_repo = Some("othermaker/demo".into()));
+        assert_eq!(copied.management, ManagementChannel::Github);
+        let mut unlinked = copied;
+        (unlinked.github, unlinked.release) = (None, None);
+        evaluate_app(&mut unlinked, 3, Utc::now());
+        assert_eq!((unlinked.management, unlinked.latest_version_display.as_deref()), (ManagementChannel::Winget, Some("2.1.4")));
+    }
+
     #[test]
     fn shows_when_a_release_or_package_result_is_an_earlier_one() {
         let at = "2026-12-26T00:00:00Z";
@@ -1362,7 +1417,7 @@ pub(crate) mod tests {
         evaluate_app(&mut app, 3, Utc::now());
         assert_eq!((app.status, app.earlier_result_at.as_deref()), (AppStatus::UpToDate, Some(at)));
         // 상태를 winget의 새 결과로 정했으면 GitHub를 확인하지 못한 것과 관계없다.
-        app.winget = Some(crate::model::WingetInfo { available_version: Some("2.0.0".into()), checked_at: Some(at.into()), ..Default::default() });
+        app.winget = Some(crate::model::WingetInfo { package_id: "Acme.Demo".into(), available_version: Some("2.0.0".into()), checked_at: Some(at.into()), ..Default::default() });
         evaluate_app(&mut app, 3, Utc::now());
         assert_eq!((app.status, app.earlier_result_at.as_deref()), (AppStatus::Outdated, None));
 

@@ -226,6 +226,7 @@
   "detail.winget": "winget: {id} (installed {installed}, available {available})",
   "detail.winget_confirmed": "ID confirmed by you: {result}",
   "detail.winget_unlinked": "winget: unlinked ({id})",
+  "detail.winget_not_used": "winget: not used because you linked a repository ({id})",
   "detail.missing_file": "Missing file: {path}",
   "detail.release": "Release: {tag} ({date})",
   "detail.release_page": "Release page: {url}",
