@@ -377,7 +377,7 @@ async fn unlinking_winget_lets_github_decide() {
 
     // 다시 검색해 winget이 또 연결해도 설정이 이긴다.
     pc.save(vec![app]);
-    let snapshot = patchcrab_core::save_config_and_refresh(&pc.paths, &config).unwrap().unwrap();
+    let snapshot = patchcrab_core::save_config_and_refresh(&pc.paths, patchcrab_core::edit_config(&pc.paths, false).unwrap()).unwrap().unwrap();
     assert_eq!((snapshot.apps[0].status, snapshot.apps[0].winget.is_none()), (AppStatus::UpToDate, true));
 
     config.set_winget_link(key, Some("DORON177.BatteryHub".into()));

@@ -1545,6 +1545,14 @@ export interface BackgroundStatus extends BackgroundCheck {
   unsupported_reason_i18n: Message | null;
   /** 운영체제에 등록되어 있음. `enabled`와 다르면 다시 켜거나 꺼야 한다. */
   registered: boolean;
+  /** `unknown`은 권한이 없거나 명령이 실패해 확인하지 못한 것이다. */
+  registration: "present" | "absent" | "unknown";
+  /** 예약을 확인하거나 지우지 못한 까닭. 설정은 꺼져 있어도 있을 수 있다. */
+  problem: string | null;
+  problem_i18n: Message | null;
+  /** 설정 파일이 손상되어 있어 고치지 않고 남겨 둔 까닭 */
+  settings_error: string | null;
+  settings_error_i18n: Message | null;
   app_moved: boolean;
   last_run_at: string | null;
   last_outcome: "disabled" | "too_soon" | "busy" | "nothing_new" | "notified" | "failed" | null;

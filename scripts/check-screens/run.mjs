@@ -1457,9 +1457,10 @@ async function checkAdded(lang, theme, size) {
   const [set] = await sent("set_background_check");
   expect(name("background-on"), set?.enabled === true && set.intervalHours === 24 && (await sent("update_settings")).length === 0, `보낸 값이 다름: ${JSON.stringify(set)}`);
   await shot("background-on", (await count("#background-interval")) === 1 && (await count("[data-testid=background-last]")) === 1, "간격이나 지난 확인이 없음");
-  for (const state of ["missing", "moved", "leftover"]) {
+  for (const state of ["missing", "moved", "leftover", "unknown"]) {
     await background(state);
-    await shot(`background-${state}`, (await count("[data-testid=background-repair]")) === 1, "고치는 단추가 없음");
+    const reasons = state === "leftover" || state === "unknown" ? 1 : 0;
+    await shot(`background-${state}`, (await count("[data-testid=background-repair]")) === 1 && (await count("[data-testid=background-problem]")) === reasons, "고치는 단추나 까닭이 없음");
   }
   await background("unsupported");
   await shot("background-unsupported", (await disabled("[data-testid=background-toggle]")) && (await count("[data-testid=background-unsupported]")) === 1, "지원하지 않는 이유가 없음");

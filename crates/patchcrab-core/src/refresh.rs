@@ -11,10 +11,10 @@ use crate::message::{Message, MessageCode};
 use crate::model::{AppConfig, AppEntry, InventorySnapshot, PackageManager, PackageOrigin, SourceKind, SystemManager, WingetInfo, WingetMatch};
 use crate::origin::{self, OriginRecordStore};
 use crate::security::cache::SecurityCacheStore;
-use crate::state::{AppPaths, ConfigStore, InventoryStore};
+use crate::state::{AppPaths, InventoryStore};
 use crate::update::HistoryStore;
 use crate::update::install_state::{Registered, find_registered};
-use crate::{detect, PatchCrabError, Result, dedup_warnings, load_config, same_repo, security, sort_apps, upsert_description};
+use crate::{detect, PatchCrabError, Result, dedup_warnings, edit_config, load_config, same_repo, security, sort_apps, upsert_description};
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -26,7 +26,7 @@ pub async fn refresh_inventory(paths: &AppPaths, attempted: &[String]) -> Result
     let mut config = load_config(paths)?;
     let (checked_at, warnings) = (previous.checked_at.clone(), previous.warnings_i18n.clone());
     let now = Utc::now();
-    let (mut snapshot, scan_warnings) = rescan(paths, &mut config, previous, now, false).await?;
+    let (mut snapshot, scan_warnings, moves) = rescan(paths, &mut config, previous, now, false).await?;
     let origin_store = OriginRecordStore::new(paths.origin_records_path());
     let mut loaded = origin_store.load_or_recover_for_write(now);
     for app in snapshot.apps.iter_mut().filter(|a| attempted.contains(&a.id)) {
@@ -50,18 +50,19 @@ pub async fn refresh_inventory(paths: &AppPaths, attempted: &[String]) -> Result
     snapshot.checked_at = checked_at;
     snapshot.warnings_i18n = dedup_warnings(warnings.into_iter().chain(scan_warnings).collect());
     snapshot.warnings = snapshot.warnings_i18n.iter().map(Message::to_string).collect();
-    store.save(&snapshot)?;
+    crate::save_scanned(paths, &mut snapshot, &config, &moves)?;
     Ok(snapshot)
 }
 
 /// 다시 탐지한 목록에 이전 목록의 확인 결과를 이어 붙인다. 등록 키가 바뀐 프로그램은 설정도 새 키로 옮긴다.
+/// 저장할 때 [`crate::save_scanned`]에 넘기도록 바뀐 키의 목록을 함께 돌려준다.
 pub async fn rescan(
     paths: &AppPaths,
     config: &mut AppConfig,
     previous: InventorySnapshot,
     now: DateTime<Utc>,
     read_files: bool,
-) -> Result<(InventorySnapshot, Vec<Message>)> {
+) -> Result<(InventorySnapshot, Vec<Message>, Vec<(String, String)>)> {
     let mut renames = find_renames(&previous.apps, &registry::scan_registry());
     save_moves(paths, config, &renames, now)?;
     let (mut snapshot, warnings) = crate::scan_inventory_with(paths, config, now, read_files).await;
@@ -89,16 +90,20 @@ pub async fn rescan(
     // 이어받은 업데이트 방식과 최신 버전도 영향 판정에 쓴다.
     crate::finish_judgements(&mut snapshot.apps, config);
     sort_apps(&mut snapshot.apps);
-    Ok((snapshot, warnings))
+    Ok((snapshot, warnings, renames))
 }
 
+/// 시작할 때 읽은 `config`가 아니라 지금 저장된 설정에서 옮긴다. 그사이 기록한 내용을 덮어쓰지 않는다.
 fn save_moves(paths: &AppPaths, config: &mut AppConfig, moves: &[(String, String)], now: DateTime<Utc>) -> Result<()> {
-    if move_settings(config, moves) {
-        ConfigStore::new(paths.config_path()).save(config)?;
-    }
     if moves.is_empty() {
         return Ok(());
     }
+    let mut latest = edit_config(paths, false)?;
+    if move_settings(&mut latest, moves) {
+        latest.write()?;
+    }
+    config.clone_from(&latest);
+    drop(latest);
     // 옮기지 못하면 설치한 릴리스를 업데이트 기록으로 다시 판단한다.
     let _ = InstalledReleaseStore::new(paths.installed_releases_path()).move_keys(moves);
     let origin_store = OriginRecordStore::new(paths.origin_records_path());
@@ -180,7 +185,7 @@ fn move_member(set: &mut BTreeSet<String>, old: &str, new: &str) -> bool {
 }
 
 /// 새 키에 이미 설정이 있으면 덮어쓰지 않는다. 바꾼 것이 있으면 참을 돌려준다.
-fn move_settings(config: &mut AppConfig, renames: &[(String, String)]) -> bool {
+pub(crate) fn move_settings(config: &mut AppConfig, renames: &[(String, String)]) -> bool {
     renames.iter().fold(false, |changed, (old, new)| {
         // 새 등록에서 연결하거나 연결을 끊었으면 그 결정을 따르고, 이전 등록의 연결에 관한 설정은 옮기지 않는다.
         let winget_decided = config.winget_ids.contains_key(new) || config.unlinked_winget.contains(new);

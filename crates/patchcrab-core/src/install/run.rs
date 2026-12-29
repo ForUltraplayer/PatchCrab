@@ -13,7 +13,7 @@ use crate::model::{
     AppConfig, AppEntry, InstallRecord, SCHEMA_VERSION, SignatureInfo, SignatureReasonCode, SignatureStatus, SystemManager, sentence,
 };
 use crate::security::cache::SecurityCacheStore;
-use crate::state::{AppPaths, AppliedPortableVersion, ConfigStore, InventoryStore, PortableVersionStore};
+use crate::state::{AppPaths, AppliedPortableVersion, InventoryStore, PortableVersionStore};
 use crate::update::asset::{AssetChoice, AssetKind, InstallForm};
 use crate::update::download::{self, DownloadEvent, FailureKind};
 use crate::update::failure::{self, InstallFailure};
@@ -705,7 +705,7 @@ pub async fn execute_install_plan_with_runtime(
 
 /// 저장소 연결과 설치 정보를 저장하고, 확인해 둔 릴리스까지 넣어 목록에 바로 최신 상태로 보이게 한다.
 fn register(paths: &AppPaths, plan: &InstallPlan, asset: &AssetChoice, method: &str, placed: &Placed, sha256: Option<String>) -> Result<AppEntry> {
-    let mut config: AppConfig = crate::load_config(paths)?;
+    let mut config = crate::edit_config(paths, false)?;
     let key = &placed.app.canonical_key;
     let now = Utc::now();
     config.link_repo(key, plan.repo.clone(), plan.package.clone());
@@ -724,7 +724,7 @@ fn register(paths: &AppPaths, plan: &InstallPlan, asset: &AssetChoice, method: &
         installed_at: now.to_rfc3339(),
     });
     setup::put(&mut config, key, record);
-    ConfigStore::new(paths.config_path()).save(&config)?;
+    config.write()?;
 
     let store = InventoryStore::new(paths.inventory_path());
     let mut snapshot = store.load()?.ok_or_else(|| PatchCrabError::InvalidInput(msg!(ScanRequired)))?;

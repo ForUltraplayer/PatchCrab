@@ -721,6 +721,7 @@
   "background.hours": "時間",
   "background.missing": "定期確認のスケジュールが登録されていません。",
   "background.leftover": "定期確認のスケジュールが残っています。",
+  "background.unknown": "スケジュールされたタスクが残っている可能性があります。",
   "background.moved": "設定後に {app} の場所が変わりました。",
   "background.turn_on_again": "もう一度有効にする",
   "background.remove_schedule": "スケジュールを削除",

@@ -34,7 +34,7 @@ use patchcrab_core::{
     BatchSuggestOptions, BatchSuggestReport, WingetDescriptionUpdate, check_updates,
     fetch_single_winget_description, hydrate_snapshot_for_view, icons,
     link_repos_batch as core_link_repos_batch, load_config, msg,
-    register_manual_app as core_register_manual_app, save_config_and_refresh,
+    edit_config, register_manual_app as core_register_manual_app, save_config_and_refresh,
     find_winget_candidates as core_find_winget_candidates, set_link_package as core_set_link_package,
     set_received_shown as core_set_received_shown, set_winget_id as core_set_winget_id,
     set_app_note as core_set_app_note, set_origin_hidden as core_set_origin_hidden,
@@ -492,7 +492,7 @@ fn parse_repo_input(raw: &str) -> Result<String, Message> {
 async fn link_repo(app_id: String, repo: String) -> Result<CheckPayload, Message> {
     let normalized = parse_repo_input(&repo)?;
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths)?;
+    let mut config = edit_config(&paths, false)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     let snap = inv_store
         .load()?
@@ -504,11 +504,11 @@ async fn link_repo(app_id: String, repo: String) -> Result<CheckPayload, Message
         .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
 
     config.link_repo(&app.canonical_key, normalized, None);
-    let refreshed = save_config_and_refresh(&paths, &config)?
+    let refreshed = save_config_and_refresh(&paths, config)?
         .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
 
     let (snapshot, summary) =
-        check_updates(&paths, &config, Some(refreshed), Some(&app_id), true, false, None)
+        check_updates(&paths, &load_config(&paths)?, Some(refreshed), Some(&app_id), true, false, None)
             .await?;
     Ok(CheckPayload { snapshot, summary })
 }
@@ -516,7 +516,7 @@ async fn link_repo(app_id: String, repo: String) -> Result<CheckPayload, Message
 #[tauri::command]
 fn unlink_repo(app_id: String) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths)?;
+    let mut config = edit_config(&paths, false)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| msg!(ScanRequired))?;
@@ -527,7 +527,7 @@ fn unlink_repo(app_id: String) -> Result<CheckPayload, Message> {
         .ok_or_else(|| msg!(ErrorNotFound, detail = &app_id))?;
 
     config.unlink_repo(&app.canonical_key);
-    let snapshot = save_config_and_refresh(&paths, &config)?
+    let snapshot = save_config_and_refresh(&paths, config)?
         .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
@@ -623,7 +623,7 @@ fn stop_uninstall_wait(state: tauri::State<'_, UninstallState>) {
 #[tauri::command]
 fn set_ignored(app_id: String, ignored: bool) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths)?;
+    let mut config = edit_config(&paths, false)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| msg!(ScanRequired))?;
@@ -638,7 +638,7 @@ fn set_ignored(app_id: String, ignored: bool) -> Result<CheckPayload, Message> {
     } else {
         config.ignored.remove(&app.canonical_key);
     }
-    let snapshot = save_config_and_refresh(&paths, &config)?
+    let snapshot = save_config_and_refresh(&paths, config)?
         .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
@@ -647,7 +647,7 @@ fn set_ignored(app_id: String, ignored: bool) -> Result<CheckPayload, Message> {
 #[tauri::command]
 fn set_skipped_version(app_id: String, skip_version: Option<String>) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths)?;
+    let mut config = edit_config(&paths, false)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| msg!(ScanRequired))?;
@@ -667,7 +667,7 @@ fn set_skipped_version(app_id: String, skip_version: Option<String>) -> Result<C
             config.skipped_versions.remove(&app.canonical_key);
         }
     }
-    let snapshot = save_config_and_refresh(&paths, &config)?
+    let snapshot = save_config_and_refresh(&paths, config)?
         .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
@@ -685,7 +685,7 @@ fn update_settings(
     language: Option<LanguageSetting>,
 ) -> Result<InitialPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths)?;
+    let mut config = edit_config(&paths, false)?;
     config.min_release_age_days = min_release_age_days.min(90);
     config.include_prerelease = include_prerelease;
     config.portable_dirs = portable_dirs
@@ -702,7 +702,8 @@ fn update_settings(
     if let Some(language) = language {
         config.language = language;
     }
-    let snapshot = save_config_and_refresh(&paths, &config)?;
+    let snapshot = save_config_and_refresh(&paths, config)?;
+    let config = load_config(&paths)?;
     let summary = snapshot.as_ref().map(summarize_snapshot);
     Ok(InitialPayload {
         language: Lang::resolve(config.language),
@@ -913,7 +914,7 @@ async fn rollback_app(
 #[tauri::command]
 fn set_protected(app_id: String, protected: bool) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths)?;
+    let mut config = edit_config(&paths, false)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| msg!(ScanRequired))?;
@@ -927,7 +928,7 @@ fn set_protected(app_id: String, protected: bool) -> Result<CheckPayload, Messag
     } else {
         config.protected.remove(&app.canonical_key);
     }
-    let snapshot = save_config_and_refresh(&paths, &config)?
+    let snapshot = save_config_and_refresh(&paths, config)?
         .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })
@@ -936,7 +937,7 @@ fn set_protected(app_id: String, protected: bool) -> Result<CheckPayload, Messag
 #[tauri::command]
 fn set_risk_override(app_id: String, tier: Option<UpdateRiskTier>) -> Result<CheckPayload, Message> {
     let paths = AppPaths::resolve();
-    let mut config = load_config(&paths)?;
+    let mut config = edit_config(&paths, false)?;
     let snap = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| msg!(ScanRequired))?;
@@ -953,7 +954,7 @@ fn set_risk_override(app_id: String, tier: Option<UpdateRiskTier>) -> Result<Che
             config.risk_overrides.remove(&app.canonical_key);
         }
     }
-    let snapshot = save_config_and_refresh(&paths, &config)?
+    let snapshot = save_config_and_refresh(&paths, config)?
         .ok_or_else(|| msg!(DesktopInventoryUpdateFailed))?;
     let summary = summarize_snapshot(&snapshot);
     Ok(CheckPayload { snapshot, summary })

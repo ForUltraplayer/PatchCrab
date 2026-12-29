@@ -43,6 +43,7 @@ use model::{
 use security::cache::SecurityCacheStore;
 use security::fetch::{Endpoints, RefreshOptions};
 use serde::{Deserialize, Serialize};
+pub use state::ConfigEdit;
 use state::{AppPaths, CacheStore, ConfigStore, InventoryStore};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -414,6 +415,7 @@ async fn run_check(
 ) -> Result<(InventorySnapshot, ScanSummary)> {
     let now = Utc::now();
     let moved_config;
+    let mut moves = Vec::new();
     let (mut snapshot, scan_warnings) = if rescan || existing.is_none() {
         if let Some(cb) = on_progress {
             cb(msg!(ProgressListing));
@@ -422,10 +424,10 @@ async fn run_check(
             // 등록 키가 바뀐 프로그램이 있으면 설정도 새 키로 옮겨 저장한다.
             Some(previous) => {
                 let mut moved = config.clone();
-                let scanned = refresh::rescan(paths, &mut moved, previous, now, true).await?;
-                moved_config = moved;
+                let (snapshot, warnings, renames) = refresh::rescan(paths, &mut moved, previous, now, true).await?;
+                (moved_config, moves) = (moved, renames);
                 config = &moved_config;
-                scanned
+                (snapshot, warnings)
             }
             None => scan_inventory_with_paths(paths, config, now).await,
         }
@@ -729,7 +731,7 @@ async fn run_check(
     }
 
     cache_store.save(&cache_snapshot)?;
-    InventoryStore::new(paths.inventory_path()).save(&snapshot)?;
+    save_scanned(paths, &mut snapshot, config, &moves)?;
 
     let mut summary = status::summarize(&snapshot.apps);
     if (snapshot.winget_error.is_some() || !snapshot.tool_scan_errors.is_empty() || !snapshot.system_scan_errors.is_empty())
@@ -1352,7 +1354,7 @@ pub async fn link_repos_batch(
     if links.is_empty() {
         return Err(PatchCrabError::InvalidInput(msg!(NothingToLink)));
     }
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, false)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     let snap = inv_store
         .load()?
@@ -1372,12 +1374,12 @@ pub async fn link_repos_batch(
         target_ids.insert(app.id.clone());
     }
 
-    let refreshed = save_config_and_refresh(paths, &config)?
+    let refreshed = save_config_and_refresh(paths, config)?
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(InventoryUpdateFailed)))?;
 
     check_updates_with_filter(
         paths,
-        &config,
+        &load_config(paths)?,
         Some(refreshed),
         Some(&target_ids),
         true,
@@ -1392,31 +1394,50 @@ pub fn load_config(paths: &AppPaths) -> Result<AppConfig> {
     ConfigStore::new(paths.config_path()).load()
 }
 
-/// 설정 변경 후 저장하고 인벤토리가 있으면 상태를 재평가해 반영한다.
-pub fn save_config_and_refresh(
-    paths: &AppPaths,
-    config: &AppConfig,
-) -> Result<Option<InventorySnapshot>> {
-    ConfigStore::new(paths.config_path()).save(config)?;
+/// 설정을 고치려고 연다. 저장하지 않을 `dry_run`이 아니면 저장하거나 버릴 때까지 다른 곳에서 고치지 못한다.
+pub fn edit_config(paths: &AppPaths, dry_run: bool) -> Result<ConfigEdit> {
+    ConfigEdit::open(paths, dry_run)
+}
+
+/// 고친 설정을 저장하고 인벤토리가 있으면 상태를 재평가해 반영한다.
+pub fn save_config_and_refresh(paths: &AppPaths, config: ConfigEdit) -> Result<Option<InventorySnapshot>> {
+    config.write()?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     if let Some(mut snap) = inv_store.load()? {
-        let now = Utc::now();
-        let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
-        for app in &mut snap.apps {
-            detect::merge::apply_config_overrides(app, config);
-        }
-        detect::received::apply(&mut snap.apps, config);
-        for app in &mut snap.apps {
-            app.unknown_origin_exclusion =
-                origin::compute_unknown_origin_exclusion(app, &config.origin_hidden);
-            security::refresh_app(app, &security_cache, config.min_release_age_days, now);
-        }
-        finish_judgements(&mut snap.apps, config);
-        sort_apps(&mut snap.apps);
+        apply_config(paths, &mut snap, &config);
         inv_store.save(&snap)?;
         return Ok(Some(snap));
     }
     Ok(None)
+}
+
+fn apply_config(paths: &AppPaths, snap: &mut InventorySnapshot, config: &AppConfig) {
+    let now = Utc::now();
+    let security_cache = SecurityCacheStore::new(paths.security_cache_path()).load();
+    for app in &mut snap.apps {
+        detect::merge::apply_config_overrides(app, config);
+    }
+    detect::received::apply(&mut snap.apps, config);
+    for app in &mut snap.apps {
+        app.unknown_origin_exclusion =
+            origin::compute_unknown_origin_exclusion(app, &config.origin_hidden);
+        security::refresh_app(app, &security_cache, config.min_release_age_days, now);
+    }
+    finish_judgements(&mut snap.apps, config);
+    sort_apps(&mut snap.apps);
+}
+
+/// 오래 걸린 검색 · 확인의 결과를 저장한다. 그동안 설정을 고쳤으면 시작할 때 읽은 `used`가 아니라 지금 설정을 목록에 반영한다.
+/// `moves`는 검색에서 알아낸 등록 키의 변경이다. 그사이 이전 키로 저장한 설정도 새 키로 옮긴다.
+pub fn save_scanned(paths: &AppPaths, snapshot: &mut InventorySnapshot, used: &AppConfig, moves: &[(String, String)]) -> Result<()> {
+    let mut config = edit_config(paths, false)?;
+    if refresh::move_settings(&mut config, moves) {
+        config.write()?;
+    }
+    if *config != *used {
+        apply_config(paths, snapshot, &config);
+    }
+    InventoryStore::new(paths.inventory_path()).save(snapshot)
 }
 
 fn upsert_description(list: &mut Vec<UntrustedText>, item: UntrustedText) {
@@ -1542,7 +1563,7 @@ pub fn set_app_note(
     note: Option<&str>,
     dry_run: bool,
 ) -> Result<(AppEntry, Option<String>, Option<String>)> {
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, dry_run)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     let snap = inv_store
         .load()?
@@ -1567,7 +1588,7 @@ pub fn set_app_note(
                 config.notes.remove(&app.canonical_key);
             }
         }
-        save_config_and_refresh(paths, &config)?;
+        save_config_and_refresh(paths, config)?;
     }
     Ok((app, before, normalized))
 }
@@ -1579,7 +1600,7 @@ pub fn set_origin_hidden(
     hidden: bool,
     dry_run: bool,
 ) -> Result<(AppEntry, bool, bool)> {
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, dry_run)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     let snap = inv_store
         .load()?
@@ -1597,7 +1618,7 @@ pub fn set_origin_hidden(
         } else {
             config.origin_hidden.remove(&app.canonical_key);
         }
-        save_config_and_refresh(paths, &config)?;
+        save_config_and_refresh(paths, config)?;
     }
     Ok((app, before, hidden))
 }
@@ -1609,7 +1630,7 @@ pub fn set_received_shown(
     shown: bool,
     dry_run: bool,
 ) -> Result<(AppEntry, bool, bool)> {
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, dry_run)?;
     let app = load_app(paths, app_id)?;
     if app.downloads_file.is_none() {
         return Err(PatchCrabError::InvalidInput(msg!(ReceivedOnlyDownloads, name = &app.name)));
@@ -1621,7 +1642,7 @@ pub fn set_received_shown(
         } else {
             config.received_shown.remove(&app.canonical_key);
         }
-        save_config_and_refresh(paths, &config)?;
+        save_config_and_refresh(paths, config)?;
     }
     Ok((app, before, shown))
 }
@@ -1691,7 +1712,7 @@ async fn set_winget_id_with(
     };
 
     // winget 응답을 기다리는 동안 끝난 다른 저장을 덮어쓰지 않도록 다시 읽는다.
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, dry_run)?;
     let before = config.winget_ids.get(&app.canonical_key).cloned().or_else(|| Some(app.winget.as_ref()?.package_id.clone()));
     let after = info.as_ref().map(|i| i.package_id.clone());
     if dry_run {
@@ -1711,7 +1732,7 @@ async fn set_winget_id_with(
         attach_confirmed_winget(target, WingetInfo { confirmed_match, ..info }, Utc::now());
         inv_store.save(&snap)?;
     }
-    save_config_and_refresh(paths, &config)?;
+    save_config_and_refresh(paths, config)?;
     Ok((load_app(paths, app_id)?, before, after))
 }
 
@@ -1722,7 +1743,7 @@ pub fn set_link_package(
     package: Option<&str>,
     dry_run: bool,
 ) -> Result<(AppEntry, Option<String>, Option<String>)> {
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, dry_run)?;
     let app = load_app(paths, app_id)?;
     if app.github.is_none() {
         return Err(PatchCrabError::InvalidInput(msg!(TagPackageNeedsRepo, name = &app.name)));
@@ -1734,7 +1755,7 @@ pub fn set_link_package(
     let after = package.map(str::to_string);
     if !dry_run {
         config.set_link_package(&app.canonical_key, after.clone());
-        save_config_and_refresh(paths, &config)?;
+        save_config_and_refresh(paths, config)?;
     }
     Ok((app, before, after))
 }
@@ -1752,7 +1773,7 @@ pub fn register_manual_app(
     let exe_key = state::normalize_exe_path_key(&exe_str);
     let canonical_key = format!("portable:{exe_key}");
     let install_location = install_dir.map(|d| d.to_string_lossy().to_string());
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, dry_run)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     let now = Utc::now();
     let mut snapshot = inv_store.load()?.unwrap_or_else(|| InventorySnapshot {
@@ -1779,6 +1800,7 @@ pub fn register_manual_app(
         // 받은 파일 묶음에 있던 파일을 등록하면 프로그램 목록으로 꺼낸다.
         if existing.received_file.is_some() && !dry_run {
             let id = existing.id.clone();
+            drop(config);
             set_received_shown(paths, &id, true, false)?;
             return Ok((RegisterOutcome::AlreadyExists, load_app(paths, &id)?));
         }
@@ -1840,7 +1862,7 @@ pub fn register_manual_app(
         if can_save_origin {
             let _ = origin_store.save(&origin_data);
         }
-        ConfigStore::new(paths.config_path()).save(&config)?;
+        config.write()?;
         snapshot.apps.push(entry.clone());
         detect::merge::assign_disambiguators(&mut snapshot.apps);
         sort_apps(&mut snapshot.apps);
@@ -1856,7 +1878,7 @@ pub fn unregister_manual_app(
     app_id: &str,
     dry_run: bool,
 ) -> Result<AppEntry> {
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, dry_run)?;
     let inv_store = InventoryStore::new(paths.inventory_path());
     let mut snapshot = inv_store
         .load()?
@@ -1887,7 +1909,7 @@ pub fn unregister_manual_app(
             exe_key.as_deref() != Some(mk.as_str())
                 && target.canonical_key != format!("portable:{mk}")
         });
-        ConfigStore::new(paths.config_path()).save(&config)?;
+        config.write()?;
         snapshot.apps.remove(idx);
         detect::merge::assign_disambiguators(&mut snapshot.apps);
         inv_store.save(&snapshot)?;
@@ -2489,6 +2511,51 @@ mod tests {
         assert_eq!(changed[0].installed_version_raw, None);
     }
 
+    /// 확인하는 동안 다른 창과 명령에서 적은 설정 기록과 설정을 이전에 읽은 내용으로 덮지 않는다.
+    #[test]
+    fn settings_written_during_a_scan_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        let app = untracked_entry("sample", "Sample", "Acme", "1.0");
+        let key = app.canonical_key.clone();
+        let snapshot: InventorySnapshot = serde_json::from_value(serde_json::json!({
+            "schema_version": SCHEMA_VERSION, "scanned_at": "2026-12-26T00:00:00Z", "checked_at": null,
+            "min_release_age_days": 3, "winget_error": null, "warnings": [], "apps": [app]
+        }))
+        .unwrap();
+        let store = InventoryStore::new(paths.inventory_path());
+        store.save(&snapshot).unwrap();
+        let step = |text: String| setup::NewStep { kind: model::SetupKind::Config, text, source_url: None, how_to_revert: None };
+
+        let used = load_config(&paths).unwrap();
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let (paths, step) = (&paths, &step);
+                scope.spawn(move || (0..5).for_each(|n| drop(setup::record_step(paths, "sample", step(format!("{writer}-{n}")), false).unwrap())));
+            }
+            scope.spawn(|| {
+                (0..10).for_each(|n| {
+                    let mut config = edit_config(&paths, false).unwrap();
+                    config.background_check.interval_hours = 6 + n;
+                    config.save().unwrap();
+                });
+            });
+            // 확인이 끝난 것은 시작할 때의 설정과 목록을 들고 있다.
+            scope.spawn(|| (0..5).for_each(|_| save_scanned(&paths, &mut snapshot.clone(), &used, &[]).unwrap()));
+        });
+        let config = load_config(&paths).unwrap();
+        let ids: std::collections::BTreeSet<_> = config.setups[&key].steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!((ids.len(), config.background_check.interval_hours), (20, 15));
+
+        // 그사이 등록 키가 바뀐 것을 알아냈으면 새로 적은 기록도 새 키로 옮기고, 저장하는 목록에도 넣는다.
+        let mut scanned = snapshot.clone();
+        scanned.apps[0].canonical_key = "moved".into();
+        save_scanned(&paths, &mut scanned, &used, &[(key.clone(), "moved".into())]).unwrap();
+        let config = load_config(&paths).unwrap();
+        assert!(!config.setups.contains_key(&key) && config.setups["moved"].steps.len() == 20);
+        assert_eq!(store.load().unwrap().unwrap().apps[0].setup.as_ref().unwrap().steps.len(), 20);
+    }
+
     #[test]
     fn restores_a_received_file_to_the_list_and_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -2503,7 +2570,7 @@ mod tests {
         }))
         .unwrap();
         InventoryStore::new(paths.inventory_path()).save(&snapshot).unwrap();
-        save_config_and_refresh(&paths, &AppConfig::default()).unwrap();
+        save_config_and_refresh(&paths, edit_config(&paths, false).unwrap()).unwrap();
         let received = || load_app(&paths, "sample-setup").unwrap().received_file.is_some();
         assert!(received());
         set_received_shown(&paths, "sample-setup", true, true).unwrap();

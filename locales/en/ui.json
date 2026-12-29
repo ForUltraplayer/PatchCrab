@@ -920,6 +920,7 @@
   "background.hours": "hours",
   "background.missing": "The scheduled task is missing.",
   "background.leftover": "A scheduled task is still registered.",
+  "background.unknown": "A scheduled task may still be registered.",
   "background.moved": "{app} moved since this was turned on.",
   "background.turn_on_again": "Turn on again",
   "background.remove_schedule": "Remove schedule",

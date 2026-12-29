@@ -67,6 +67,7 @@
 ; 제품 이름과 설치 방식이 정해진 뒤이고 언어를 넣기 전이라, 페이지와 함수를 여기에 둔다.
 !macro NSIS_HOOK_PREFINISHPAGE
   !insertmacro Text stillWorking "${PRODUCTNAME} is updating or uninstalling an app. Wait until it finishes, then try again." "${PRODUCTNAME}에서 프로그램을 업데이트하거나 삭제하는 중입니다. 끝난 뒤 다시 실행하세요." "${PRODUCTNAME} がアプリを更新または削除しています。終わってからもう一度実行してください。"
+  !insertmacro Text scheduleLeft "The scheduled update check may still be there. Look for $\"${PRODUCTNAME} update check$\" in Task Scheduler." "정기 확인 예약이 남아 있을 수 있습니다. 작업 스케줄러에서 $\"${PRODUCTNAME} update check$\"를 확인하세요." "定期確認のスケジュールが残っている可能性があります。タスク スケジューラで「${PRODUCTNAME} update check」を確認してください。"
   !insertmacro Text pathTitle "Command line" "터미널에서 쓰는 명령" "コマンドライン"
   !insertmacro Text pathSubtitle "Choose whether to change PATH." "PATH를 바꿀지 선택합니다." "PATH を変更するかどうかを選択します。"
   !insertmacro Text pathInstalled "The ${CLI_NAME} command for terminals and AI agents is installed here:" "터미널과 AI 에이전트에서 쓰는 ${CLI_NAME} 명령을 아래 위치에 설치했습니다." "ターミナルや AI エージェントで使う ${CLI_NAME} コマンドを次の場所にインストールしました。"
@@ -210,8 +211,19 @@
       !insertmacro TellPathChanged
     ${EndIf}
     ; 정해진 간격으로 확인하는 예약을 켰으면 지운다. 켜지 않았으면 아무것도 바꾸지 않는다.
+    ; 종료 코드는 crates/patchcrab-cli/src/background.rs에 있다(0: 없앰, 1: 예약은 없앴지만 설정이 손상됨, 20: 남았거나 확인하지 못함).
+    ; 남은 예약은 앱이 없으면 아무것도 하지 않으므로 제거는 계속한다. 실행하지 못했으면 `error`나 `timeout`이 온다.
     nsExec::Exec '"$INSTDIR\bin\${CLI_NAME}.exe" background off'
     Pop $0
+    ${If} $0 != 0
+    ${AndIf} $0 != 1
+      DetailPrint "$(scheduleLeft) ($0)"
+      ${If} ${Silent}
+        !insertmacro WriteErrorToConsole "$(scheduleLeft) ($0)$\n"
+      ${ElseIf} $PassiveMode <> 1
+        MessageBox MB_ICONEXCLAMATION|MB_OK "$(scheduleLeft)"
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 !macroend
 

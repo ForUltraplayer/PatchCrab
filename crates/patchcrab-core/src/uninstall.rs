@@ -10,12 +10,12 @@ use crate::model::{
 };
 use crate::paths::folder_key;
 use crate::product;
-use crate::state::{AppPaths, ConfigStore, InventoryStore, normalize_exe_path_key, write_json_atomic};
+use crate::state::{AppPaths, InventoryStore, normalize_exe_path_key, write_json_atomic};
 use crate::update::running::{CloseBlock, RunningCheck, RunningProcess, RunningScope};
 use crate::update::sys::{self, ShellExecOutcome};
 use crate::update::system::{self, NoRoot, SystemRunner};
 use crate::update::{HistoryOutcome, HistoryRecord, HistoryStore, RunLock};
-use crate::{PatchCrabError, Result, detect, load_config, status};
+use crate::{PatchCrabError, Result, detect, edit_config, load_config, status};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -959,13 +959,13 @@ fn recycle_outcome(path: &Path, result: std::result::Result<(), recycle::Recycle
 
 /// 없어진 것을 확인한 항목만 목록에서 뺀다. 저장소 연결 등 설정은 다시 설치할 때를 위해 남긴다.
 fn forget_app(paths: &AppPaths, app: &AppEntry) -> Result<()> {
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, false)?;
     let manual_before = config.manual_apps.len();
     config
         .manual_apps
         .retain(|m| app.canonical_key != format!("portable:{}", normalize_exe_path_key(&m.executable_path)));
     if config.manual_apps.len() != manual_before {
-        ConfigStore::new(paths.config_path()).save(&config)?;
+        config.write()?;
     }
     let store = InventoryStore::new(paths.inventory_path());
     if let Some(mut snapshot) = store.load()? {

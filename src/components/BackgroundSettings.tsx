@@ -63,9 +63,12 @@ export function BackgroundSettings({ open, ref }: { open: boolean; ref: Ref<Back
   }));
 
   if (!status && !error) return null;
-  const missing = Boolean(status?.enabled && !status.registered);
+  const missing = status?.enabled === true && status.registration === "absent";
   const moved = Boolean(status?.enabled && status.app_moved);
-  const leftover = Boolean(status && !status.enabled && status.registered);
+  const leftover = status?.enabled === false && status.registration !== "absent";
+  const problems = status
+    ? [messageText(status.problem_i18n, status.problem ?? ""), messageText(status.settings_error_i18n, status.settings_error ?? "")].filter(Boolean)
+    : [];
   const note = { fontSize: 13, color: "var(--a-recent)" };
 
   return (
@@ -104,13 +107,18 @@ export function BackgroundSettings({ open, ref }: { open: boolean; ref: Ref<Back
       {leftover && (
         <div data-testid="background-warning" className="flex flex-wrap items-center justify-between gap-2">
           <span className="min-w-0 break-words" style={note}>
-            {t("background.leftover")}
+            {t(status?.registration === "unknown" ? "background.unknown" : "background.leftover")}
           </span>
           <ActionButton small data-testid="background-repair" disabled={working} onClick={() => void apply(false)}>
             {t("background.remove_schedule")}
           </ActionButton>
         </div>
       )}
+      {problems.map((text) => (
+        <p key={text} role="alert" data-testid="background-problem" className="m-0 break-words" style={{ fontSize: 12, color: "var(--a-check)" }}>
+          {text}
+        </p>
+      ))}
       {status?.last_run_at && (
         <p data-testid="background-last" className="m-0 tabular-nums" style={{ fontSize: 12, color: "var(--a-ink-subtle)" }}>
           {t("background.last_run", {

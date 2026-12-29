@@ -285,6 +285,64 @@ impl ConfigStore {
     }
 }
 
+/// 고치려고 읽은 설정. 저장하거나 버릴 때까지 다른 창 · 명령 · 정기 확인이 설정을 고치지 못한다.
+/// 읽은 뒤 다른 곳에서 저장한 내용을 이전 사본으로 덮어쓰지 않도록, 설정을 고치는 곳은 모두 [`crate::edit_config`]로 연다.
+/// 한 프로세스에서 두 번 열면 서로 기다리므로, 쥔 채로 설정을 고치는 다른 함수를 부르거나 네트워크를 기다리지 않는다.
+#[derive(Debug)]
+pub struct ConfigEdit {
+    config: AppConfig,
+    path: PathBuf,
+    _lock: Option<fs::File>,
+}
+
+impl ConfigEdit {
+    /// `dry_run`이면 저장하지 않을 것이므로 잠그지 않고 읽기만 한다.
+    pub(crate) fn open(paths: &AppPaths, dry_run: bool) -> Result<Self> {
+        let path = paths.config_path();
+        let lock = (!dry_run).then(|| Self::lock(&path.with_extension("lock"))).transpose()?;
+        Ok(Self { config: ConfigStore::new(path.clone()).load()?, path, _lock: lock })
+    }
+
+    fn lock(path: &Path) -> Result<fs::File> {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = fs::File::options().create(true).truncate(false).write(true).open(path)?;
+        let started = std::time::Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) if started.elapsed() < WAIT => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(fs::TryLockError::WouldBlock) => return Err(crate::PatchCrabError::Busy(msg!(AnotherRunActive))),
+                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+    }
+
+    pub(crate) fn write(&self) -> Result<()> {
+        debug_assert!(self._lock.is_some(), "미리 보기로 연 설정은 저장하지 않는다.");
+        ConfigStore(self.path.clone()).save(&self.config)
+    }
+
+    pub fn save(self) -> Result<()> {
+        self.write()
+    }
+}
+
+impl std::ops::Deref for ConfigEdit {
+    type Target = AppConfig;
+    fn deref(&self) -> &AppConfig {
+        &self.config
+    }
+}
+
+impl std::ops::DerefMut for ConfigEdit {
+    fn deref_mut(&mut self) -> &mut AppConfig {
+        &mut self.config
+    }
+}
+
 pub struct InventoryStore(PathBuf);
 
 impl InventoryStore {
@@ -329,11 +387,13 @@ pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    // 두 프로세스가 같은 파일을 함께 저장해도 서로의 임시 파일을 덮어쓰지 않게 이름을 다르게 한다.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}-{next}.tmp", std::process::id()));
     let data = serde_json::to_vec_pretty(value)?;
-    fs::write(&tmp, data)?;
     // Windows에서도 기존 파일을 바꾼다. 먼저 지우면 바꾸지 못했을 때 이전 내용까지 사라진다.
-    fs::rename(&tmp, path)?;
+    fs::write(&tmp, data).and_then(|()| fs::rename(&tmp, path)).inspect_err(|_| drop(fs::remove_file(&tmp)))?;
     Ok(())
 }
 
@@ -346,7 +406,6 @@ mod tests {
     #[test]
     fn a_failed_save_keeps_the_previous_file() {
         use std::os::windows::fs::OpenOptionsExt;
-        const SHARE_READ_WRITE: u32 = 1 | 2;
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("config.json");
         let read = || serde_json::from_slice::<String>(&fs::read(&path).unwrap()).unwrap();
@@ -359,10 +418,7 @@ mod tests {
         drop(target);
         assert_eq!(read(), "이전");
 
-        let written = fs::OpenOptions::new().read(true).share_mode(SHARE_READ_WRITE).open(path.with_extension("json.tmp")).unwrap();
-        assert!(write_json_atomic(&path, &"새 값").is_err());
-        drop(written);
-        assert_eq!(read(), "이전");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1, "저장하지 못한 임시 파일은 남기지 않는다.");
 
         write_json_atomic(&path, &"새 값").unwrap();
         assert_eq!(read(), "새 값");

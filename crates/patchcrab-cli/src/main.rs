@@ -27,7 +27,7 @@ use patchcrab_core::update::system::SystemRunner;
 use patchcrab_core::uninstall::{execute_uninstall, prepare_uninstall};
 use patchcrab_core::{
     PatchCrabError, BatchSuggestOptions, check_updates, find_winget_candidates, hydrate_snapshot_for_view, load_config,
-    msg, refresh, register_manual_app, risk as core_risk, save_config_and_refresh, scan_inventory_with_paths,
+    edit_config, msg, refresh, register_manual_app, risk as core_risk, save_config_and_refresh, save_scanned, scan_inventory_with_paths,
     set_app_note, set_link_package, set_origin_hidden, set_received_shown, set_winget_id, split_full_name, status, suggest_all_repos, suggest_repos,
     unregister_manual_app, version,
 };
@@ -696,9 +696,12 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
         Commands::Scan => {
             eprintln!("{}", tr!(lang, "scan.started"));
             // 이전 목록이 있으면 등록 이름이 바뀐 프로그램의 설정과 마지막 확인 결과를 이어받는다.
-            let (snapshot, warnings) = match inv_store.load()? {
+            let (mut snapshot, warnings, moves) = match inv_store.load()? {
                 Some(previous) => refresh::rescan(&paths, &mut config, previous, Utc::now(), true).await?,
-                None => scan_inventory_with_paths(&paths, &config, Utc::now()).await,
+                None => {
+                    let (snapshot, warnings) = scan_inventory_with_paths(&paths, &config, Utc::now()).await;
+                    (snapshot, warnings, Vec::new())
+                }
             };
             for w in &warnings {
                 print_warning(lang, message(lang, w));
@@ -709,7 +712,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             for e in &snapshot.system_scan_errors {
                 print_warning(lang, text::system_scan_error_text(lang, e.manager, e.code));
             }
-            inv_store.save(&snapshot)?;
+            save_scanned(&paths, &mut snapshot, &config, &moves)?;
             let mut summary = status::summarize(&snapshot.apps);
             let list_failed =
                 snapshot.winget_error.is_some() || !snapshot.tool_scan_errors.is_empty() || !snapshot.system_scan_errors.is_empty();
@@ -1302,8 +1305,9 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                 after["package"] = serde_json::json!(package);
             }
             if !dry_run {
+                let mut config = edit_config(&paths, false)?;
                 config.link_repo(&app.canonical_key, normalized, package);
-                save_config_and_refresh(&paths, &config)?;
+                save_config_and_refresh(&paths, config)?;
             }
             output_mutation(lang, cli.json, "link", dry_run, Some(app.id), before, after)?;
             Ok(EXIT_OK)
@@ -1359,8 +1363,9 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                 "unlinked": true,
             });
             if !dry_run {
+                let mut config = edit_config(&paths, false)?;
                 config.unlink_repo(&app.canonical_key);
-                save_config_and_refresh(&paths, &config)?;
+                save_config_and_refresh(&paths, config)?;
             }
             output_mutation(lang, cli.json, "unlink", dry_run, Some(app.id), before, after)?;
             Ok(EXIT_OK)
@@ -1371,12 +1376,13 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             let before = serde_json::json!({ "ignored": app.ignored });
             let after = serde_json::json!({ "ignored": !undo });
             if !dry_run {
+                let mut config = edit_config(&paths, false)?;
                 if undo {
                     config.ignored.remove(&app.canonical_key);
                 } else {
                     config.ignored.insert(app.canonical_key.clone());
                 }
-                save_config_and_refresh(&paths, &config)?;
+                save_config_and_refresh(&paths, config)?;
             }
             output_mutation(
                 lang,
@@ -1400,8 +1406,9 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             let before = serde_json::json!({ "skipped_version": app.skipped_version });
             let after = if clear {
                 if !dry_run {
+                    let mut config = edit_config(&paths, false)?;
                     config.skipped_versions.remove(&app.canonical_key);
-                    save_config_and_refresh(&paths, &config)?;
+                    save_config_and_refresh(&paths, config)?;
                 }
                 serde_json::json!({ "skipped_version": serde_json::Value::Null })
             } else {
@@ -1413,10 +1420,11 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                     })?;
                 let disp = version::display_version(&raw_ver);
                 if !dry_run {
+                    let mut config = edit_config(&paths, false)?;
                     config
                         .skipped_versions
                         .insert(app.canonical_key.clone(), disp.clone());
-                    save_config_and_refresh(&paths, &config)?;
+                    save_config_and_refresh(&paths, config)?;
                 }
                 serde_json::json!({ "skipped_version": disp })
             };
@@ -1450,6 +1458,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             }
             DirsAction::Add { path, dry_run } => {
                 let cleaned = path.trim().trim_matches('"').to_string();
+                let mut config = edit_config(&paths, dry_run)?;
                 let before = serde_json::json!({ "portable_dirs": config.portable_dirs.clone() });
                 let mut next = config.portable_dirs.clone();
                 if !next.iter().any(|p| p.eq_ignore_ascii_case(&cleaned)) {
@@ -1458,13 +1467,14 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                 let after = serde_json::json!({ "portable_dirs": next.clone() });
                 if !dry_run {
                     config.portable_dirs = next;
-                    save_config_and_refresh(&paths, &config)?;
+                    save_config_and_refresh(&paths, config)?;
                 }
                 output_mutation(lang, cli.json, "dirs_add", dry_run, None, before, after)?;
                 Ok(EXIT_OK)
             }
             DirsAction::Remove { path, dry_run } => {
                 let cleaned = path.trim().trim_matches('"').to_string();
+                let mut config = edit_config(&paths, dry_run)?;
                 let before = serde_json::json!({ "portable_dirs": config.portable_dirs.clone() });
                 let next: Vec<String> = config
                     .portable_dirs
@@ -1475,7 +1485,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                 let after = serde_json::json!({ "portable_dirs": next.clone() });
                 if !dry_run {
                     config.portable_dirs = next;
-                    save_config_and_refresh(&paths, &config)?;
+                    save_config_and_refresh(&paths, config)?;
                 }
                 output_mutation(lang, cli.json, "dirs_remove", dry_run, None, before, after)?;
                 Ok(EXIT_OK)
@@ -1601,9 +1611,9 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             if !dry_run
                 && let Some(ref repo_full) = linked_repo
             {
-                let mut cfg = load_config(&paths)?;
+                let mut cfg = edit_config(&paths, false)?;
                 cfg.link_repo(&app.canonical_key, repo_full.clone(), None);
-                save_config_and_refresh(&paths, &cfg)?;
+                save_config_and_refresh(&paths, cfg)?;
             }
             if cli.json {
                 print_json(&RegisterOutput {
@@ -2178,12 +2188,13 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             let before = serde_json::json!({ "protected": app.protected });
             let after = serde_json::json!({ "protected": !undo });
             if !dry_run {
+                let mut config = edit_config(&paths, false)?;
                 if undo {
                     config.protected.remove(&app.canonical_key);
                 } else {
                     config.protected.insert(app.canonical_key.clone());
                 }
-                save_config_and_refresh(&paths, &config)?;
+                save_config_and_refresh(&paths, config)?;
             }
             output_mutation(
                 lang,
@@ -2217,6 +2228,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             let after = serde_json::json!({ "update_risk": after_risk });
 
             if !dry_run {
+                let mut config = edit_config(&paths, false)?;
                 match next_override {
                     Some(t) => {
                         config.risk_overrides.insert(app.canonical_key.clone(), t);
@@ -2225,7 +2237,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                         config.risk_overrides.remove(&app.canonical_key);
                     }
                 }
-                save_config_and_refresh(&paths, &config)?;
+                save_config_and_refresh(&paths, config)?;
             }
             output_mutation(
                 lang,

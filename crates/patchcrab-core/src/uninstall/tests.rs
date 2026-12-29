@@ -2,6 +2,7 @@
 //! @brief 삭제 계획 · 실행 시험(임시 폴더와 가짜 제거 프로그램만 사용)
 
 use super::*;
+use crate::ConfigStore;
 use crate::detect::merge::merge_sources;
 use crate::detect::portable::PortableRawEntry;
 use crate::detect::registry::{RegistryRawEntry, UninstallInfo};

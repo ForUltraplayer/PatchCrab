@@ -5,7 +5,7 @@
 
 use crate::model::{AppConfig, AppEntry, AppSetup, SetupKind, SetupStep};
 use crate::state::AppPaths;
-use crate::{PatchCrabError, Result, load_app, load_config, save_config_and_refresh};
+use crate::{PatchCrabError, Result, edit_config, load_app, save_config_and_refresh};
 use chrono::Utc;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -69,12 +69,12 @@ fn change<T>(
     edit: impl FnOnce(&mut AppSetup) -> Result<T>,
 ) -> Result<(AppEntry, T)> {
     let mut app = load_app(paths, app_id)?;
-    let mut config = load_config(paths)?;
+    let mut config = edit_config(paths, dry_run)?;
     let mut setup = config.setups.get(&app.canonical_key).cloned().unwrap_or_default();
     let made = edit(&mut setup)?;
     if !dry_run {
         put(&mut config, &app.canonical_key, setup.clone());
-        save_config_and_refresh(paths, &config)?;
+        save_config_and_refresh(paths, config)?;
     }
     app.setup = Some(setup).filter(|s| !s.is_empty());
     Ok((app, made))

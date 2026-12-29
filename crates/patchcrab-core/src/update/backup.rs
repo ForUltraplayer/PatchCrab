@@ -1917,18 +1917,23 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = HistoryStore::new(tmp.path().join("history.json"));
         fs::write(tmp.path().join("history.json"), r#"{"schema_version":"2.0","entries":[]}"#).unwrap();
-        // 새 내용을 쓸 자리가 막혀 저장하지 못해도 이전 기록은 남는다.
-        fs::create_dir(tmp.path().join("history.json.tmp")).unwrap();
-        fs::write(tmp.path().join("history.json.tmp/x"), "").unwrap();
+        // 새 내용으로 바꾸지 못해도 이전 기록은 남는다.
+        #[cfg(windows)]
+        let blocked = std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 1).open(tmp.path().join("history.json")).unwrap();
+        #[cfg(unix)]
+        let folder_mode = |mode| fs::set_permissions(tmp.path(), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        #[cfg(unix)]
+        folder_mode(0o555);
         let record: HistoryRecord = serde_json::from_value(serde_json::json!({
             "history_id": "h", "app_id": "a", "app_name": "A", "timestamp": "2026-12-26T00:00:00Z", "method": "npm", "outcome": "succeeded", "message": "", "can_rollback": false,
         }))
         .unwrap();
-        let blocked = tmp.path().join("history.json").with_extension("json.tmp");
-        assert!(blocked.is_dir());
         assert!(store.append(record.clone()).is_err());
         assert!(store.load().unwrap().is_empty());
-        fs::remove_dir_all(&blocked).unwrap();
+        #[cfg(windows)]
+        drop(blocked);
+        #[cfg(unix)]
+        folder_mode(0o755);
         store.append(record).unwrap();
         // 이전 버전을 모르는 기록도 저장하고 읽는다.
         assert_eq!(store.load().unwrap()[0].from_version, None);
