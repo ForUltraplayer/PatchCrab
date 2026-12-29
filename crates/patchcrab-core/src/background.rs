@@ -447,6 +447,7 @@ pub enum BackgroundOutcome {
     /// 앱이나 명령이 업데이트 · 삭제를 실행 중임
     Busy,
     NothingNew,
+    /// 운영체제가 알림을 받아들임. 사용자가 보았는지는 알 수 없음
     Notified,
     Failed,
 }

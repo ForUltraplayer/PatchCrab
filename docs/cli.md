@@ -96,7 +96,7 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 저장소 대신 winget 연결을 끊음. 확정한 ID와 winget이 자동으로 연결한 패키지를 모두 쓰지 않으며, 다시 검색해도 유지됨. 되돌리려면 `link <id> --winget <ID>`를 실행함<br>`--package`는 선택한 패키지만 취소 |
 | `ignore` | `<id>` · `--undo` · `--dry-run` | 프로그램 무시 목록 추가 또는 해제(`--undo`) |
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
-| `inspect` | `<GitHub 주소 또는 owner/repo>` · `--tag <태그>` · `--package <이름>` · `--asset <파일명>` · `--as <방식>` · `--prerelease` | 설치하기 전에 저장소 확인(아무것도 받거나 바꾸지 않음)<br>아래 `새 프로그램 설치` 참조 |
+| `inspect` | `<GitHub 주소 또는 owner/repo>` · `--tag <태그>` · `--package <이름>` · `--asset <파일명>` · `--as <방식>` · `--prerelease` | 설치하기 전에 저장소 확인(설치할 파일을 받지 않고, 설치된 프로그램을 바꾸지 않음)<br>아래 `새 프로그램 설치` 참조 |
 | `install` | `<GitHub 주소 또는 owner/repo>` · `inspect`와 같은 옵션 · `--dir <폴더>` · `--reason <이유>` · `--plan <plan_id>` · `--yes` · `--allow-recent` · `--allow-unverified` · `--allow-unsigned`(Windows) · `--allow-elevated` · `--allow-system-changes`(Linux) · `--progress-json` | 기본은 실행하지 않고 설치 계획(`plan_id`) 발급 · `--plan`과 `--yes` 지정 시 계획대로 다운로드 · 검증 · 설치 · 목록 등록 |
 | `setup-log` | `<id> [<내용>]` · `--kind <종류>` · `--source <https 주소>` · `--how-to-revert <방법>` · `--remove <번호>` · `--reason <이유>` · `--clear-reason` · `--dry-run` | 설치한 뒤 바꾼 설정과 설치한 이유 기록(내용 생략 시 조회 · 설정을 대신 바꾸지 않음) |
 | `agent-guide` | 없음 | AI 에이전트용 영어 안내 출력 |
@@ -256,7 +256,7 @@ pcrab backups remove bk-20260101120000-123 --yes --json
 
 ## PatchCrab 자신의 업데이트
 
-1. `pcrab self-update --json`을 실행함. GitHub의 최신 릴리스를 확인하고 계획을 돌려줌. 아무것도 받거나 바꾸지 않음
+1. `pcrab self-update --json`을 실행함. GitHub의 최신 정식 릴리스를 확인하고 계획을 돌려줌. 새 버전의 파일을 받거나 설치된 PatchCrab을 바꾸지 않음. 릴리스의 SHA-256을 읽고, 계획과 확인 결과를 PatchCrab의 자료 폴더에 저장함
 2. `update_available`이 `false`이면 최신 버전임. `block_code`가 `up_to_date`가 아닌 값이면 지금은 업데이트할 수 없으며 이유가 `blocked_reason`에 있음
 3. 사용자가 허용하면 `pcrab self-update --plan <plan_id> --yes --json`을 실행함. `required_options`에 `--allow-recent`가 있으면 사용자가 허용했을 때만 더함
 4. 결과의 `outcome`을 확인함. `updated`이면 파일을 바꾼 것이므로 열려 있는 앱을 다시 시작함. `ready_to_install`이면 설치 파일을 시작한 것이며, `pcrab`이 끝난 뒤 진행 화면이 나오고 설치됨
@@ -269,6 +269,9 @@ pcrab self-update --plan self-20260101000000000-1234 --yes --json
 pcrab --version
 ```
 
+- `pcrab --version`은 공식 릴리스에서 `pcrab <버전>`만 출력함. 직접 빌드했거나 시험용으로 빌드한 파일은 `pcrab <버전> (dev · <커밋 앞 7자>)`로 출력하고, 앱도 화면 아래쪽에 `dev · <커밋 앞 7자>`를 표시함
+- 정식 버전으로만 업데이트함. pre-release로 표시한 릴리스와 `-rc.1`처럼 시험판 번호가 붙은 태그는 건너뛰고 그 앞의 정식 릴리스를 확인함
+
 | `form` | 확인하는 근거 | 바꾸는 방법 |
 |---|---|---|
 | `windows_installer` | 제거 목록에 등록된 폴더와 같고 `uninstall.exe`가 있음 | 새 설치 파일을 받아 확인한 뒤 일반 권한으로 실행함(`/P /UPDATE`) |
@@ -277,8 +280,12 @@ pcrab --version
 | `app_image` | AppImage 안에 적힌 이름이 PatchCrab임 | 파일 이름과 권한을 그대로 두고 내용만 바꿈 |
 
 - 배포 파일은 이름이 정확히 같은 것만 씀. `SHA256SUMS.txt`에 그 파일의 해시가 없거나 GitHub가 계산한 값과 다르면 업데이트하지 않음
-- 무설치와 AppImage는 하나라도 바꾸지 못하면 이전 파일로 모두 되돌림. 바꾸는 중에 PC가 꺼지면 다음에 앱이나 `self-update`를 시작할 때 되돌림
+- 무설치와 AppImage는 하나라도 바꾸지 못하면 이전 파일로 모두 되돌림. 바꾸는 중에 PC가 꺼지면 다음에 앱이나 `pcrab`의 아무 명령을 실행할 때 되돌림. 앱이 열리지 않으면 `bin\pcrab.exe`를, `pcrab`이 없으면 앱을 실행함
+- 바꾸는 동안 이전 파일은 PatchCrab 폴더나 AppImage 옆의 `.patchcrab-update` 폴더에 있음. 그 안의 기록을 읽을 수 없거나 다른 위치에 설치한 PatchCrab의 것이면 아무것도 지우지 않고 `recovery_needed`로 끝남. 폴더를 열어 필요한 파일이 있는지 확인하고 다른 곳으로 옮긴 뒤 다시 실행함
 - 설정, 기록, 백업은 다른 폴더에 있어 어느 방법으로도 바뀌지 않음
+- 앱에서 받은 Windows 설치 파일은 `나중에`를 골라도 7일 동안 남으며, 그 안에 앱에서 다시 설치할 수 있음. 취소하거나 7일이 지나면 지움
+- 설치 파일을 시작하지 못하면 `pcrab self-update`는 오류와 종료 코드 `1`로 끝남
+- `deb`로 설치한 0.2.0-rc.1은 정식판으로 스스로 업데이트하지 못하고 `package_order`로 끝남. dpkg가 `0.2.0-rc.1`을 `0.2.0`보다 높은 버전으로 보기 때문임. `next_action`에 있는 파일을 릴리스 페이지에서 받아 그 명령으로 설치함
 - `deb`는 설치한 뒤 이전 버전으로 자동으로 되돌리지 않음. 이전 버전의 `.deb`를 받아 `sudo apt install --allow-downgrades ./<파일>`로 설치함
 - Windows의 설치 파일은 실행 중인 앱과 `pcrab`을 끝내므로, 다른 창이나 명령이 실행 중이면 시작하지 않고 `app_running`으로 끝남
 - 직접 빌드한 파일과 설치 형태를 알 수 없는 파일은 바꾸지 않음(`development_build` · `unknown_install`)
@@ -289,12 +296,15 @@ pcrab --version
 | `no_release` · `asset_missing` · `checksum_missing` · `checksum_conflict` | 릴리스가 없음 · 이 형태의 배포 파일이 없음 · SHA-256이 없음 · SHA-256이 서로 다름 | `11` |
 | `unknown_install` · `development_build` | 설치 형태를 알 수 없음 · 직접 빌드한 파일임 | `11`. 계획을 만든 뒤 위치나 버전이 바뀌었으면 `20` |
 | `confirmation_required` · `app_running` · `elevation_missing` · `user_cancelled` | 허용받지 않은 위험이 있음 · 다른 창이나 명령이 실행 중임 · 관리자 권한을 얻지 못함 · 취소함 | `11` |
+| `package_order` | 설치된 `.deb`의 버전을 dpkg가 새 버전보다 높게 봄 | `11` |
+| `recovery_needed` | 지난번 업데이트의 파일이 남아 있고, 이전 파일로 되돌리지 못했거나 어떤 업데이트의 것인지 알 수 없음 | `20` |
 | `asset_changed` · `wrong_file` · `signature_invalid` · `folder_not_writable` · `system_conflict` | 받은 파일의 해시가 다름 · PatchCrab의 새 버전이 아님 · 서명이 맞지 않음 · 폴더에 쓸 수 없음 · apt가 설치할 수 없다고 답함 | `20` |
 
 ## 정해진 간격으로 확인하고 알림
 
 - 기본은 꺼짐이며, 켜기 전에는 운영체제에 아무것도 등록하지 않음
-- 켜면 현재 사용자의 예약을 하나 등록함. Windows는 작업 스케줄러의 `PatchCrab update check`, Linux는 systemd 사용자 타이머 `patchcrab-check.timer`임. 관리자 권한은 쓰지 않음
+- 켜면 현재 사용자의 예약을 하나 등록함. Windows는 작업 스케줄러의 `PatchCrab update check <계정의 SID>`, Linux는 systemd 사용자 타이머 `patchcrab-check.timer`임. 관리자 권한은 쓰지 않음
+- 0.2.0-rc.1은 Windows의 모든 계정에서 `PatchCrab update check`라는 이름 하나를 썼음. 켜거나 끌 때 이 이름의 작업이 현재 계정에서 PatchCrab을 실행하도록 만든 것이면 지우고, 다른 계정이나 다른 프로그램의 것이면 그대로 둠. 켤 때는 새 예약을 확인한 뒤에 지움
 - 시각이 되면 앱을 창 없이 한 번 실행해 확인하고, 끝나면 앱도 끝남. 상시 실행하는 프로세스는 없음
 - 업데이트를 받거나 설치하지 않음. 업데이트 있음 상태의 프로그램 가운데 아직 알리지 않은 버전이 있을 때만 알림을 한 번 표시함
 - 로그인해 있을 때만 실행함. PC가 꺼져 있어 지나간 확인은 다음에 켰을 때 한 번만 함
@@ -313,12 +323,23 @@ pcrab background off --json
 |---|---|
 | `enabled` · `interval_hours` | 설정값. 간격은 6시간에서 168시간까지이며 기본값은 24 |
 | `supported` · `unsupported_reason` | 이 PatchCrab에서 켤 수 있는지 · 켤 수 없는 이유 |
-| `registered` | 운영체제에 실제로 등록되어 있는지. `enabled`와 다르면 `on`이나 `off`를 다시 실행함 |
+| `registered` | 운영체제에 예약이 있는 것을 확인했는지. `enabled`와 다르면 `registration`을 확인함 |
+| `registration` | `present`(있음) · `absent`(없음) · `unknown`(권한이 없거나 명령이 실패해 확인하지 못함). `enabled`가 `true`인데 `absent`이면 `on`을, `false`인데 `present`이면 `off`를 다시 실행함 |
+| `problem` · `problem_i18n` | 예약을 확인하거나 지우지 못한 이유. 실패한 단계, 명령의 종료 코드와 오류 문장이 있으며 사용자 이름은 가림. `on`이 예약을 새로 등록하지 못하면 이 값이 아니라 오류로 끝남 |
+| `settings_error` · `settings_error_i18n` | `off`를 실행했을 때 설정 파일이 손상되어 고치지 않고 그대로 둔 이유. 예약은 따로 지움 |
 | `app_moved` | `true`이면 켠 뒤 앱의 폴더가 바뀌어 예약이 이전 위치를 가리킴. `on`을 다시 실행함 |
-| `last_run_at` · `last_outcome` | 마지막 실행 시각 · 결과: `notified`(알림을 보냄) · `nothing_new`(새로 알릴 것 없음) · `failed`(확인하거나 알리지 못함) |
+| `last_run_at` · `last_outcome` | 마지막 실행 시각 · 결과: `notified`(운영체제가 알림을 받아들임) · `nothing_new`(새로 알릴 것 없음) · `failed`(확인하거나 알리지 못함) |
 
-- 무설치 PatchCrab은 폴더를 지우기 전에 `pcrab background off`를 실행해야 예약이 남지 않음. 설치 파일로 설치한 앱은 제거할 때 예약도 지움
-- `off`는 예약을 지우지 못하면 오류로 끝나지만 설정은 꺼짐으로 바뀜. 남은 예약이 실행되어도 확인하지 않고 바로 끝남
+| 종료 코드 | 상황 | 다음 동작 |
+|---|---|---|
+| `0` | 조회했거나, 켜거나 끈 것을 확인함 | 없음. 조회에서는 `problem`이 있어도 `0`임 |
+| `1` | `on`이 예약을 등록하지 못함 · 설정 파일이 손상됨 | `on`이 실패하면 설정과 이미 있던 예약은 그대로임. `off`에서 `settings_error`만 있으면 예약은 없으므로 설정 파일을 고침 |
+| `20` | 설정은 바뀌었으나 예약이 남았거나 확인하지 못함 | `problem`의 이유를 해결하고 같은 명령을 다시 실행함 |
+
+- `notified`는 화면에 보였다는 뜻이 아님. 방해 금지 중이거나 PatchCrab의 알림을 꺼 두었으면 보이지 않을 수 있으며, 같은 버전은 다시 알리지 않음. 놓친 업데이트는 앱이나 `pcrab list --outdated`에서 확인함
+
+- 무설치 PatchCrab은 폴더를 지우기 전에 `pcrab background off`를 실행해야 예약이 남지 않음. 설치 파일로 설치한 앱은 제거할 때 제거를 실행한 계정의 예약도 지우고, 지운 것을 확인하지 못하면 알림
+- `off`는 예약을 지우지 못해도 설정을 꺼짐으로 바꾸고 종료 코드 `20`으로 끝남. 남은 예약이 실행되어도 확인하지 않고 바로 끝남
 
 ## 백업 조회와 지우기
 
@@ -356,11 +377,11 @@ pcrab background off --json
 
 GitHub 저장소의 릴리스에 있는 배포 파일로 설치함. 이 PC를 실제로 바꾸는 단계는 4번뿐임
 
-1. `pcrab inspect <GitHub 주소> --json`을 실행함. 저장소의 관리 상태, 릴리스, 이 PC에서 쓸 수 있는 배포 파일, SHA-256을 구할 수 있는지, 이미 설치되었는지를 돌려줌. 프로그램 목록이 없는 PC에서는 먼저 설치된 프로그램을 검색하므로 시간이 더 걸림
+1. `pcrab inspect <GitHub 주소> --json`을 실행함. 저장소의 관리 상태, 릴리스, 이 PC에서 쓸 수 있는 배포 파일, SHA-256을 구할 수 있는지, 이미 설치되었는지를 돌려줌. 프로그램 목록이 없는 PC에서는 먼저 설치된 프로그램을 검색하므로 시간이 더 걸림. 설치할 파일은 받지 않고 설치된 프로그램도 바꾸지 않음. 프로그램 목록과 확인 결과를 PatchCrab의 자료 폴더에 저장하며, 릴리스에 SHA-256을 적은 파일이 있으면 그 파일을 읽음
 2. `cautions`의 내용을 사용자에게 보여 주고 설치할지 물음. `installable`이 `false`이면 설치할 수 없으며 이유가 `cautions`에 있음
 3. `pcrab install <owner/repo> --reason "<설치하는 이유>" --json`을 실행해 계획을 만듦. 배포 파일의 이름과 주소, 크기, 확인할 해시를 계획에 고정함. `needs_asset_selection`이 `true`이면 `asset_candidates`에서 하나를 골라 `--asset <파일명>`을 더해 다시 실행함
 4. 사용자가 계획을 허용하면 `pcrab install <owner/repo> --plan <plan_id> --yes --json`을 실행함. `required_options`에 있는 옵션은 사용자가 그 위험을 허용했을 때만 더함
-5. 결과의 `outcome`을 확인함. `succeeded`이면 프로그램이 목록에 등록되어 `app_id`로 바로 조회하고 업데이트를 확인할 수 있음
+5. 결과의 `outcome`을 확인함. `succeeded`이면 프로그램이 목록에 등록되어 `app_id`로 바로 조회하고 업데이트를 확인할 수 있음. `needs_verification`이면 설치되었는지, 또는 새로 등록된 항목이 이 프로그램인지 확인하지 못한 것이므로 `next_action`을 따름
 6. `readme_url`에서 처음 설정하는 방법을 읽고 사용자가 허용한 것만 적용함. 적용한 뒤 `pcrab setup-log <app_id> "<바꾼 내용>"`으로 기록함
 
 ```powershell
@@ -372,6 +393,9 @@ pcrab setup-log sample-app-1a2b3c4d "config.toml의 theme을 dark로 바꿈" --k
 ```
 
 - `next_command`에는 바로 실행할 수 있는 다음 명령이, `next_steps`에는 다음에 할 일이 순서대로 들어 있음. 확인받지 않은 `--allow-*` 옵션은 넣지 않음. `<file>`처럼 꺾쇠로 묶인 자리는 값을 채워서 실행함
+- 패키지마다 릴리스가 따로 있는 저장소에서는 `package`가 확인한 패키지의 이름임. 고른 파일과 해시도 그 패키지의 것임. 같은 저장소의 다른 패키지가 설치되어 있어도 `--package`로 골라 설치할 수 있음
+- `installed[].matched_by`는 이미 설치된 프로그램을 찾은 근거임. `repo`는 이 저장소(패키지를 골랐으면 그 패키지)의 프로그램이라 설치하지 않고, `same_repo`는 이 저장소의 프로그램이지만 어느 패키지인지 모르는 것, `name`은 이름만 같은 것임. 뒤의 둘은 `cautions`로 알리고 설치를 막지 않으므로 같은 프로그램인지 사용자에게 확인함
+- 설치 파일이 끝난 뒤 새로 등록된 항목은 이름이 저장소, 패키지, 설치 파일의 제품 이름 가운데 하나와 같을 때 이 프로그램으로 봄. 이름의 일부만 같으면 게시자, 설치 폴더, 실행 파일 가운데 하나도 맞아야 함. 맞는 것이 없거나 여럿이면 저장소를 연결하지 않고 `needs_verification`으로 끝남. 이때는 `pcrab check`를 실행하고, 이 프로그램이 맞으면 `pcrab link <app_id> <owner/repo>`로 연결함
 - 설치 파일은 스스로 설치 위치를 정함. 무설치 파일은 `--dir`로 정한 폴더에 두며, 생략하면 Windows는 `%LOCALAPPDATA%\Programs\<저장소 이름>`, Linux는 `~/Applications/<저장소 이름>`에 둠. 폴더는 없거나 비어 있어야 함
 - 서명은 배포 파일을 받아야 확인할 수 있으므로 `inspect`와 계획에서는 알 수 없음. 서명이 없거나 이 PC가 신뢰하지 않으면 설치를 시작하지 않고 `block_code`를 `confirmation_required`로 돌려줌. 받은 파일은 7일 동안 남아 있어 확인받고 다시 실행하면 이어서 씀
 - 서명이 파일 내용과 맞지 않으면(`signature_invalid`) 옵션으로도 설치하지 않음
@@ -718,6 +742,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 20차 추가 필드 | 결과 · 기록 · 프로그램의 `installed_release`: `install_sign`(이전 버전을 등록하는 설치 파일이 실제로 설치되었는지 확인한 결과). `registry_written`은 제거 목록의 등록을 다시 씀, `file_changed`는 실행 파일이 바뀜, `not_found`는 설치된 흔적이 없어 `needs_verification`으로 남긴다는 뜻임<br>결과: Windows 확인 창에서 취소하면 `block_code`가 `user_cancelled`임<br>계획: `phased`(배포판이 일부 PC부터 나누어 배포하고 있고 이 PC의 차례가 아닌 apt 패키지이면 `true`) | 확인하지 않은 결과와 이전 기록에는 `install_sign`이 없음 · `phased`는 `false`이면 생략 |
 | `2.0` 내 21차 추가 필드 | 프로그램: `install_health`(등록된 파일이 없을 때만: `missing_files` · `missing[].role` · `missing[].path`) · `superseded_by`(새 버전이 다른 항목으로 설치되어 있음: `app_id` · `name` · `version`) · `winget_unlinked` · `unlinked_winget_id`<br>상태 사유 코드: `install_files_missing` · `superseded_by_separate`<br>계획: `install_health`, `running`의 `is_service` · `service_name` · `service_display_name` · `service_auto_start` · `parent_pid` · `parent_name` · `respawned`(닫은 뒤 `parent_name`이 다시 실행함)<br>결과: `separate_install` · `blocking_processes` · `retry_recommended`, `block_code`의 `antivirus_blocked` 값<br>기록: `separate_install`<br>진행 상황: `phase` · `run_total_incomplete` · `elevation_needed` · `download_slow` · `stalled_secs` · `downloader` · `downloader_hint`, `stage`의 `prepare` 값<br>`link --winget` · `unlink --winget`의 `before` · `after`: `winget_unlinked`<br>설정: `unlinked_winget` | 버전 번호 유지 · `run_downloaded_bytes`와 `run_total_bytes`에 winget이 받는 크기를 더함 · 값이 없거나 거짓이면 필드 생략(진행 상황의 참/거짓 값과 `retry_recommended`는 항상 있음) |
 | `2.0` 내 22차 추가 필드 | 프로그램: `setup`(`reason` · `installed` · `steps`) · `found_location`(`path` · `source`. 등록 정보에 설치 폴더가 없을 때 다른 근거로 찾은 폴더)<br>결과 · 기록: `failure`(`code` · `component` · `component_url` · `detail` · `source`)<br>진행 상황: `resumed_from`(이전에 받던 파일을 이어받기 시작한 위치)<br>새 명령의 출력: `inspect` · `install` · `setup-log` · `self-update` · `background`<br>설정: `setups` · `background_check`(`enabled` · `interval_hours`) | 버전 번호 · 기존 필드 의미 유지 · 값이 없으면 필드 생략 |
+| `2.0` 내 23차 추가 필드 | `inspect`: `package` · `installed[].matched_by`의 `same_repo` 값 · `cautions[].code`의 `same_repo` 값<br>`self-update`: `block_code`의 `recovery_needed` · `package_order` 값<br>`background`: `registration` · `problem` · `settings_error` | 버전 번호 · 기존 필드 의미 유지 · `registered`가 `false`이면 없거나 확인하지 못한 것이며 `registration`으로 구분함 |
 
 ## Linux에서 사용
 
@@ -798,12 +823,12 @@ pcrab list --source apt --outdated --json
 
 | 구분 | 기본 경로 | 테스트/격리 재정의 |
 |---|---|---|
-| 설정 (`config.json`) | `%APPDATA%\PatchCrab` | `PATCHCRAB_DATA_DIR` |
+| 설정 (`config.json`) · 설정을 고치는 동안의 잠금 (`config.lock`) | `%APPDATA%\PatchCrab` | `PATCHCRAB_DATA_DIR` |
 | 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 무설치 버전 기록 (`portable-versions.json`) · 무설치 폴더에 넣은 파일의 목록 (`placed-files/`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) · 로그 (`logs/`) · 실행 잠금 (`run.lock`) · 실행 중 표시 (`running.json`) · 자체 업데이트의 결과를 확인할 기록 (`self-update.json`) · 정해진 간격으로 확인한 결과와 이미 알린 버전 (`background.json`) | `%LOCALAPPDATA%\PatchCrab` | `PATCHCRAB_DATA_DIR` |
 
 | Linux 구분 | 기본 경로 | 재정의 |
 |---|---|---|
-| 설정 (`config.json`) | `~/.config/patchcrab` | `XDG_CONFIG_HOME` · `PATCHCRAB_DATA_DIR` |
+| 설정 (`config.json`) · 설정을 고치는 동안의 잠금 (`config.lock`) | `~/.config/patchcrab` | `XDG_CONFIG_HOME` · `PATCHCRAB_DATA_DIR` |
 | 다시 만들 수 있는 파일: `cache.json` · `security-cache.json` · `icons/` · `plans/` · `downloads/` | `~/.cache/patchcrab` | `XDG_CACHE_HOME` · `PATCHCRAB_DATA_DIR` |
 | 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `placed-files/` · `installed-releases.json` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` · `self-update.json` · `background.json` | `~/.local/share/patchcrab` | `XDG_DATA_HOME` · `PATCHCRAB_DATA_DIR` |
 

@@ -13,7 +13,7 @@ Add `--json` to every command and read `next_command` and `next_steps` in the re
 
 ## Install from a GitHub link
 
-1. Inspect. This downloads nothing and changes nothing.
+1. Inspect. This doesn't download the app or change any installed app. It only updates PatchCrab's own list and saved results.
 
    ```
    pcrab inspect https://github.com/owner/repo --json
@@ -21,7 +21,7 @@ Add `--json` to every command and read `next_command` and `next_steps` in the re
 
 2. Show the user what you found, in their language: what the app is, `repo.pushed_at` and `repo.archived`, the release and its age, the file for this PC, how it is verified, `installed`, and every entry in `cautions`. Ask whether to install, and why they want it if they haven't said.
 
-3. Make a plan. This also changes nothing.
+3. Make a plan. This doesn't change any installed app either.
 
    ```
    pcrab install owner/repo --reason "<why the user wants it>" --json

@@ -45,6 +45,8 @@ fn show(title: &str, body: &str) -> bool {
 }
 
 /// 알림 영역 아이콘으로 알림을 띄운다. Windows 10부터는 이 알림이 다른 앱의 알림과 같은 모양으로 나온다.
+/// Windows가 받아들였으면 `true`이며, 화면에 보였다는 뜻은 아니다. 방해 금지 중이거나 알림을 꺼 두었는지 알 수 없는 채로
+/// 보이지 않은 것을 실패로 보면, 확인할 때마다 같은 버전을 다시 알리게 된다.
 #[cfg(windows)]
 mod windows {
     use std::os::windows::ffi::OsStrExt;

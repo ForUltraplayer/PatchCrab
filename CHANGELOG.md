@@ -4,6 +4,32 @@
 
 ## [Unreleased]
 
+- Windows에서 백그라운드 확인 예약을 계정마다 따로 등록합니다. 다른 계정이 먼저 켠 PC에서도 켤 수 있고, 실패하면 어느 단계에서 왜 실패했는지 보여 줍니다.
+- 백그라운드 확인을 끈 뒤 예약이 실제로 없어졌는지 확인하고, 남아 있거나 확인하지 못하면 알립니다.
+- 자체 업데이트가 도중에 꺼져도 앱이 남습니다. 앱이나 `pcrab`을 다시 실행하면 되돌리고, 알 수 없는 파일이 있으면 지우지 않습니다.
+- 설정과 데이터 폴더가 PatchCrab과 다른 드라이브에 있어도 자체 업데이트를 합니다.
+- 자체 업데이트에서 `나중에`를 고르면 받아 둔 설치 파일을 7일 동안 보관합니다.
+- 자체 업데이트는 정식 버전만 받습니다.
+- GitHub에서 설치한 뒤 새로 등록된 항목이 그 프로그램인지 확실하지 않으면 저장소를 연결하지 않고 확인을 요청합니다.
+- 한 저장소에 패키지가 여럿이면 확인한 파일과 설치하는 파일이 항상 같습니다. 같은 저장소의 다른 패키지도 설치할 수 있습니다.
+- `apt`를 실행하기 직전에 취소해도 설치하지 않습니다.
+- 백그라운드에서 확인하는 동안 바꾼 설정을 잃지 않습니다.
+- 공식 릴리스가 아닌 빌드는 화면과 `pcrab --version`에 `dev`와 커밋을 표시합니다.
+- 시험판 `deb`는 이제 정식판보다 낮은 버전으로 등록됩니다.
+
+- On Windows, each account now has its own background check schedule. You can turn it on even if another account did first, and if it fails, you see which step failed and why.
+- After you turn off the background check, PatchCrab makes sure the schedule is gone and tells you if it isn't or can't be confirmed.
+- The app survives an interrupted self-update. Opening the app or running `pcrab` restores it, and files PatchCrab doesn't recognize are never deleted.
+- Self-update works when PatchCrab and its data folder are on different drives.
+- If you choose `Later` during a self-update, the downloaded installer is kept for 7 days.
+- Self-update only offers stable versions.
+- After installing from GitHub, PatchCrab asks you to check instead of linking the repository when it isn't sure the new entry is that app.
+- When a repository has several packages, the file you reviewed is always the one that is installed. You can also install another package from the same repository.
+- Canceling right before `apt` runs now stops the install.
+- Settings you change during a background check are no longer lost.
+- Builds that aren't official releases show `dev` and the commit in the app and in `pcrab --version`.
+- Pre-release `deb` packages now rank below the final version.
+
 ## [0.2.0-rc.1] - 2026-12-29
 
 0.2.0의 시험 공개(pre-release)입니다. 일반 사용자 계정에서의 백그라운드 확인 예약 등록과, 게시한 릴리스를 받는 자체 업데이트는 아직 확인하는 중입니다.
