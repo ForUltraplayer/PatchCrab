@@ -502,7 +502,7 @@ impl Run<'_> {
         let mut told = false;
         loop {
             processes.refresh();
-            let found = new_entry(before, self.runtime.registry(), &self.plan, product);
+            let found = new_entry(before, self.runtime.registry(), self.plan, product);
             // 설치가 끝나고 실행된 프로그램 자신은 기다리지 않는다.
             let busy = processes.is_busy_outside(found.folder().as_deref());
             // 등록하는 도중의 값을 읽지 않도록 두 번 같을 때 정한다.
@@ -671,37 +671,6 @@ fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
         let _ = fs::remove_dir_all(&ready);
     }
     placed
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_empty_folder_the_user_made_survives_a_failed_install() {
-        let dir = tempfile::tempdir().unwrap();
-        let (from, to) = (dir.path().join("ready"), dir.path().join("Apps").join("Sample"));
-        fs::create_dir_all(&to).unwrap();
-        let names = || {
-            let mut names: Vec<_> = fs::read_dir(dir.path().join("Apps")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-            names.sort();
-            names
-        };
-        assert!(move_folder(&from, &to).is_err(), "옮길 폴더가 없다.");
-        assert_eq!((names(), fs::read_dir(&to).unwrap().count()), (vec!["Sample".to_string()], 0));
-
-        fs::create_dir(&from).unwrap();
-        fs::write(from.join("app"), "new").unwrap();
-        fs::write(to.join("mine"), "mine").unwrap();
-        assert_eq!(move_folder(&from, &to).unwrap_err().kind(), io::ErrorKind::DirectoryNotEmpty);
-        assert_eq!((names(), fs::read_to_string(to.join("mine")).unwrap()), (vec!["Sample".to_string()], "mine".into()));
-
-        fs::remove_file(to.join("mine")).unwrap();
-        fs::create_dir(&from).unwrap();
-        fs::write(from.join("app"), "new").unwrap();
-        move_folder(&from, &to).unwrap();
-        assert_eq!((names(), fs::read_to_string(to.join("app")).unwrap()), (vec!["Sample".to_string()], "new".into()));
-    }
 }
 
 #[cfg(windows)]
@@ -964,5 +933,36 @@ fn record(paths: &AppPaths, rec: &Recorder, method: &str, result: &mut InstallRe
         Ok(None) => {}
         Ok(Some(path)) => result.warnings.push(msg!(HistoryCorruptPreserved, path = path)),
         Err(e) => result.warnings.push(msg!(HistorySaveFailed, detail = e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_folder_the_user_made_survives_a_failed_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("ready"), dir.path().join("Apps").join("Sample"));
+        fs::create_dir_all(&to).unwrap();
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(dir.path().join("Apps")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        assert!(move_folder(&from, &to).is_err(), "옮길 폴더가 없다.");
+        assert_eq!((names(), fs::read_dir(&to).unwrap().count()), (vec!["Sample".to_string()], 0));
+
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("app"), "new").unwrap();
+        fs::write(to.join("mine"), "mine").unwrap();
+        assert_eq!(move_folder(&from, &to).unwrap_err().kind(), io::ErrorKind::DirectoryNotEmpty);
+        assert_eq!((names(), fs::read_to_string(to.join("mine")).unwrap()), (vec!["Sample".to_string()], "mine".into()));
+
+        fs::remove_file(to.join("mine")).unwrap();
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("app"), "new").unwrap();
+        move_folder(&from, &to).unwrap();
+        assert_eq!((names(), fs::read_to_string(to.join("app")).unwrap()), (vec!["Sample".to_string()], "new".into()));
     }
 }

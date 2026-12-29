@@ -143,7 +143,7 @@ pub(crate) fn current_user_sid() -> Option<String> {
     // 판, 하위 권한의 수, 6바이트의 발급 기관(큰 끝 우선), 4바이트씩의 하위 권한(작은 끝 우선)
     let (head, rest) = raw.split_at_checked(8)?;
     let authority = head[2..].iter().fold(0u64, |value, byte| value << 8 | u64::from(*byte));
-    let parts = rest.chunks_exact(4).map(|part| u32::from_le_bytes([part[0], part[1], part[2], part[3]]).to_string());
+    let parts = rest.as_chunks().0.iter().map(|part| u32::from_le_bytes(*part).to_string());
     Some([format!("S-{}-{authority}", head[0])].into_iter().chain(parts).collect::<Vec<_>>().join("-"))
 }
 

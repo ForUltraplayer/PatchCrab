@@ -231,7 +231,7 @@ impl Scheduler {
                 let stopped = self.call("systemctl", &["--user", "stop", &timer]);
                 let disabled = self.call("systemctl", &["--user", "disable", &timer]);
                 // 멈추지 못했어도 파일이 없으면 다음 로그인부터 실행되지 않는다.
-                let deleted = files.iter().filter(|file| file.symlink_metadata().is_ok()).try_for_each(|file| fs::remove_file(file));
+                let deleted = files.iter().filter(|file| file.symlink_metadata().is_ok()).try_for_each(fs::remove_file);
                 let reloaded = self.call("systemctl", &["--user", "daemon-reload"]);
                 deleted.map_err(|e| msg!(BackgroundStepFile, detail = clean(&e.to_string())))?;
                 // 이미 멈춰 있던 타이머는 멈추거나 끄는 명령이 오류로 끝날 수 있으므로, 실제로 남아 있을 때만 그 오류를 알린다.
