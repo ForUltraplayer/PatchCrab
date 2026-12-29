@@ -440,26 +440,28 @@ const base = {
   },
 };
 
+/** GitHub 릴리스로 업데이트하는 무설치 프로그램 */
+const githubApp = (id, name, from, to, days, extra = {}) => {
+  const repo = `example-labs/${id}`;
+  const url = `https://github.com/${repo}`;
+  return app(id, name, from, to, {
+    publisher: "Example Labs",
+    management: "github",
+    sources: ["portable"],
+    registry_arp_id: null,
+    winget: null,
+    status_reason_i18n: message("github_release_available"),
+    github: { owner: "example-labs", repo: id, full_name: repo, html_url: url, original_full_name: null, owner_changed: false, repo_renamed: false, archived: false, evidence: { kind: "zone_identifier", file_path: `C:\\Tools\\${id}\\${id}.exe`, url: `${url}/releases/download/v${from}/${id}-win-x64.zip` } },
+    origin: { kind: "github", confirmed: true, repo, url, evidence_code: "zone_identifier" },
+    release: { tag_name: `v${to}`, display_version: to, name: `${name} ${to}`, published_at: "2026-12-06T03:00:00Z", age_days: days, prerelease: false, html_url: `${url}/releases/tag/v${to}`, release_notes: { untrusted: true, warning: "", source: "GitHub", content: "- Faster start\n- Export to SVG and PNG" } },
+    install_location: `C:\\Tools\\${id}`,
+    executable_path: `C:\\Tools\\${id}\\${id}.exe`,
+    ...extra,
+  });
+};
+
 /** README의 화면 그림에 쓰는 목록. 출처, 영향, 표시가 고르게 나오게 한다. */
 const PREVIEW_APPS = (() => {
-  const github = (id, name, from, to, days, extra = {}) => {
-    const repo = `example-labs/${id}`;
-    const url = `https://github.com/${repo}`;
-    return app(id, name, from, to, {
-      publisher: "Example Labs",
-      management: "github",
-      sources: ["portable"],
-      registry_arp_id: null,
-      winget: null,
-      status_reason_i18n: message("github_release_available"),
-      github: { owner: "example-labs", repo: id, full_name: repo, html_url: url, original_full_name: null, owner_changed: false, repo_renamed: false, archived: false, evidence: { kind: "zone_identifier", file_path: `C:\\Tools\\${id}\\${id}.exe`, url: `${url}/releases/download/v${from}/${id}-win-x64.zip` } },
-      origin: { kind: "github", confirmed: true, repo, url, evidence_code: "zone_identifier" },
-      release: { tag_name: `v${to}`, display_version: to, name: `${name} ${to}`, published_at: "2026-12-06T03:00:00Z", age_days: days, prerelease: false, html_url: `${url}/releases/tag/v${to}`, release_notes: { untrusted: true, warning: "", source: "GitHub", content: "- Faster start\n- Export to SVG and PNG" } },
-      install_location: `C:\\Tools\\${id}`,
-      executable_path: `C:\\Tools\\${id}\\${id}.exe`,
-      ...extra,
-    });
-  };
   const tool = (manager, name, from, to, days) =>
     app(name, name, from, to, {
       publisher: null,
@@ -472,17 +474,17 @@ const PREVIEW_APPS = (() => {
       package: { manager, name, origin: "public_registry", latest_version: to, published_at: "2026-12-10T03:00:00Z", age_days: days, checked_at: "2026-12-26T03:00:00Z", lookup_error: null, update_command: `${manager} install ${name}@${to}` },
     });
   return [
-    github("canvas-note", "Canvas Note", "1.2.0", "1.4.0", 20, {
+    githubApp("canvas-note", "Canvas Note", "1.2.0", "1.4.0", 20, {
       descriptions: [{ untrusted: true, warning: "", source: "github_repo_description", content: "Offline diagram scratchpad with plain SVG export." }],
     }),
-    github("clip-shelf", "Clip Shelf", "0.8.1", "0.9.0", 12),
+    githubApp("clip-shelf", "Clip Shelf", "0.8.1", "0.9.0", 12),
     tool("npm", "@example/build-tool", "3.1.0", "3.4.2", 16),
     tool("uv", "example-linter", "0.6.1", "0.9.0", 9),
     app("terminal", "Sample Terminal", "1.22.0", "1.23.1", { update_risk: risk("one_by_one", "risk_dev_tool") }),
     app("player", "Sample Player", "3.0.1", "3.1.0"),
     withWinget(app("studio", "Sample Studio", "2026.1.1", "2026.2.0", { update_risk: REMOVES_FIRST }), { upgrade_behavior: "uninstall_previous" }),
     app("vault", "Sample Vault", "5.2.0", "5.3.0", { protected: true }),
-    github("photo-sorter", "Photo Sorter", "2.0.0", "2.1.0", 1, { status: "recent", status_reason_i18n: message("release_too_recent", { age: 1, min_days: 3 }) }),
+    githubApp("photo-sorter", "Photo Sorter", "2.0.0", "2.1.0", 1, { status: "recent", status_reason_i18n: message("release_too_recent", { age: 1, min_days: 3 }) }),
     ...["Sample Notes", "Sample Backup", "Sample Reader", "Sample Mixer"].map((name) => app(name, name, "2.4.0", "2.4.0", { status: "up_to_date", status_reason_i18n: message("winget_up_to_date") })),
   ];
 })();
@@ -1076,7 +1078,164 @@ export const STAGE2 = {
 
 const updated = { ...stage2, snapshot: { ...stage2.snapshot, apps: UPDATED_APPS }, summary: { ...stage2.summary, ...counted(UPDATED_APPS) } };
 
+// 0.3.0: 버전 고르기, 버전 고정, 찾기
+
+const PIN = { tag: "v1.2.0", version: "1.2.0", pinned_at: "2026-12-20T03:00:00Z", matches: true };
+const VULNERABLE = {
+  level: "vulnerable",
+  severity: "high",
+  fixed_by_update: "vulnerable",
+  findings: [
+    {
+      id: "GHSA-xxxx-xxxx-xxxx",
+      cve_ids: ["CVE-2026-00000"],
+      ghsa_ids: ["GHSA-xxxx-xxxx-xxxx"],
+      source: "github_advisory",
+      severity: "high",
+      applicability: "affected",
+      known_exploited: false,
+      title: { untrusted: true, warning: "", source: "github_advisory", content: "Path traversal when opening a shared file" },
+      vulnerable_range: { untrusted: true, warning: "", source: "github_advisory", content: "< 2.4.0" },
+      fixed_versions: ["2.4.0"],
+      fix_state: "fixed_by_update",
+      url: "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx",
+      checked_at: "2026-12-26T03:00:00Z",
+    },
+  ],
+  lookups: [{ source: "github_advisory", status: "found", checked_at: "2026-12-26T03:00:00Z" }],
+};
+const VERSION_APPS = [
+  githubApp("canvas-note", "Canvas Note", "1.2.0", "1.4.0", 20, { pin: { ...PIN, state: "update_available", reason: "1.4 drops the old export format" } }),
+  githubApp("clip-shelf", "Clip Shelf", "2.1.0", "2.4.0", 6, { security: VULNERABLE, pin: { ...PIN, tag: "v2.1.0", version: "2.1.0", state: "security_fix" } }),
+  githubApp("photo-sorter", "Photo Sorter", "2.1.0", "2.1.0", 9, { status: "up_to_date", status_reason_i18n: message("github_up_to_date"), pin: { ...PIN, tag: "v2.0.0", version: "2.0.0", state: "mismatch", matches: false } }),
+  githubApp("sample-reader", "Sample Reader", "3.0.0", "3.0.0", 40, { status: "up_to_date", status_reason_i18n: message("github_up_to_date"), pin: { ...PIN, tag: "v3.0.0", version: "3.0.0", state: "current" } }),
+  githubApp("sample-mixer", "Sample Mixer", "1.3.0", "1.4.0", 12),
+  githubApp("sample-suite", "Sample Suite", "5.1.0", "5.2.0", 12, { sources: ["registry"] }),
+];
+
+const releaseChoice = (tag, published_at, fields = {}) => ({
+  tag,
+  version: tag.slice(1),
+  published_at,
+  age_days: 10,
+  prerelease: false,
+  usable: true,
+  has_digest: true,
+  html_url: `https://github.com/example-labs/sample-mixer/releases/tag/${tag}`,
+  ...fields,
+});
+const listing = (releases, extra = {}) => ({ schema_version: "2.0", repo: "example-labs/sample-mixer", page: 1, has_more: false, hidden_prereleases: 1, releases, ...extra });
+const VERSIONS = [
+  releaseChoice("v1.4.0", "2026-12-14T03:00:00Z", { relation: "newer" }),
+  releaseChoice("v1.3.0", "2026-11-02T03:00:00Z", { relation: "installed" }),
+  releaseChoice("v1.2.0", "2026-09-20T03:00:00Z", { relation: "older" }),
+  releaseChoice("v1.1.0", "2026-07-11T03:00:00Z", { relation: "older", usable: false }),
+];
+const OLDER = { ...RELEASE, tag_name: "v1.2.0", display_version: "1.2.0", age_days: 97, html_url: "https://github.com/example-labs/canvas-note/releases/tag/v1.2.0" };
+
+const catalogItem = (repo_id, repo, category, stars, blurbs, extra = {}) => ({
+  repo_id,
+  repo,
+  name: repo.split("/")[1],
+  description: blurbs.en,
+  blurbs,
+  category,
+  kind: "gui",
+  stars,
+  stars_delta_7d: null,
+  created_at: "2024-03-01T00:00:00Z",
+  latest_tag: "v1.4.0",
+  latest_published_at: "2026-12-20T03:00:00Z",
+  license: "MIT",
+  platforms: ["windows-x64"],
+  forms: ["portable"],
+  has_digest: true,
+  localized_readmes: {},
+  homepage: null,
+  url: `https://github.com/${repo}`,
+  is_new_repo: false,
+  fits_this_pc: true,
+  installed: null,
+  ...extra,
+});
+const CATALOG = {
+  schema_version: "2.0",
+  source: "downloaded",
+  generated_at: "2026-12-26T01:00:00Z",
+  expires_at: "2027-01-25T01:00:00Z",
+  is_expired: false,
+  feeds: { trending: [2, 1, 3], new_releases: [4, 2, 5, 6], popular: [6, 1, 4, 3, 5] },
+  removed_installed: [],
+  entries: [
+    catalogItem(1, "example-labs/canvas-note", "productivity", 1284, { en: "Offline diagram scratchpad with SVG export", ja: "SVG で書き出せるオフラインの作図メモ", ko: "SVG로 내보낼 수 있는 오프라인 도표 메모" }, {
+      stars_delta_7d: 96,
+      installed: { app_id: "canvas-note", name: "Canvas Note", version: "1.2.0" },
+    }),
+    catalogItem(2, "sample-tools/clip-board-history", "utilities", 2310, { en: "Searchable clipboard history", ja: "検索できるクリップボード履歴", ko: "검색할 수 있는 클립보드 기록" }, {
+      stars_delta_7d: 1240,
+      created_at: "2026-12-10T00:00:00Z",
+      is_new_repo: true,
+      platforms: ["windows-x64", "windows-arm64", "linux-x64"],
+      forms: ["installer", "portable", "appimage", "deb"],
+      localized_readmes: { ko: "https://github.com/sample-tools/clip-board-history/blob/main/README.ko.md", ja: "https://github.com/sample-tools/clip-board-history/blob/main/README.ja.md", en: "https://github.com/sample-tools/clip-board-history/blob/main/docs/README.en.md" },
+    }),
+    catalogItem(3, "sample-organization-with-a-long-name/a-repository-with-a-very-long-descriptive-name-for-desktop-users", "media", 48120, { en: "Cuts, joins, and converts video without re-encoding, with a timeline that shows every keyframe", ja: "再エンコードせずに動画を切り取り、結合、変換。すべてのキーフレームをタイムラインに表示", ko: "다시 인코딩하지 않고 영상을 자르고 잇고 변환하는 도구. 모든 키프레임을 타임라인에 표시" }, { forms: ["installer"], license: null }),
+    catalogItem(4, "sample-tools/log-reader", "developer", 9120, { en: "Follows and filters large log files", ja: "大きなログファイルを追跡して絞り込み", ko: "큰 로그 파일을 따라가며 거르는 도구" }),
+    catalogItem(5, "sample-tools/net-probe", "network", 760, { en: "Shows open connections by app", ja: "アプリごとの接続を表示", ko: "프로그램별 연결 표시" }, { platforms: ["linux-x64", "linux-arm64"], forms: ["deb"], fits_this_pc: false }),
+    catalogItem(6, "sample-tools/key-box", "security", 61200, { en: "Password manager that keeps its data in one local file", ja: "データを 1 つのローカルファイルに保存するパスワード管理アプリ", ko: "PC의 파일 하나에 저장하는 비밀번호 관리 프로그램" }, { forms: ["installer", "portable"] }),
+  ],
+};
+
+export const VERSIONED = {
+  listing: listing(VERSIONS, { has_more: true }),
+  more: listing([releaseChoice("v0.9.0", "2025-12-01T03:00:00Z", { relation: "older" })], { page: 2 }),
+  withPrereleases: listing([releaseChoice("v1.5.0-beta.1", "2026-12-24T03:00:00Z", { relation: "newer", prerelease: true }), ...VERSIONS]),
+  // 새로 설치할 때는 설치된 버전과 비교할 것이 없다.
+  installListing: listing(VERSIONS.map(({ relation, ...choice }) => choice)),
+  olderInspection: {
+    ...inspection,
+    release: OLDER,
+    requested_tag: "v1.2.0",
+    latest_release: RELEASE,
+    is_recent: false,
+    installed: [],
+    cautions: [caution("known_vulnerability", "caution_known_vulnerability", { version: "1.2.0", ids: "CVE-2026-00000" }), caution("unverified", "caution_unverified")],
+  },
+  olderPlan: { ...installPlan, version: "1.2.0", release: OLDER, requested_tag: "v1.2.0", latest_release: RELEASE, pin: true, cautions: [caution("known_vulnerability", "caution_known_vulnerability", { version: "1.2.0", ids: "CVE-2026-00000" })], required_options: [consent("unverified", "confirm_unverified")] },
+  mismatch: { ...inspection, installed: [], installable: false, cautions: [caution("repo_mismatch", "caution_repo_mismatch")] },
+  switchPlan: plan([
+    portable("sample-mixer", "Sample Mixer", {
+      from_version: "1.3.0",
+      to_version: "1.2.0",
+      release_age_days: 97,
+      selected_asset: asset("sample-mixer-1.2.0-win-x64.zip", 12400000, "asset_portable_archive"),
+      switch: {
+        release: OLDER,
+        downgrade: true,
+        pin: true,
+        cautions: [caution("downgrade", "caution_downgrade", { installed: "1.3.0" }), caution("known_vulnerability", "caution_known_vulnerability", { version: "1.2.0", ids: "CVE-2026-00000" })],
+      },
+    }),
+  ]),
+  catalog: CATALOG,
+};
+const versions = { ...base, snapshot: { ...base.snapshot, apps: VERSION_APPS }, summary: { ...base.summary, ...counted(VERSION_APPS) } };
+
 export const SAMPLES = {
+  versions: { ...versions, qaCatalog: CATALOG },
+  catalogold: {
+    ...versions,
+    qaCatalog: {
+      ...CATALOG,
+      generated_at: "2026-11-01T01:00:00Z",
+      expires_at: "2026-12-01T01:00:00Z",
+      is_expired: true,
+      feeds: { ...CATALOG.feeds, trending: [] },
+      refresh_error: "x",
+      refresh_error_i18n: message("catalog_refresh_failed", { detail: message("http_status", { status: 503 }) }),
+      removed_installed: [{ app_id: "photo-sorter", app_name: "Photo Sorter", repo_id: 9, repo: "example-labs/photo-sorter", reason: "Repository deleted by its owner", removed_at: "2026-10-30T00:00:00Z" }],
+    },
+  },
   stage2,
   // 두 개 가운데 첫 번째를 이어받는 중이라 아직 끝난 것이 없다.
   stage2resume: {

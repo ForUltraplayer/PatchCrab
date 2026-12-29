@@ -16,6 +16,7 @@ import {
   Layers,
   Link2,
   MinusCircle,
+  Pin,
   RotateCcw,
   Search,
   Shield,
@@ -49,16 +50,18 @@ import {
 } from "../format.ts";
 import { sameVersion } from "../version.ts";
 import { currentLanguage, messageText, t } from "../i18n.ts";
-import { canSkipVersion, filesMissing, isRuntimeBundle, isSystemManager, wingetActions, type SelectBlock } from "../selection.ts";
-import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier } from "../types.ts";
+import { canChooseVersion, canPin, canSkipVersion, filesMissing, isRuntimeBundle, isSystemManager, needsOwnUpdate, wingetActions, type SelectBlock } from "../selection.ts";
+import type { AppEntry, AppStatus, RepoCandidate, UpdateRiskTier, VersionRequest } from "../types.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { PackageCommand } from "./PackageCommand.tsx";
+import { PinNotice } from "./PinNotice.tsx";
 import { ReceivedFiles } from "./ReceivedFiles.tsx";
 import { CopyValue } from "./CopyCommand.tsx";
 import { ActionButton, PathText } from "./DialogParts.tsx";
 import { ReleaseNotesView } from "./ReleaseNotesView.tsx";
 import { SecurityNotice } from "./SecurityNotice.tsx";
 import { UninstallAction } from "./UninstallDialog.tsx";
+import { VersionSwitch } from "./VersionPicker.tsx";
 import { SetupSection, type SetupActions } from "./SetupSection.tsx";
 import { WingetLink, canLinkWinget } from "./WingetLink.tsx";
 
@@ -91,6 +94,9 @@ interface DetailPaneProps {
   onToggleIgnore: () => void;
   onToggleSkip: () => void;
   onToggleProtect?: () => void;
+  onSetPinned: (pinned: boolean) => void;
+  /** 고른 버전으로 바꾸는 확인 창을 연다. */
+  onSwitchVersion: (request: VersionRequest) => void;
   onSetRiskOverride?: (tier: UpdateRiskTier | null) => void;
   onSaveNote?: (note: string | null) => Promise<void>;
   onToggleOriginHidden?: () => void;
@@ -239,6 +245,8 @@ export function DetailPane({
   onToggleIgnore,
   onToggleSkip,
   onToggleProtect,
+  onSetPinned,
+  onSwitchVersion,
   onSetRiskOverride,
   onSaveNote,
   onToggleOriginHidden,
@@ -257,6 +265,9 @@ export function DetailPane({
   const noteInputRef = useRef<HTMLInputElement>(null);
   const [noteDraft, setNoteDraft] = useState(app.note ?? "");
   const [noteError, setNoteError] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState(false);
+
+  useEffect(() => setChoosing(false), [app.id]);
 
   useEffect(() => {
     setNoteDraft(app.note ?? "");
@@ -454,8 +465,10 @@ export function DetailPane({
       {/* 파일이 없는 항목은 할 수 있는 일이 삭제라서 위에 둔다. */}
       {filesMissing(app) && !app.received_file && <UninstallAction app={app} busy={busy} onOpen={onUninstall} bare />}
 
-      {/* PatchCrab 자신은 위의 단추로 업데이트한다. */}
-      {block && block !== "itself" && (
+      <PinNotice app={app} busy={busy} onSetPinned={onSetPinned} />
+
+      {/* PatchCrab 자신은 위의 단추로 업데이트하고, 고정한 것은 바로 위에 적었다. */}
+      {block && block !== "itself" && block !== "pinned" && (
         <div
           data-testid="detail-block"
           className="mt-4 flex items-start gap-2.5 py-2.5 pl-3 pr-3"
@@ -463,7 +476,7 @@ export function DetailPane({
         >
           <AlertTriangle aria-hidden="true" size={15} className="mt-0.5 shrink-0" style={{ color: "var(--a-recent)" }} />
           <div className="min-w-0">
-            {block !== "protected" && <div className="font-semibold">{t("row.badge.manual")}</div>}
+            {needsOwnUpdate(block) && <div className="font-semibold">{t("row.badge.manual")}</div>}
             <div className="break-words">{t(`row.block.${block}`)}</div>
           </div>
         </div>
@@ -548,7 +561,9 @@ export function DetailPane({
               {app.github.owner_changed ? t("detail.owner_changed") : t("detail.repo_renamed")}
             </div>
             <div className="break-all" style={{ color: "var(--a-ink-muted)" }}>
-              {app.github.original_full_name} → {app.github.full_name}
+              {app.github.repo_replaced
+                ? t("core.owner_change_replaced", { repo: app.github.full_name })
+                : `${app.github.original_full_name} → ${app.github.full_name}`}
             </div>
           </div>
         </div>
@@ -700,6 +715,17 @@ export function DetailPane({
             <span>{app.protected ? t("action.unprotect") : t("common.dont_overwrite")}</span>
           </button>
         )}
+        {canPin(app) && (
+          <ActionButton data-testid="pin" disabled={busy} style={{ borderColor: "var(--a-border)", color: "var(--a-ink-muted)", fontWeight: 400 }} onClick={() => onSetPinned(true)}>
+            <Pin aria-hidden="true" size={13} />
+            <span>{t("action.pin")}</span>
+          </ActionButton>
+        )}
+        {canChooseVersion(app) && (
+          <ActionButton data-testid="choose-version" disabled={busy} style={{ borderColor: "var(--a-border)", fontWeight: 400 }} aria-expanded={choosing} onClick={() => setChoosing((open) => !open)}>
+            {t("action.choose_version")}
+          </ActionButton>
+        )}
         {hasBackup && onRollback && (
           <button
             type="button"
@@ -798,6 +824,8 @@ export function DetailPane({
           </button>
         )}
       </div>
+
+      {choosing && canChooseVersion(app) && <VersionSwitch key={app.id} app={app} busy={busy || checking} onReview={onSwitchVersion} />}
 
       {/* 업데이트 영향 및 직접 변경. 여러 런타임을 묶은 항목에는 하나의 영향을 말할 수 없다. */}
       {!bundle && <div

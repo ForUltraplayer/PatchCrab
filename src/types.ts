@@ -245,6 +245,8 @@ export interface RepoLink {
   original_full_name: string | null;
   owner_changed: boolean;
   repo_renamed: boolean;
+  /** 이름은 같지만 GitHub의 저장소 번호가 달라짐 */
+  repo_replaced?: boolean;
   archived?: boolean | null;
   evidence: LinkEvidence;
   /** 한 저장소에 패키지가 여럿일 때 비교하도록 고른 패키지 */
@@ -518,7 +520,53 @@ export interface AppEntry {
   found_location?: FoundLocation | null;
   /** 설치 이유, PatchCrab으로 설치한 정보, 설치한 뒤 바꾼 설정 */
   setup?: AppSetup | null;
+  pin?: PinStatus | null;
   check_meta: CheckMeta;
+}
+
+export type PinState = "current" | "update_available" | "security_fix" | "mismatch";
+
+/** 사용자가 고정한 버전과 지금 상태 */
+export interface PinStatus {
+  tag?: string | null;
+  version: string;
+  pinned_at: string;
+  reason?: string | null;
+  state: PinState;
+  /** 설치된 버전이 고정한 버전과 같음 */
+  matches: boolean;
+}
+
+/** 릴리스 목록의 버전 하나. `tag`로 릴리스를 고른다. */
+export interface ReleaseChoice {
+  tag: string;
+  version: string;
+  published_at: string | null;
+  age_days: number | null;
+  prerelease: boolean;
+  /** 이 PC에서 쓸 수 있는 배포 파일이 있음 */
+  usable: boolean;
+  has_digest: boolean;
+  package?: string | null;
+  relation?: "older" | "installed" | "newer" | null;
+  html_url: string;
+}
+
+export interface ReleaseListing {
+  schema_version: string;
+  repo: string;
+  app_id?: string | null;
+  installed_version?: string | null;
+  page: number;
+  has_more: boolean;
+  hidden_prereleases: number;
+  releases: ReleaseChoice[];
+}
+
+/** 최신이 아닌 버전으로 업데이트할 때 보내는 값 */
+export interface VersionRequest {
+  tag: string;
+  pin: boolean;
 }
 
 export interface InstallFailure {
@@ -594,6 +642,9 @@ export interface ScanSummary {
   suggest_pending?: number;
   suggest_strong_apps?: number;
   received_files?: number;
+  /** 버전을 고정한 프로그램의 수와, 그 가운데 새 버전이 있어도 업데이트하지 않는 수 */
+  pinned?: number;
+  pinned_outdated?: number;
 }
 
 export interface InventorySnapshot {
@@ -774,7 +825,10 @@ export type BlockCode =
   | "winget_package_not_found"
   | "system_changes"
   | "system_conflict"
-  | "system_locked";
+  | "system_locked"
+  | "pinned"
+  | "downgrade"
+  | "downgrade_unsupported";
 export type CloseBlock =
   | "this_app"
   | "parent_program"
@@ -940,6 +994,11 @@ export interface UpdatePlanItem {
   owner_changed: boolean;
   owner_change_detail: string | null;
   owner_change_detail_i18n?: Message | null;
+  /** 저장소의 지금 소유자를 확인하지 못함 */
+  repo_warning?: string | null;
+  repo_warning_i18n?: Message | null;
+  /** 사용자가 고른 버전으로 바꾸는 항목 */
+  switch?: { release: ReleaseInfo; downgrade: boolean; pin: boolean; cautions?: Caution[] } | null;
   is_recent: boolean;
   /** 배포판이 일부 PC부터 나누어 배포하고 있고 이 PC의 차례가 아님 */
   phased?: boolean;
@@ -996,6 +1055,7 @@ export interface ItemConsent {
   allow_overwrite_modified: boolean;
   allow_locale_change: boolean;
   allow_system_changes: boolean;
+  allow_downgrade: boolean;
 }
 
 /** 프로그램 ID마다 따로 받은 확인. 없는 프로그램은 확인받지 않은 것이다. */
@@ -1228,6 +1288,7 @@ export interface QaPayload
   qaDiagnostics?: DiagnosticsPreview;
   qaBackups?: BackupList;
   qaBackupSizes?: Record<string, number>;
+  qaCatalog?: CatalogView;
 }
 
 // 새 프로그램 설치
@@ -1250,6 +1311,8 @@ export interface InstallRequest {
   reason?: string | null;
   /** 찾기 화면에서 고른 저장소의 번호. 지금 GitHub에 있는 저장소와 다르면 설치하지 않는다. */
   expected_repo_id?: number | null;
+  /** 설치한 뒤 그 버전에 고정한다. `prepare_install_plan`에서만 쓴다. */
+  pin?: boolean;
 }
 
 export interface RepoFacts {
@@ -1289,7 +1352,10 @@ export type CautionCode =
   | "same_name"
   | "same_repo"
   | "own_repo"
-  | "repo_mismatch";
+  | "repo_mismatch"
+  | "downgrade"
+  | "known_vulnerability"
+  | "advisory_unread";
 
 export interface Caution {
   code: CautionCode;
@@ -1330,6 +1396,9 @@ export interface RepoInspection {
   inspected_at: string;
   repo: RepoFacts;
   release: ReleaseInfo | null;
+  /** 사용자가 정한 태그. 이때 `release`는 최신 릴리스가 아닐 수 있다. */
+  requested_tag?: string;
+  latest_release?: ReleaseInfo;
   /** 확인한 패키지. 고르지 않았으면 릴리스 태그에서 읽은 이름이다. */
   package: string | null;
   packages: string[];
@@ -1404,6 +1473,7 @@ export interface InstallPlan {
   /** 사용자가 정한 태그. 이때 `release`는 최신 릴리스가 아닐 수 있다. */
   requested_tag?: string;
   latest_release?: ReleaseInfo;
+  pin?: boolean;
   repo_id?: number;
   form: InstallForm | null;
   asset: AssetChoice | null;
@@ -1573,4 +1643,52 @@ export interface BackgroundStatus extends BackgroundCheck {
   app_moved: boolean;
   last_run_at: string | null;
   last_outcome: "disabled" | "too_soon" | "busy" | "nothing_new" | "notified" | "failed" | null;
+}
+
+// 찾기 화면의 목록. 무엇이 있는지 알려 줄 뿐이며, 설치할 때는 저장소 번호만 넘겨 GitHub에서 처음부터 다시 확인한다.
+
+export type CatalogCategory = "productivity" | "developer" | "media" | "utilities" | "system" | "network" | "security" | "other";
+export type CatalogPlatform = "windows-x64" | "windows-arm64" | "linux-x64" | "linux-arm64";
+export type CatalogForm = "installer" | "portable" | "appimage" | "deb";
+type ByLanguage = Partial<Record<Language, string>>;
+
+export interface CatalogItem {
+  repo_id: number;
+  /** `owner/repo` */
+  repo: string;
+  name: string;
+  description: string;
+  blurbs: ByLanguage;
+  category: CatalogCategory;
+  kind: string;
+  stars: number;
+  stars_delta_7d?: number | null;
+  created_at: string | null;
+  latest_tag: string | null;
+  latest_published_at: string | null;
+  license?: string | null;
+  platforms: CatalogPlatform[];
+  forms: CatalogForm[];
+  has_digest: boolean;
+  localized_readmes: ByLanguage;
+  homepage?: string | null;
+  url: string;
+  /** 만든 지 30일이 안 된 저장소 */
+  is_new_repo: boolean;
+  fits_this_pc: boolean;
+  installed: { app_id: string; name: string; version: string | null } | null;
+}
+
+export interface CatalogView {
+  schema_version: string;
+  source: "downloaded" | "bundled";
+  generated_at: string;
+  expires_at: string;
+  is_expired: boolean;
+  refresh_error?: string | null;
+  refresh_error_i18n?: Message | null;
+  /** 저장소 번호를 순서대로 적은 목록 */
+  feeds: { trending: number[]; new_releases: number[]; popular: number[] };
+  removed_installed: { app_id: string; app_name: string; repo_id: number; repo: string; reason: string; removed_at: string | null }[];
+  entries: CatalogItem[];
 }

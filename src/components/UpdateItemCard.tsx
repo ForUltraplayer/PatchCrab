@@ -281,6 +281,7 @@ function ItemFacts({ item, boxes, rollbackOff, backupBytes, elevated, busy, clos
       </>,
       "item-scope",
     ],
+    ...(item.switch?.pin ? [[t("pin.section"), t("pin.after"), "item-pin"] as [string, ReactNode, string]] : []),
     ...(behavior && removal.behavior
       ? [[t("update.behavior"), item.upgrade_behavior === "install" ? <span style={muted}>{behavior}</span> : <Alert>{behavior}</Alert>] as [string, ReactNode]]
       : []),
@@ -431,6 +432,15 @@ function ItemWarnings({
           {t("update.owner_changed", { detail: messageText(item.owner_change_detail_i18n, item.owner_change_detail) })}
         </Warning>
       )}
+
+      {item.repo_warning && <Warning testId="repo-warning">{messageText(item.repo_warning_i18n, item.repo_warning)}</Warning>}
+
+      {open &&
+        item.switch?.cautions?.map((caution) => (
+          <Warning key={caution.code} severe={caution.code === "downgrade" || caution.code === "known_vulnerability"} testId={`switch-${caution.code}`}>
+            {messageText(caution.message_i18n, caution.message)}
+          </Warning>
+        ))}
 
       {(item.is_recent || item.phased) && (
         <Warning>{item.phased ? t("core.system_package_phased") : t("update.recent", { count: item.release_age_days ?? 0 })}</Warning>

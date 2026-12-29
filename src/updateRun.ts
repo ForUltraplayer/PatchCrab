@@ -49,6 +49,7 @@ const NEEDS_CHECK: [StartCheck, (item: UpdatePlanItem) => boolean][] = [
     (i) => !i.blocked_reason && i.selected_asset !== null && i.verification.kind === "none",
   ],
   ["allow_protected", (i) => i.protected],
+  ["allow_downgrade", (i) => !i.blocked_reason && Boolean(i.switch?.downgrade)],
   ["allow_phased", (i) => !i.blocked_reason && Boolean(i.phased)],
   ["allow_uninstall_previous", (i) => !i.blocked_reason && removesPrevious(i.upgrade_behavior)],
   ["allow_driver_update", (i) => !i.blocked_reason && Boolean(i.driver)],
@@ -126,6 +127,7 @@ export function executeOptions(
       allow_overwrite_modified: accepted("allow_overwrite_modified"),
       allow_locale_change: STATED_ON_CARD.allow_locale_change(item),
       allow_system_changes: accepted("allow_system_changes", listed ? PLAN_CARD : item.app_id),
+      allow_downgrade: accepted("allow_downgrade"),
     };
   };
   return Object.fromEntries(items.map((item) => [item.app_id, consent(item)]));
@@ -137,6 +139,7 @@ export const SEVERE_CHECKS: readonly StartCheck[] = [
   "allow_driver_update",
   "allow_overwrite_modified",
   "allow_system_changes",
+  "allow_downgrade",
 ];
 
 /** 막힌 항목을 해결하는 방법으로 나눈다. 한 항목은 한 묶음에만 들어간다. */
@@ -189,6 +192,7 @@ const CARD_WARNINGS: ((item: UpdatePlanItem) => boolean)[] = [
   (i) => (i.services?.length ?? 0) > 0,
   (i) => Boolean(i.driver) || Boolean(i.modified_portable) || Boolean(i.locale_change),
   (i) => Boolean(i.asset_version_warning) || Boolean(i.installer_format_warning) || Boolean(i.scope_warning),
+  (i) => Boolean(i.repo_warning) || (i.switch?.cautions?.length ?? 0) > 0,
   (i) => i.owner_changed || i.is_recent || Boolean(i.phased) || i.protected || Boolean(i.modified_warning),
 ];
 

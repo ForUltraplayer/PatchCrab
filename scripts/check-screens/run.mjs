@@ -15,7 +15,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { LANGUAGES } from "../../src/languages.ts";
-import { SAMPLES, STAGE2 } from "./sample.mjs";
+import { SAMPLES, STAGE2, VERSIONED } from "./sample.mjs";
 
 const [outDir, langArg = LANGUAGES.join(), prefix = "screen"] = process.argv.slice(2);
 const DIST = path.resolve(process.env.SCREENS_DIST ?? path.join(import.meta.dirname, "../../dist"));
@@ -42,7 +42,7 @@ if (os.getPriority() < PRIORITY_BELOW_NORMAL) os.setPriority(PRIORITY_BELOW_NORM
 
 if (!process.env.SCREENS_JOB) {
   const jobs = langArg.split(",").flatMap((lang) => [
-    ...["light-1280", "light-900", "light-560", "dark-1280", "dark-560"].flatMap((screen) => [`${lang}-${screen}-confirm`, `${lang}-${screen}-rest`, `${lang}-${screen}-feedback`, `${lang}-${screen}-added`]),
+    ...["light-1280", "light-900", "light-560", "dark-1280", "dark-560"].flatMap((screen) => [`${lang}-${screen}-confirm`, `${lang}-${screen}-rest`, `${lang}-${screen}-feedback`, `${lang}-${screen}-added`, `${lang}-${screen}-versions`]),
     ...SIZES.map(([width]) => `${lang}-linux-${width}`),
   ]);
   const outputs = [];
@@ -301,6 +301,8 @@ async function open(sample, lang, theme, [width, height], query = "") {
   // 창은 자료를 읽기 전에도 열려 있으므로, 업데이트 창은 내용이 채워질 때까지 기다린다.
   const ready = query.includes("qaState=loading")
     ? "main progress"
+    : query.includes("view=discover")
+      ? "[data-testid=discover-list]"
     : sample.startsWith("first")
       ? "main h2"
     : query.includes("qaUpdate")
@@ -1569,6 +1571,177 @@ async function checkAdded(lang, theme, size) {
   await shot("running-resumed", (await count("dialog[open] [data-testid=resumed]")) === 1, "이어받기 표시가 없음");
 }
 
+/** 0.3.0에서 더한 화면: 버전 고정, 다른 버전으로 바꾸기, 설치할 버전 고르기, 찾기 */
+async function checkVersions(lang, theme, size) {
+  const name = (scene) => `${prefix}-${lang}-${scene}-${size[0]}${theme === "dark" ? "-dark" : ""}`;
+  const go = (sample, query = "") => open(sample, lang, theme, size, query);
+  const words = (key) => TEXTS[lang][key] ?? SHARED[lang][key];
+  const shot = async (scene, condition, detail = "") => {
+    await capture(name(scene));
+    expect(name(scene), condition, detail);
+  };
+  const quiet = {
+    get_app_icons: {},
+    list_backups: { total_bytes: 0, keep_backups: true, max_count: 3, max_mb: 1024, over_limit: false, backups: [] },
+    estimate_backup_sizes: {},
+    preview_uninstall: { error: { code: "core_sample_unreadable" } },
+    load_update_history: { entries: [], backups_by_app: {} },
+  };
+  const { snapshot, summary } = SAMPLES.versions;
+  const mock = (answers = {}) => answer({ ...quiet, open_catalog: VERSIONED.catalog, ...answers });
+  const choose = async (selector, value) => {
+    await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), "value").set.call(e, ${JSON.stringify(value)}); e.dispatchEvent(new Event(e.tagName === "SELECT" ? "change" : "input", { bubbles: true })); })()`);
+    await sleep(150);
+  };
+  const disabled = (selector) => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.disabled)`);
+  const checked = (selector) => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.checked)`);
+  const reveal = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: "center" })`);
+  const attribute = (selector, key) => evaluate(`document.querySelector(${JSON.stringify(selector)})?.dataset[${JSON.stringify(key)}] ?? ""`);
+
+  // 버전 고정
+  await go("versions");
+  const tags = await evaluate("[...document.querySelectorAll('.ak-row [data-testid=pin-tag]')].map((e) => e.dataset.state)");
+  await shot("pin-list", tags.slice(0, 2).join() === "update_available,security_fix", `고정 표시가 다름: ${tags}`);
+  expect(name("pin-list"), (await count("[data-select-block=pinned]")) === 2 && (await count("[data-testid=manual-badge]")) === 0, "고정한 프로그램을 고를 수 있거나 직접 업데이트하라고 함");
+  expect(name("pin-list"), (await text("[data-app-id=clip-shelf]")).includes(words("pin_state.security_fix")) && (await count("[data-app-id=clip-shelf] [data-testid=security-fix-badge]")) === 0, "고정한 프로그램의 보안 수정이 드러나지 않거나 두 번 표시됨");
+  await click("[data-testid=select-all]");
+  expect(name("pin-list"), (await evaluate("[...document.querySelectorAll('.ak-row')].filter((e) => e.querySelector('input:checked')).map((e) => e.querySelector('[data-app-id]').dataset.appId).join()")) === "sample-mixer,sample-suite", "모두 선택이 고정한 프로그램까지 고름");
+  await go("versions", "&select=clip-shelf");
+  await shot("pin-security", (await attribute("[data-testid=pin-notice]", "state")) === "security_fix" && (await count("[data-testid=update-this]")) === 0 && (await evaluate(seen("[data-testid=pin-notice]"))), "고정한 동안 나온 보안 수정을 크게 알리지 않거나 바로 업데이트할 수 있음");
+  await mock({ set_pinned: { snapshot: { ...snapshot, apps: snapshot.apps.map((a) => (a.id === "clip-shelf" ? { ...a, pin: null } : a)) }, summary } });
+  await click("[data-testid=unpin]");
+  const [unpinned] = await sent("set_pinned");
+  expect(name("pin-security"), unpinned?.appId === "clip-shelf" && unpinned.pinned === false && (await count("[data-testid=pin-notice]")) === 0 && (await count("[data-testid=update-this]")) === 1, `고정을 풀어도 업데이트할 수 없음: ${JSON.stringify(unpinned)}`);
+  await go("versions", "&select=canvas-note");
+  await shot("pin-update", (await text("[data-testid=pin-notice]")).includes("1.4 drops") && (await count("[data-testid=pin]")) === 0, "고정한 이유가 없거나 고정 단추가 또 있음");
+  await go("versions", "&select=photo-sorter");
+  await mock({ set_pinned: { snapshot, summary } });
+  await shot("pin-mismatch", (await attribute("[data-testid=pin-notice]", "state")) === "mismatch" && (await count("[data-testid=pin-again]")) === 1, "고정한 버전과 다르다는 안내가 없음");
+  await click("[data-testid=pin-again]");
+  expect(name("pin-mismatch"), (await sent("set_pinned"))[0]?.pinned === true, "지금 버전에 다시 고정하지 않음");
+  await go("versions", "&select=sample-reader");
+  await shot("pin-current", (await attribute("[data-testid=pin-notice]", "state")) === "current", "고정 표시가 없음");
+
+  // 다른 버전으로 바꾸기
+  await go("versions", "&select=sample-mixer");
+  await mock({ list_releases: VERSIONED.listing, prepare_update_plan: VERSIONED.switchPlan });
+  await click("[data-testid=choose-version]");
+  await sleep(120);
+  const [asked] = await sent("list_releases");
+  expect(name("version-older"), asked?.target === "sample-mixer" && asked.includePrerelease === false && asked.page === 1, `릴리스 목록을 다르게 물음: ${JSON.stringify(asked)}`);
+  expect(name("version-older"), await disabled("[data-testid=version-review]"), "버전을 고르기 전에 진행할 수 있음");
+  expect(name("version-older"), (await evaluate("[...document.querySelectorAll('[data-testid=version-select] option:disabled')].map((e) => e.value).join()")) === "v1.3.0,v1.1.0", "설치된 버전이나 이 PC용 파일이 없는 버전을 고를 수 있음");
+  await choose("[data-testid=version-select]", "v1.4.0");
+  expect(name("version-older"), !(await checked("[data-testid=pin-check]")), "최신 버전을 골랐는데 고정이 켜짐");
+  await choose("[data-testid=version-select]", "v1.2.0");
+  await reveal("[data-testid=version-switch]");
+  await shot("version-older", (await checked("[data-testid=pin-check]")) && !(await disabled("[data-testid=version-review]")), "이전 버전을 골랐는데 고정이 꺼져 있거나 진행할 수 없음");
+  await click("[data-testid=version-review]");
+  await sleep(150);
+  const [planned] = await sent("prepare_update_plan");
+  expect(name("version-confirm"), planned?.appIds.join() === "sample-mixer" && planned.version?.tag === "v1.2.0" && planned.version.pin === true, `고른 버전을 보내지 않음: ${JSON.stringify(planned)}`);
+  await reveal("[data-testid=switch-downgrade]");
+  await shot("version-confirm", (await count("[data-testid=switch-downgrade]")) === 1 && (await count("[data-testid=switch-known_vulnerability]")) === 1 && (await count("[data-testid=item-pin]")) === 1, "이전 버전이나 취약점 경고, 고정 표시가 없음");
+  expect(name("version-confirm"), (await count(BOXES)) === 1 && (await evaluate(`document.querySelector("${RUN}").getAttribute("aria-disabled") === "true"`)), "이전 버전으로 바꾸는 확인란 없이 실행할 수 있음");
+  await click(BOXES);
+  await mock({ execute_update_plan: { held: {} } });
+  await click(RUN);
+  await sleep(120);
+  expect(name("version-confirm"), (await sent("execute_update_plan"))[0]?.consents["sample-mixer"]?.allow_downgrade === true, "이전 버전 확인을 보내지 않음");
+  await go("versions", "&select=sample-mixer");
+  await mock({ list_releases: VERSIONED.listing });
+  await click("[data-testid=choose-version]");
+  await sleep(120);
+  await mock({ list_releases: VERSIONED.more });
+  await click("[data-testid=version-more]");
+  await sleep(120);
+  expect(name("version-more"), (await sent("list_releases"))[0]?.page === 2 && (await count("[data-testid=version-select] option")) === 6 && (await count("[data-testid=version-more]")) === 0, "더 이전 릴리스를 이어 붙이지 않음");
+  await mock({ list_releases: VERSIONED.withPrereleases });
+  await click("[data-testid=version-prereleases]");
+  await sleep(120);
+  await reveal("[data-testid=version-switch]");
+  await shot("version-prerelease", (await sent("list_releases"))[0]?.includePrerelease === true && (await count("[data-testid=version-select] option[value='v1.5.0-beta.1']")) === 1, "시험판을 켜도 나오지 않음");
+  await go("versions", "&select=sample-suite");
+  await mock({ list_releases: VERSIONED.listing });
+  await click("[data-testid=choose-version]");
+  await sleep(120);
+  await choose("[data-testid=version-select]", "v1.2.0");
+  await reveal("[data-testid=version-switch]");
+  await shot("version-blocked", (await count("[data-testid=version-blocked]")) === 1 && (await disabled("[data-testid=version-review]")), "설치 파일로 설치한 프로그램을 이전 버전으로 바꿀 수 있음");
+  await go("versions", "&select=sample-mixer");
+  await mock({ list_releases: { error: { code: "http_status", params: { status: 503 } } } });
+  await click("[data-testid=choose-version]");
+  await sleep(120);
+  await reveal("[data-testid=version-switch]");
+  await shot("version-error", (await count("[data-testid=version-error]")) === 1, "릴리스를 읽지 못한 까닭이 없음");
+
+  // 설치할 버전 고르기
+  const fresh = { ...STAGE2.inspection, installed: [] };
+  await go("versions");
+  await mock({ inspect_repo: fresh, list_releases: VERSIONED.installListing, prepare_install_plan: VERSIONED.olderPlan });
+  await click("[data-testid=open-install]");
+  await choose("[data-testid=install-repo]", "example-labs/canvas-note");
+  await click("[data-testid=install-check]");
+  await sleep(120);
+  expect(name("install-version"), (await sent("list_releases")).length === 0 && (await count("[data-testid=install-versions]")) === 1, "고르기 전에 릴리스 목록을 물음");
+  await click("[data-testid=install-versions]");
+  await sleep(120);
+  await reveal("[data-testid=version-picker]");
+  await shot("install-version", (await text("[data-testid=version-select] option")).includes("v1.4.0") && (await count("[data-testid=pin-check]")) === 0, "최신이 기본이 아니거나 최신인데 고정을 물음");
+  await mock({ inspect_repo: VERSIONED.olderInspection, list_releases: VERSIONED.installListing, prepare_install_plan: VERSIONED.olderPlan });
+  await choose("[data-testid=version-select]", "v1.2.0");
+  await reveal("[data-testid=version-picker]");
+  expect(name("install-version-older"), (await sent("inspect_repo"))[0]?.request.tag === "v1.2.0", "고른 버전을 다시 확인하지 않음");
+  await shot("install-version-older", (await checked("[data-testid=pin-check]")) && (await text("[data-testid=finding-release]")).includes("v1.2.0") && (await text("[data-testid=cautions]")).includes("CVE-2026-00000"), "고른 버전, 고정, 취약점 경고 중 없는 것이 있음");
+  await click("[data-testid=install-review]");
+  await sleep(120);
+  const [request] = (await sent("prepare_install_plan")).map((args) => args.request);
+  expect(name("install-version-plan"), request?.tag === "v1.2.0" && request.pin === true, `계획에 버전이나 고정을 보내지 않음: ${JSON.stringify(request)}`);
+  await shot("install-version-plan", (await count("[data-testid=plan-pin]")) === 1 && (await text("[data-testid=install-dialog]")).includes("1.2.0"), "계획에 버전이나 고정이 없음");
+
+  // 찾기
+  await go("versions", "&view=discover");
+  const cards = () => evaluate("[...document.querySelectorAll('[data-testid=discover-card]')].map((e) => e.dataset.repo.split('/')[1].slice(0, 12)).join()");
+  await shot("discover-trending", (await cards()) === "clip-board-h,canvas-note,a-repository", `급상승 목록이 다름: ${await cards()}`);
+  expect(name("discover-trending"), (await count("[data-testid=new-repo]")) === 1 && (await count("[data-testid=discover-installed]")) === 1 && (await count("[data-testid=discover-localized]")) === 1 && (await count("[data-testid=discover-readme]")) === 3, "새 저장소, 설치됨, 언어별 README, README 중 다른 것이 있음");
+  expect(name("discover-trending"), (await count("[data-testid=discover-view] img")) === 0, "외부 그림을 불러옴");
+  expect(name("discover-trending"), await evaluate("document.querySelector('[data-testid=discover-list]').clientWidth >= document.querySelector('[data-testid=discover-list]').scrollWidth"), "카드가 가로로 넘침");
+  await click("[data-feed=new]");
+  await shot("discover-new", (await cards()) === "log-reader,clip-board-h,key-box", `이 PC에서 쓸 수 없는 것이 나오거나 순서가 다름: ${await cards()}`);
+  await click("[data-feed=popular]");
+  await choose("[data-testid=discover-system]", "all");
+  await shot("discover-popular", (await cards()).startsWith("key-box,canvas-note") && (await count("[data-testid=discover-card]")) === 5, `인기 목록이 다름: ${await cards()}`);
+  await choose("[data-testid=discover-category]", "network");
+  await shot("discover-filter", (await cards()) === "net-probe", `분류로 걸러지지 않음: ${await cards()}`);
+  await choose("#patchcrab-search", "nothing-like-this");
+  await shot("discover-empty", (await count("[data-testid=discover-reset]")) === 1, "찾은 것이 없다는 안내가 없음");
+  await click("[data-testid=discover-reset]");
+  expect(name("discover-empty"), (await count("[data-testid=discover-card]")) === 6, "거르기를 지워도 모두 보이지 않음");
+
+  // 찾기에서 여는 설치 창은 GitHub에서 처음부터 다시 확인한다.
+  await go("versions", "&view=discover");
+  await mock({ inspect_repo: fresh });
+  await click("[data-repo='sample-tools/clip-board-history'] [data-testid=discover-review]");
+  await sleep(150);
+  const [inspected] = (await sent("inspect_repo")).map((args) => args.request);
+  await shot("discover-install", inspected?.repo === "sample-tools/clip-board-history" && inspected.expected_repo_id === 2 && !("asset" in inspected) && (await count("[data-testid=install-review]")) === 1, `저장소 번호를 보내지 않음: ${JSON.stringify(inspected)}`);
+  await go("versions", "&view=discover");
+  await mock({ inspect_repo: VERSIONED.mismatch });
+  await click("[data-repo='sample-tools/clip-board-history'] [data-testid=discover-review]");
+  await sleep(150);
+  await shot("discover-mismatch", (await count("[data-testid=install-review]")) === 0 && (await count("[data-testid=install-versions]")) === 0 && (await text("[data-testid=cautions]")) === words("core.caution_repo_mismatch"), "다른 저장소로 바뀌었는데 설치할 수 있음");
+  await go("versions", "&view=discover");
+  await click("[data-testid=discover-show]");
+  expect(name("discover-show"), (await text(".ak-detail-pane h2")) === "Canvas Note" && (await count("[data-testid=discover-view]")) === 0, "설치된 프로그램으로 이동하지 않음");
+
+  await go("catalogold", "&view=discover");
+  await mock({ open_catalog: VERSIONED.catalog });
+  expect(name("discover-expired"), (await count("[data-feed=trending]")) === 0, "내용이 없는 목록이 보임");
+  await shot("discover-expired", (await count("[data-testid=discover-expired]")) === 1 && (await count("[data-testid=discover-problem]")) === 1 && (await text("[data-testid=discover-removed]")).includes("Photo Sorter") && (await count("[data-testid=discover-card]")) > 0, "지난 목록의 안내가 없거나 목록이 사라짐");
+  await click("[data-testid=discover-refresh]");
+  expect(name("discover-expired"), (await sent("open_catalog"))[0]?.refresh === true && (await count("[data-testid=discover-expired]")) === 0, "새 목록을 받지 않음");
+}
+
 async function checkLinux(lang, size) {
   const name = (scene) => `${prefix}-${lang}-linux-${scene}-${size[0]}`;
   const go = (query) => open("linux", lang, "light", size, query);
@@ -1643,7 +1816,7 @@ async function checkLinux(lang, size) {
 try {
   const [lang, kind, width, part] = process.env.SCREENS_JOB.split("-");
   const size = SIZES.find(([w]) => w === Number(width));
-  await (kind === "linux" ? checkLinux(lang, size) : kind === "preview" ? takePreview(lang, size) : part === "confirm" ? checkConfirm(lang, kind, size) : part === "feedback" ? checkFeedback(lang, kind, size) : part === "added" ? checkAdded(lang, kind, size) : checkRest(lang, kind, size));
+  await (kind === "linux" ? checkLinux(lang, size) : kind === "preview" ? takePreview(lang, size) : part === "confirm" ? checkConfirm(lang, kind, size) : part === "feedback" ? checkFeedback(lang, kind, size) : part === "added" ? checkAdded(lang, kind, size) : part === "versions" ? checkVersions(lang, kind, size) : checkRest(lang, kind, size));
   // 사용자의 확장이 연 탭일 수 있으므로 주소는 적지 않는다.
   const pages = (await openPages()).length;
   expect(process.env.SCREENS_JOB, pages === 1, `점검하지 않는 탭이 ${pages - 1}개 열림. 브라우저가 계정에 로그인했거나 확장을 설치했는지 확인`);

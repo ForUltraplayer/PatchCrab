@@ -17,6 +17,7 @@ import {
   FolderDown,
   FolderPlus,
   History,
+  Pin,
   RefreshCw,
   Search,
   SearchX,
@@ -65,6 +66,7 @@ import {
   setIgnored,
   setLinkPackage,
   setOriginHidden,
+  setPinned,
   setProtected,
   setReceivedShown,
   setRiskOverride,
@@ -80,17 +82,20 @@ import { AppIcon } from "./components/AppIcon.tsx";
 import { BatchReviewDialog } from "./components/BatchReviewDialog.tsx";
 import { DetailPane, RiskGlyph, StatusGlyph } from "./components/DetailPane.tsx";
 import { DiagnosticsDialog } from "./components/DiagnosticsDialog.tsx";
+import { DiscoverView } from "./components/DiscoverView.tsx";
 import { HistoryDialog } from "./components/HistoryDialog.tsx";
 import { InstallDialog } from "./components/InstallDialog.tsx";
 import { SelfUpdateDialog } from "./components/SelfUpdateDialog.tsx";
 import { ImpactFilter, impactLabel } from "./components/ImpactFilter.tsx";
 import { LinkRepoDialog } from "./components/LinkRepoDialog.tsx";
+import { PinTag } from "./components/PinNotice.tsx";
 import { RegisterAppDialog } from "./components/RegisterAppDialog.tsx";
 import { SettingsDialog, type ThemePreference } from "./components/SettingsDialog.tsx";
 import { UninstallDialog } from "./components/UninstallDialog.tsx";
 import { ActionButton } from "./components/DialogParts.tsx";
 import { UpdateModal, type UpdateModalStage } from "./components/UpdateModal.tsx";
 import { VersionDiff } from "./components/VersionDiff.tsx";
+import { DEFAULT_FILTER } from "./discover.ts";
 import {
   GROUP_ORDER,
   fileBasedVersion,
@@ -133,6 +138,7 @@ import {
   filesMissing,
   keepSelectable,
   matchesImpact,
+  needsOwnUpdate,
   newerEntry,
   pickDetail,
   removesPrevious,
@@ -169,6 +175,7 @@ import type {
   UpdateProgressEvent,
   UpdateRiskTier,
   UpdateRunSummary,
+  VersionRequest,
 } from "./types.ts";
 
 type SourceFilter = "all" | "github" | "winget" | "system" | "tools" | "unmanaged" | "unknown_origin";
@@ -198,6 +205,7 @@ function matchesSourceFilter(management: ManagementChannel, filter: SourceFilter
 const BLOCK_ICONS = {
   itself: AppWindow,
   protected: Shield,
+  pinned: Pin,
   tool: Terminal,
   no_file: FileX2,
   upgrade_denied: Ban,
@@ -380,6 +388,8 @@ export function App() {
   const qaPlanRevRef = useRef(1);
   /** 확인 창이 `관리자 권한으로 계속`에서 열렸는지 */
   const explicitAdminRef = useRef(false);
+  /** 확인 창에서 다시 확인하거나 관리자 권한으로 이어 갈 때도 고른 버전을 지킨다. */
+  const versionRef = useRef<{ appId: string; request: VersionRequest } | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateRunResult, setUpdateRunResult] = useState<UpdateRunSummary | null>(null);
   const [historyOpen, setHistoryOpen] = useState(qaHistoryParam);
@@ -394,6 +404,9 @@ export function App() {
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
 
+  const [view, setViewState] = useState<"apps" | "discover">(params.get("view") === "discover" ? "discover" : "apps");
+  const [discoverQuery, setDiscoverQuery] = useState("");
+  const [discoverFilter, setDiscoverFilter] = useState(DEFAULT_FILTER);
   const [query, setQuery] = useState(params.get("query") ?? "");
   const searching = query.trim() !== "";
   /** 검색하는 동안 접은 묶음. 평소의 접힘 상태는 바꾸지 않아 검색을 지우면 그대로 돌아온다. */
@@ -414,6 +427,8 @@ export function App() {
   const [registerInitialPath, setRegisterInitialPath] = useState("");
   const [dragHover, setDragHover] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
+  /** 찾기 화면에서 고른 저장소 */
+  const [installPreset, setInstallPreset] = useState<{ repo: string; repoId: number } | null>(null);
   const [installProgress, setInstallProgress] = useState<UpdateProgressEvent | null>(null);
   const [selfOpen, setSelfOpen] = useState(false);
   const [selfProgress, setSelfProgress] = useState<UpdateProgressEvent | null>(null);
@@ -837,6 +852,7 @@ export function App() {
 
   /** 탭과 필터에 가려져 있어도 이 프로그램을 목록에서 보이게 한다. */
   const revealApp = useCallback((app: AppEntry) => {
+    setViewState("apps");
     setQuery("");
     setSourceFilter("all");
     setImpactFilter([]);
@@ -917,6 +933,7 @@ export function App() {
       // 창이 열려 있으면 뒤의 목록을 움직이지 않는다.
       if (document.querySelector("dialog[open]")) return;
       const target = e.target as HTMLElement | null;
+      const discovering = view === "discover";
       const inInput =
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
@@ -928,13 +945,15 @@ export function App() {
       }
       if (e.key === "Escape") {
         setContextMenu(null);
-        if (inInput && query) {
-          setQuery("");
+        if (inInput && (discovering ? discoverQuery : query)) {
+          (discovering ? setDiscoverQuery : setQuery)("");
         } else if (window.innerWidth < 840 && mobileDetailOpen) {
           setMobileDetailOpen(false);
         }
         return;
       }
+      // 찾기 화면에서는 보이지 않는 프로그램 목록을 움직이지 않는다.
+      if (discovering) return;
       if (!inInput && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         if (visibleApps.length === 0) return;
         e.preventDefault();
@@ -964,7 +983,7 @@ export function App() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("click", closeMenu);
     };
-  }, [visibleApps, selected, query, mobileDetailOpen]);
+  }, [visibleApps, selected, query, mobileDetailOpen, view, discoverQuery]);
 
   const handleRefresh = async () => {
     setChecking(true);
@@ -1415,23 +1434,26 @@ export function App() {
     }
   };
 
+  const versionFor = (appIds: string[]) => (appIds.length === 1 && appIds[0] === versionRef.current?.appId ? versionRef.current.request : undefined);
+
   /** 모두 관리자 권한을 기다리면 같은 목록을 두 번 확인받지 않고 관리자 권한 계획을 바로 보여 준다. */
   const prepareConfirmPlan = async (appIds: string[], assetOverrides: Record<string, string>) => {
-    const plan = await prepareUpdatePlan(appIds, assetOverrides);
-    return adminOnly(linux, plan) ? prepareAdminPlan(appIds, assetOverrides) : plan;
+    const plan = await prepareUpdatePlan(appIds, assetOverrides, versionFor(appIds));
+    return adminOnly(linux, plan) ? prepareAdminPlan(appIds, assetOverrides, versionFor(appIds)) : plan;
   };
 
   const handleOpenUpdateConfirm = async (
     assetOverrides: Record<string, string> = {},
     appIds: string[] = selectedUpdateIds,
-    { forAdmin = false, restIds = [] }: { forAdmin?: boolean; restIds?: string[] } = {},
+    { forAdmin = false, restIds = [], version }: { forAdmin?: boolean; restIds?: string[]; version?: VersionRequest } = {},
   ) => {
     if (appIds.length === 0) return;
+    versionRef.current = version ? { appId: appIds[0], request: version } : null;
     setBusy(true);
     setErrorMsg(null);
     try {
       explicitAdminRef.current = forAdmin;
-      const plan = await (forAdmin ? prepareAdminPlan : prepareConfirmPlan)(appIds, assetOverrides);
+      const plan = await (forAdmin ? prepareAdminPlan(appIds, assetOverrides, version) : prepareConfirmPlan(appIds, assetOverrides));
       setUpdateRestIds(restIds);
       setUpdatePlan(plan);
       setConfirmBaseIds(plan.items.map((i) => i.app_id));
@@ -1470,7 +1492,7 @@ export function App() {
     try {
       if (isTauriRuntime()) {
         // 바로 만든 관리자 권한 계획은 다시 판정한다. 제외했던 일반 권한 항목을 되돌려도 관리자 권한으로 실행하지 않는다.
-        const plan = await (explicitAdminRef.current ? prepareAdminPlan : prepareConfirmPlan)(activeIds, assetOverrides);
+        const plan = await (explicitAdminRef.current ? prepareAdminPlan(activeIds, assetOverrides, versionFor(activeIds)) : prepareConfirmPlan(activeIds, assetOverrides));
         setConfirmExcludedIds(nextExcluded);
         setUpdatePlan(plan);
         setConfirmItemCache((prev) => {
@@ -1606,6 +1628,13 @@ export function App() {
     }
   };
 
+  const showApp = (id: string) => {
+    const program = apps.find((a) => a.id === id);
+    if (!program) return;
+    revealApp(program);
+    setMobileDetailOpen(true);
+  };
+
   const changeSort = (next: SortKey) => {
     setSortKey(next);
     try {
@@ -1671,17 +1700,35 @@ export function App() {
           borderBottom: "1px solid var(--a-border)",
         }}
       >
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+        {/* 요약을 이름 아래에 두어야 기본 폭에서 단추까지 한 줄에 들어간다. */}
+        <div className="flex min-w-0 flex-col gap-y-0.5">
+          <div className="flex flex-wrap items-center gap-x-3">
           <h1
             className="m-0 shrink-0 font-semibold tracking-tight"
             style={{ fontSize: 16, letterSpacing: "-0.02em" }}
           >
             {t("app_name")}
           </h1>
+          <nav aria-label={t("nav.label")} className="flex gap-1">
+            {(["apps", "discover"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                data-testid={`nav-${key}`}
+                aria-current={view === key ? "page" : undefined}
+                disabled={loading}
+                onClick={() => setViewState(key)}
+                className="ak-nav"
+              >
+                {t(`nav.${key}`)}
+              </button>
+            ))}
+          </nav>
+          </div>
           {summary && (
             <p
               className="m-0 tabular-nums"
-              style={{ fontSize: 13, color: "var(--a-ink-muted)" }}
+              style={{ fontSize: 12, color: "var(--a-ink-muted)" }}
             >
               {tNodes(
                 "header.summary",
@@ -1706,7 +1753,7 @@ export function App() {
         <div className="ak-header-tools">
           <div className="ak-search relative flex items-center">
             <label htmlFor="patchcrab-search" className="visually-hidden">
-              {t("header.search_label")}
+              {t(view === "discover" ? "discover.search_label" : "header.search_label")}
             </label>
             <Search
               aria-hidden="true"
@@ -1718,8 +1765,8 @@ export function App() {
               ref={searchRef}
               id="patchcrab-search"
               type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              value={view === "discover" ? discoverQuery : query}
+              onChange={(e) => (view === "discover" ? setDiscoverQuery : setQuery)(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
                   e.preventDefault();
@@ -1780,6 +1827,7 @@ export function App() {
             data-testid="open-install"
             onClick={() => {
               dismissError();
+              setInstallPreset(null);
               setInstallOpen(true);
             }}
             className="ak-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5"
@@ -2053,6 +2101,20 @@ export function App() {
             {t("list.loading")}
           </p>
         </main>
+      ) : view === "discover" ? (
+        <DiscoverView
+          snapshot={snapshot}
+          query={discoverQuery}
+          filter={discoverFilter}
+          onFilter={setDiscoverFilter}
+          onClearQuery={() => setDiscoverQuery("")}
+          onInstall={(item) => {
+            dismissError();
+            setInstallPreset({ repo: item.repo, repoId: item.repo_id });
+            setInstallOpen(true);
+          }}
+          onShowApp={showApp}
+        />
       ) : (!snapshot || snapshot.apps.length === 0) && checking ? (
         <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <progress aria-label={t("list.first_checking")} className="ak-progress h-2 w-56" />
@@ -2741,7 +2803,8 @@ export function App() {
                                   >
                                     {item.name}
                                   </span>
-                                  {item.security?.fixed_by_update && (
+                                  <PinTag app={item} />
+                                  {item.security?.fixed_by_update && item.pin?.state !== "security_fix" && (
                                     <span
                                       data-testid="security-fix-badge"
                                       className="inline-flex max-w-full items-center gap-0.5 rounded px-1.5 py-0.5 font-medium"
@@ -2768,7 +2831,7 @@ export function App() {
                                       <span>{t("common.dont_overwrite")}</span>
                                     </span>
                                   )}
-                                  {block && block !== "protected" && block !== "itself" && (
+                                  {needsOwnUpdate(block) && (
                                     <span data-testid="manual-badge" title={t(`row.block.${block}`)} className="ak-tag">
                                       {t("row.badge.manual")}
                                     </span>
@@ -2835,7 +2898,7 @@ export function App() {
                                     <span style={{ fontSize: 13, color: "var(--a-ink-subtle)" }}>{runtimeCount(item)}</span>
                                   ) : (
                                   <VersionDiff
-                                    manual={block !== null && block !== "protected"}
+                                    manual={needsOwnUpdate(block) || block === "pinned" || block === "itself"}
                                     installedRaw={item.installed_version_raw}
                                     installedDisplay={item.installed_version_display}
                                     latestRaw={item.latest_version_raw}
@@ -3191,6 +3254,8 @@ export function App() {
               onToggleIgnore={() => void handleToggleIgnore(selected)}
               onToggleSkip={() => void handleToggleSkip(selected)}
               onToggleProtect={() => void handleToggleProtect(selected)}
+              onSetPinned={(pinned) => void runChange(() => setPinned(selected.id, pinned), t(pinned ? "flash.pinned" : "flash.unpinned"))}
+              onSwitchVersion={(version) => void handleOpenUpdateConfirm({}, [selected.id], { version })}
               onSetRiskOverride={(tier) => void handleSetRiskOverride(selected, tier)}
               onSaveNote={(note) => handleSaveNote(selected, note)}
               onToggleOriginHidden={() => void handleToggleOriginHidden(selected)}
@@ -3342,11 +3407,11 @@ export function App() {
         }}
         onRollback={handleRollback}
         rollbacks={rollbacks}
-        onResume={(appIds) => handleOpenUpdateConfirm({}, appIds)}
+        onResume={(appIds) => handleOpenUpdateConfirm({}, appIds, { version: versionFor(appIds) })}
         restIds={updateRestIds}
         linux={linux}
         onContinueAsAdmin={(appIds, assetOverrides, restIds) =>
-          handleOpenUpdateConfirm(assetOverrides, appIds, { forAdmin: true, restIds })
+          handleOpenUpdateConfirm(assetOverrides, appIds, { forAdmin: true, restIds, version: versionFor(appIds) })
         }
         reportsOpen={reportsOpen}
         onDiagnose={(appId) => setDiagnosticsTarget({ appId })}
@@ -3448,6 +3513,7 @@ export function App() {
 
       <InstallDialog
         open={installOpen}
+        preset={installPreset}
         linux={linux}
         progress={installProgress}
         onClose={() => setInstallOpen(false)}
@@ -3462,13 +3528,7 @@ export function App() {
           return true;
         }}
         onRunEnd={() => setInstallProgress(null)}
-        onShowApp={(id) => {
-          const program = apps.find((a) => a.id === id);
-          if (program) {
-            revealApp(program);
-            setMobileDetailOpen(true);
-          }
-        }}
+        onShowApp={showApp}
       />
 
       <SelfUpdateDialog open={selfOpen} progress={selfProgress} onClose={() => setSelfOpen(false)} onRunEnd={() => setSelfProgress(null)} />

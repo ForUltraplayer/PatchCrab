@@ -5,6 +5,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  canChooseVersion,
+  canDowngrade,
+  canPin,
   canSkipVersion,
   canUpdate,
   countHidden,
@@ -15,6 +18,7 @@ import {
   isSystemManager,
   keepSelectable,
   matchesImpact,
+  needsOwnUpdate,
   newerEntry,
   pickDetail,
   rollbackCapable,
@@ -234,4 +238,33 @@ test("the newer separate entry is found only while it is listed", () => {
   assert.equal(newerEntry(apps[0]!, apps)?.id, "new");
   assert.equal(newerEntry(apps[0]!, [apps[0]!]), null);
   assert.equal(newerEntry(apps[1]!, apps), null);
+});
+
+test("pinned apps are never picked, even with a security fix", () => {
+  const pin = { version: "1.0", pinned_at: "", state: "security_fix", matches: true } as AppEntry["pin"];
+  const apps = [app("free", "low"), app("held", "low", { pin })];
+  assert.equal(selectBlock(apps[1]), "pinned");
+  assert.equal(canUpdate(apps[1]), false);
+  assert.deepEqual(selectAllTargets(apps, []).ids, ["free"]);
+  assert.deepEqual(keepSelectable(["free", "held"], apps), ["free"]);
+  // 고정은 풀면 되므로 직접 업데이트하라고 하지 않는다.
+  assert.equal(needsOwnUpdate("pinned"), false);
+  assert.equal(needsOwnUpdate("no_file"), true);
+});
+
+test("pin and version buttons appear only where they work", () => {
+  const github = { full_name: "acme/one" } as AppEntry["github"];
+  const known = { installed_version_raw: "1.0", github, sources: ["portable"] } as Partial<AppEntry>;
+  const one = (extra: Partial<AppEntry> = {}) => app("one", "low", { ...known, ...extra });
+  assert.equal(canPin(one()), true);
+  assert.equal(canPin(one({ installed_version_raw: null })), false);
+  assert.equal(canPin(one({ itself: true })), false);
+  assert.equal(canChooseVersion(one()), true);
+  assert.equal(canChooseVersion(one({ github: null })), false);
+  assert.equal(canChooseVersion(one({ itself: true })), false);
+  assert.equal(canChooseVersion(one({ system_package: { local: false } as AppEntry["system_package"] })), false);
+  assert.equal(canChooseVersion(one({ system_package: { local: true } as AppEntry["system_package"] })), true);
+  assert.equal(canDowngrade(one()), true);
+  assert.equal(canDowngrade(one({ sources: ["registry"] })), false);
+  assert.equal(canDowngrade(one({ sources: ["registry", "portable"] })), false);
 });

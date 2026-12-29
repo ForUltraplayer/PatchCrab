@@ -209,6 +209,24 @@ body {
   inline-size: 208px;
 }
 
+.ak-nav {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background-color: transparent;
+  color: var(--a-ink-muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ak-nav[aria-current] {
+  background-color: var(--a-accent-soft);
+  color: var(--a-accent);
+}
+
 @media (max-width: 640px) {
   .ak-header-tools {
     inline-size: 100%;
@@ -263,6 +281,37 @@ body {
   .ak-list-tools {
     margin-inline-start: 0;
   }
+}
+
+/* 찾기 화면의 카드. 목록이 길어도 화면 밖의 카드는 그리지 않는다. */
+.ak-discover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ak-discover-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--a-border);
+  border-radius: 6px;
+  background-color: var(--a-surface);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 170px;
+}
+
+.ak-discover-time {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-inline-start: auto;
 }
 
 .ak-row-btn {

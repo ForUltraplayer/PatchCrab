@@ -13,6 +13,7 @@ import type {
   BatchLinkInput,
   BatchSuggestPayload,
   BatchSuggestProgress,
+  CatalogView,
   CheckPayload,
   CloseOutcome,
   CloseProgress,
@@ -27,6 +28,7 @@ import type {
   LanguageSetting,
   QaPayload,
   RegisterAppPayload,
+  ReleaseListing,
   RemovedBackups,
   RepoInspection,
   RollbackPayload,
@@ -45,6 +47,7 @@ import type {
   UpdateRiskTier,
   UninstallPayload,
   UninstallPlan,
+  VersionRequest,
   WingetCandidateReport,
   WingetDescriptionUpdate,
 } from "./types.ts";
@@ -80,6 +83,7 @@ let cachedQaExtras: {
   qaDiagnostics?: DiagnosticsPreview;
   qaBackups?: BackupList;
   qaBackupSizes?: Record<string, number>;
+  qaCatalog?: CatalogView;
 } = {};
 
 export function getQaExtras() {
@@ -113,6 +117,7 @@ export async function loadInitialState(): Promise<InitialPayload> {
       qaDiagnostics: data.qaDiagnostics,
       qaBackups: data.qaBackups,
       qaBackupSizes: data.qaBackupSizes,
+      qaCatalog: data.qaCatalog,
     };
     return {
       language: browserLanguage(),
@@ -331,22 +336,24 @@ export async function updateSettings(
 export async function prepareUpdatePlan(
   appIds: string[],
   assetOverrides: Record<string, string>,
+  version?: VersionRequest,
 ): Promise<UpdatePlan> {
   if (!isTauriRuntime()) {
     throw new Error(t("desktop_only.check"));
   }
-  return invoke<UpdatePlan>("prepare_update_plan", { appIds, assetOverrides });
+  return invoke<UpdatePlan>("prepare_update_plan", { appIds, assetOverrides, version: version ?? null });
 }
 
 /** 관리자 권한으로 실행할 항목만 모아 그 권한을 기준으로 다시 판정한다. */
 export async function prepareAdminPlan(
   appIds: string[],
   assetOverrides: Record<string, string>,
+  version?: VersionRequest,
 ): Promise<UpdatePlan> {
   if (!isTauriRuntime()) {
     throw new Error(t("desktop_only.check"));
   }
-  return invoke<UpdatePlan>("prepare_admin_plan", { appIds, assetOverrides });
+  return invoke<UpdatePlan>("prepare_admin_plan", { appIds, assetOverrides, version: version ?? null });
 }
 
 /** 방금 확인한 계획만 관리자 권한으로 실행한다. 앱은 일반 권한 그대로 둔다. */
@@ -485,6 +492,25 @@ export async function setProtected(appId: string, isProtected: boolean): Promise
     throw new Error(t("desktop_only.check"));
   }
   return invoke<CheckPayload>("set_protected", { appId, protected: isProtected });
+}
+
+/** 고정하면 해제할 때까지 업데이트하지 않는다. 새 버전과 보안 수정은 계속 확인한다. */
+export async function setPinned(appId: string, pinned: boolean): Promise<CheckPayload> {
+  requireDesktop();
+  return invoke<CheckPayload>("set_pinned", { appId, pinned, reason: null });
+}
+
+/** `target`은 `owner/repo`나 프로그램 ID이다. 부를 때마다 GitHub에 한 번 묻는다. */
+export async function listReleases(target: string, packageName: string | null, includePrerelease: boolean, page: number): Promise<ReleaseListing> {
+  requireDesktop();
+  return invoke<ReleaseListing>("list_releases", { target, package: packageName, includePrerelease, page });
+}
+
+/** 찾기 화면을 열거나 사용자가 새 목록을 받을 때만 부른다. GitHub API는 쓰지 않는다. */
+export async function openCatalog(refresh: boolean): Promise<CatalogView> {
+  if (!isTauriRuntime() && cachedQaExtras.qaCatalog) return cachedQaExtras.qaCatalog;
+  requireDesktop();
+  return invoke<CatalogView>("open_catalog", { refresh });
 }
 
 export async function setRiskOverride(

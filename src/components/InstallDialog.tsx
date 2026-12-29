@@ -2,7 +2,7 @@
  * @file InstallDialog.tsx
  * @brief GitHub 링크로 새 프로그램 설치: 저장소 확인 → 설치 계획과 확인 → 진행 → 결과
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, AlertTriangle, XCircle } from "lucide-react";
 import { cancelUpdateRun, executeInstallPlan, inspectRepo, openExternalUrl, pickFolder, prepareInstallPlan } from "../api.ts";
 import { allConfirmed, consentFor, findingCautions, mergeRequired, needsConfirmation, planCautions } from "../flow.ts";
@@ -12,6 +12,7 @@ import type {
   Caution,
   ConsentKind,
   InstallPlan,
+  InstallRequest,
   InstallResult,
   InstallRunPayload,
   RepoInspection,
@@ -21,12 +22,15 @@ import type {
 import { ActionButton, Banner, CloseButton, PathText } from "./DialogParts.tsx";
 import { ConsentChecks, Facts, FailureDetails, FlowDialog, NextStep, RunProgress } from "./FlowParts.tsx";
 import { formatBytes } from "./UpdateItemCard.tsx";
+import { PinCheck, VersionPicker } from "./VersionPicker.tsx";
 
 /** 설치할 폴더를 고를 수 있는 파일 */
 const FOLDER_KINDS = ["portable_zip", "portable_exe", "portable_tar", "app_image"];
 
 interface InstallDialogProps {
   open: boolean;
+  /** 찾기 화면에서 고른 저장소. 이름이 같아도 번호가 다르면 다른 저장소이므로 설치하지 않는다. */
+  preset: { repo: string; repoId: number } | null;
   linux: boolean;
   progress: UpdateProgressEvent | null;
   onClose: () => void;
@@ -38,8 +42,11 @@ interface InstallDialogProps {
   onShowApp: (appId: string) => void;
 }
 
-export function InstallDialog({ open, linux, progress, onClose, onFinished, onReload, onRunEnd, onShowApp }: InstallDialogProps) {
+export function InstallDialog({ open, preset, linux, progress, onClose, onFinished, onReload, onRunEnd, onShowApp }: InstallDialogProps) {
   const [repo, setRepo] = useState("");
+  const [expectedId, setExpectedId] = useState<number | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const [pin, setPin] = useState(false);
   const [inspection, setInspection] = useState<RepoInspection | null>(null);
   const [asset, setAsset] = useState("");
   const [dir, setDir] = useState("");
@@ -68,6 +75,9 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
   const reset = () => {
     requestRef.current += 1;
     setRepo("");
+    setExpectedId(null);
+    setChoosing(false);
+    setPin(false);
     setInspection(null);
     setAsset("");
     setDir("");
@@ -97,20 +107,31 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
     }
   };
 
-  const check = (packageName?: string) =>
+  const check = (request: InstallRequest) =>
     ask(
       "inspect",
-      () => inspectRepo({ repo: repo.trim(), package: packageName ?? null }),
+      () => inspectRepo(request),
       (found) => {
         setInspection(found);
         setAsset("");
+        // 최신이 아닌 버전을 골랐으면 다음 확인에서 바로 업데이트하라고 하지 않게 고정을 미리 켜 둔다.
+        setPin(Boolean(found.requested_tag) && found.requested_tag !== found.latest_release?.tag_name);
         clearPlan();
       },
     );
 
+  // 찾기 화면에서 열면 고른 저장소를 바로 확인한다. 목록의 값은 저장소 이름과 번호만 쓴다.
+  useEffect(() => {
+    if (!open || !preset) return;
+    setRepo(preset.repo);
+    setExpectedId(preset.repoId);
+    void check({ repo: preset.repo, expected_repo_id: preset.repoId });
+  }, [open, preset]);
+
   const usable = inspection?.assets.filter((a) => a.usable) ?? [];
   const chosen = usable.find((a) => a.name === (asset || inspection?.recommended_asset));
   const packageName = inspection?.package ?? "";
+  const latestTag = inspection?.latest_release?.tag_name ?? (inspection?.requested_tag ? null : inspection?.release?.tag_name);
   const folderChoice = Boolean(chosen?.kind && FOLDER_KINDS.includes(chosen.kind));
 
   const review = () =>
@@ -118,11 +139,14 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
       "plan",
       () =>
         prepareInstallPlan({
-          repo: repo.trim(),
+          repo: inspection?.repo.full_name ?? repo.trim(),
+          tag: inspection?.requested_tag ?? null,
           package: packageName || null,
           asset: asset || null,
           dir: folderChoice ? dir.trim() || null : null,
           reason: reason.trim() || null,
+          expected_repo_id: expectedId,
+          pin: Boolean(inspection?.requested_tag) && pin,
         }),
       (next) => {
         clearPlan();
@@ -156,10 +180,11 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
   const confirming = result !== null && needsConfirmation(result);
   const stage = working === "run" ? "running" : result && !confirming ? "result" : plan ? "plan" : "find";
   const present = inspection?.installed.find((m) => m.matched_by === "repo" && !m.files_missing);
-  const ownRepo = inspection?.cautions.some((c) => c.code === "own_repo") ?? false;
+  /** 여기에서 설치할 수 없는 저장소 */
+  const refused = Boolean(present) || (inspection?.cautions.some((c) => c.code === "own_repo" || c.code === "repo_mismatch") ?? false);
 
   const primary =
-    stage === "find" && inspection && usable.length > 0 && !present && !ownRepo ? (
+    stage === "find" && inspection && usable.length > 0 && !refused ? (
       <ActionButton data-testid="install-review" className="ak-run-btn" disabled={working !== null || !chosen} onClick={() => void review()}>
         {working === "plan" ? t("common.checking") : t("install.review")}
       </ActionButton>
@@ -230,7 +255,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
             className="flex items-end gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (repo.trim() && working === null) void check();
+              if (repo.trim() && working === null) void check({ repo: repo.trim(), expected_repo_id: expectedId });
             }}
           >
             <label className="flex min-w-0 flex-1 flex-col gap-1">
@@ -243,6 +268,8 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
                 onChange={(e) => {
                   requestRef.current += 1;
                   setRepo(e.target.value);
+                  setExpectedId(null);
+                  setChoosing(false);
                   setInspection(null);
                   setWorking(null);
                   setError(null);
@@ -264,7 +291,26 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
               asset={asset}
               busy={working !== null}
               packageName={packageName}
-              onPackage={(name) => void check(name)}
+              versions={
+                refused ? null : choosing || inspection.requested_tag ? (
+                  <>
+                    <VersionPicker
+                      target={inspection.repo.full_name}
+                      packageName={packageName || null}
+                      value={inspection.requested_tag ?? ""}
+                      empty={latestTag ? t("version_pick.latest", { version: latestTag }) : t("version_pick.latest_only")}
+                      disabled={working !== null}
+                      onChange={(tag) => void check({ repo: inspection.repo.full_name, package: packageName || null, tag: tag || null, expected_repo_id: expectedId })}
+                    />
+                    {inspection.requested_tag && inspection.release && <PinCheck checked={pin} disabled={working !== null} onChange={setPin} />}
+                  </>
+                ) : (
+                  <button type="button" data-testid="install-versions" className="ak-link self-start" disabled={working !== null} onClick={() => setChoosing(true)}>
+                    {t("action.choose_version")}
+                  </button>
+                )
+              }
+              onPackage={(name) => void check({ repo: inspection.repo.full_name, package: name, expected_repo_id: expectedId })}
               onAsset={setAsset}
               onShowApp={(id) => {
                 close();
@@ -272,7 +318,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
               }}
             />
           )}
-          {inspection && usable.length > 0 && !present && !ownRepo && (
+          {inspection && usable.length > 0 && !refused && (
             <>
               {folderChoice && (
                 <div className="flex items-end gap-2">
@@ -347,6 +393,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
                     value: plan.verification?.expected_sha256 ? "SHA-256" : t("install.no_checksum"),
                     warn: !plan.verification?.expected_sha256,
                   },
+                  plan.pin && { label: t("pin.section"), value: t("pin.after"), testId: "plan-pin" },
                   plan.reason ? { label: t("setup.reason"), value: plan.reason } : null,
                 ]}
               />
@@ -377,7 +424,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
 function Cautions({ cautions }: { cautions: Caution[] }) {
   if (cautions.length === 0) return null;
   return (
-    <Banner data-testid="cautions">
+    <Banner data-testid="cautions" tone={cautions.some((c) => c.code === "repo_mismatch") ? "error" : "warning"}>
       {cautions.map((c) => (
         <div key={c.code}>{messageText(c.message_i18n, c.message)}</div>
       ))}
@@ -392,6 +439,7 @@ function Findings({
   asset,
   busy,
   packageName,
+  versions,
   onPackage,
   onAsset,
   onShowApp,
@@ -402,6 +450,8 @@ function Findings({
   asset: string;
   busy: boolean;
   packageName: string;
+  /** 버전을 고르는 칸이나 그것을 여는 단추 */
+  versions: ReactNode;
   onPackage: (name: string) => void;
   onAsset: (name: string) => void;
   onShowApp: (appId: string) => void;
@@ -466,6 +516,8 @@ function Findings({
         </label>
       )}
 
+      {versions}
+
       {usable.length > 1 && (
         <label className="flex flex-col gap-1">
           <span className="font-medium">{t("install.file")}</span>
@@ -483,7 +535,7 @@ function Findings({
       <Facts
         facts={[
           {
-            label: t("install.latest"),
+            label: found.requested_tag ? t("version_pick.label") : t("install.latest"),
             testId: "finding-release",
             value: !release
               ? t("install.no_release")

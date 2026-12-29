@@ -427,6 +427,7 @@ test("each box sends its own option for its own app and nothing else", () => {
     ["allow_uninstall_previous", { upgrade_behavior: "uninstall_previous" }],
     ["allow_driver_update", { driver: true }],
     ["allow_overwrite_modified", { modified_portable: { file: "demo.exe" } } as Partial<UpdatePlanItem>],
+    ["allow_downgrade", { switch: { downgrade: true, cautions: [] } } as unknown as Partial<UpdatePlanItem>],
   ];
   extras.forEach(([check, extra]) => {
     const sentTo = executeOptions([calm("a", extra), calm("b", extra)], [`a|${check}`]);
@@ -667,4 +668,12 @@ test("removing the old version is not repeated on a card", () => {
   assert.deepEqual(removalRows(may, startBoxes([may], [])), { riskReason: false, behavior: true });
   const plain = item("c", { upgrade_behavior: "install", update_risk: risk });
   assert.deepEqual(removalRows(plain, []), { riskReason: true, behavior: true });
+});
+
+test("switching to a newer version needs no downgrade box, and its cautions are not folded away", () => {
+  const to = (downgrade: boolean, cautions: unknown[]) => calm("a", { switch: { downgrade, cautions } } as unknown as Partial<UpdatePlanItem>);
+  assert.deepEqual(startBoxes([to(false, [])]), []);
+  assert.equal(needsReview(to(false, []), []), false);
+  assert.equal(needsReview(to(false, [{ code: "prerelease" }]), []), true);
+  assert.equal(needsReview(calm("a", { repo_warning: "x" }), []), true);
 });

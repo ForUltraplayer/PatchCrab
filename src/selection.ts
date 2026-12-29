@@ -36,12 +36,13 @@ export function isSystemManager(name: string | null | undefined): name is System
 }
 
 /** 체크 칸 대신 행에 표시할 이유 */
-export type SelectBlock = "itself" | "protected" | "tool" | "no_file" | "upgrade_denied" | "not_found";
+export type SelectBlock = "itself" | "protected" | "pinned" | "tool" | "no_file" | "upgrade_denied" | "not_found";
 
 /** 앱에서 업데이트할 수 없는 항목의 이유. 고를 수 있으면 `null`이다. */
 export function selectBlock(app: AppEntry): SelectBlock | null {
   if (app.itself) return "itself";
   if (app.protected) return "protected";
+  if (app.pin) return "pinned";
   // 공개 저장소가 아닌 출처이거나 설치 옵션을 옮길 수 없는 도구에는 명령이 없다.
   if ((app.management === "npm" || app.management === "uv") && !app.package?.update_command) return "tool";
   if (app.no_update_file) return "no_file";
@@ -73,9 +74,29 @@ export function canUpdate(app: AppEntry): boolean {
   return isUpdateRow(app) && selectBlock(app) === null;
 }
 
-/** 최신이면 건너뛸 새 버전이 없다. 이미 건너뛰고 있으면 해제할 수 있어야 한다. */
+/** 이 앱에서 해결할 수 없어 사용자가 직접 업데이트해야 하는 이유인지. 나머지는 설정을 풀면 된다. */
+export function needsOwnUpdate(block: SelectBlock | null): block is Exclude<SelectBlock, "protected" | "pinned" | "itself"> {
+  return block !== null && block !== "protected" && block !== "pinned" && block !== "itself";
+}
+
+/** 버전을 고정할 수 있는 항목. 설치된 버전을 모르면 무엇에 고정할지 정할 수 없다. */
+export function canPin(app: AppEntry): boolean {
+  return !app.itself && !app.received_file && !app.pin && !isRuntimeBundle(app) && Boolean(app.installed_version_raw || app.installed_version_display);
+}
+
+/** GitHub 릴리스에서 다른 버전을 골라 바꿀 수 있는 항목. `switch.rs`의 `method`와 같은 조건이다. */
+export function canChooseVersion(app: AppEntry): boolean {
+  return Boolean(app.github) && !app.itself && !app.received_file && !app.package && !(app.system_package && !app.system_package.local);
+}
+
+/** 이전 버전으로 바로 바꿀 수 있는 것은 무설치 프로그램뿐이다. */
+export function canDowngrade(app: AppEntry): boolean {
+  return app.sources.length === 1 && app.sources[0] === "portable";
+}
+
+/** 최신이거나 고정했으면 건너뛸 새 버전이 없다. 이미 건너뛰고 있으면 해제할 수 있어야 한다. */
 export function canSkipVersion(app: AppEntry): boolean {
-  return Boolean(app.skipped_version) || (Boolean(app.latest_version_display || app.latest_version_raw) && app.status !== "up_to_date");
+  return Boolean(app.skipped_version) || (!app.pin && Boolean(app.latest_version_display || app.latest_version_raw) && app.status !== "up_to_date");
 }
 
 /** 모든 flatpak 런타임을 묶은 항목. 버전 하나나 영향으로 나타낼 수 없다. */
