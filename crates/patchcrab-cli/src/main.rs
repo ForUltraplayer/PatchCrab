@@ -62,8 +62,8 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
-    #[arg(long, global = true)]
-    lang: Option<LangArg>,
+    #[arg(long, global = true, value_parser = clap::builder::PossibleValuesParser::new(Lang::ALL.map(Lang::code)))]
+    lang: Option<String>,
 
     #[command(subcommand)]
     command: Commands,
@@ -394,13 +394,6 @@ enum DirsAction {
         #[arg(long)]
         dry_run: bool,
     },
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum LangArg {
-    Ko,
-    En,
-    Ja,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

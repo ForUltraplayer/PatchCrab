@@ -14,14 +14,15 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { LANGUAGES } from "../../src/languages.ts";
 import { SAMPLES, STAGE2 } from "./sample.mjs";
 
-const [outDir, langArg = "ko,en,ja", prefix = "screen"] = process.argv.slice(2);
+const [outDir, langArg = LANGUAGES.join(), prefix = "screen"] = process.argv.slice(2);
 const DIST = path.resolve(process.env.SCREENS_DIST ?? path.join(import.meta.dirname, "../../dist"));
 const LAYOUT = fs.readFileSync(path.join(import.meta.dirname, "layout.js"), "utf8");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
-const TEXTS = Object.fromEntries(["ko", "en", "ja"].map((lang) => [lang, JSON.parse(fs.readFileSync(path.join(import.meta.dirname, `../../locales/${lang}/ui.json`), "utf8"))]));
-const SHARED = Object.fromEntries(["ko", "en", "ja"].map((lang) => [lang, JSON.parse(fs.readFileSync(path.join(import.meta.dirname, `../../locales/${lang}/shared.json`), "utf8"))]));
+const TEXTS = Object.fromEntries(LANGUAGES.map((lang) => [lang, JSON.parse(fs.readFileSync(path.join(import.meta.dirname, `../../locales/${lang}/ui.json`), "utf8"))]));
+const SHARED = Object.fromEntries(LANGUAGES.map((lang) => [lang, JSON.parse(fs.readFileSync(path.join(import.meta.dirname, `../../locales/${lang}/shared.json`), "utf8"))]));
 const SIZES = [
   [1280, 860],
   [900, 860],

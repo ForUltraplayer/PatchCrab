@@ -7,25 +7,66 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Lang {
-    Ko,
-    En,
-    Ja,
+/// 지원하는 언어는 여기에서만 정한다. 언어를 더하면 `locales/<코드>` 폴더와 화면의 `src/languages.ts`에도 넣어야 하며, 빠지면 `tests/locales.rs`가 실패한다.
+/// 숫자는 Windows의 주 언어 번호(LANGID의 아래 10비트)이다.
+macro_rules! languages {
+    ($($variant:ident $code:literal $windows_id:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Lang {
+            $($variant),+
+        }
+
+        impl Lang {
+            pub const ALL: [Lang; [$($code),+].len()] = [$(Lang::$variant),+];
+
+            pub const fn code(self) -> &'static str {
+                match self {
+                    $(Lang::$variant => $code),+
+                }
+            }
+
+            #[cfg(windows)]
+            pub fn system() -> Lang {
+                match unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff {
+                    $($windows_id => Lang::$variant,)+
+                    _ => Lang::En,
+                }
+            }
+
+            pub fn resolve(setting: LanguageSetting) -> Lang {
+                match setting {
+                    $(LanguageSetting::$variant => Lang::$variant,)+
+                    LanguageSetting::System => Lang::system(),
+                }
+            }
+        }
+
+        /// 언어 파일은 실행 파일에 넣는다. 뒤의 파일이 같은 키를 덮어쓴다. `linux.json`에는 Linux에서 다르게 적는 문장만 있다.
+        fn catalog(lang: Lang) -> &'static Catalog {
+            static CATALOGS: OnceLock<[Catalog; Lang::ALL.len()]> = OnceLock::new();
+            &CATALOGS.get_or_init(|| {
+                [$([
+                    include_str!(concat!("../../../locales/", $code, "/shared.json")),
+                    include_str!(concat!("../../../locales/", $code, "/cli.json")),
+                    #[cfg(not(windows))]
+                    include_str!(concat!("../../../locales/", $code, "/linux.json")),
+                ]
+                .into_iter()
+                .flat_map(|text| serde_json::from_str::<Catalog>(text).expect("locales JSON is checked by tests"))
+                .collect()),+]
+            })[lang as usize]
+        }
+    };
+}
+
+languages! {
+    Ko "ko" 0x12,
+    En "en" 0x09,
+    Ja "ja" 0x11,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 3] = [Lang::Ko, Lang::En, Lang::Ja];
-
-    pub fn code(self) -> &'static str {
-        match self {
-            Lang::Ko => "ko",
-            Lang::En => "en",
-            Lang::Ja => "ja",
-        }
-    }
-
     /// `ko-KR`, `ja_JP.UTF-8` 같은 언어 표기에서 앞의 언어만 본다. 지원하지 않는 언어는 영어.
     pub fn from_tag(tag: &str) -> Lang {
         let primary = tag.split(['-', '_', '.']).next().unwrap_or_default();
@@ -35,16 +76,6 @@ impl Lang {
             .unwrap_or(Lang::En)
     }
 
-    #[cfg(windows)]
-    pub fn system() -> Lang {
-        // 아래 10비트가 주 언어(LANG_KOREAN 0x12, LANG_JAPANESE 0x11)
-        match unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff {
-            0x12 => Lang::Ko,
-            0x11 => Lang::Ja,
-            _ => Lang::En,
-        }
-    }
-
     #[cfg(not(windows))]
     pub fn system() -> Lang {
         ["LC_ALL", "LC_MESSAGES", "LANG"]
@@ -52,15 +83,6 @@ impl Lang {
             .filter_map(|name| std::env::var(name).ok())
             .find(|value| !value.is_empty())
             .map_or(Lang::En, |value| Lang::from_tag(&value))
-    }
-
-    pub fn resolve(setting: LanguageSetting) -> Lang {
-        match setting {
-            LanguageSetting::Ko => Lang::Ko,
-            LanguageSetting::En => Lang::En,
-            LanguageSetting::Ja => Lang::Ja,
-            LanguageSetting::System => Lang::system(),
-        }
     }
 }
 
@@ -77,27 +99,6 @@ pub enum Entry {
 }
 
 pub type Catalog = HashMap<String, Entry>;
-
-/// 언어 파일은 실행 파일에 넣는다. 뒤의 파일이 같은 키를 덮어쓴다. `linux.json`에는 Linux에서 다르게 적는 문장만 있다.
-fn catalog(lang: Lang) -> &'static Catalog {
-    static CATALOGS: OnceLock<[Catalog; 3]> = OnceLock::new();
-    macro_rules! load {
-        ($code:literal) => {
-            [
-                include_str!(concat!("../../../locales/", $code, "/shared.json")),
-                include_str!(concat!("../../../locales/", $code, "/cli.json")),
-                #[cfg(not(windows))]
-                include_str!(concat!("../../../locales/", $code, "/linux.json")),
-            ]
-            .into_iter()
-            .flat_map(|text| {
-                serde_json::from_str::<Catalog>(text).expect("locales JSON is checked by tests")
-            })
-            .collect()
-        };
-    }
-    &CATALOGS.get_or_init(|| [load!("ko"), load!("en"), load!("ja")])[lang as usize]
-}
 
 pub fn has(lang: Lang, key: &str) -> bool {
     catalog(lang).contains_key(key)

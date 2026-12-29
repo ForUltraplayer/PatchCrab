@@ -14,7 +14,15 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const LANGS: [&str; 3] = ["ko", "en", "ja"];
+const LANGS: [&str; Lang::ALL.len()] = {
+    let mut codes = [""; Lang::ALL.len()];
+    let mut i = 0;
+    while i < codes.len() {
+        codes[i] = Lang::ALL[i].code();
+        i += 1;
+    }
+    codes
+};
 
 type Catalog = BTreeMap<String, Entry>;
 
@@ -58,7 +66,7 @@ fn has_hangul(text: &str) -> bool {
 fn three_languages_have_the_same_keys() {
     for file in ["shared", "cli", "ui", "linux"] {
         let ko = load("ko", &[file]).into_keys().collect::<BTreeSet<_>>();
-        for lang in ["en", "ja"] {
+        for lang in LANGS.into_iter().filter(|lang| *lang != "ko") {
             let other = load(lang, &[file]).into_keys().collect::<BTreeSet<_>>();
             let missing = ko.difference(&other).collect::<Vec<_>>();
             let extra = other.difference(&ko).collect::<Vec<_>>();
@@ -635,4 +643,32 @@ fn every_key_is_used_and_every_used_key_exists() {
         .filter(|key| !cli.contains_key(*key))
         .collect::<Vec<_>>();
     assert!(absent.is_empty(), "언어 파일에 없는 키: {absent:?}");
+}
+
+/// 언어를 더하거나 뺄 때 한 곳이라도 빠지면 그 언어를 고를 수 없거나 화면이 비므로 모두 `Lang`과 대조한다.
+#[test]
+fn every_place_supports_the_same_languages() {
+    let codes = BTreeSet::from(LANGS.map(String::from));
+    let folders = std::fs::read_dir(root().join("locales"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(folders, codes, "locales");
+
+    let screen = std::fs::read_to_string(root().join("src/languages.ts")).unwrap();
+    let list = screen.split_once("LANGUAGES = [").and_then(|(_, rest)| rest.split_once(']')).unwrap().0;
+    let listed = list.split(',').map(|code| code.trim().trim_matches('"').to_string()).filter(|code| !code.is_empty());
+    assert_eq!(listed.collect::<Vec<_>>(), LANGS, "src/languages.ts");
+
+    // 설정에 적힌 언어를 알아보지 못하면 말없이 시스템 언어로 바뀐다.
+    for lang in Lang::ALL {
+        let setting: LanguageSetting = serde_json::from_value(lang.code().into()).unwrap();
+        assert_ne!(setting, LanguageSetting::System, "{}", lang.code());
+        assert_eq!(Lang::resolve(setting), lang);
+        assert!(LANGS.iter().all(|shown| load(shown, &["ui"]).contains_key(&format!("language.{}", lang.code()))));
+    }
+
+    let tauri: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root().join("src-tauri/tauri.conf.json")).unwrap()).unwrap();
+    let installer = tauri["bundle"]["windows"]["nsis"]["languages"].as_array().unwrap();
+    assert_eq!(installer.len(), LANGS.len(), "tauri.conf.json");
 }

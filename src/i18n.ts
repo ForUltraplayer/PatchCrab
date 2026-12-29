@@ -12,7 +12,8 @@ import jaUi from "../locales/ja/ui.json";
 import koLinux from "../locales/ko/linux.json";
 import koShared from "../locales/ko/shared.json";
 import koUi from "../locales/ko/ui.json";
-import type { Language, Message, Platform } from "./types.ts";
+import { LANGUAGES, type Language } from "./languages.ts";
+import type { Message, Platform } from "./types.ts";
 
 export type TextKey = keyof typeof koShared | keyof typeof koUi;
 type Entry = string | { one: string; other: string; by?: string };
@@ -33,7 +34,7 @@ export function setPlatform(platform: Platform) {
   if (platform === "linux") LANGUAGES.forEach((language) => Object.assign(CATALOGS[language], LINUX[language]));
 }
 
-export const LANGUAGES: Language[] = ["ko", "en", "ja"];
+export { LANGUAGES };
 
 /** 데스크톱은 Rust가 정한 언어를 받는다. 이 값은 그 전의 불러오기 화면과 브라우저 검증에만 쓴다. */
 export function browserLanguage(): Language {

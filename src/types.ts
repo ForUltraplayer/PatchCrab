@@ -3,8 +3,9 @@
  * @brief patchcrab-core JSON 출력과 1:1 대응하는 프런트엔드 타입 정의
  */
 import type { CloseView } from "./components/CloseRunning.tsx";
+import type { Language } from "./languages.ts";
 
-export type Language = "ko" | "en" | "ja";
+export type { Language };
 export type LanguageSetting = Language | "system";
 
 /** 언어 파일의 `core.<code>` 문장에 넣을 값. 값 자체가 다른 문장일 수 있다. */
