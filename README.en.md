@@ -33,7 +33,8 @@ GitHub downloads, unzipped portable apps, and npm or uv tools have no single pla
 - **Finds where an app came from.** Install records and download marks link it to a GitHub repository or winget package. Look-alike names stay candidates.
 - **Warns before it runs anything.** It flags updates that remove the current version first, need administrator rights, involve a running app or a service that must stop, or use a file it can't verify.
 - **Rolls back where it can.** Portable apps from a backup, npm and uv tools by reinstalling the previous version. Installer and winget updates can't be rolled back, and you're told before you start.
-- **Installs from a GitHub link.** Paste a repository address, check the file for this PC, how it is verified, and its risks, then install. Your reason is kept with the app.
+- **Installs from a GitHub link.** Paste a repository address, check the file for this PC, how it is verified, and its risks, then install. Your reason is kept with the app. You can also browse GitHub apps in `Discover` and install them after the same checks.
+- **Lets you choose the version.** Pick a release other than the latest, or pin the one you have. Security fixes are still pointed out while an app is pinned.
 - **Same jobs in the app and the CLI.** `pcrab` has JSON output and a plan-then-confirm flow, so AI agents can use it.
 
 PatchCrab is available in English, Korean, and Japanese. On Linux (Ubuntu-focused, preview), it lists apt, flatpak, and snap packages instead of winget.
@@ -104,6 +105,7 @@ pcrab list --outdated            # apps with an update
 pcrab update <ID>                # shows a plan, runs nothing
 pcrab update <ID> --plan <plan ID> --yes
 pcrab install <owner/repo>        # shows an install plan, runs nothing
+pcrab discover --feed popular    # browse GitHub apps
 ```
 
 All commands and the steps for AI agents are in the [CLI documentation](docs/cli.md) (Korean). The [user guide](docs/guide.en.md#command-line) has more examples in English.
@@ -125,7 +127,7 @@ No money, so no Mac. No Mac, so no macOS version. If you have one and would like
 
 ### It says the GitHub rate limit was reached
 
-Without signing in, GitHub allows 60 requests an hour, enough for about 30 repositories. When you check again after the limit resets, the rest go first. Install [GitHub CLI](https://cli.github.com) and run `gh auth login` to get 5,000 requests an hour.
+Without signing in, GitHub allows 60 requests an hour, enough for about 30 repositories the first time. Repository details aren't requested again for 24 hours, so checking again within that time covers about 60. When you check again after the limit resets, the rest go first. Install [GitHub CLI](https://cli.github.com) and run `gh auth login` to get 5,000 requests an hour.
 
 ### Does it work without winget?
 

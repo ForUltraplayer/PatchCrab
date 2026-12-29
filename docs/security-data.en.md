@@ -18,6 +18,7 @@
 | snap packages (Linux) | Snap store | What `snapd` sends when it asks for new versions | New version only, no security information |
 | apt packages (Linux) | Package lists on your PC | `check`: nothing<br>`refresh-index` or `Refresh package lists`: what `apt-get update` sends to the repositories | New version only, no security information |
 | Repository candidate search | GitHub Search API (`api.github.com`) | Name of the app being searched | Sent only when you click or run `suggest`, never linked automatically |
+| Discover list | List file in a public repository (`raw.githubusercontent.com/ForUltraplayer/patchcrab-catalog`) | Nothing (the whole list is downloaded and filtered on your PC) | Downloaded only when you open `Discover` or run `discover` and the saved list is over 24 hours old, or when you ask for the latest list · compared with installed apps by repository ID |
 
 - The full list of installed apps is never sent at once, and computer name, user name, and install paths are never sent.
 - Browser download history and browsing history are not read.
@@ -30,6 +31,8 @@
 - New versions and security data are looked up when you run `check` or click `Check for updates`.
 - Right after you link a repository or change the package to compare, new versions and security data are looked up for that app.
 - Planning an update may also request winget package information not read during the check, the release's checksum file, and the GitHub release of the installed version.
+- A repository's name and owner are checked once every 24 hours; releases are looked up on every check. Planning an update or an install checks the repository again even within 24 hours.
+- The list of releases is requested only when you click `Choose another version` or run `releases`. The repository's security advisories are also requested to see whether the version you chose has known vulnerabilities.
 - `winget` may contact its own sources on `scan` and `check`, `Check for updates`, finding or confirming a winget ID, running an update or uninstall, and verifying the result.
 - While checking, the ID of each winget package with a new version is passed to `winget list --id <ID> --exact`.
 - Security data is kept for 24 hours. If it can't be fetched again, the previous data is shown with the time it was checked.

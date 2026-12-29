@@ -21,6 +21,10 @@
 | Security-fix evidence | Select an entry marked `Security fix` → read the reason at the top of the detail pane → expand `Evidence` |
 | Install from a GitHub link | Click `Install from GitHub` in the top bar → enter the repository and click `Check` → read the version, file, and cautions → `Review install` → read and tick the confirmations → `Install` |
 | Install reason and setup notes | Select an app → `Add install reason` or `Add setup note` under `Setup` in the details → fill it in and click `Save` (notes only; the app's settings aren't changed) |
+| Find new apps | Click `Discover` in the top bar → choose `Trending`, `New`, `Popular`, or `All` → filter by category and system → `Review and install` → continue as with `Install from GitHub` |
+| Choose the version to install | In `Install from GitHub`, check a repository → `Choose another version` → pick one (turn on `Show prereleases` for prereleases) → `Review install` |
+| Switch to another version | Select an app → `Choose another version` in the details → pick one → `Review change` → read the warnings, then run (older versions work for portable apps only) |
+| Pin or unpin a version | Select an app → `Keep this version` in the details; `Unpin` to undo |
 | Update PatchCrab | `Settings` → `Check for PatchCrab updates` → check the version and file, then click `Update` → restart or install when asked |
 | Sort the list | Choose `Status`, `Name`, or `Recently added` under `Sort` above the list (`Recently added` shows a date on each row) |
 | Check for updates in the background | `Settings` → turn on `Check for updates in the background` under `Update notifications` (off by default) → if you change `Check every`, click `Save` |
@@ -60,6 +64,18 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json 
 # Review an uninstall plan (running it needs the plan ID and --yes)
 pcrab uninstall sample-app-1a2b3c4d --json
 
+# List releases, switch to one of them, and keep it (shows a plan, runs nothing)
+pcrab releases sample-app-1a2b3c4d --json
+pcrab update sample-app-1a2b3c4d --to v1.4.0 --pin --json
+
+# Keep the installed version, or undo it
+pcrab pin sample-app-1a2b3c4d --reason "2.0 breaks my plugin" --json
+pcrab pin sample-app-1a2b3c4d --undo --json
+
+# Browse GitHub apps, then check one before installing
+pcrab discover --feed popular --category media --json
+pcrab inspect owner/repo --repo-id 123456789 --json
+
 # See what a diagnostics file would contain, then save it
 pcrab diagnose
 pcrab diagnose --out pcrab-diagnostics.zip
@@ -95,6 +111,8 @@ See [docs/cli.md](cli.md) (Korean) for the full command table, options, `--lang`
 - **npm & uv tool updates**: Shows installed version, latest version, and publish date for global tools in the same list and updates them together with other apps. It installs the exact version shown and can roll back by reinstalling the previous one. Only tools installed from the public npm registry or PyPI are updated.
 - **apt, flatpak, and snap on Linux (preview)**: Lists only the packages you installed yourself, not the ones that came with the distribution. If packages you didn't select would change or be removed, PatchCrab shows them first and asks for a separate confirmation. It asks for administrator rights only for the one command that needs them. AppImages, archives, single executables, and `.deb` files from GitHub are updated too.
 - **Install from a GitHub link**: Shows the repository's state, the latest release, the file for your PC, and how it can be verified, then downloads and installs only after you review the plan. New releases, files that can't be verified, unsigned files, and administrator rights each need a separate confirmation. The install reason and the release you installed are recorded in the details.
+- **Discover**: Browse GitHub apps by trending, new, and popular. Each card shows the full repository name, stars, category, systems, and file types, and points out repositories less than 30 days old. The list is downloaded only when you open Discover and the saved one is more than 24 hours old, and it doesn't use your GitHub rate limit. When you install, everything is checked again on GitHub, including the repository's ID.
+- **Choose and pin versions**: Install or switch to a release other than the latest. Portable apps can also go back to an older version after a backup. A pinned app isn't updated until you unpin it, but a security fix still shows in the list and details, and the background check notifies you about it once.
 - **Self-update**: Checks for new PatchCrab versions and updates only with a file whose SHA-256 has been verified. It picks the file that matches how you installed it: installer, portable ZIP, `deb`, or AppImage. It never updates on its own.
 - **Background check (off by default)**: When you turn it on, PatchCrab checks at the interval you set (6–168 hours, 24 by default) and only shows a notification; it doesn't install anything. It registers with Windows Task Scheduler or a systemd user timer on Linux, and turning it off removes the entry.
 - **Uninstall**: Runs the registered uninstaller, Windows Installer, or winget, or moves a portable app to the Recycle Bin. You review one app at a time, and PatchCrab then checks whether it is really gone.
@@ -139,6 +157,8 @@ See [docs/cli.md](cli.md) (Korean) for the full command table, options, `--lang`
 - **Apps PatchCrab doesn't close**: Games, apps with anti-cheat, Windows components, drivers, and runtimes such as Python. Close them yourself, then update. Services are stopped only when they clearly belong to the app and PatchCrab has administrator rights.
 - **Uninstall limits**: Settings and saved files may remain, and PatchCrab does not look for leftover folders. Only portable apps moved to the Recycle Bin can be restored. Drivers, runtimes, and Windows components are blocked.
 - **winget ID limits**: winget matches by name, so a preview package (Beta, Nightly) can also match. Confirming the wrong one may switch your app to that edition on the next update, so such matches carry a caution.
+- **Older version limits**: An older version may not open settings or data saved by a newer one. Apps installed with an installer or a `.deb` can't switch directly; uninstall them, then install the older release.
+- **Discover limits**: Being on the list doesn't mean the files were checked. Read the verification and cautions in the install window before you decide.
 - **Linux limits**: Security information isn't checked for distribution packages. apt packages and apps installed from a `.deb` can't be rolled back. To get administrator rights from the app, your desktop needs a program that shows the password prompt (a PolicyKit authentication agent).
 - Security information and update impact tiers (`Low impact`, `Medium impact`, `High impact`, `Unclassified`) are independent. `High impact` apps are excluded from `Select all` even for a security fix (unless `High` is the only impact filter turned on).
 - A maker calling a release a security fix never triggers `Security fix` or shortens the 3-day `Just released` waiting period.

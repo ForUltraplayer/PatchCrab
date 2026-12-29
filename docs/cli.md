@@ -13,7 +13,7 @@
 - 같은 프로그램은 실행할 때마다 동일한 안정적 `id`를 유지함
 - 대화형 입력을 기다리지 않으며 종료 코드로 결과를 구분함
 - 외부 릴리스 노트(`release.release_notes`), 소개(`descriptions`), 보안 공지 원문은 JSON에 `untrusted: true`와 경고 문구를 함께 담아 반환함
-- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `protect`, `risk`, `note`, `setup-log`, `origin-hide`, `received-show`, `register`, `unregister`, `dirs add`, `dirs remove`)은 모두 `--dry-run`을 지원함
+- 상태를 바꾸는 명령(`link`, `unlink`, `ignore`, `skip`, `pin`, `protect`, `risk`, `note`, `setup-log`, `origin-hide`, `received-show`, `register`, `unregister`, `dirs add`, `dirs remove`)은 모두 `--dry-run`을 지원함
 - `show` · `list` JSON에 출처 요약(`origin`), 서명(`signature`), 설치 날짜(`installed_at`), 최초 발견일(`first_seen_at`), 메모(`note`), 외부 소개(`descriptions`), 출처 후보(`origin_candidates`), 숨김(`origin_hidden`), 직접 등록(`manual_registered`), 보관 여부(`github.archived`)를 포함함
 - 브라우저 다운로드 기록과 방문 기록은 읽지 않음
 - Windows와 Linux(시험판)에서 명령, 옵션, 종료 코드, JSON 형식이 같음. winget에 관한 내용은 Windows에서만, apt와 flatpak, snap에 관한 내용은 Linux에서만 적용됨. Linux에서 다른 점은 아래 `Linux에서 사용` 절에 모음
@@ -71,7 +71,7 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `1` | 일반 오류(입출력 · 네트워크 · 설정 오류) |
 | `2` | 사용법 오류(잘못된 인자/옵션) |
 | `3` | 지정한 프로그램 ID 미존재 |
-| `10` | 업데이트 있음(`check` 또는 `list --outdated`에서 `outdated > 0`) |
+| `10` | 업데이트 있음(`check` 또는 `list --outdated`에 업데이트할 프로그램이 있음). 버전을 고정한 프로그램만 남았으면 `0`임. 고정했어도 보안 수정이 있으면 `10`임 |
 | `11` | 직접 확인 필요(계획 불일치 · 필요한 확인 옵션 없음 · 취소됨 · 멈춰서 실행하지 않은 항목 있음 · `uninstall`에서 삭제할 수 없는 프로그램 · `backups remove`에 `--yes` 없음) |
 | `12` | PC 다시 시작 필요(업데이트 · 삭제 마무리) |
 | `13` | 설치된 버전이 취약한 프로그램 존재(`list --security` 전용 · `10` · `20`보다 우선) |
@@ -96,11 +96,14 @@ pcrab check --id sample-app-1a2b3c4d --json
 | `unlink` | `<id>` · `--winget` · `--package` · `--dry-run` | GitHub 저장소 연결 해제 및 자동 연결 억제<br>`--winget`은 저장소 대신 winget 연결을 끊음. 확정한 ID와 winget이 자동으로 연결한 패키지를 모두 쓰지 않으며, 다시 검색해도 유지됨. 되돌리려면 `link <id> --winget <ID>`를 실행함<br>`--package`는 선택한 패키지만 취소 |
 | `ignore` | `<id>` · `--undo` · `--dry-run` | 프로그램 무시 목록 추가 또는 해제(`--undo`) |
 | `skip` | `<id> [version]` · `--clear` · `--dry-run` | 특정 버전 건너뛰기(버전 생략 시 현재 확인된 최신 버전) 또는 해제(`--clear`) |
-| `inspect` | `<GitHub 주소 또는 owner/repo>` · `--tag <태그>` · `--package <이름>` · `--asset <파일명>` · `--as <방식>` · `--prerelease` | 설치하기 전에 저장소 확인(설치할 파일을 받지 않고, 설치된 프로그램을 바꾸지 않음)<br>아래 `새 프로그램 설치` 참조 |
-| `install` | `<GitHub 주소 또는 owner/repo>` · `inspect`와 같은 옵션 · `--dir <폴더>` · `--reason <이유>` · `--plan <plan_id>` · `--yes` · `--allow-recent` · `--allow-unverified` · `--allow-unsigned`(Windows) · `--allow-elevated` · `--allow-system-changes`(Linux) · `--progress-json` | 기본은 실행하지 않고 설치 계획(`plan_id`) 발급 · `--plan`과 `--yes` 지정 시 계획대로 다운로드 · 검증 · 설치 · 목록 등록 |
+| `pin` | `<id>` · `--reason <이유>` · `--undo` · `--dry-run` | 프로그램을 지금 설치된 버전에 고정 또는 해제(`--undo`). 고정한 동안에는 업데이트하지 않으나 새 버전과 보안 수정은 계속 확인함<br>아래 `버전 고르기와 고정` 참조 |
+| `releases` | `<owner/repo, GitHub 주소 또는 프로그램 ID>` · `--package <이름>` · `--prerelease` · `--limit <1~30>` · `--page <N>` | 저장소의 릴리스 목록 조회(실행할 때마다 GitHub에 1번 요청 · `--prerelease`를 넣어야 시험판도 표시)<br>아래 `버전 고르기와 고정` 참조 |
+| `discover` | `--feed <trending\|new\|popular>` · `--category <분류>` · `--platform <windows\|linux>` · `--query <검색어>` · `--refresh` | GitHub 프로그램 목록에서 찾기(GitHub API 요청 없음 · 파일을 받거나 실행하지 않음)<br>아래 `새 프로그램 찾기` 참조 |
+| `inspect` | `<GitHub 주소 또는 owner/repo>` · `--tag <태그>` · `--package <이름>` · `--asset <파일명>` · `--as <방식>` · `--prerelease` · `--repo-id <번호>` | 설치하기 전에 저장소 확인(설치할 파일을 받지 않고, 설치된 프로그램을 바꾸지 않음)<br>아래 `새 프로그램 설치` 참조 |
+| `install` | `<GitHub 주소 또는 owner/repo>` · `inspect`와 같은 옵션 · `--dir <폴더>` · `--reason <이유>` · `--pin` · `--plan <plan_id>` · `--yes` · `--allow-recent` · `--allow-unverified` · `--allow-unsigned`(Windows) · `--allow-elevated` · `--allow-system-changes`(Linux) · `--progress-json` | 기본은 실행하지 않고 설치 계획(`plan_id`) 발급 · `--plan`과 `--yes` 지정 시 계획대로 다운로드 · 검증 · 설치 · 목록 등록 |
 | `setup-log` | `<id> [<내용>]` · `--kind <종류>` · `--source <https 주소>` · `--how-to-revert <방법>` · `--remove <번호>` · `--reason <이유>` · `--clear-reason` · `--dry-run` | 설치한 뒤 바꾼 설정과 설치한 이유 기록(내용 생략 시 조회 · 설정을 대신 바꾸지 않음) |
 | `agent-guide` | 없음 | AI 에이전트용 영어 안내 출력 |
-| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--allow-driver-update`(Windows) · `--stop-services`(Windows) · `--overwrite-modified`(Windows) · `--allow-locale-change`(Windows) · `--allow-system-changes`(Linux) · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
+| `update` | `<id>...` · `--plan <plan_id>` · `--yes` · `--asset <파일명 또는 id=파일명>` · `--to <태그>` · `--pin` · `--allow-downgrade` · `--allow-unverified` · `--allow-owner-change` · `--allow-protected` · `--allow-recent` · `--allow-version-mismatch` · `--allow-uninstall-previous` · `--allow-scope-change` · `--allow-driver-update`(Windows) · `--stop-services`(Windows) · `--overwrite-modified`(Windows) · `--allow-locale-change`(Windows) · `--allow-system-changes`(Linux) · `--close-running` · `--force-close` · `--progress-json` | 기본은 실행하지 않고 계획(`plan_id`) 발급(전체 일괄 옵션 없음) · `--plan`과 `--yes` 지정 시 일치 확인 후 실행(`--progress-json`은 stderr 한 줄 JSON, `--allow-version-mismatch`로도 설치된 버전 이하 차단은 우회 불가)<br>먼저 지우는 업데이트와 실행 중인 프로그램은 아래 `업데이트 절차` 참조 |
 | `self-update` | `--plan <plan_id>` · `--yes` · `--allow-recent` · `--allow-system-changes`(Linux) · `--progress-json` | PatchCrab 자신의 업데이트. 기본은 새 버전 확인과 계획 발급 · `--plan`과 `--yes` 지정 시 실행<br>아래 `PatchCrab 자신의 업데이트` 참조 |
 | `background` | `status`(기본) · `on [--interval-hours <6~168>]` · `off` | 정해진 간격으로 새 버전을 확인해 바탕 화면에 알리는 기능의 조회와 설정(기본은 꺼짐)<br>아래 `정해진 간격으로 확인하고 알림` 참조 |
 | `rollback` | `<id>` · `--backup <backup_id>` · `--dry-run` | 무설치 프로그램은 백업 복원, npm · uv 도구는 이전 버전 재설치(가장 최근 백업부터 순서대로만 가능)<br>Linux: flatpak은 이전 커밋, snap은 이전 리비전으로 되돌림. apt와 `.deb`로 설치한 프로그램은 되돌릴 수 없음 |
@@ -221,6 +224,17 @@ pcrab ignore sample-app-1a2b3c4d --undo --json
 pcrab skip sample-app-1a2b3c4d 2.0.0 --json
 pcrab skip sample-app-1a2b3c4d --clear --json
 
+# 지금 버전에 고정 · 해제 (고정한 동안 업데이트하지 않음)
+pcrab pin sample-app-1a2b3c4d --reason "2.0에서 플러그인이 동작하지 않음" --json
+pcrab pin sample-app-1a2b3c4d --undo --json
+
+# 릴리스 목록 조회와 고른 버전으로 바꾸는 계획 수립
+pcrab releases sample-app-1a2b3c4d --json
+pcrab update sample-app-1a2b3c4d --to v1.4.0 --pin --json
+
+# 새 프로그램 찾기
+pcrab discover --feed popular --category media --json
+
 # 무설치 프로그램 탐색 폴더 조회·추가·제거
 pcrab dirs list --json
 pcrab dirs add "C:\Tools" --dry-run --json
@@ -236,7 +250,7 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --progress-json 
 # 선택 확인 게이트 옵션(필요한 경우에만 지정)
 # --allow-unverified --allow-owner-change --allow-protected --allow-recent --allow-version-mismatch
 # --allow-uninstall-previous --allow-scope-change --allow-driver-update --stop-services
-# --overwrite-modified --allow-locale-change
+# --overwrite-modified --allow-locale-change --allow-downgrade
 
 # 실행 중인 프로그램에 닫기를 요청한 뒤 업데이트 (--force-close를 더하면 닫히지 않을 때 강제 종료)
 pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --close-running --json
@@ -373,6 +387,38 @@ pcrab background off --json
 | `11` | `--yes`가 없어 지우지 않음 | 사용자가 확인하면 `--yes`를 더해 실행함 |
 | `20` | 일부를 지우지 못함 | `failed`의 이유를 보고 백업 폴더의 파일을 연 프로그램을 닫은 뒤 다시 실행함 |
 
+## 새 프로그램 찾기
+
+`pcrab discover`는 공개 저장소 [patchcrab-catalog](https://github.com/ForUltraplayer/patchcrab-catalog)의 프로그램 목록을 보여 줌
+
+1. `pcrab discover --json`을 실행함. 받은 지 24시간이 지났을 때만 새 목록을 받음. `--refresh`를 넣으면 바로 받음
+2. `entries`에서 프로그램을 고름. `repo`는 저장소 이름, `repo_id`는 GitHub의 저장소 번호임
+3. `pcrab inspect <repo> --repo-id <repo_id> --json`을 실행하고, 이후 순서는 아래 `새 프로그램 설치`를 따름
+
+```powershell
+pcrab discover --feed new --platform windows --query clipboard --json
+pcrab inspect owner/repo --repo-id 123456789 --json
+```
+
+- 목록은 무엇이 있는지 알려 주기만 함. 배포 파일의 주소와 해시는 목록에서 읽지 않으며, 설치할 때 GitHub에서 처음부터 다시 확인함
+- 목록에 있다는 것은 배포 파일을 확인했다는 뜻이 아님
+- `--repo-id`의 번호가 지금 GitHub의 저장소와 다르면 이름만 같은 다른 저장소임. `inspect`는 `cautions`에 `repo_mismatch`를 넣고, `install`은 `block_code`를 `repo_mismatch`로 돌려주며 설치하지 않음
+- 새 목록을 받지 못하면 가지고 있는 목록을 보여 주고 이유를 `refresh_error`에 넣음. 받지 못한 뒤에는 1시간 동안 저절로 다시 받지 않음
+- 처음에는 앱에 들어 있는 목록을 씀(`source`가 `bundled`). 받은 목록이면 `downloaded`임
+- `is_expired`가 `true`이면 목록의 유효 기간이 지난 것임. `--refresh`로 새 목록을 받은 뒤 설치함
+- 목록에서 빠진 프로그램이 이 PC에 설치되어 있으면 `removed_installed`에 이름과 빠진 이유가 있음. PatchCrab은 그 프로그램을 삭제하지 않음
+
+| 필드 | 뜻 |
+|---|---|
+| `generated_at` · `expires_at` | 목록을 만든 시각 · 유효 기간이 끝나는 시각 |
+| `feeds.trending` · `feeds.new_releases` · `feeds.popular` | 급상승 · 새 릴리스 · 인기 목록의 `repo_id`(순서대로) |
+| `entries[].blurbs` · `entries[].localized_readmes` | 언어별 소개 · 언어별 README 주소 |
+| `entries[].stars` · `entries[].stars_delta_7d` | 스타 수 · 7일 동안 달라진 수(자료가 없으면 필드 생략) |
+| `entries[].platforms` · `entries[].forms` | 배포 파일의 운영체제와 CPU · 형식(`installer` · `portable` · `appimage` · `deb`) |
+| `entries[].is_new_repo` | 만든 지 30일이 지나지 않은 저장소 |
+| `entries[].fits_this_pc` | 이 PC에서 쓸 수 있는 배포 파일이 있음 |
+| `entries[].installed` | 이 저장소로 연결된 설치된 프로그램(`app_id` · `name` · `version`). 없으면 `null` |
+
 ## 새 프로그램 설치
 
 GitHub 저장소의 릴리스에 있는 배포 파일로 설치함. 이 PC를 실제로 바꾸는 단계는 4번뿐임
@@ -396,6 +442,8 @@ pcrab setup-log sample-app-1a2b3c4d "config.toml의 theme을 dark로 바꿈" --k
 - 패키지마다 릴리스가 따로 있는 저장소에서는 `package`가 확인한 패키지의 이름임. 고른 파일과 해시도 그 패키지의 것임. 같은 저장소의 다른 패키지가 설치되어 있어도 `--package`로 골라 설치할 수 있음
 - `installed[].matched_by`는 이미 설치된 프로그램을 찾은 근거임. `repo`는 이 저장소(패키지를 골랐으면 그 패키지)의 프로그램이라 설치하지 않고, `same_repo`는 이 저장소의 프로그램이지만 어느 패키지인지 모르는 것, `name`은 이름만 같은 것임. 뒤의 둘은 `cautions`로 알리고 설치를 막지 않으므로 같은 프로그램인지 사용자에게 확인함
 - 설치 파일이 끝난 뒤 새로 등록된 항목은 이름이 저장소, 패키지, 설치 파일의 제품 이름 가운데 하나와 같을 때 이 프로그램으로 봄. 이름의 일부만 같으면 게시자, 설치 폴더, 실행 파일 가운데 하나도 맞아야 함. 맞는 것이 없거나 여럿이면 저장소를 연결하지 않고 `needs_verification`으로 끝남. 이때는 `pcrab check`를 실행하고, 이 프로그램이 맞으면 `pcrab link <app_id> <owner/repo>`로 연결함
+- `--tag`로 최신이 아닌 릴리스를 고를 수 있음. 태그는 적은 그대로만 찾으며, 앞의 `v`만 다른 태그가 있으면 `similar_tag`로 알려 줌. 고른 버전에 알려진 취약점이 있으면 `cautions`에 `known_vulnerability`가 있음
+- `--pin`을 넣으면 설치한 뒤 그 버전에 고정함. 최신이 아닌 버전을 계속 쓰려면 넣음
 - 설치 파일은 스스로 설치 위치를 정함. 무설치 파일은 `--dir`로 정한 폴더에 두며, 생략하면 Windows는 `%LOCALAPPDATA%\Programs\<저장소 이름>`, Linux는 `~/Applications/<저장소 이름>`에 둠. 폴더는 없거나 비어 있어야 함
 - 서명은 배포 파일을 받아야 확인할 수 있으므로 `inspect`와 계획에서는 알 수 없음. 서명이 없거나 이 PC가 신뢰하지 않으면 설치를 시작하지 않고 `block_code`를 `confirmation_required`로 돌려줌. 받은 파일은 7일 동안 남아 있어 확인받고 다시 실행하면 이어서 씀
 - 서명이 파일 내용과 맞지 않으면(`signature_invalid`) 옵션으로도 설치하지 않음
@@ -414,6 +462,7 @@ pcrab setup-log sample-app-1a2b3c4d "config.toml의 theme을 dark로 바꿈" --k
 |---|---|---|
 | `already_installed` | 이 저장소의 프로그램이 이미 설치됨 | `pcrab update <app_id>`로 업데이트함 |
 | `own_app` | PatchCrab의 저장소임 | `pcrab self-update`를 실행함 |
+| `repo_mismatch` | `--repo-id`의 번호와 다른 저장소임 | 설치하지 않음. 저장소의 소유자와 내용을 다시 확인함 |
 | `no_release` · `no_asset` | 릴리스가 없음 · 이 PC에서 쓸 수 있는 배포 파일이 없음 | 릴리스 페이지를 확인함 |
 | `asset_selection_required` · `package_selection_required` | 배포 파일이나 패키지를 하나로 정하지 못함 | `--asset`이나 `--package`로 고름 |
 | `folder_not_empty` · `folder_not_allowed` | 폴더에 파일이 있거나 다른 프로그램과 함께 쓰는 폴더임 · 시스템 폴더나 드라이브 루트임 | `--dir`로 새 폴더를 정함 |
@@ -446,6 +495,37 @@ pcrab setup-log sample-app-1a2b3c4d "config.toml의 theme을 dark로 바꿈" --k
 | `deny` | 패키지 정보에 winget으로 업데이트하지 않도록 지정됨 | 실행할 수 없음 |
 | `unknown` | 확인하지 못함. 먼저 지우는 방식일 수도 있음 | 없음. 필요한 파일을 먼저 백업함 |
 
+### 버전 고르기와 고정
+
+최신이 아닌 버전으로 바꾸거나, 지금 버전을 계속 쓸 때의 순서임
+
+1. `pcrab releases <id> --json`으로 릴리스를 확인함. `relation`은 설치된 버전과 비교한 결과이며 `older`(이전) · `installed`(설치됨) · `newer`(이후) 중 하나임. `usable`이 `false`이면 이 PC에서 쓸 수 있는 배포 파일이 없음
+2. `pcrab update <id> --to <태그> --json`으로 계획을 만듦. 바꾼 버전에 고정하려면 `--pin`을 더함. 한 번에 프로그램 하나만 지정함
+3. 계획의 `switch.cautions`를 확인함. `downgrade`는 이전 버전이라 설정이나 데이터를 열지 못할 수 있다는 뜻, `known_vulnerability`는 고른 버전에 알려진 취약점이 있다는 뜻, `advisory_unread`는 보안 공지를 확인하지 못했다는 뜻임
+4. `pcrab update <id> --plan <plan_id> --yes --json`을 실행함. 고른 버전과 고정은 계획에 들어 있으므로 `--to`와 `--pin`은 다시 넣지 않음. 이전 버전이면 `--allow-downgrade`를 더함
+
+```powershell
+pcrab releases sample-app-1a2b3c4d --json
+pcrab update sample-app-1a2b3c4d --to v1.4.0 --pin --json
+# 여기에서 계획을 보여 주고 사용자의 대답을 기다림
+pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-downgrade --json
+```
+
+- `--to`는 GitHub 저장소에 연결된 프로그램에만 씀. npm · uv 도구와 배포판 패키지에는 쓸 수 없음
+- 이전 버전으로 바로 바꿀 수 있는 것은 무설치 프로그램뿐임. 바꾸기 전에 백업하므로 `rollback`으로 되돌릴 수 있음. 설치 파일이나 `.deb`로 설치한 프로그램은 `downgrade_unsupported`로 끝나며, 먼저 삭제한 뒤 `pcrab install <owner/repo> --tag <태그>`로 설치함
+- 이미 고정한 프로그램을 `--to`로 바꾸면 고정도 새 버전으로 옮김
+- `pcrab pin <id>`는 지금 설치된 버전에 고정함. 고정한 프로그램은 `update`에 넣어도 `pinned`로 끝나며 옵션으로도 실행하지 않음. `pcrab pin <id> --undo`로 해제한 뒤 업데이트함
+- 고정해도 새 버전과 보안 수정은 계속 확인함. 백그라운드 확인은 고정한 프로그램의 새 버전을 알리지 않으나, 보안 수정이 있는 새 버전은 버전마다 한 번 알림
+
+| `pin.state` | 뜻 | 할 일 |
+|---|---|---|
+| `current` | 새 버전이 없음 | 없음 |
+| `update_available` | 새 버전이 있으나 업데이트하지 않음 | 업데이트하려면 고정을 해제함 |
+| `security_fix` | 새 버전에 보안 수정이 있음 | 고정을 해제하고 업데이트할지 사용자에게 확인함 |
+| `mismatch` | 설치된 버전이 고정한 버전과 다름(다른 방법으로 업데이트됨) | `pcrab pin <id>`로 지금 버전에 다시 고정하거나 해제함 |
+
+- `pin.matches`는 설치된 버전이 고정한 버전과 같은지를 나타냄. `state`가 `security_fix`일 때도 이 값으로 구분함
+
 ### 업데이트 전 확인이 필요한 항목
 
 - 아래 값이 계획에 있으면 해당 옵션을 더해야 실행함. 옵션이 없으면 그 항목은 아무것도 바꾸지 않고 `block_code`와 종료 코드 `11`로 끝남
@@ -455,6 +535,7 @@ pcrab setup-log sample-app-1a2b3c4d "config.toml의 theme을 dark로 바꿈" --k
 | `driver`: `true` | 드라이버를 바꾸는 업데이트임. 실패하면 드라이버가 없어질 수 있으므로 다시 설치할 파일을 먼저 준비함 | `--allow-driver-update` | `driver_update` |
 | `services` | 업데이트하는 동안 멈출 서비스가 있음. 관리자 권한 터미널에서 실행해야 하며, 업데이트가 실패해도 서비스를 다시 켬<br>`--stop-services`는 계획의 그 항목에 적힌 서비스만 멈춤. 계획을 만든 뒤에 켜진 다른 서비스가 있으면 이 옵션을 넣어도 그 항목을 실행하지 않으므로, 계획을 다시 만들어 `services`를 확인한 뒤 실행함 | `--stop-services` | `service_running` |
 | `modified_portable` | winget 무설치 프로그램의 실행 파일(`file`)이 설치한 뒤 바뀜. `version`은 지금 파일의 버전임. 새 버전과 같거나 더 높으면 `block_code`가 `asset_version_not_newer`가 되며 옵션으로도 실행하지 않음 | `--overwrite-modified` | `portable_modified` |
+| `switch.downgrade`: `true` | `--to`로 고른 버전이 설치된 버전보다 이전이거나 앞뒤를 비교할 수 없음 | `--allow-downgrade` | `downgrade` |
 | `locale_change` | 새 버전에 지금 언어(`installed`)의 설치 파일이 없어 다른 언어(`new`)로 바뀜 | `--allow-locale-change` | `locale_differs` |
 
 ```powershell
@@ -498,6 +579,8 @@ pcrab update sample-app-1a2b3c4d --plan plan-0123456789ab --yes --allow-locale-c
 | `disk_space_low` | 받거나 설치할 공간이 모자람 | `download.shortages`의 드라이브에 공간을 만든 뒤 다시 실행함 |
 | `system_changes` | Linux: 고르지 않은 apt 패키지가 함께 바뀌거나 지워짐 | 계획의 `also_changed`를 확인한 뒤 `--allow-system-changes`를 더함 |
 | `system_conflict` | Linux: 고른 패키지나 배포판에 필요한 패키지가 지워지거나, apt가 업데이트할 수 없다고 판단함 | 옵션으로 실행할 수 없음. `reason`에 적힌 패키지를 확인함 |
+| `pinned` | 버전을 고정한 프로그램임 | 옵션으로 실행할 수 없음. `pcrab pin <id> --undo`로 해제한 뒤 다시 계획을 만듦 |
+| `downgrade_unsupported` | 설치 파일이나 `.deb`로 설치한 프로그램을 이전 버전으로 바꾸려 함 | 옵션으로 실행할 수 없음. 삭제한 뒤 `pcrab install <owner/repo> --tag <태그>`로 설치함 |
 | `own_app` | PatchCrab 자신임(`list`와 `show`의 `itself`가 `true`) | 옵션으로 실행할 수 없음. `pcrab self-update`로 업데이트함 |
 | `system_locked` | Linux: 다른 프로그램이 60초 넘게 apt를 쓰고 있음 | 그 프로그램이 끝난 뒤 다시 실행함 |
 
@@ -743,6 +826,7 @@ pcrab show missing-00000000 --json
 | `2.0` 내 21차 추가 필드 | 프로그램: `install_health`(등록된 파일이 없을 때만: `missing_files` · `missing[].role` · `missing[].path`) · `superseded_by`(새 버전이 다른 항목으로 설치되어 있음: `app_id` · `name` · `version`) · `winget_unlinked` · `unlinked_winget_id`<br>상태 사유 코드: `install_files_missing` · `superseded_by_separate`<br>계획: `install_health`, `running`의 `is_service` · `service_name` · `service_display_name` · `service_auto_start` · `parent_pid` · `parent_name` · `respawned`(닫은 뒤 `parent_name`이 다시 실행함)<br>결과: `separate_install` · `blocking_processes` · `retry_recommended`, `block_code`의 `antivirus_blocked` 값<br>기록: `separate_install`<br>진행 상황: `phase` · `run_total_incomplete` · `elevation_needed` · `download_slow` · `stalled_secs` · `downloader` · `downloader_hint`, `stage`의 `prepare` 값<br>`link --winget` · `unlink --winget`의 `before` · `after`: `winget_unlinked`<br>설정: `unlinked_winget` | 버전 번호 유지 · `run_downloaded_bytes`와 `run_total_bytes`에 winget이 받는 크기를 더함 · 값이 없거나 거짓이면 필드 생략(진행 상황의 참/거짓 값과 `retry_recommended`는 항상 있음) |
 | `2.0` 내 22차 추가 필드 | 프로그램: `setup`(`reason` · `installed` · `steps`) · `found_location`(`path` · `source`. 등록 정보에 설치 폴더가 없을 때 다른 근거로 찾은 폴더)<br>결과 · 기록: `failure`(`code` · `component` · `component_url` · `detail` · `source`)<br>진행 상황: `resumed_from`(이전에 받던 파일을 이어받기 시작한 위치)<br>새 명령의 출력: `inspect` · `install` · `setup-log` · `self-update` · `background`<br>설정: `setups` · `background_check`(`enabled` · `interval_hours`) | 버전 번호 · 기존 필드 의미 유지 · 값이 없으면 필드 생략 |
 | `2.0` 내 23차 추가 필드 | `inspect`: `package` · `installed[].matched_by`의 `same_repo` 값 · `cautions[].code`의 `same_repo` 값<br>`self-update`: `block_code`의 `recovery_needed` · `package_order` 값<br>`background`: `registration` · `problem` · `settings_error` | 버전 번호 · 기존 필드 의미 유지 · `registered`가 `false`이면 없거나 확인하지 못한 것이며 `registration`으로 구분함 |
+| `2.0` 내 24차 추가 필드 | 프로그램: `pin`(`tag` · `version` · `pinned_at` · `reason` · `state` · `matches`) · `github.repo_id` · `github.repo_replaced`(이름은 같으나 저장소 번호가 달라짐. `owner_changed`도 `true`임)<br>요약: `summary.pinned` · `summary.pinned_outdated`(고정하여 업데이트하지 않는 새 버전의 수. `summary.outdated`에도 들어 있음)<br>업데이트 계획: `switch`(`release` · `downgrade` · `pin` · `cautions`) · `repo_warning` · `repo_id` · `release_id` · `asset_id`, `block_code`의 `pinned` · `downgrade` · `downgrade_unsupported` 값<br>`inspect`: `requested_tag` · `similar_tag` · `latest_release`, `cautions[].code`의 `prerelease` · `repo_mismatch` · `known_vulnerability` · `advisory_unread` 값<br>설치 계획: `requested_tag` · `include_prerelease` · `pin` · `latest_release` · `repo_id` · `release_id` · `asset_id`, `block_code`의 `repo_mismatch` 값<br>새 명령의 출력: `releases` · `pin` · `discover`<br>설정: `pinned_versions` | 버전 번호 · 기존 필드 의미 유지 · 값이 없거나 거짓이면 필드 생략 · 이 필드를 모르는 이전 버전의 PatchCrab으로 설정을 저장하면 고정이 없어짐 |
 
 ## Linux에서 사용
 
@@ -824,12 +908,12 @@ pcrab list --source apt --outdated --json
 | 구분 | 기본 경로 | 테스트/격리 재정의 |
 |---|---|---|
 | 설정 (`config.json`) · 설정을 고치는 동안의 잠금 (`config.lock`) | `%APPDATA%\PatchCrab` | `PATCHCRAB_DATA_DIR` |
-| 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 무설치 버전 기록 (`portable-versions.json`) · 무설치 폴더에 넣은 파일의 목록 (`placed-files/`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) · 로그 (`logs/`) · 실행 잠금 (`run.lock`) · 실행 중 표시 (`running.json`) · 자체 업데이트의 결과를 확인할 기록 (`self-update.json`) · 정해진 간격으로 확인한 결과와 이미 알린 버전 (`background.json`) | `%LOCALAPPDATA%\PatchCrab` | `PATCHCRAB_DATA_DIR` |
+| 프로그램 목록 (`inventory.json`) · 출처 기록 (`origin-records.json`) · GitHub · winget 확인 결과 (`cache.json`) · 보안 자료와 npm/PyPI 조회 결과 (`security-cache.json`) · 찾기의 프로그램 목록 (`catalog.json`) · 무설치 버전 기록 (`portable-versions.json`) · 무설치 폴더에 넣은 파일의 목록 (`placed-files/`) · 아이콘 (`icons/`) · 계획 (`plans/`) · 백업 (`backups/`) · 임시 다운로드 (`downloads/`) · 기록 (`history.json`) · 로그 (`logs/`) · 실행 잠금 (`run.lock`) · 실행 중 표시 (`running.json`) · 자체 업데이트의 결과를 확인할 기록 (`self-update.json`) · 정해진 간격으로 확인한 결과와 이미 알린 버전 (`background.json`) | `%LOCALAPPDATA%\PatchCrab` | `PATCHCRAB_DATA_DIR` |
 
 | Linux 구분 | 기본 경로 | 재정의 |
 |---|---|---|
 | 설정 (`config.json`) · 설정을 고치는 동안의 잠금 (`config.lock`) | `~/.config/patchcrab` | `XDG_CONFIG_HOME` · `PATCHCRAB_DATA_DIR` |
-| 다시 만들 수 있는 파일: `cache.json` · `security-cache.json` · `icons/` · `plans/` · `downloads/` | `~/.cache/patchcrab` | `XDG_CACHE_HOME` · `PATCHCRAB_DATA_DIR` |
+| 다시 만들 수 있는 파일: `cache.json` · `security-cache.json` · `catalog.json` · `icons/` · `plans/` · `downloads/` | `~/.cache/patchcrab` | `XDG_CACHE_HOME` · `PATCHCRAB_DATA_DIR` |
 | 그 밖의 파일: `inventory.json` · `origin-records.json` · `portable-versions.json` · `placed-files/` · `installed-releases.json` · `backups/` · `history.json` · `logs/` · `run.lock` · `running.json` · `self-update.json` · `background.json` | `~/.local/share/patchcrab` | `XDG_DATA_HOME` · `PATCHCRAB_DATA_DIR` |
 
 - `PATCHCRAB_DATA_DIR`이 있으면 위 파일을 모두 그 폴더 하나에 저장하며 XDG 변수보다 우선함

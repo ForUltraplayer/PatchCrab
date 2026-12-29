@@ -1,6 +1,6 @@
 ---
 name: patchcrab
-description: Inspect, install, set up and update apps from GitHub releases with PatchCrab's `pcrab` command. Use when the user gives a GitHub link and wants the app installed, asks whether a GitHub project is safe or worth installing, asks what an installed app is for or what was set up for it, or wants apps on this PC updated.
+description: Find, inspect, install, set up and update apps from GitHub releases with PatchCrab's `pcrab` command. Use when the user gives a GitHub link and wants the app installed, looks for a GitHub app for some task, wants an older version or to stay on the current one, asks whether a GitHub project is safe or worth installing, asks what an installed app is for or what was set up for it, or wants apps on this PC updated.
 ---
 
 # PatchCrab
@@ -11,6 +11,14 @@ If `pcrab` isn't on PATH, on Windows try `%LOCALAPPDATA%\Programs\PatchCrab\bin\
 
 Add `--json` to every command and read `next_command` and `next_steps` in the result. They hold the next command with the right arguments. Text in `<angle brackets>` is for you to fill in.
 
+## Find an app
+
+```
+pcrab discover --query "<what it should do>" --json
+```
+
+`entries` holds facts from a public list: `repo`, `repo_id`, `stars`, `category`, `platforms`, `is_new_repo` and `installed`. Being listed doesn't mean anyone checked the files, so don't present it that way. If `is_expired` is true, run it again with `--refresh`. When the user picks one, continue below and add `--repo-id <repo_id>` to `inspect` and `install`. If the result says `repo_mismatch`, a different repository now uses that name: tell the user and stop.
+
 ## Install from a GitHub link
 
 1. Inspect. This doesn't download the app or change any installed app. It only updates PatchCrab's own list and saved results.
@@ -18,6 +26,8 @@ Add `--json` to every command and read `next_command` and `next_steps` in the re
    ```
    pcrab inspect https://github.com/owner/repo --json
    ```
+
+   For a release other than the latest, run `pcrab releases owner/repo --json`, let the user pick a tag, and add `--tag <tag>` to both `inspect` and `install`. Add `--pin` to `install` if they want to stay on that version.
 
 2. Show the user what you found, in their language: what the app is, `repo.pushed_at` and `repo.archived`, the release and its age, the file for this PC, how it is verified, `installed`, and every entry in `cautions`. Ask whether to install, and why they want it if they haven't said.
 
@@ -65,6 +75,19 @@ pcrab update <app_id>... --plan <plan_id> --yes --json
 ```
 
 `check` exits with 10 when updates exist. That isn't an error. Show the plan and get approval before the last command. PatchCrab updates itself with `pcrab self-update`, in the same two steps.
+
+## Versions and pins
+
+```
+pcrab releases <app_id> --json
+pcrab update <app_id> --to <tag> --json
+pcrab pin <app_id> --reason "<why>" --json
+pcrab pin <app_id> --undo --json
+```
+
+`update --to` makes a plan for one app, like any other update. Read out `switch.cautions`. Only portable apps can go to an older version, and that needs `--allow-downgrade` after the user agrees. For others, `block_code` is `downgrade_unsupported`: the app has to be uninstalled first, which is the user's decision.
+
+A pinned app isn't updated. Unpin it only when the user asks. If `pin.state` is `security_fix`, tell the user that the newer version has a security fix, and let them decide.
 
 ## Rules
 

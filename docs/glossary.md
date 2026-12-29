@@ -94,6 +94,10 @@
 | 서비스 확인 필요 | Check the service | サービスを要確認 |
 | 주의할 프로그램 | apps with cautions | 注意が必要なアプリ |
 | 바로 업데이트할 수 있는 프로그램 | apps ready to update | すぐに更新できるアプリ |
+| 고정됨 | Pinned | 固定中 |
+| 고정됨 — 보안 수정 있음 | Pinned — security fix available | 固定中 — セキュリティ修正あり |
+| 고정한 버전과 다름 | Pin no longer matches | 固定したバージョンと不一致 |
+| 이 PC용 배포 파일 없음 | No file for this PC | この PC 用の配布ファイルなし |
 
 ## 대상
 
@@ -118,6 +122,11 @@
 | 백업 | backup | バックアップ |
 | 기록 | History | 履歴 |
 | 다운로드 압축 파일 | Downloaded archives | ダウンロード済みの圧縮ファイル |
+| 찾기 | Discover | 見つける |
+| 인기 급상승 · 새 릴리스 · 인기 | Trending · New · Popular | 急上昇 · 新着 · 人気 |
+| 분류 | Category | カテゴリ |
+| 시험판 | prerelease | プレリリース |
+| 이전 버전 | older version | 古いバージョン |
 | 다운로드 파일 | Downloaded files | ダウンロード済みファイル |
 | 설치 파일 | installer | インストーラー |
 | 제거 프로그램 | uninstaller | アンインストーラー |
@@ -160,6 +169,7 @@
 | 비밀번호 확인 창 | password prompt | パスワードの確認画面 |
 
 - "패키지 목록"은 apt가 저장소에서 받아 둔 목록을 가리키고, PatchCrab이 찾은 프로그램은 "프로그램 목록"으로 씀
+- "고정"은 PatchCrab에서 한 버전을 계속 쓰도록 정한 것에만 쓰고, "건너뛰기"는 특정 새 버전 하나만 넘기는 것에 씀
 - "보류"는 apt와 snap의 설정으로 업데이트를 막은 상태에만 쓰고, PatchCrab의 설정은 "무시"와 "건너뛰기"로 씀
 - Linux 문구에는 winget, Windows, 레지스트리, 관리자 확인 창을 쓰지 않음
 
@@ -187,6 +197,12 @@
 | 되돌리기 | Roll back | 元に戻す |
 | 덮어쓰기 방지 | Don't overwrite | 上書きしない |
 | 덮어쓰기 방지 해제 | Allow overwriting | 上書きを許可 |
+| 버전 고정 | Keep this version | バージョンを固定 |
+| 고정 해제 | Unpin | 固定を解除 |
+| 다른 버전 선택 | Choose another version | 別のバージョンを選ぶ |
+| 변경 내용 확인 | Review change | 変更内容を確認 |
+| 확인 후 설치 | Review and install | 確認してインストール |
+| 새 목록 받기 | Get latest list | 最新の一覧を取得 |
 | 목록에서 숨기기 | Hide from this list | この一覧から隠す |
 | 닫고 업데이트에 포함 | Close and include in update | 閉じて更新に含める |
 | 강제 종료 | Force close | 強制終了 |
