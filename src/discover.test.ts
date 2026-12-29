@@ -8,7 +8,7 @@ import { DEFAULT_FILTER, activeFeed, blurb, findItems, shownFeeds, systemLabels,
 import type { CatalogItem, CatalogView } from "./types.ts";
 
 const item = (repo_id: number, repo: string, extra: Partial<CatalogItem> = {}) =>
-  ({ repo_id, repo, name: repo.split("/")[1], description: "A tool", blurbs: { en: "Edits text", ko: "글 편집" }, category: "utilities", platforms: ["windows-x64"], fits_this_pc: true, ...extra }) as CatalogItem;
+  ({ repo_id, repo, name: repo.split("/")[1], description: "A tool", blurbs: { en: "Edits text", ja: "テキスト編集" }, category: "utilities", platforms: ["windows-x64"], fits_this_pc: true, ...extra }) as CatalogItem;
 
 const view = (feeds: Partial<CatalogView["feeds"]>) =>
   ({
@@ -16,7 +16,7 @@ const view = (feeds: Partial<CatalogView["feeds"]>) =>
     entries: [item(1, "acme/one"), item(2, "acme/two", { category: "media", platforms: ["linux-x64"], fits_this_pc: false }), item(3, "other/three", { blurbs: { en: "Plays music" } })],
   }) as unknown as CatalogView;
 
-const found = (feeds: Partial<CatalogView["feeds"]>, filter: Partial<DiscoverFilter>, query = "", language: "ko" | "en" = "en") =>
+const found = (feeds: Partial<CatalogView["feeds"]>, filter: Partial<DiscoverFilter>, query = "", language: "ja" | "en" = "en") =>
   findItems(view(feeds), { ...DEFAULT_FILTER, ...filter }, query, language).map((i) => i.repo_id);
 
 test("empty feeds are hidden and the first feed with apps opens", () => {
@@ -37,13 +37,13 @@ test("a feed keeps its own order and drops apps for other systems", () => {
 
 test("search looks at the repository and the text shown in this language", () => {
   assert.deepEqual(found({}, { feed: "all" }, " OTHER/ "), [3]);
-  assert.deepEqual(found({}, { feed: "all" }, "편집", "ko"), [1]);
-  assert.deepEqual(found({}, { feed: "all" }, "music", "ko"), [3]);
-  assert.deepEqual(found({}, { feed: "all" }, "편집", "en"), []);
+  assert.deepEqual(found({}, { feed: "all" }, "編集", "ja"), [1]);
+  assert.deepEqual(found({}, { feed: "all" }, "music", "ja"), [3]);
+  assert.deepEqual(found({}, { feed: "all" }, "編集", "en"), []);
 });
 
 test("text falls back to English, then to the repository description", () => {
-  assert.equal(blurb(item(1, "a/b"), "ja"), "Edits text");
+  assert.equal(blurb(item(1, "a/b"), "ko"), "Edits text");
   assert.equal(blurb(item(1, "a/b", { blurbs: {} }), "ja"), "A tool");
 });
 
