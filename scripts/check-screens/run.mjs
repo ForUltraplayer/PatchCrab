@@ -350,6 +350,21 @@ async function checkConfirm(lang, theme, size) {
     })()`);
     expect(name(scene), fits && (await text("[data-testid=build-badge]")) === "dev · 1a2b3c4", "개발 빌드 표시가 잘리거나 겹침");
   }
+  // 저장소 이름이 긴 완료 알림이 떠도 표시가 밀려나지 않는다.
+  await go("devbuild");
+  await evaluate(`[...document.querySelectorAll(".ak-detail-pane button")].find((b) => b.innerText === ${JSON.stringify(TEXTS[lang]["action.link_repo"])}).click()`);
+  await sleep(120);
+  await type("#repo-input", "sample-organization-with-a-long-name/a-repository-with-a-very-long-descriptive-name-for-desktop-users");
+  await answer({ link_repo: SAMPLES.devbuild });
+  await click(RUN);
+  await capture(name("build-badge-notice"));
+  expect(name("build-badge-notice"), await evaluate(`(() => {
+    const [notice, badge] = ["notice", "build-badge"].map((id) => document.querySelector("[data-testid=" + id + "]"));
+    const [left, right] = [notice, badge].map((e) => e.getBoundingClientRect());
+    const footer = badge.parentElement;
+    return notice.innerText.includes("sample-organization") && left.right <= right.left && right.right <= footer.getBoundingClientRect().right && badge.scrollWidth <= badge.clientWidth && footer.scrollWidth <= footer.clientWidth;
+  })()`), "긴 알림이 개발 빌드 표시를 밀어냄");
+
   await go("list");
   expect(name("list"), (await count("[data-testid=build-badge]")) === 0, "공식 릴리스에 개발 빌드 표시가 보임");
   await capture(name("list"));
@@ -1406,6 +1421,12 @@ async function checkAdded(lang, theme, size) {
   await click("[data-testid=install-reload]");
   await sleep(120);
   expect(name("install-unlisted"), (await count("[data-testid=install-result]")) === 1 && (await count("[data-testid=install-reload]")) === 1, "다시 읽지 못하자 결과나 단추가 사라짐");
+  // 오류 없이 목록만 없으면 같은 문장을 두 번 보여 주지 않는다.
+  await flow(null, { load_initial_state: { snapshot: null, summary: null } });
+  await click("[data-testid=install-reload]");
+  await sleep(120);
+  const unlisted = JSON.stringify(TEXTS[lang]["install.list_not_refreshed"]);
+  await shot("install-unlisted-again", (await count("[data-testid=install-result]")) === 1 && (await count("[data-testid=install-reload]:enabled")) === 1 && (await evaluate(`document.querySelector("dialog[open]").innerText.split(${unlisted}).length - 1`)) === 1, "목록을 읽지 못했다는 안내가 한 번만 보이지 않음");
   await flow(null, { load_initial_state: STAGE2.inventory });
   await click("[data-testid=install-reload]");
   await sleep(150);

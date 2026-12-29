@@ -3148,9 +3148,9 @@ export function App() {
                 color: "var(--a-ink-subtle)",
               }}
             >
-              <span className="truncate">{t("footer.keys")}</span>
+              <span className="truncate" title={t("footer.keys")}>{t("footer.keys")}</span>
               {notice && (
-                <span className="ml-auto shrink-0" style={{ color: "var(--a-ink)" }}>
+                <span data-testid="notice" className="ml-auto min-w-0 truncate" title={notice} style={{ color: "var(--a-ink)" }}>
                   {notice}
                 </span>
               )}
@@ -3457,8 +3457,9 @@ export function App() {
         }}
         onReload={async () => {
           const { snapshot: next, summary: counts } = await loadInitialState();
-          if (!next || !counts) throw new Error(t("install.list_not_refreshed"));
+          if (!next || !counts) return false;
           applyCheckResult({ snapshot: next, summary: counts });
+          return true;
         }}
         onRunEnd={() => setInstallProgress(null)}
         onShowApp={(id) => {

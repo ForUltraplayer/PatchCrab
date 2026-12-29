@@ -484,6 +484,37 @@ async fn a_deb_is_installed_only_when_it_is_newer_and_really_installed() {
     }
 }
 
+/// 패키지를 읽거나 모의 실행하는 동안 취소하면 apt를 실행하지 않는다.
+#[tokio::test]
+async fn cancelling_while_a_deb_is_checked_never_starts_apt() {
+    for step in ["dpkg-deb", "apt-get"] {
+        let distro = Distro::new(&[("demo", "1.0", "1.0")]);
+        let app = deb_app(&distro, "demo", "demo\n2.0\nARCH\n").await;
+        let plan = distro.plan(&[app]).await;
+        let root = distro.dir.path().to_path_buf();
+        let wait = format!("touch '{0}/checking'; while [ ! -e '{0}/cancelled' ]; do sleep 0.02; done\n", root.display());
+        match step {
+            "dpkg-deb" => program::write_script(&root.join("bin/dpkg-deb"), &format!("#!/bin/sh\n{wait}{DPKG_DEB}")),
+            _ => distro.write("simsh", &wait),
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = stop.clone();
+        let watch = std::thread::spawn(move || {
+            while !root.join("checking").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            fs::write(root.join("cancelled"), "").unwrap();
+        });
+        let consent = UpdateExecuteOptions { allow_unverified: true, ..allow() };
+        let run = execute_update_plan_with_runtime(&distro.paths, &plan.plan_id, &consent, stop, &distro.runtime(), None).await.unwrap();
+        watch.join().unwrap();
+        let done = &run.results[0];
+        assert_eq!((done.outcome, done.block_code), (HistoryOutcome::UserCancelled, Some(BlockCode::UserCancelled)), "{step}: {done:?}");
+        assert!(distro.log().is_empty(), "{step}: {:?}", distro.log());
+    }
+}
+
 fn only(apps: &[(&AppEntry, UpdateExecuteOptions)]) -> AppConsents {
     AppConsents(apps.iter().map(|(app, given)| (app.id.clone(), given.clone())).collect())
 }

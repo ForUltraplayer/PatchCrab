@@ -32,7 +32,7 @@ interface InstallDialogProps {
   onClose: () => void;
   onFinished: (payload: InstallRunPayload) => void;
   /** 저장된 목록을 다시 읽는다. */
-  onReload: () => Promise<void>;
+  onReload: () => Promise<boolean>;
   /** 실행이 끝나거나 실패하면 진행 상황을 지운다. */
   onRunEnd: () => void;
   onShowApp: (appId: string) => void;
@@ -168,7 +168,7 @@ export function InstallDialog({ open, linux, progress, onClose, onFinished, onRe
         {t("install.run")}
       </ActionButton>
     ) : stage === "result" && result?.app_id && unlisted ? (
-      <ActionButton data-testid="install-reload" className="ak-run-btn" disabled={working !== null} onClick={() => void ask("reload", onReload, () => setUnlisted(false))}>
+      <ActionButton data-testid="install-reload" className="ak-run-btn" disabled={working !== null} onClick={() => void ask("reload", onReload, (listed) => setUnlisted(!listed))}>
         {working === "reload" ? t("common.checking") : t("install.reload_list")}
       </ActionButton>
     ) : stage === "result" && result?.app_id ? (

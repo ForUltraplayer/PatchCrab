@@ -91,7 +91,10 @@ impl Scheduler {
             return Ok(output.text);
         }
         let code = output.code.map_or_else(|| "?".to_string(), |code| code.to_string());
-        Err(msg!(BackgroundStepExit, command = command, code = code, detail = clean(&output.text)))
+        Err(match clean(&output.text) {
+            detail if detail.is_empty() => msg!(BackgroundStepExitOnly, command = command, code = code),
+            detail => msg!(BackgroundStepExit, command = command, code = code, detail = detail),
+        })
     }
 
     fn unit(&self, kind: &str) -> PathBuf {

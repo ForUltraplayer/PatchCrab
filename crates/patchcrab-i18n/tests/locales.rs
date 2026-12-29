@@ -4,9 +4,10 @@
 use patchcrab_core::message::MessageCode;
 use patchcrab_core::model::*;
 use patchcrab_core::update::backup::HistoryOutcome;
+use patchcrab_core::msg;
 use patchcrab_core::update::runner::{NotRunReason, UpdateMethod, VerificationKind};
 use patchcrab_core::uninstall::{AutostartKind, UninstallMethod};
-use patchcrab_i18n::Entry;
+use patchcrab_i18n::{Entry, Lang, message};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -467,6 +468,19 @@ fn core_texts_use_only_params_the_core_sends() {
         })
         .collect::<Vec<_>>();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// 명령이 아무것도 출력하지 않고 실패했을 때 쓰는 문장에는 빈 괄호가 없어야 한다.
+#[test]
+fn a_failed_step_without_output_has_no_empty_parentheses() {
+    let step = msg!(BackgroundStepExitOnly, command = "schtasks /Query", code = "1");
+    for (lang, expected) in [
+        (Lang::En, "Couldn't check the schedule: schtasks /Query failed with exit code 1"),
+        (Lang::Ja, "スケジュールを確認できませんでした: schtasks /Query 終了コード 1"),
+        (Lang::Ko, "예약 작업을 확인하지 못했습니다: schtasks /Query 종료 코드 1"),
+    ] {
+        assert_eq!(message(lang, &msg!(BackgroundQueryFailed, detail = step.clone())), expected);
+    }
 }
 
 /// 주석을 지운다. 문자열 안의 `//`와 `/*`는 주석이 아니다.

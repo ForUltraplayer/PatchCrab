@@ -81,7 +81,8 @@
         }
         box = box.parentElement;
       }
-      if (right > innerWidth + 1) found.spill.push(label);
+      // 말줄임으로 잘린 글자는 화면 밖에 그려지지 않는다.
+      if (right > innerWidth + 1 && !(cuts && el.closest("[title]"))) found.spill.push(label);
     });
     if (/\{\w+\}/.test(text)) found.placeholder.push(label);
     if (document.documentElement.lang !== "ko" && /[가-힣]/.test(text) && !el.closest("[lang=ko]:not(html)")) {

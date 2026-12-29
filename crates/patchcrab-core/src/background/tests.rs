@@ -204,6 +204,11 @@ async fn an_unanswered_query_is_not_reported_as_removed() {
     let status = pc.set(false, 24, &blind).await.unwrap();
     assert!(!status.enabled && status.problem.is_some() && pc.tasks() == [OWN_TASK]);
 
+    // 아무것도 출력하지 않고 실패해도 없는 것으로 보지 않고, 이유가 없으면 빈 괄호를 남기지 않는다.
+    let silent = Scheduler { run: Arc::new(|_, _| Ok(ToolOutput { code: Some(1), text: " \r\n".into() })), ..pc.scheduler(SchedulerKind::Tasks, "") };
+    let Registration::Unknown(said) = silent.registration(true) else { panic!("확인하지 못한 것이어야 한다.") };
+    assert_eq!(said.to_string(), "schtasks /Query 종료 코드 1");
+
     // 켠 적이 없는 계정에서 다른 계정의 이전 예약을 읽지 못하는 것은 문제가 아니다.
     let pc = Pc::new();
     let others = pc.scheduler(SchedulerKind::Tasks, "check /XML");

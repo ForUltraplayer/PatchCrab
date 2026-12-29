@@ -32,7 +32,7 @@ use crate::update::backup::{
 };
 use crate::update::close::{self, ClosePhase, CloseProgress};
 use crate::update::closed::{self, ClosedProcess};
-use crate::update::download::{self, DownloadEvent, DownloadPolicy, FailureKind};
+use crate::update::download::{self, DownloadEvent, DownloadPolicy, DownloadResult, FailureKind};
 use crate::update::failure::{self, InstallFailure};
 use crate::update::resume::ResumeStore;
 use crate::update::drivers::{self, DriverService, DriverState, ReadDrivers, ReadPendingFiles};
@@ -2985,16 +2985,16 @@ async fn run_deb_update<F>(
     rec: &Recorder,
     item: &UpdatePlanItem,
     app: &AppEntry,
-    file: &Path,
-    sha256: &str,
+    dl: &DownloadResult,
     runtime: &UpdateRuntime,
     options: &UpdateExecuteOptions,
+    cancel: &AtomicBool,
     emit: &F,
 ) -> UpdateItemResult
 where
     F: Fn(&str, bool, u64, Option<u64>, Message) + Sync,
 {
-    let runner = runtime.system();
+    let (runner, sha256) = (runtime.system(), dl.sha256.as_str());
     let finish = |outcome, version, code, reason: Message, next: Option<Message>, kept| {
         let name = item.selected_asset.as_ref().map(|a| a.name.clone());
         make_result(item, outcome, version, code, reason, next, name, Some(sha256.to_string()), SignerComparison::Skipped, None, kept)
@@ -3010,7 +3010,7 @@ where
         return failed(Some(BlockCode::PlanDrifted), msg!(ResultPlanDrifted), msg!(NextRefreshList));
     };
     // apt는 다른 폴더에서 실행되고, 경로가 아니면 저장소의 패키지 이름으로 읽는다.
-    let deb = match std::path::absolute(file) {
+    let deb = match std::path::absolute(&dl.file_path) {
         Ok(file) => system::read_deb(&runner.tools, &file).await.map(|deb| (file, deb)),
         Err(_) => None,
     };
@@ -3033,6 +3033,10 @@ where
     // 인증을 기다리는 동안 바뀌는 것까지는 막지 못한다. 그러려면 관리자 권한으로 파일을 옮기는 인증이 한 번 더 필요하다.
     if verify::compute_file_sha256(&file).ok().as_deref() != Some(sha256) {
         return failed(None, msg!(ResultDebChanged), msg!(NextRecreatePlan));
+    }
+    // 화면은 적용하기 직전까지 취소할 수 있다고 알린다. 패키지를 읽고 모의 실행하는 동안 취소했을 수 있다.
+    if cancel.load(Ordering::Relaxed) {
+        return finish(HistoryOutcome::UserCancelled, None, Some(BlockCode::UserCancelled), msg!(ResultCancelledBeforeApply), None, Vec::new());
     }
     emit("apply", false, 0, None, msg!(ProgressSystemRun, manager = "apt", name = &package.name));
     let reboot_before = system::reboot_mark(&runner.tools);
@@ -4409,7 +4413,7 @@ where
             explain_unchanged_version(concluded, app, file_version.as_deref(), || watch.install_sign(app, known_entries, runtime))
         }
         UpdateMethod::GithubDeb => {
-            let res = Box::pin(run_deb_update(rec, item, app, &dl.file_path, &dl.sha256, runtime, options, emit)).await;
+            let res = Box::pin(run_deb_update(rec, item, app, &dl, runtime, options, &cancel, emit)).await;
             let _ = fs::remove_dir_all(&staging_root);
             res
         }
