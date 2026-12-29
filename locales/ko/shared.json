@@ -961,7 +961,7 @@
   "core.install_entry_not_found": "설치 파일은 끝났지만 새로 등록된 프로그램을 찾지 못했습니다.",
   "core.install_entry_unclear": "설치 파일은 끝났지만 새로 등록된 항목이 이 프로그램인지 확인하지 못했습니다: {names}",
   "core.install_not_registered": "설치했지만 목록에 등록하지 못했습니다: {detail}",
-  "core.install_file_is_installer": "{file}: 바로 실행하는 프로그램이 아니라 설치 파일입니다. 아직 실행하지 않았습니다.",
+  "core.install_file_is_installer": "바로 실행하는 프로그램이 아니라 설치 파일입니다. 아직 실행하지 않았습니다.",
   "core.install_signature_broken": "파일의 서명이 올바르지 않습니다.",
   "core.install_size_differs": "받은 파일의 크기가 릴리스에 적힌 크기와 다릅니다.",
   "core.install_no_program": "받은 파일에서 이 PC에서 실행할 프로그램을 찾지 못했습니다.",

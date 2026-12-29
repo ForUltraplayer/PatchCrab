@@ -534,7 +534,8 @@ async fn a_program_file_that_is_an_installer_runs_only_after_an_installer_plan()
     assert_eq!(asked.portable_asset.as_deref(), Some(zip));
     let command = |form, file| format!("pcrab install acme/sample --repo-id 7 --pin --reason 'Share files at home' --as {form} --asset {file}");
     let commands: Vec<_> = asked.next_steps.iter().filter_map(|s| s.command.clone()).collect();
-    assert_eq!(commands, [command("installer", file), command("portable", zip)]);
+    let dir = quoted(&pc.target().to_string_lossy());
+    assert_eq!(commands, [command("installer", file), format!("{} --dir {dir}", command("portable", zip))]);
 
     let plan = pc.plan(InstallOptions { form: Some(InstallForm::Installer), ..options }).await;
     let kind = plan.asset.as_ref().map(|a| a.kind);

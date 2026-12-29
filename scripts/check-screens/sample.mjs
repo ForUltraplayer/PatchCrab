@@ -1073,7 +1073,7 @@ export const STAGE2 = {
     installer: unmarkedInstaller,
     found: installResult({
       block_code: "asset_is_installer",
-      reason_i18n: message("install_file_is_installer", { file: UNMARKED }),
+      reason_i18n: message("install_file_is_installer"),
       next_action: "x",
       next_action_i18n: message("next_install_as_installer"),
       artifact_name: UNMARKED,

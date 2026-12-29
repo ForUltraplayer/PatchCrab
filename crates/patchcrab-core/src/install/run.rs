@@ -318,8 +318,7 @@ impl Run<'_> {
                 let pe = pe_version::read_pe_metadata(&file.file_path);
                 if cfg!(windows) && detect::received::is_installer(&file.file_path, pe.as_ref()) {
                     // 폴더에 두는 데만 동의한 파일이므로 실행하지 않는다. 설치 파일로 새 계획을 만들어 확인받아야 실행한다.
-                    let (reason, next) = (msg!(InstallFileIsInstaller, file = &self.asset.name), msg!(NextInstallAsInstaller));
-                    return Err(Stop::failed(InstallBlock::AssetIsInstaller, reason, next));
+                    return Err(Stop::failed(InstallBlock::AssetIsInstaller, msg!(InstallFileIsInstaller), msg!(NextInstallAsInstaller)));
                 }
                 // 업데이트할 때 같은 이름의 파일을 바꾸므로, 버전과 플랫폼이 없는 이름으로 둔다.
                 let extension = if self.asset.kind == AssetKind::AppImage { ".AppImage" } else { std::env::consts::EXE_SUFFIX };
@@ -873,7 +872,11 @@ fn stopped(plan: &InstallPlan, consent: InstallConsent, run_id: String, stop: St
                 Some(format!("{} install {repo}{repo_id}{pin}{reason} --as {} --asset {}", product::COMMAND, form.option(), quoted(file)))
             };
             let installer = again(InstallForm::Installer, plan.asset.as_ref().map_or("", |a| a.name.as_str()));
-            let portable = portable_asset.as_ref().map(|zip| NextStep::new(msg!(StepUsePortableFile, file = zip), again(InstallForm::Portable, zip)));
+            // 무설치로 바꿀 때는 이 계획에서 정한 폴더를 그대로 쓴다.
+            let dir = plan.target_dir.as_ref().map(|dir| format!(" --dir {}", quoted(dir))).unwrap_or_default();
+            let portable = portable_asset.as_ref().map(|zip| {
+                NextStep::new(msg!(StepUsePortableFile, file = zip), again(InstallForm::Portable, zip).map(|command| command + &dir))
+            });
             [NextStep::new(msg!(StepInstallAsInstaller), installer)].into_iter().chain(portable).collect()
         }
         Some(InstallBlock::AssetChanged | InstallBlock::AlreadyInstalled) => {

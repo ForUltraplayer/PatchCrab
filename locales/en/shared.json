@@ -1004,7 +1004,7 @@
   "core.install_entry_not_found": "The installer finished, but no newly installed app was found.",
   "core.install_entry_unclear": "The installer finished, but what it added may not be this app: {names}",
   "core.install_not_registered": "Installed, but couldn't be added to the list: {detail}",
-  "core.install_file_is_installer": "{file} is an installer, not an app that runs as is. It hasn't been run.",
+  "core.install_file_is_installer": "This file is an installer, not an app that runs as is. It hasn't been run.",
   "core.install_signature_broken": "The file's signature isn't valid.",
   "core.install_size_differs": "The downloaded file's size differs from the release.",
   "core.install_no_program": "No program that runs on this PC was found in the download.",

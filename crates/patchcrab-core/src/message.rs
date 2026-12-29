@@ -804,7 +804,7 @@ message_codes! {
     InstallEntryUnclear => "설치 파일은 끝났지만 새로 등록된 항목이 이 프로그램인지 확인하지 못했습니다: {names}",
     InstallEntryNotFound => "설치 파일은 끝났지만 새로 등록된 프로그램을 찾지 못했습니다.",
     InstallNotRegistered => "설치했지만 목록에 등록하지 못했습니다: {detail}",
-    InstallFileIsInstaller => "{file}: 바로 실행하는 프로그램이 아니라 설치 파일입니다. 아직 실행하지 않았습니다.",
+    InstallFileIsInstaller => "바로 실행하는 프로그램이 아니라 설치 파일입니다. 아직 실행하지 않았습니다.",
     InstallSignatureBroken => "파일의 서명이 올바르지 않습니다.",
     InstallSizeDiffers => "받은 파일의 크기가 릴리스에 적힌 크기와 다릅니다.",
     InstallNoProgram => "받은 파일에서 이 PC에서 실행할 프로그램을 찾지 못했습니다.",

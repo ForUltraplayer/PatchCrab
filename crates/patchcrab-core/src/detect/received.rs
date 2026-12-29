@@ -192,6 +192,20 @@ mod tests {
     use crate::paths::sample;
     use std::collections::HashMap;
 
+    /// `localsend/localsend` v1.19.1의 실제 버전 정보. 파일 이름만으로는 둘을 구분할 수 없다.
+    #[test]
+    fn version_details_tell_an_unmarked_installer_from_a_program() {
+        let details = |description: &str, original: &str| PeMetadata {
+            file_description: Some(description.into()),
+            product_name: Some("LocalSend".into()),
+            original_filename: Some(original.into()),
+            ..PeMetadata::default()
+        };
+        let judge = |name: &str, pe| is_installer(Path::new(name), Some(&pe));
+        assert!(judge("LocalSend-1.19.1-windows-x86-64.exe", details("LocalSend Setup", "")));
+        assert!(!judge("LocalSend-CLI-1.19.1-windows-x86-64.exe", details("LocalSend CLI", "localsend-cli.exe")));
+    }
+
     /// 이 운영체제에서 내려받아 바로 실행하는 파일의 이름
     fn own(name: &str) -> String {
         if cfg!(windows) { name.into() } else { name.replace(".exe", ".AppImage") }

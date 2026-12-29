@@ -961,7 +961,7 @@
   "core.install_entry_not_found": "インストーラーは終了しましたが、新しく登録されたアプリが見つかりません。",
   "core.install_entry_unclear": "インストーラーは終了しましたが、新しく登録された項目がこのアプリか確認できませんでした: {names}",
   "core.install_not_registered": "インストールしましたが、一覧に登録できませんでした: {detail}",
-  "core.install_file_is_installer": "{file} はそのまま実行するアプリではなく、インストーラーです。まだ実行していません。",
+  "core.install_file_is_installer": "このファイルはそのまま実行するアプリではなく、インストーラーです。まだ実行していません。",
   "core.install_signature_broken": "ファイルの署名が正しくありません。",
   "core.install_size_differs": "ダウンロードしたファイルのサイズがリリースの記載と異なります。",
   "core.install_no_program": "ダウンロードしたファイルに、この PC で実行できるプログラムが見つかりません。",
