@@ -10,7 +10,7 @@ use crate::detect::zone::{self, DownloadsOrigin, GitHubUrlMatch};
 use crate::message::Message;
 use crate::model::{
     AppConfig, AppEntry, AppStatus, CheckMeta, InstallerKind, LinkEvidence, ManagementChannel,
-    OriginSummary, OwnerUrlHint, PackageManager, RepoLink, SourceKind, SystemManager,
+    OriginSummary, OwnerUrlHint, PackageManager, PinState, PinStatus, RepoLink, SourceKind, SystemManager,
     UntrustedText, VersionEvidence, WingetInfo, sentence, stable_app_id,
 };
 use crate::origin;
@@ -80,6 +80,7 @@ pub fn merge_sources(
             }
         }
         apps.push(AppEntry {
+            pin: None,
             id,
             canonical_key,
             name: reg.display_name,
@@ -237,6 +238,7 @@ pub fn merge_sources(
                 }
             }
             apps.push(AppEntry {
+                pin: None,
                 id,
                 canonical_key,
                 name: w.name,
@@ -408,6 +410,7 @@ pub fn merge_sources(
         existing_exes.insert(exe_key);
 
         apps.push(AppEntry {
+            pin: None,
             id,
             canonical_key,
             name: p.name,
@@ -528,8 +531,9 @@ pub fn add_tool_packages(apps: &mut Vec<AppEntry>, tools: Vec<ToolRawEntry>, con
 }
 
 /// 관리 도구의 목록에서 얻은 프로그램의 빈 항목. 아는 값은 부르는 쪽에서 채운다.
-fn new_entry(name: &str, canonical_key: String, source: SourceKind) -> AppEntry {
+pub(crate) fn new_entry(name: &str, canonical_key: String, source: SourceKind) -> AppEntry {
     AppEntry {
+        pin: None,
         id: stable_app_id(name, &canonical_key),
         canonical_key,
         name: name.to_string(),
@@ -858,6 +862,8 @@ pub fn apply_config_overrides(app: &mut AppEntry, config: &AppConfig) {
     app.protected = config.protected.contains(&app.canonical_key);
     app.skipped_version = config.skipped_versions.get(&app.canonical_key).cloned();
     app.note = config.notes.get(&app.canonical_key).cloned();
+    // 상태는 `status::evaluate_pin`이 정한다.
+    app.pin = config.pinned_versions.get(&app.canonical_key).map(|pin| PinStatus { pin: pin.clone(), state: PinState::default(), matches: true });
     app.setup = config.setups.get(&app.canonical_key).cloned();
     if let Some(link) = app.github.as_mut().filter(|link| link.repo_id.is_none())
         && let Some(installed) = app.setup.as_ref().and_then(|s| s.installed.as_ref())
@@ -921,7 +927,7 @@ fn build_portable_repo_link(p: &PortableRawEntry) -> Option<RepoLink> {
     None
 }
 
-fn make_link(owner: &str, repo: &str, evidence: LinkEvidence) -> RepoLink {
+pub(crate) fn make_link(owner: &str, repo: &str, evidence: LinkEvidence) -> RepoLink {
     let full = format!("{owner}/{repo}");
     RepoLink {
         repo_id: None,

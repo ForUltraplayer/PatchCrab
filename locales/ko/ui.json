@@ -22,6 +22,7 @@
   "core.next_allow_version_mismatch": "파일 이름과 릴리스 버전을 확인한 뒤 다시 실행할 때 '업데이트 전 확인'에서 선택하세요.",
   "core.next_allow_recent": "업데이트를 다시 실행해 내용을 확인하세요.",
   "core.next_allow_owner_change": "변경된 소유자를 확인한 뒤 다시 실행할 때 '업데이트 전 확인'에서 선택하세요.",
+  "core.next_allow_downgrade": "고른 버전을 확인한 뒤 다시 실행할 때 '업데이트 전 확인'에서 선택하세요.",
   "core.next_allow_protected": "덮어쓰기 방지를 해제하거나 '업데이트 전 확인'에서 이번만 허용하세요.",
   "core.next_allow_system_changes": "함께 바뀌거나 지워지는 패키지를 확인한 뒤 다시 실행할 때 '업데이트 전 확인'에서 선택하세요.",
   "fix_state.fixed_by_update": "업데이트하면 해결됨",

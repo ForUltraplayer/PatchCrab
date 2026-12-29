@@ -9,9 +9,9 @@ pub mod kev_map;
 pub mod range;
 
 use crate::model::{
-    AppEntry, AppStatus, Applicability, FixState, LookupStatus, MakerStatement,
+    AppEntry, AppStatus, Applicability, FixState, LinkEvidence, LookupStatus, MakerStatement,
     NeedsCheckReason, NoInformationReason, PackageManager, PackageOrigin, SecurityFinding,
-    SecurityInfo, SecurityLevel, SecurityLookup, SecuritySource, Severity, UntrustedText,
+    SecurityInfo, SecurityLevel, SecurityLookup, SecuritySource, Severity, SourceKind, UntrustedText,
 };
 use crate::status;
 use cache::{
@@ -115,6 +115,18 @@ pub fn refresh_app(app: &mut AppEntry, cache: &SecurityCache, min_release_age_da
         app.security.no_wait_version = app.latest_version_raw.clone();
         status::evaluate_app(app, min_release_age_days, now);
     }
+    status::evaluate_pin(app);
+}
+
+/// 저장소의 공지에서 `version`에 해당하는 취약점의 번호. 설치된 프로그램과 같은 규칙으로 판정한다.
+pub(crate) fn known_in_version(name: &str, owner: &str, repo: &str, version: &str, advisories: Vec<GithubAdvisory>, now: DateTime<Utc>) -> Vec<String> {
+    let mut app = crate::detect::merge::new_entry(name, String::new(), SourceKind::Portable);
+    app.github = Some(crate::detect::merge::make_link(owner, repo, LinkEvidence::UserManual));
+    app.installed_version_raw = Some(version.to_string());
+    let entry = Cached { data: Some(advisories), ..Cached::default() };
+    let mut out = Collector { findings: Vec::new(), lookups: Vec::new(), cleared_cves: BTreeSet::new() };
+    assess_github(&mut out, &app, Some(&entry), None, now);
+    out.findings.into_iter().filter(|f| f.applicability == Applicability::Affected).map(|f| f.id).collect()
 }
 
 /// 저장된 인벤토리를 보여 줄 때 보안 정보만 현재 캐시로 다시 계산한다. 상태는 바꾸지 않는다.
@@ -122,6 +134,7 @@ pub fn reassess(app: &mut AppEntry, cache: &SecurityCache, now: DateTime<Utc>) {
     let no_wait_version = app.security.no_wait_version.take();
     app.security = assess(app, cache, now);
     app.security.no_wait_version = no_wait_version;
+    status::evaluate_pin(app);
 }
 
 /// 캐시된 npm 저장소 · PyPI 조회 결과를 도구 정보에 반영한다.

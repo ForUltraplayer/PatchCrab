@@ -4,9 +4,9 @@
 //! 읽기만 하고 아무것도 받거나 실행하지 않는다. 서명은 파일을 받아야 확인할 수 있어 설치할 때 확인한다.
 
 use crate::detect::zone::{self, GitHubUrlMatch, same_program_name};
-use crate::github::{GitHubClient, RepoFacts};
+use crate::github::{AdvisoryFetch, GitHubClient, RepoFacts};
 use crate::message::Message;
-use crate::model::{AppConfig, AppEntry, InstallScope, InventorySnapshot, ReleaseAsset, ReleaseInfo, SCHEMA_VERSION};
+use crate::model::{AppConfig, AppEntry, InstallScope, InventorySnapshot, LookupError, ReleaseAsset, ReleaseInfo, SCHEMA_VERSION};
 use crate::state::{AppPaths, CacheStore, InventoryStore};
 use crate::update::VerificationInfo;
 use crate::update::asset::{self, AssetKind, InstallForm};
@@ -111,6 +111,9 @@ pub enum CautionCode {
     SameRepo,
     OwnRepo,
     RepoMismatch,
+    Downgrade,
+    KnownVulnerability,
+    AdvisoryUnread,
 }
 
 /// 설치하기 전에 사용자가 알아야 할 것
@@ -339,6 +342,10 @@ pub async fn inspect_with(
     // 파일을 고르기 전에 패키지를 정한다. 이름이 비슷한 파일이 여럿이면 저장소 이름과 패키지 이름으로 고른 것이 다를 수 있다.
     let package = target.package.clone().or_else(|| Some(version::split_package_tag(&found.release.as_ref()?.tag_name)?.0.to_string()));
     let name = program_name(&repo.full_name, package.as_deref());
+    let known_risk = match &found.release {
+        Some(release) if target.tag.is_some() => version_caution(client, name, owner, repo_name, &release_version(release)).await,
+        _ => None,
+    };
     // 정한 태그가 최신이 아닐 수 있다. 설치한 뒤 그 버전을 최신으로 보이지 않도록 최신 릴리스도 확인해 둔다.
     let latest_release = match &found.release {
         Some(_) if target.tag.is_some() => client
@@ -402,6 +409,9 @@ pub async fn inspect_with(
                 warn(CautionCode::PrereleaseOnly, msg!(CautionPrereleaseOnly));
             } else if release.prerelease || version::is_prerelease_tag(&release.tag_name) {
                 warn(CautionCode::Prerelease, msg!(CautionPrerelease));
+            }
+            if let Some(risk) = known_risk {
+                warn(risk.code, risk.message_i18n);
             }
             if is_recent {
                 warn(CautionCode::RecentRelease, msg!(CautionRecentRelease, age = release.age_days.unwrap_or(0)));
@@ -504,6 +514,17 @@ pub async fn inspect_with(
         repo,
         choice,
     })
+}
+
+/// 사용자가 고른 버전에 저장소가 공지한 취약점이 있는지 확인한다. 최신이 아닌 버전을 고르면 이미 고쳐진 취약점이 되돌아올 수 있다.
+pub(crate) async fn version_caution(client: &GitHubClient, name: &str, owner: &str, repo: &str, version: &str) -> Option<Caution> {
+    let advisories = match client.fetch_security_advisories(owner, repo, None).await {
+        Ok(AdvisoryFetch::Data { advisories, .. }) => advisories,
+        Ok(AdvisoryFetch::NotModified) | Err(LookupError::NotFound) => return None,
+        Err(_) => return Some(Caution::new(CautionCode::AdvisoryUnread, msg!(CautionAdvisoryUnread))),
+    };
+    let ids = crate::security::known_in_version(name, owner, repo, version, advisories, Utc::now());
+    (!ids.is_empty()).then(|| Caution::new(CautionCode::KnownVulnerability, msg!(CautionKnownVulnerability, version = version, ids = ids.join(", "))))
 }
 
 /// 앞의 `v`만 다른 태그를 다시 확인하는 명령. 저절로 바꾸지 않고 사용자가 정하게 한다.

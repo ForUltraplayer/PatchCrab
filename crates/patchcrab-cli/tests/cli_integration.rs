@@ -34,6 +34,7 @@ fn sample_snapshot() -> InventorySnapshot {
         warnings_i18n: Vec::new(),
         download_archives: vec![],
         apps: vec![AppEntry {
+            pin: None,
             id: "alpha-tool-11223344".into(),
             canonical_key: "reg:arp\\user\\x64\\alpha-tool".into(),
             name: "Alpha Tool".into(),
@@ -133,6 +134,7 @@ fn sample_snapshot() -> InventorySnapshot {
             check_meta: CheckMeta::default(),
         },
         AppEntry {
+            pin: None,
             id: "sample-game-55667788".into(),
             canonical_key: "reg:arp\\machine\\x64\\steam app 999999".into(),
             name: "Sample Game".into(),
@@ -290,6 +292,7 @@ fn cli_suggest_all_validates_args_and_emits_schema_v1_2() {
     let tmp = tempfile::tempdir().unwrap();
     let mut snap = sample_snapshot();
     snap.apps.push(AppEntry {
+        pin: None,
         id: "sample-util-99887766".into(),
         canonical_key: "reg:arp\\user\\x64\\sample-util".into(),
         name: "Sample Util".into(),

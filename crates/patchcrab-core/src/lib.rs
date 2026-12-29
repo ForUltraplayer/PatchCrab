@@ -19,6 +19,7 @@ pub mod product;
 #[path = "../tests/common/program.rs"]
 mod testing;
 pub mod refresh;
+pub mod releases;
 pub mod risk;
 pub mod security;
 pub mod self_update;
@@ -37,7 +38,7 @@ use message::{Message, MessageCode};
 use model::{
     AppConfig, AppEntry, AppStatus, InventorySnapshot, LinkEvidence, ManualAppRegistration,
     PackageManager, RegisterOutcome, RepoCandidate, RepoLink, SCHEMA_VERSION, ScanSummary,
-    SourceKind, ToolScanError, UntrustedText, VersionEvidence, WingetCandidateReport, WingetInfo,
+    SourceKind, ToolScanError, UntrustedText, VersionEvidence, VersionPin, WingetCandidateReport, WingetInfo,
     WingetMatch,
 };
 use security::cache::SecurityCacheStore;
@@ -973,7 +974,8 @@ pub fn sort_apps(apps: &mut [AppEntry]) {
                     AppStatus::Outdated => security::sort_rank(app.security.fixed_by_update),
                     _ => 0,
                 };
-                rank(a).cmp(&rank(b))
+                // 고정해 둔 프로그램은 할 일이 없으므로 뒤에 둔다.
+                (a.is_quietly_pinned(), rank(a)).cmp(&(b.is_quietly_pinned(), rank(b)))
             })
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.id.cmp(&b.id))
@@ -1608,6 +1610,44 @@ pub fn set_app_note(
     Ok((app, before, normalized))
 }
 
+/// 프로그램을 지금 설치된 버전에 고정한다. 이미 고정했으면 지금 버전과 이유로 바꾼다.
+/// 고정하기 전의 값과 고정한 값을 함께 돌려준다.
+pub fn pin_app(paths: &AppPaths, app_id: &str, reason: Option<&str>, dry_run: bool) -> Result<(AppEntry, Option<VersionPin>, VersionPin)> {
+    let app = load_app(paths, app_id)?;
+    if app.itself {
+        return Err(PatchCrabError::InvalidInput(msg!(PinItself)));
+    }
+    let version = app.current_version().ok_or_else(|| PatchCrabError::InvalidInput(msg!(PinVersionUnknown)))?.to_string();
+    let recorded = app.setup.as_ref().and_then(|s| s.installed.as_ref()).map(|i| i.tag.clone());
+    let latest = app.release.as_ref().map(|r| r.tag_name.clone());
+    let pin = VersionPin {
+        tag: recorded.into_iter().chain(latest).find(|tag| app.github.is_some() && version::same_version(&version, tag)),
+        version,
+        pinned_at: Utc::now().to_rfc3339(),
+        reason: reason.map(setup::checked_reason).transpose()?,
+    };
+    let before = edit_pin(paths, &app.canonical_key, Some(pin.clone()), dry_run)?;
+    Ok((app, before, pin))
+}
+
+pub fn unpin_app(paths: &AppPaths, app_id: &str, dry_run: bool) -> Result<(AppEntry, Option<VersionPin>)> {
+    let app = load_app(paths, app_id)?;
+    let before = edit_pin(paths, &app.canonical_key, None, dry_run)?;
+    Ok((app, before))
+}
+
+fn edit_pin(paths: &AppPaths, key: &str, pin: Option<VersionPin>, dry_run: bool) -> Result<Option<VersionPin>> {
+    let mut config = edit_config(paths, dry_run)?;
+    let before = match pin {
+        Some(pin) => config.pinned_versions.insert(key.to_string(), pin),
+        None => config.pinned_versions.remove(key),
+    };
+    if !dry_run {
+        save_config_and_refresh(paths, config)?;
+    }
+    Ok(before)
+}
+
 /// 출처 모름 묶음에서만 항목을 숨기거나 다시 표시한다(기존 `ignored`와 분리).
 pub fn set_origin_hidden(
     paths: &AppPaths,
@@ -2056,6 +2096,7 @@ mod tests {
 
     fn untracked_entry(id: &str, name: &str, publisher: &str, version: &str) -> AppEntry {
         AppEntry {
+            pin: None,
             id: id.into(),
             canonical_key: format!("reg:{id}"),
             name: name.into(),

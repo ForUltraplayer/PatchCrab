@@ -140,6 +140,8 @@ pub struct InstallOptions {
     pub reason: Option<String>,
     /// 사용자가 고른 저장소의 번호
     pub expected_repo_id: Option<u64>,
+    /// 설치한 뒤 그 버전에 고정함
+    pub pin: bool,
 }
 
 impl InstallOptions {
@@ -147,7 +149,8 @@ impl InstallOptions {
     fn arguments(&self) -> String {
         let form = self.form.map(|form| format!(" --as {}", form.option())).unwrap_or_default();
         let dir = self.dir.as_ref().map(|dir| format!(" --dir {}", quoted(&dir.to_string_lossy()))).unwrap_or_default();
-        format!("{form}{dir}{}", if self.include_prerelease { " --prerelease" } else { "" })
+        let flag = |on: bool, name: &'static str| if on { name } else { "" };
+        format!("{form}{dir}{}{}", flag(self.include_prerelease, " --prerelease"), flag(self.pin, " --pin"))
     }
 }
 
@@ -168,6 +171,9 @@ pub struct InstallPlan {
     pub requested_tag: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_prerelease: bool,
+    /// 설치한 뒤 그 버전에 고정함
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin: bool,
     /// 태그를 정했을 때 함께 확인한 최신 릴리스
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_release: Option<ReleaseInfo>,
@@ -400,6 +406,7 @@ pub fn plan_from(found: RepoInspection, target: &RepoTarget, options: &InstallOp
         next_steps,
         requested_tag: found.requested_tag,
         include_prerelease: options.include_prerelease,
+        pin: options.pin,
         latest_release: found.latest_release,
         repo_id: found.repo.id,
         release_id: found.release.as_ref().and_then(|r| r.id),

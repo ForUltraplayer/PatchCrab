@@ -18,7 +18,7 @@ use crate::detect::winget_manifest::{self, WingetCheckSource};
 use crate::detect::zone;
 use crate::model::{
     AppConfig, AppEntry, AppStatus, ElevationRequirement, InstallScope, InstallerFacts, InstallerFormat, InstallerKind, InventorySnapshot, ManagementChannel,
-    PackageManager, SCHEMA_VERSION, ScopeSupport, SourceKind, SystemManager, SystemPackage, UpgradeBehavior, WingetMatch, sentence,
+    PackageManager, PinState, PinStatus, SCHEMA_VERSION, ScopeSupport, SourceKind, SystemManager, SystemPackage, UpgradeBehavior, WingetMatch, sentence,
 };
 use crate::security::{self, cache::SecurityCacheStore};
 use crate::status::is_windows_upgrade_tool;
@@ -49,6 +49,7 @@ use crate::update::separate_install::{self, EntryVersions, Ran, SeparateInstall}
 use crate::update::services::{self, ProgramService, ServiceControl, ServiceOutcome, ServiceRestore, Stopped};
 use crate::update::space::{self, DownloadEstimate};
 use crate::update::stored_backups;
+use crate::update::switch::{self, VersionRequest, VersionSwitch};
 use crate::update::staging::{self, MakeProtected, Staging};
 use crate::update::sys::{self, ProcessWatch, ShellExecOutcome, WingetExitKind};
 use crate::update::system::{self, NoRoot, SystemRevert, SystemRunner};
@@ -175,6 +176,12 @@ pub enum BlockCode {
     SystemLocked,
     /// 백신이 설치 파일을 막음. 같은 파일로 다시 시도해도 막힌다.
     AntivirusBlocked,
+    /// 사용자가 지금 버전에 고정함
+    Pinned,
+    /// 이전 버전으로 바꾸는 것이라 따로 확인해야 함
+    Downgrade,
+    /// 설치 파일이나 `.deb`로 설치한 프로그램은 이전 버전으로 바로 바꿀 수 없음
+    DowngradeUnsupported,
 }
 
 impl BlockCode {
@@ -223,6 +230,9 @@ impl BlockCode {
                 | BlockCode::ElevationDeclined
                 | BlockCode::SystemChanges
                 | BlockCode::SystemConflict
+                | BlockCode::Pinned
+                | BlockCode::Downgrade
+                | BlockCode::DowngradeUnsupported
         )
     }
 }
@@ -364,7 +374,28 @@ pub struct UpdatePlanItem {
     pub modified_warning_i18n: Option<Message>,
     #[serde(default)]
     pub update_risk: crate::model::UpdateRiskInfo,
+    /// 사용자가 최신 버전 대신 고른 릴리스
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<VersionSwitch>,
+    /// 저장소의 현재 소유자를 확인하지 못한 이유
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_warning_i18n: Option<Message>,
+    /// GitHub가 저장소와 릴리스, 배포 파일에 붙인 번호
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<u64>,
     pub fingerprint: String,
+}
+
+impl UpdatePlanItem {
+    fn is_downgrade(&self) -> bool {
+        self.switch.as_ref().is_some_and(|s| s.downgrade)
+    }
 }
 
 /// 설치된 언어와 새 설치 파일의 언어(`ko-KR`, `en-US`)
@@ -414,6 +445,9 @@ pub struct UpdateExecuteOptions {
     pub allow_phased: bool,
     #[serde(default)]
     pub allow_version_mismatch: bool,
+    /// 사용자가 고른 이전 버전으로 바꾸는 것을 허용함
+    #[serde(default)]
+    pub allow_downgrade: bool,
     /// 설치 범위가 지금 프로그램과 다른 파일을 허용함
     #[serde(default)]
     pub allow_scope_change: bool,
@@ -1093,7 +1127,30 @@ pub async fn prepare_update_plan_with_client(
     github_client: Option<&GitHubClient>,
     runtime: Option<&UpdateRuntime>,
 ) -> Result<UpdatePlan> {
-    prepare_plan(paths, app_ids, asset_overrides, github_client, runtime, false).await
+    prepare_plan(paths, app_ids, asset_overrides, github_client, runtime, false, None).await
+}
+
+/// 프로그램 하나를 사용자가 고른 버전으로 바꾸는 계획. 파일은 받지 않는다.
+pub async fn prepare_version_plan(
+    paths: &AppPaths,
+    app_id: &str,
+    request: &VersionRequest,
+    asset_overrides: &HashMap<String, String>,
+) -> Result<UpdatePlan> {
+    let cache_store = CacheStore::new(paths.cache_path());
+    let client = GitHubClient::new(cache_store.load().unwrap_or_default(), DEFAULT_CACHE_TTL_SECS)?;
+    prepare_version_plan_with(paths, app_id, request, asset_overrides, &client, None).await
+}
+
+pub(crate) async fn prepare_version_plan_with(
+    paths: &AppPaths,
+    app_id: &str,
+    request: &VersionRequest,
+    asset_overrides: &HashMap<String, String>,
+    client: &GitHubClient,
+    runtime: Option<&UpdateRuntime>,
+) -> Result<UpdatePlan> {
+    prepare_plan(paths, &[app_id.to_string()], asset_overrides, Some(client), runtime, false, Some(request)).await
 }
 
 /// 관리자 권한으로 이어서 실행할 항목의 계획. 지금은 일반 권한이어도 관리자 권한으로 실행할 때의 조건으로 판정한다.
@@ -1102,14 +1159,15 @@ pub async fn prepare_admin_plan(
     paths: &AppPaths,
     app_ids: &[String],
     asset_overrides: &HashMap<String, String>,
+    request: Option<&VersionRequest>,
     runtime: Option<&UpdateRuntime>,
 ) -> Result<UpdatePlan> {
     if runtime.is_some() {
-        return prepare_plan(paths, app_ids, asset_overrides, None, runtime, true).await;
+        return prepare_plan(paths, app_ids, asset_overrides, None, runtime, true, request).await;
     }
     let cache_store = CacheStore::new(paths.cache_path());
     let client = GitHubClient::new(cache_store.load().unwrap_or_default(), DEFAULT_CACHE_TTL_SECS)?;
-    let plan = prepare_plan(paths, app_ids, asset_overrides, Some(&client), None, true).await?;
+    let plan = prepare_plan(paths, app_ids, asset_overrides, Some(&client), None, true, request).await?;
     let _ = cache_store.save(&client.export_cache().await);
     Ok(plan)
 }
@@ -1121,17 +1179,42 @@ async fn prepare_plan(
     github_client: Option<&GitHubClient>,
     runtime: Option<&UpdateRuntime>,
     for_admin: bool,
+    request: Option<&VersionRequest>,
 ) -> Result<UpdatePlan> {
     if app_ids.is_empty() {
         return Err(PatchCrabError::InvalidInput(
             msg!(SelectAtLeastOne),
         ));
     }
-    let snapshot = InventoryStore::new(paths.inventory_path())
+    let mut snapshot = InventoryStore::new(paths.inventory_path())
         .load()?
         .ok_or_else(|| PatchCrabError::InvalidInput(msg!(ScanRequired)))?;
 
     let config = load_config(paths).unwrap_or_default();
+    let mut chosen_version = None;
+    if let Some(request) = request {
+        let [app_id] = app_ids else { return Err(PatchCrabError::InvalidInput(msg!(OneAppPerVersion))) };
+        let app = snapshot.apps.iter_mut().find(|a| &a.id == app_id).ok_or_else(|| PatchCrabError::NotFound(Message::external(app_id)))?;
+        switch::method(app)?;
+        let client = github_client.ok_or_else(|| PatchCrabError::InvalidInput(msg!(VersionChoiceUnsupported, name = &app.name)))?;
+        let (chosen, switch) = switch::choose(app, request, client, &config).await?;
+        *app = chosen;
+        chosen_version = Some(switch);
+    }
+    let chosen_method = |app: &AppEntry| if chosen_version.is_some() { switch::method(app) } else { choose_update_method(app) };
+    // 목록을 확인할 때는 저장소의 소유자를 하루에 한 번만 보므로, 받을 파일을 정하기 전에 다시 확인한다.
+    let mut repo_warnings: HashMap<String, Message> = HashMap::new();
+    if let Some(client) = github_client {
+        let from_github = |app: &&mut AppEntry| {
+            app_ids.contains(&app.id)
+                && matches!(chosen_method(app), Ok(UpdateMethod::GithubInstaller | UpdateMethod::GithubPortable | UpdateMethod::GithubDeb))
+        };
+        for app in snapshot.apps.iter_mut().filter(from_github) {
+            if let Some(warning) = switch::recheck_owner(app, client).await {
+                repo_warnings.insert(app.id.clone(), warning);
+            }
+        }
+    }
     let closed = closed::load(paths);
     let running_as_admin = for_admin || runtime.map_or_else(sys::is_process_elevated, UpdateRuntime::running_as_admin);
     let other_account = runtime.map_or_else(sys::is_other_account, UpdateRuntime::other_account);
@@ -1146,7 +1229,7 @@ async fn prepare_plan(
             .iter()
             .find(|a| &a.id == app_id)
             .ok_or_else(|| PatchCrabError::NotFound(Message::external(app_id)))?;
-        targets.push((app, choose_update_method(app)?));
+        targets.push((app, chosen_method(app)?));
     }
     // 목록을 확인할 때 읽지 못한 것만 다시 읽는다. 시험에서는 가짜 winget이 있을 때만 조회한다.
     let winget_checks = winget_manifest::check_updates(
@@ -1191,6 +1274,7 @@ async fn prepare_plan(
         let mut block_code = None;
         let mut blocked_reason = None;
 
+        let is_downgrade = chosen_version.as_ref().is_some_and(|s| s.downgrade);
         let install_scope = scope::judge(app, KnownFolders::system()).scope;
         let facts = winget_check.installer.filter(|_| method == UpdateMethod::Winget);
         let both_scopes = method == UpdateMethod::Winget && has_other_scope(app, &snapshot.apps);
@@ -1293,8 +1377,9 @@ async fn prepare_plan(
                     );
                     asset_version_detected = vcheck.detected;
                     asset_version_mismatch = vcheck.mismatch;
-                    asset_version_not_newer = vcheck.not_newer;
-                    asset_version_warning = vcheck.warning;
+                    // 사용자가 이전 버전을 골랐으면 새 버전이 아닌 것은 당연하다. 고른 버전과 다른 파일인지는 그대로 확인한다.
+                    asset_version_not_newer = vcheck.not_newer && !is_downgrade;
+                    asset_version_warning = vcheck.warning.filter(|_| asset_version_mismatch || !is_downgrade);
 
                     if method == UpdateMethod::GithubInstaller {
                         installer_format_warning =
@@ -1397,6 +1482,19 @@ async fn prepare_plan(
             });
         }
 
+        match &chosen_version {
+            Some(switch) => {
+                if let Some((code, reason)) = switch.block(method) {
+                    (block_code, blocked_reason) = (Some(code), Some(reason));
+                }
+            }
+            None => {
+                if let Some(pin) = config.pinned_versions.get(&app.canonical_key) {
+                    (block_code, blocked_reason) = (Some(BlockCode::Pinned), Some(msg!(PinHeld, version = &pin.version)));
+                }
+            }
+        }
+
         // 설치 파일이 실행 중인 앱을 끝내면 결과를 확인하고 기록할 프로세스가 없어진다. 다른 방법으로 풀 수 없으므로 가장 먼저 알린다.
         if product::is_itself(app) {
             block_code = Some(BlockCode::OwnApp);
@@ -1476,6 +1574,8 @@ async fn prepare_plan(
         }
         let (scope_warning, scope_warning_i18n) = sentence(scope_warning);
         let (modified_warning, modified_warning_i18n) = sentence(modified_warning);
+        let (repo_warning, repo_warning_i18n) = sentence(repo_warnings.remove(&app.id));
+        let asset_id = selected_asset.as_ref().and_then(|a| app.release.as_ref()?.assets.iter().find(|file| file.name == a.name)?.id);
         items.push(UpdatePlanItem {
             app_id: app.id.clone(),
             app_name: app.name.clone(),
@@ -1552,6 +1652,12 @@ async fn prepare_plan(
             modified_warning,
             modified_warning_i18n,
             update_risk,
+            switch: chosen_version.clone(),
+            repo_warning,
+            repo_warning_i18n,
+            repo_id: app.github.as_ref().and_then(|g| g.repo_id),
+            release_id: app.release.as_ref().and_then(|r| r.id).filter(|_| asset_id.is_some()),
+            asset_id,
             fingerprint,
         });
     }
@@ -1596,7 +1702,7 @@ async fn prepare_plan(
             None => host::free_disk_bytes(path),
         }),
         also_changed,
-        admin_command: admin_command(items.iter().map(|i| (i.app_id.as_str(), i.block_code))),
+        admin_command: admin_command(items.iter().map(|i| (i.app_id.as_str(), i.block_code)), &items),
         items,
     };
     PlanStore::new(paths.plans_dir()).save(&plan)?;
@@ -1923,8 +2029,10 @@ pub(crate) async fn run_plan(
             continue;
         }
 
-        // 계획 지문 대조
+        // 계획 지문 대조. 사용자가 고른 릴리스는 목록에 없으므로 계획에 저장한 것과 대조하고, 설치된 버전이 그대로인지도 본다.
+        let planned_release = item.switch.as_ref().map(|s| &s.release);
         let current_target = match item.method {
+            _ if let Some(release) = planned_release => Some(release.version_raw().to_string()),
             UpdateMethod::Winget => app
                 .winget
                 .as_ref()
@@ -1933,8 +2041,8 @@ pub(crate) async fn run_plan(
             _ => app.latest_version_raw.clone(),
         };
         let current_asset_digest = item.selected_asset.as_ref().and_then(|sel| {
-            app.release
-                .as_ref()
+            planned_release
+                .or(app.release.as_ref())
                 .and_then(|r| r.assets.iter().find(|a| a.name == sel.name))
                 .and_then(|a| asset::parse_sha256_digest(a.digest.as_deref()))
         });
@@ -1954,7 +2062,8 @@ pub(crate) async fn run_plan(
                 .and_then(|w| w.source.as_deref())
                 .filter(|s| !s.trim().is_empty()),
         );
-        if current_fp != item.fingerprint {
+        let moved_on = item.switch.is_some() && app.current_version() != item.from_version.as_deref();
+        if current_fp != item.fingerprint || moved_on {
             let res = make_result(
                 item,
                 HistoryOutcome::Failed,
@@ -2144,6 +2253,9 @@ pub(crate) async fn run_plan(
             rec.services_restored(&res.services);
         }
         inventory_dirty |= apply_verified_version(&mut snapshot.apps[app_idx], &res, paths, &config);
+        if let Some(switch) = item.switch.as_ref().filter(|_| matches!(res.outcome, HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired)) {
+            move_pin(paths, &mut snapshot.apps[app_idx], switch);
+        }
         record_history_nonfatal(&history, &rec, &res, &mut history_warnings);
         results.push(res);
     }
@@ -2166,7 +2278,7 @@ pub(crate) async fn run_plan(
         failed: counts.failed,
         removed: counts.removed,
         not_run,
-        admin_command: admin_command(results.iter().map(|r| (r.app_id.as_str(), r.block_code))),
+        admin_command: admin_command(results.iter().map(|r| (r.app_id.as_str(), r.block_code)), &plan.items),
         refresh_error: None,
         refresh_error_i18n: None,
         history_warnings: history_warnings.iter().map(Message::to_string).collect(),
@@ -2175,9 +2287,13 @@ pub(crate) async fn run_plan(
     })
 }
 
-fn admin_command<'a>(items: impl Iterator<Item = (&'a str, Option<BlockCode>)>) -> Option<String> {
+fn admin_command<'a>(items: impl Iterator<Item = (&'a str, Option<BlockCode>)>, planned: &[UpdatePlanItem]) -> Option<String> {
     let ids: Vec<&str> = items.filter(|(_, code)| *code == Some(BlockCode::AdminRequired)).map(|(id, _)| id).collect();
-    (cfg!(windows) && !ids.is_empty()).then(|| format!("{} update {}", crate::product::COMMAND, ids.join(" ")))
+    (cfg!(windows) && !ids.is_empty()).then(|| {
+        // 고른 버전을 빼고 다시 실행하면 최신 버전으로 업데이트하게 된다.
+        let version = planned.iter().find_map(|i| i.switch.as_ref()).map(VersionSwitch::arguments).unwrap_or_default();
+        format!("{} update {}{version}", crate::product::COMMAND, ids.join(" "))
+    })
 }
 
 /// winget 패키지 ID가 같은 프로그램이 다른 범위로도 설치되어 있는지 확인한다.
@@ -2332,6 +2448,18 @@ fn apply_verified_version(app: &mut AppEntry, res: &UpdateItemResult, paths: &Ap
     true
 }
 
+/// 고른 버전으로 바꾼 뒤 고정도 그 버전으로 옮긴다. 저장하지 못하면 고정한 버전과 다르다고 표시될 뿐이다.
+fn move_pin(paths: &AppPaths, app: &mut AppEntry, switch: &VersionSwitch) {
+    let Ok(mut config) = crate::edit_config(paths, false) else { return };
+    let version = app.current_version().map_or_else(|| switch.release.version_raw().to_string(), str::to_string);
+    let Some(pin) = switch::moved_pin(switch, config.pinned_versions.get(&app.canonical_key), &version) else { return };
+    config.pinned_versions.insert(app.canonical_key.clone(), pin.clone());
+    if config.write().is_ok() {
+        app.pin = Some(PinStatus { pin, state: PinState::default(), matches: true });
+        crate::status::evaluate_pin(app);
+    }
+}
+
 /// 코드가 없는 이전 형식의 문장은 원문으로 쓴다.
 fn stored(text: &Option<String>, message: &Option<Message>) -> Option<Message> {
     message
@@ -2447,6 +2575,10 @@ fn check_safety_gates(
     if item.block_code == Some(BlockCode::OwnApp) || product::is_itself(app) {
         return Some((BlockCode::OwnApp, msg!(OwnAppNotUpdated), msg!(NextInstallOwnRelease)));
     }
+    // 계획을 만든 뒤에 고정했을 수 있어 지금 설정으로 본다.
+    if let Some(pin) = scope.config.pinned_versions.get(&app.canonical_key).filter(|_| item.switch.is_none()) {
+        return Some((BlockCode::Pinned, msg!(PinHeld, version = &pin.version), msg!(NextUnpin)));
+    }
     // 계획을 만든 창과 실행하는 창의 계정이나 권한이 다를 수 있어 다시 확인한다.
     let blocked =
         privilege_block(app, item.method, item.installer, item.both_scopes, item.driver, running_as_admin, runtime.other_account())
@@ -2463,6 +2595,12 @@ fn check_safety_gates(
             msg!(ToolAdminRequired),
             msg!(NextReopenAsAdmin),
         ));
+    }
+    if let Some(switch) = &item.switch
+        && let Some((code, reason)) = switch.block(item.method)
+    {
+        let repo = app.github.as_ref().map_or("", |g| g.full_name.as_str());
+        return Some((code, reason, msg!(NextReinstallOlder, repo = repo, tag = &switch.release.tag_name)));
     }
     if let Some(code @ BlockCode::SystemConflict) = item.block_code {
         let reason = stored(&item.blocked_reason, &item.blocked_reason_i18n).unwrap_or_else(|| msg!(SystemRemovesEssential));
@@ -2534,6 +2672,9 @@ fn check_safety_gates(
     }
 
     // 2. 별도 확인 옵션이 필요한 안전 게이트
+    if item.is_downgrade() && !options.allow_downgrade {
+        return Some((BlockCode::Downgrade, msg!(ResultDowngrade), msg!(NextAllowDowngrade)));
+    }
     if app.protected && !options.allow_protected {
         return Some((
             BlockCode::ProtectedApp,
@@ -3536,6 +3677,18 @@ async fn run_watched(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 계획에 적은 번호의 배포 파일이 지워졌거나 달라졌는지 확인한다. 저장소나 파일을 지우고 같은 이름으로 다시 올린 것을 받지 않는다.
+/// GitHub의 요청 한도를 넘었거나 응답이 없으면 막지 않는다. 받은 파일의 해시는 어느 때나 계획과 대조한다.
+pub(crate) async fn is_asset_replaced(runtime: &UpdateRuntime, full_name: &str, id: u64, asset: &AssetChoice) -> bool {
+    let Some(client) = runtime.github() else { return false };
+    let Ok(found) = client.asset_by_id(full_name, id).await else { return false };
+    !found.is_some_and(|now| {
+        now.name == asset.name
+            && now.size == asset.size
+            && (asset.digest.is_none() || asset::parse_sha256_digest(now.digest.as_deref()) == asset.digest)
+    })
+}
+
 async fn run_github_update<F>(
     paths: &AppPaths,
     rec: &Arc<Recorder>,
@@ -3613,6 +3766,24 @@ where
     };
     let staging_root = staging.path().to_path_buf();
     let download_path = staging_root.join(&sel.name);
+
+    if let (Some(id), Some(link)) = (item.asset_id, &app.github)
+        && is_asset_replaced(runtime, &link.full_name, id, sel).await
+    {
+        return make_result(
+            item,
+            HistoryOutcome::Failed,
+            None,
+            Some(BlockCode::PlanDrifted),
+            msg!(InstallAssetReplaced, file = &sel.name),
+            Some(msg!(NextRecreatePlan)),
+            Some(sel.name.clone()),
+            None,
+            SignerComparison::Skipped,
+            None,
+            Vec::new(),
+        );
+    }
 
     emit(
         "download",
@@ -4134,7 +4305,8 @@ where
             };
 
             // 파일을 모두 바꾼 뒤에만 적는다. 바꾸다 꺼졌거나 복원하지 못한 백업은 표시가 없어 저절로 지워지지 않는다.
-            if !config.keep_backups {
+            // 이전 버전으로 바꿀 때는 버전을 확인한 뒤에 적는다. 지금 버전이 이미 목표보다 높아 바꾸지 못했어도 지울 수 있다.
+            if !config.keep_backups && !item.is_downgrade() {
                 bk.delete_after = item.to_version.clone();
                 // 저장하지 못하면 백업이 남을 뿐이고, 사용자가 목록에서 지울 수 있다.
                 let _ = backup::save_backup_meta(&bk);
@@ -4184,6 +4356,10 @@ where
                 overlay_outcome.preserved_config_files,
             );
             result.leftover_files = leftover_files;
+            if !config.keep_backups && item.is_downgrade() && result.outcome == HistoryOutcome::Succeeded {
+                bk.delete_after = item.to_version.clone();
+                let _ = backup::save_backup_meta(&bk);
+            }
             if matches!(
                 result.outcome,
                 HistoryOutcome::Succeeded | HistoryOutcome::RebootRequired
@@ -4584,7 +4760,9 @@ struct Settled {
 
 fn reached_target(item: &UpdatePlanItem, version: Option<&str>) -> bool {
     let target = item.to_version.as_deref().unwrap_or("");
-    !target.is_empty() && version.is_some_and(|v| version::reaches(v, target))
+    // 이전 버전으로 바꿀 때는 지금 버전이 이미 목표보다 높아, 정확히 같아야 바뀐 것이다.
+    let done = if item.is_downgrade() { version::same_version } else { version::reaches };
+    !target.is_empty() && version.is_some_and(|v| done(v, target))
 }
 
 /// 제거 프로그램의 복사본이 아직 지우는 중이면 "그대로 있음"으로 잘못 읽는다. 하위 프로세스가 모두 끝난 뒤 판정한다.
@@ -5452,6 +5630,12 @@ mod tests {
 
     fn sample_plan_item() -> UpdatePlanItem {
         UpdatePlanItem {
+            switch: None,
+            repo_warning: None,
+            repo_warning_i18n: None,
+            repo_id: None,
+            release_id: None,
+            asset_id: None,
             app_id: "mirror-12345678".into(),
             app_name: "mirror-win64".into(),
             from_version: Some("5.1".into()),

@@ -111,6 +111,7 @@ async fn spawn_asset_server(files: HashMap<String, Vec<u8>>) -> String {
 fn portable_app(id: &str, dir: &str, asset_url: String, digest: Option<String>, owner_changed: bool) -> AppEntry {
     let exe = std::path::Path::new(dir).join("demo.exe").to_string_lossy().into_owned();
     AppEntry {
+        pin: None,
         id: id.into(),
         canonical_key: format!("portable:{exe}"),
         name: "FakePortable".into(),
@@ -450,6 +451,7 @@ async fn fake_winget_and_installer_exit_codes_verify_outcomes_strictly() {
     drop(f);
 
     let wg_app = AppEntry {
+        pin: None,
         id: "fake-wg-11111111".into(),
         canonical_key: "winget:acme.fake".into(),
         name: "FakeWingetApp".into(),
@@ -901,6 +903,7 @@ async fn winget_pins_version_classifies_codes_and_blocks_stale_or_zip_installers
     };
 
     let wg_app = AppEntry {
+        pin: None,
         id: "fake-wg-99999999".into(),
         canonical_key: "winget:acme.pinned".into(),
         name: "FakePinned".into(),
@@ -1789,6 +1792,7 @@ async fn portable_legacy_snapshot_strips_version_suffix_preserving_id_and_links(
     let base = spawn_asset_server(files).await;
 
     let app = AppEntry {
+        pin: None,
         id: legacy_id.clone(),
         canonical_key,
         name: "mirror-win64-v5.1".into(),
@@ -1951,6 +1955,7 @@ async fn portable_no_pe_hash_fallback_negative_cases() {
     let base = spawn_asset_server(files).await;
 
     let make_app = |id: &str, digest: Option<String>| AppEntry {
+        pin: None,
         id: id.into(),
         canonical_key: format!("portable:{}", patchcrab_core::state::normalize_exe_path_key(&exe_path.to_string_lossy())),
         name: "sample-win64".into(),

@@ -188,7 +188,7 @@ async fn runs_only_the_confirmed_plan_with_admin_rights() {
     let done = format!("echo 0.3.10.0>\"{}\"\r\nexit /b 0", arp.display());
     let normal = watched(&pc, false, &done);
     pc.save(vec![app.clone()]);
-    let plan = prepare_admin_plan(&pc.paths, std::slice::from_ref(&app.id), &HashMap::new(), Some(&normal.runtime)).await.unwrap();
+    let plan = prepare_admin_plan(&pc.paths, std::slice::from_ref(&app.id), &HashMap::new(), None, Some(&normal.runtime)).await.unwrap();
     assert!(plan.for_admin && plan.items[0].block_code.is_none());
     let options = UpdateExecuteOptions { allow_driver_update: true, ..Default::default() };
     let consents = AppConsents(HashMap::from([(plan.items[0].app_id.clone(), options.clone())]));
@@ -246,7 +246,7 @@ async fn passes_the_stop_request_on_and_explains_a_missing_result() {
     let app = parsec(&pc);
     let admin = watched(&pc, true, "exit /b 0");
     pc.save(vec![app.clone()]);
-    let plan = prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), Some(&admin.runtime)).await.unwrap();
+    let plan = prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), None, Some(&admin.runtime)).await.unwrap();
     let lock = RunLock::hold(&pc.paths).unwrap();
     let create = || Handoff::create(&lock, &pc.paths, &plan, &AppConsents::default()).unwrap();
     let control = RunControl::default();
@@ -599,7 +599,7 @@ async fn a_request_works_once_and_never_writes_over_a_planted_file() {
     let app = parsec(&pc);
     let admin = watched(&pc, true, "exit /b 0");
     pc.save(vec![app.clone()]);
-    let plan = prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), Some(&admin.runtime)).await.unwrap();
+    let plan = prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), None, Some(&admin.runtime)).await.unwrap();
     let options = UpdateExecuteOptions { allow_driver_update: true, ..Default::default() };
     let consents = AppConsents(HashMap::from([(plan.items[0].app_id.clone(), options.clone())]));
     let create = || Handoff::create(&RunLock::hold(&pc.paths).unwrap(), &pc.paths, &plan, &consents).unwrap().arguments();

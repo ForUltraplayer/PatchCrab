@@ -1439,7 +1439,48 @@ pub struct AppEntry {
     /// PatchCrab으로 설치한 프로그램의 설치 이유와 설정 기록
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<AppSetup>,
+    /// 사용자가 이 버전에 머무르게 했음
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<PinStatus>,
     pub check_meta: CheckMeta,
+}
+
+/// 프로그램 하나를 지금 버전에 머무르게 하는 설정
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionPin {
+    /// 고정한 버전의 릴리스 태그. GitHub 릴리스로 설치한 것이 아니면 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub version: String,
+    pub pinned_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinState {
+    /// 새 버전이 없음
+    #[default]
+    Current,
+    /// 새 버전이 있으나 업데이트하지 않음
+    UpdateAvailable,
+    /// 새 버전에 보안 수정이 있음. 저절로 업데이트하지는 않지만 반드시 알린다.
+    SecurityFix,
+    /// 다른 방법으로 업데이트되어 설치된 버전이 고정한 버전과 다름
+    Mismatch,
+}
+
+/// 고정한 버전과 지금 상태
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinStatus {
+    #[serde(flatten)]
+    pub pin: VersionPin,
+    #[serde(default)]
+    pub state: PinState,
+    /// 설치된 버전이 고정한 버전과 같음. 보안 수정이 있으면 `state`만으로는 알 수 없다.
+    #[serde(default)]
+    pub matches: bool,
 }
 
 /// 설치한 뒤 바꾼 설정 하나
@@ -1525,6 +1566,11 @@ impl AppEntry {
         }
     }
 
+    /// 버전을 고정했고 보안 수정도 없어, 업데이트를 권하지 않고 조용히 두는 프로그램
+    pub fn is_quietly_pinned(&self) -> bool {
+        self.pin.as_ref().is_some_and(|p| p.state != PinState::SecurityFix)
+    }
+
     pub fn set_status_reason(&mut self, reason: Message) {
         self.status_reason = reason.to_string();
         self.status_reason_i18n = Some(reason);
@@ -1584,6 +1630,12 @@ pub struct ScanSummary {
     /// 다른 개수에 넣지 않은 "받은 파일" 묶음의 항목 수
     #[serde(default)]
     pub received_files: usize,
+    /// 버전을 고정한 프로그램 수
+    #[serde(default)]
+    pub pinned: usize,
+    /// `outdated` 가운데 버전을 고정해 업데이트하지 않는 수. 보안 수정이 있는 것은 넣지 않는다.
+    #[serde(default)]
+    pub pinned_outdated: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1665,6 +1717,9 @@ pub struct AppConfig {
     /// canonical_key -> 설치 이유와 설정 기록
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setups: BTreeMap<String, AppSetup>,
+    /// canonical_key -> 머무르게 할 버전. 무시와 달리 새 버전과 보안 정보는 계속 확인한다.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pinned_versions: BTreeMap<String, VersionPin>,
     /// 새 버전을 정해진 간격으로 확인해 알림. 사용자가 켜기 전에는 운영체제에 아무것도 등록하지 않는다.
     #[serde(default)]
     pub background_check: BackgroundCheck,
@@ -1729,6 +1784,7 @@ impl Default for AppConfig {
             link_packages: BTreeMap::new(),
             received_shown: BTreeSet::new(),
             setups: BTreeMap::new(),
+            pinned_versions: BTreeMap::new(),
             background_check: BackgroundCheck::default(),
             language: LanguageSetting::System,
         }

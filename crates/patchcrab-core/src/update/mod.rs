@@ -27,6 +27,7 @@ pub mod separate_install;
 pub mod services;
 pub mod space;
 pub mod staging;
+pub mod switch;
 pub mod stored_backups;
 pub mod sys;
 pub mod system;
@@ -47,7 +48,7 @@ pub use runner::{
     UpdatePlan, UpdatePlanItem, UpdateProgressEvent, UpdateRunSummary, UpdateRuntime,
     VerificationInfo, VerificationKind, choose_update_method, compute_item_fingerprint,
     execute_update_plan, execute_update_plan_with_runtime, prepare_admin_plan, prepare_update_plan,
-    prepare_update_plan_with_client, rollback_any, rollback_app, rollback_app_with_runtime,
+    prepare_update_plan_with_client, prepare_version_plan, rollback_any, rollback_app, rollback_app_with_runtime,
 };
 pub use reopen::ReopenTarget;
 pub use run_lock::RunLock;
@@ -56,4 +57,5 @@ pub use run_slot::{RunGuard, RunSlot};
 pub use separate_install::SeparateInstall;
 pub use space::{DiskShortage, DownloadEstimate};
 pub use running::{CloseBlock, RunningProcess, started_by};
+pub use switch::{VersionRequest, VersionSwitch};
 pub use verify::SignerComparison;

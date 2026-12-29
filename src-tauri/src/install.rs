@@ -30,6 +30,8 @@ pub(crate) struct InstallRequest {
     reason: Option<String>,
     /// 찾기 화면에서 고른 저장소의 번호. 지금 GitHub에 있는 저장소와 다르면 설치하지 않는다.
     expected_repo_id: Option<u64>,
+    /// 설치한 뒤 그 버전에 고정함
+    pin: bool,
 }
 
 impl InstallRequest {
@@ -71,6 +73,7 @@ pub(crate) async fn prepare_install_plan(request: InstallRequest) -> Result<Inst
         include_prerelease: request.include_prerelease,
         reason,
         expected_repo_id: request.expected_repo_id,
+        pin: request.pin,
     };
     Ok(core_prepare(&AppPaths::resolve(), &target, &options).await?)
 }

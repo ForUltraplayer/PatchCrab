@@ -578,8 +578,9 @@ async fn consent_covers_only_the_services_listed_for_that_app() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn consent_for_one_app_never_applies_to_another() {
     let serde_json::Value::Object(none) = serde_json::to_value(UpdateExecuteOptions::default()).unwrap() else { unreachable!() };
-    // 함께 바뀌는 패키지의 확인은 `system_packages.rs`에서 시험한다.
-    let options = none.keys().filter(|key| key.starts_with("allow_") && *key != "allow_system_changes").cloned();
+    // 함께 바뀌는 패키지의 확인은 `system_packages.rs`에서 시험한다. 이전 버전으로 바꾸는 계획에는 프로그램이 하나만 들어간다.
+    let elsewhere = ["allow_system_changes", "allow_downgrade"];
+    let options = none.keys().filter(|key| key.starts_with("allow_") && !elsewhere.contains(&key.as_str())).cloned();
     let mut checks: tokio::task::JoinSet<()> = options.map(|key| consent_stays_with_its_app(key, none.clone())).collect();
     while let Some(done) = checks.join_next().await {
         done.unwrap();

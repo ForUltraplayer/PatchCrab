@@ -4,6 +4,7 @@
 mod background;
 mod help;
 mod install;
+mod releases;
 mod self_update;
 mod text;
 #[cfg(windows)]
@@ -19,8 +20,8 @@ use patchcrab_core::message::{Message, MessageCode};
 use patchcrab_core::origin;
 use patchcrab_core::state::{AppPaths, InventoryStore};
 use patchcrab_core::update::{
-    BlockCode, HistoryOutcome, HistoryStore, InstallState, PlanStore, RunControl, RunLock, UpdateExecuteOptions, UpdateProgressEvent,
-    backup as update_backup, close_app_or_force, execute_update_plan, prepare_update_plan, rollback_any,
+    BlockCode, HistoryOutcome, HistoryStore, InstallState, PlanStore, RunControl, RunLock, UpdateExecuteOptions, UpdateProgressEvent, VersionRequest,
+    backup as update_backup, close_app_or_force, execute_update_plan, prepare_update_plan, prepare_version_plan, rollback_any,
 };
 use patchcrab_core::update::stored_backups::{self, FailedRemoval, StoredBackup};
 use patchcrab_core::update::system::SystemRunner;
@@ -191,6 +192,18 @@ enum Commands {
         dry_run: bool,
     },
 
+    Pin {
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long, conflicts_with = "reason")]
+        undo: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    Releases(releases::ReleasesArgs),
+
     /// 설치하기 전에 GitHub 저장소를 확인한다. 아무것도 받거나 바꾸지 않는다.
     Inspect(install::PickArgs),
 
@@ -214,6 +227,13 @@ enum Commands {
         plan: Option<String>,
         #[arg(long, requires = "plan")]
         yes: bool,
+        // 계획에 정해진 것을 실행할 때 다시 고르면 확인받은 내용과 달라진다.
+        #[arg(long, conflicts_with = "plan")]
+        to: Option<String>,
+        #[arg(long, requires = "to")]
+        pin: bool,
+        #[arg(long)]
+        allow_downgrade: bool,
         #[arg(long)]
         asset: Vec<String>,
         #[arg(long)]
@@ -832,7 +852,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             }
             if summary.partial_failures > 0 {
                 Ok(EXIT_PARTIAL_FAILURE)
-            } else if summary.outdated > 0 {
+            } else if summary.outdated > summary.pinned_outdated {
                 Ok(EXIT_UPDATES_AVAILABLE)
             } else {
                 Ok(EXIT_OK)
@@ -995,7 +1015,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             if let Some(n) = limit {
                 filtered.truncate(n);
             }
-            let has_outdated = outdated && filtered.iter().any(|a| a.status == AppStatus::Outdated);
+            let has_outdated = outdated && filtered.iter().any(|a| a.status == AppStatus::Outdated && !a.is_quietly_pinned());
 
             if cli.json {
                 print_json(&ListOutput {
@@ -1440,6 +1460,28 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             Ok(EXIT_OK)
         }
 
+        Commands::Pin { id, reason, undo, dry_run } => {
+            let (app, before, after) = if undo {
+                let (app, before) = patchcrab_core::unpin_app(&paths, &id, dry_run)?;
+                (app, before, None)
+            } else {
+                let (app, before, pin) = patchcrab_core::pin_app(&paths, &id, reason.as_deref(), dry_run)?;
+                (app, before, Some(pin))
+            };
+            output_mutation(
+                lang,
+                cli.json,
+                if undo { "unpin" } else { "pin" },
+                dry_run,
+                Some(app.id),
+                serde_json::json!({ "pin": before }),
+                serde_json::json!({ "pin": after }),
+            )?;
+            Ok(EXIT_OK)
+        }
+
+        Commands::Releases(args) => releases::run(&paths, lang, cli.json, args).await,
+
         Commands::Dirs { action } => match action.unwrap_or(DirsAction::List) {
             DirsAction::List => {
                 if cli.json {
@@ -1656,6 +1698,9 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             ids,
             plan,
             yes,
+            to,
+            pin,
+            allow_downgrade,
             asset,
             allow_unverified,
             allow_owner_change,
@@ -1685,7 +1730,11 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
             }
 
             if !yes {
-                let created = prepare_update_plan(&paths, &ids, &overrides).await?;
+                let created = match (to, ids.as_slice()) {
+                    (None, _) => prepare_update_plan(&paths, &ids, &overrides).await?,
+                    (Some(tag), [id]) => prepare_version_plan(&paths, id, &VersionRequest { tag, pin }, &overrides).await?,
+                    (Some(_), _) => return Err(PatchCrabError::InvalidInput(msg!(OneAppPerVersion))),
+                };
                 if cli.json {
                     print_json(&created)?;
                 } else {
@@ -1770,6 +1819,17 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                             println!("    {}", tr!(lang, "update.blocked", reason = tr!(lang, "core.result_asset_ambiguous")));
                             it.asset_candidates.iter().for_each(|a| println!("      {}", a.name));
                             println!("    {}", tr!(lang, "core.next_select_asset"));
+                        }
+                        if let Some(switch) = &it.switch {
+                            for caution in &switch.cautions {
+                                println!("    {}", tr!(lang, "warning_prefix", message = message(lang, &caution.message_i18n)));
+                            }
+                            if switch.downgrade && it.blocked_reason.is_none() {
+                                println!("    {}", tr!(lang, "core.next_allow_downgrade"));
+                            }
+                        }
+                        if let Some(w) = &it.repo_warning {
+                            println!("    {}", tr!(lang, "warning_prefix", message = message_or(lang, it.repo_warning_i18n.as_ref(), w)));
                         }
                         if let Some(w) = &it.asset_version_warning {
                             let w = message_or(lang, it.asset_version_warning_i18n.as_ref(), w);
@@ -1868,6 +1928,7 @@ async fn run(cli: Cli, lang: Lang) -> patchcrab_core::Result<u8> {
                     allow_recent,
                     allow_phased: allow_recent,
                     allow_version_mismatch,
+                    allow_downgrade,
                     allow_scope_change,
                     allow_uninstall_previous,
                     allow_driver_update,
@@ -2446,6 +2507,9 @@ fn print_text_summary(lang: Lang, summary: &ScanSummary, checked_at: Option<&str
             winget = summary.winget_upgrades
         )
     );
+    if summary.pinned > 0 {
+        println!("{}", tr!(lang, "summary.pinned", count = summary.pinned, held = summary.pinned_outdated));
+    }
     if let Some(ts) = checked_at {
         println!("{}", tr!(lang, "last_checked", time = ts));
     }
@@ -2512,8 +2576,9 @@ fn print_app_line(lang: Lang, app: &AppEntry, show_security_level: bool) {
         String::new()
     };
     let earlier = app.earlier_result_at.as_ref().map(|at| format!(" | {}", tr!(lang, "line.earlier_result", time = at)));
+    let pin_note = app.pin.as_ref().map(|pin| format!(" [{}]", label(lang, "pin_state", &pin.state))).unwrap_or_default();
     println!(
-        "[{}] {} ({}) | {} | {} | {risk}{security_note}{repo_note}{}",
+        "[{}] {} ({}) | {} | {} | {risk}{security_note}{repo_note}{pin_note}{}",
         label(lang, "status", &app.status),
         name_with_disambiguator(lang, app),
         app.id,
@@ -2654,6 +2719,13 @@ fn print_app_detail(lang: Lang, app: &AppEntry) {
     println!("{}", tr!(lang, "detail.first_seen", date = first_seen));
     if let Some(note) = &app.note {
         println!("{}", tr!(lang, "detail.note", note = note));
+    }
+    if let Some(status) = &app.pin {
+        let state = label(lang, "pin_state", &status.state);
+        println!("{}", tr!(lang, "detail.pin", version = &status.pin.version, state = state, time = &status.pin.pinned_at));
+        if let Some(reason) = &status.pin.reason {
+            println!("  {}", tr!(lang, "detail.pin_reason", text = reason));
+        }
     }
     if let Some(setup) = &app.setup {
         install::print_setup(lang, setup);

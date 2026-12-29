@@ -5,6 +5,7 @@ use patchcrab_core::message::MessageCode;
 use patchcrab_core::model::*;
 use patchcrab_core::update::backup::HistoryOutcome;
 use patchcrab_core::msg;
+use patchcrab_core::releases::Relation;
 use patchcrab_core::update::runner::{NotRunReason, UpdateMethod, VerificationKind};
 use patchcrab_core::uninstall::{AutostartKind, UninstallMethod};
 use patchcrab_i18n::{Entry, Lang, message};
@@ -309,6 +310,8 @@ fn every_core_code_has_text_in_every_language() {
 
     // 화면과 CLI가 함께 쓰는 묶음
     let shared = [
+        ("pin_state", all!(PinState { Current, UpdateAvailable, SecurityFix, Mismatch })),
+        ("relation", all!(Relation { Older, Installed, Newer })),
         ("status", all!(AppStatus { Outdated, Recent, NeedsCheck, UpToDate, Untracked, Ignored })),
         ("status_code", status_code),
         ("management", all!(ManagementChannel { Github, Winget, Both, Unmanaged, Npm, Uv, Apt, Flatpak, Snap })),

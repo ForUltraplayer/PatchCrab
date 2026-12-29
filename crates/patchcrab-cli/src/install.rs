@@ -70,8 +70,10 @@ pub struct InstallArgs {
     dir: Option<PathBuf>,
     #[arg(long)]
     reason: Option<String>,
+    #[arg(long)]
+    pin: bool,
     // 계획에 정해진 것을 실행할 때 다시 고르면 확인받은 내용과 달라진다.
-    #[arg(long, conflicts_with_all = ["tag", "package", "asset", "form", "prerelease", "dir", "reason"], requires = "yes")]
+    #[arg(long, conflicts_with_all = ["tag", "package", "asset", "form", "prerelease", "dir", "reason", "pin"], requires = "yes")]
     plan: Option<String>,
     #[arg(long, requires = "plan")]
     yes: bool,
@@ -260,6 +262,9 @@ fn print_plan(lang: Lang, plan: &InstallPlan) {
     if let Some(reason) = &plan.reason {
         println!("  {}", tr!(lang, "setup.reason", text = reason));
     }
+    if plan.pin {
+        println!("  {}", tr!(lang, "install.pin"));
+    }
     // 자기 자신이면 아래의 다음 단계 하나로 충분하다.
     let own = plan.block_code == Some(InstallBlock::OwnApp);
     print_cautions(lang, &plan.cautions.iter().filter(|c| !own || c.code != CautionCode::OwnRepo).cloned().collect::<Vec<_>>());
@@ -337,6 +342,7 @@ pub async fn run_install(paths: &AppPaths, lang: Lang, json: bool, args: Install
             dir,
             include_prerelease: args.pick.prerelease,
             reason,
+            pin: args.pin,
             ..Default::default()
         };
         let plan = prepare_install_plan(paths, &target, &options).await?;

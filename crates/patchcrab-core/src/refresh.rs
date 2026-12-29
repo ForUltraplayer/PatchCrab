@@ -198,6 +198,7 @@ pub(crate) fn move_settings(config: &mut AppConfig, renames: &[(String, String)]
             move_entry(&mut config.risk_overrides, old, new),
             move_entry(&mut config.notes, old, new),
             move_entry(&mut config.setups, old, new),
+            move_entry(&mut config.pinned_versions, old, new),
             !winget_decided && move_entry(&mut config.winget_ids, old, new),
             !winget_decided && move_member(&mut config.unlinked_winget, old, new),
             move_member(&mut config.ignored, old, new),
@@ -669,6 +670,10 @@ mod tests {
         config.notes.insert("reg:new".into(), "직접 적음".into());
         assert!(!move_settings(&mut config, &[("reg:old".into(), "reg:new".into())]));
         assert_eq!(config.notes["reg:new"], "직접 적음");
+        let pin = crate::model::VersionPin { tag: None, version: "1.0".into(), pinned_at: String::new(), reason: None };
+        config.pinned_versions.insert("reg:old".into(), pin.clone());
+        assert!(move_settings(&mut config, &[("reg:old".into(), "reg:new".into())]));
+        assert_eq!((config.pinned_versions.len(), &config.pinned_versions["reg:new"]), (1, &pin));
     }
 
     #[test]

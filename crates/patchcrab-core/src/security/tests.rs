@@ -174,6 +174,42 @@ fn verified_high_severity_fix_skips_the_waiting_period() {
     assert_eq!(app.security.fixed_by_update, None);
 }
 
+/// 고정해도 보안 수정은 숨기지 않는다. 상태는 그대로 두고 고정의 상태로만 구분한다.
+#[test]
+fn a_pin_never_hides_a_security_fix() {
+    use crate::model::{PinState, PinStatus, VersionPin};
+    let pinned = |installed: &str, notes: &str| {
+        let mut app = with_repo(desktop_app("Demo App", installed), "app", "v1.5.0", 30, notes);
+        let pin = VersionPin { tag: Some("v1.4.0".into()), version: "1.4.0".into(), pinned_at: "2026-01-01T00:00:00Z".into(), reason: None };
+        app.pin = Some(PinStatus { pin, state: PinState::Current, matches: true });
+        app
+    };
+    let state = |mut app: AppEntry, cache: &SecurityCache| {
+        check(&mut app, cache);
+        let pin = app.pin.as_ref().unwrap();
+        (app.status, pin.state, pin.matches, app.is_quietly_pinned())
+    };
+    let fix = github_cache("app", vec![advisory(Severity::High, "other", "app", "< 1.5.0", "1.5.0")]);
+    let none = SecurityCache::default();
+    use AppStatus::{Outdated, UpToDate};
+    assert_eq!(state(pinned("1.4.0", ""), &none), (Outdated, PinState::UpdateAvailable, true, true));
+    assert_eq!(state(pinned("1.4.0", ""), &fix), (Outdated, PinState::SecurityFix, true, false));
+    assert_eq!(state(pinned("1.4.0", "Security fix for the updater"), &none), (Outdated, PinState::SecurityFix, true, false));
+    // 다른 방법으로 업데이트되어 고정한 버전을 벗어났다.
+    assert_eq!(state(pinned("1.5.0", ""), &none), (UpToDate, PinState::Mismatch, false, true));
+    assert_eq!(state(pinned("1.4.5", ""), &fix), (Outdated, PinState::SecurityFix, false, false));
+}
+
+/// 고른 이전 버전에 해당하는 취약점만 알린다.
+#[test]
+fn a_chosen_older_version_is_checked_against_advisories() {
+    let known = |version: &str| {
+        let advisories = vec![advisory(Severity::High, "other", "app", "< 1.5.0", "1.5.0")];
+        known_in_version("app", "acme", "app", version, advisories, Utc::now()).len()
+    };
+    assert_eq!((known("1.4.0"), known("1.5.0")), (1, 0));
+}
+
 #[test]
 fn maker_text_alone_never_skips_the_waiting_period() {
     // 릴리스 노트가 실제 KEV 번호를 적어도 설치 버전이 취약하다는 근거가 아니다.

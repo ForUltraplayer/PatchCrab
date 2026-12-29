@@ -176,7 +176,7 @@ async fn a_service_outside_the_folder_is_named_before_and_after() {
     let normal = UpdateRuntime { mock_running_as_admin: Some(false), ..admin.clone() };
 
     // 일반 권한에서는 이 서비스가 보이지 않지만, 관리자 권한으로 이어서 할 계획에는 미리 나온다.
-    let plan = prepare_admin_plan(&pc.paths, &ids, &HashMap::new(), Some(&normal)).await.unwrap();
+    let plan = prepare_admin_plan(&pc.paths, &ids, &HashMap::new(), None, Some(&normal)).await.unwrap();
     let [process] = plan.items[0].running.as_slice() else { panic!("{:?}", plan.items[0].running) };
     assert_eq!((process.name.as_str(), process.is_service, process.service_auto_start), ("OfficeClickToRun.exe", true, true));
     assert_eq!(process.service_name.as_deref(), Some("ClickToRunSvc"));

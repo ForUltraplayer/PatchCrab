@@ -14,13 +14,14 @@ use patchcrab_core::model::{
     AppConfig, AppEntry, InventorySnapshot, LanguageSetting, RegisterOutcome, RepoCandidate, ScanSummary,
     UpdateRiskTier, WingetCandidateReport,
 };
+use patchcrab_core::releases::{ReleaseListing, ReleaseQuery, list_releases as core_list_releases};
 use patchcrab_core::state::{AppPaths, InventoryStore};
 use patchcrab_core::update::{
     AppConsents, BackupRecord, CLOSE_LIMIT, CloseOutcome, HistoryRecord, HistoryStore, RunControl, RunGuard, RunSlot, RunningProcess,
     UpdatePlan, UpdateRunSummary, close_app as core_close_app,
     force_close_app as core_force_close_app, reopen::{self, ReopenTarget}, execute_update_plan as core_execute_update_plan,
     handoff::ConfirmedPlan,
-    prepare_update_plan as core_prepare_update_plan, refresh_package_index as core_refresh_package_index, rollback_any, sys,
+    VersionRequest, prepare_update_plan as core_prepare_update_plan, prepare_version_plan, refresh_package_index as core_refresh_package_index, rollback_any, sys,
 };
 #[cfg(windows)]
 use patchcrab_core::update::{UpdateRuntime, handoff::{self, Handoff}, prepare_admin_plan as core_prepare_admin_plan};
@@ -39,8 +40,8 @@ use patchcrab_core::{
     find_winget_candidates as core_find_winget_candidates, set_link_package as core_set_link_package,
     set_received_shown as core_set_received_shown, set_winget_id as core_set_winget_id,
     set_app_note as core_set_app_note, set_origin_hidden as core_set_origin_hidden,
-    split_full_name, status, suggest_all_repos, suggest_repos as core_suggest_repos,
-    unregister_manual_app as core_unregister_manual_app, version,
+    pin_app, split_full_name, status, suggest_all_repos, suggest_repos as core_suggest_repos,
+    unpin_app, unregister_manual_app as core_unregister_manual_app, version,
 };
 use patchcrab_i18n::{Lang, tr};
 use serde::{Deserialize, Serialize};
@@ -679,6 +680,24 @@ fn set_skipped_version(app_id: String, skip_version: Option<String>) -> Result<C
     Ok(CheckPayload { snapshot, summary })
 }
 
+/// `pinned`이 거짓이면 고정을 해제한다.
+#[tauri::command]
+fn set_pinned(app_id: String, pinned: bool, reason: Option<String>) -> Result<CheckPayload, Message> {
+    let paths = AppPaths::resolve();
+    if pinned {
+        pin_app(&paths, &app_id, reason.as_deref().filter(|r| !r.trim().is_empty()), false)?;
+    } else {
+        unpin_app(&paths, &app_id, false)?;
+    }
+    reload_view(&paths)
+}
+
+#[tauri::command]
+async fn list_releases(target: String, package: Option<String>, include_prerelease: bool, page: u32) -> Result<ReleaseListing, Message> {
+    let query = ReleaseQuery { include_prerelease, page, ..ReleaseQuery::default() };
+    Ok(core_list_releases(&AppPaths::resolve(), &target, package.as_deref(), query).await?)
+}
+
 #[tauri::command]
 fn update_settings(
     min_release_age_days: u32,
@@ -731,8 +750,13 @@ fn update_settings(
 async fn prepare_update_plan(
     app_ids: Vec<String>,
     asset_overrides: HashMap<String, String>,
+    version: Option<VersionRequest>,
 ) -> Result<UpdatePlan, Message> {
     let paths = AppPaths::resolve();
+    if let Some(version) = version {
+        let [app_id] = app_ids.as_slice() else { return Err(msg!(OneAppPerVersion)) };
+        return prepare_version_plan(&paths, app_id, &version, &asset_overrides).await.map_err(Message::from);
+    }
     core_prepare_update_plan(&paths, &app_ids, &asset_overrides)
         .await
         .map_err(Message::from)
@@ -769,8 +793,9 @@ async fn prepare_admin_plan(
     state: tauri::State<'_, ConfirmedPlan>,
     app_ids: Vec<String>,
     asset_overrides: HashMap<String, String>,
+    version: Option<VersionRequest>,
 ) -> Result<UpdatePlan, Message> {
-    let plan = core_prepare_admin_plan(&AppPaths::resolve(), &app_ids, &asset_overrides, None).await?;
+    let plan = core_prepare_admin_plan(&AppPaths::resolve(), &app_ids, &asset_overrides, version.as_ref(), None).await?;
     state.set(plan.clone());
     Ok(plan)
 }
@@ -1277,6 +1302,8 @@ pub fn run() {
             reopen_app,
             set_ignored,
             set_skipped_version,
+            set_pinned,
+            list_releases,
             update_settings,
             prepare_update_plan,
             execute_update_plan,

@@ -10,7 +10,7 @@ use crate::diagnostics::run::Recorder;
 use crate::inspect::{NextStep, RepoTarget, quoted};
 use crate::message::Message;
 use crate::model::{
-    AppConfig, AppEntry, InstallRecord, SCHEMA_VERSION, SignatureInfo, SignatureReasonCode, SignatureStatus, SystemManager, sentence,
+    AppConfig, AppEntry, InstallRecord, SCHEMA_VERSION, SignatureInfo, SignatureReasonCode, SignatureStatus, SystemManager, VersionPin, sentence,
 };
 use crate::security::cache::SecurityCacheStore;
 use crate::state::{AppPaths, AppliedPortableVersion, InventoryStore, PortableVersionStore};
@@ -293,14 +293,11 @@ impl Run<'_> {
 
     /// 계획에 적은 번호의 배포 파일이 그대로 있는지 확인한다. 저장소나 파일을 지우고 같은 이름으로 다시 올린 것을 받지 않는다.
     async fn check_still_published(&self) -> std::result::Result<(), Stop> {
-        let (Some(id), asset) = (self.plan.asset_id, self.asset) else { return Ok(()) };
-        // GitHub의 요청 한도를 넘었거나 응답이 없으면 막지 않는다. 받은 파일의 해시와 크기는 어느 때나 계획과 대조한다.
-        let Some(client) = self.runtime.github() else { return Ok(()) };
-        let Ok(found) = client.asset_by_id(&self.plan.repo, id).await else { return Ok(()) };
-        let is_same = found.is_some_and(|now| {
-            now.name == asset.name && now.size == asset.size && (asset.digest.is_none() || crate::update::asset::parse_sha256_digest(now.digest.as_deref()) == asset.digest)
-        });
-        if is_same { Ok(()) } else { Err(Stop::failed(InstallBlock::AssetChanged, msg!(InstallAssetReplaced, file = &asset.name), msg!(NextInspectAgain))) }
+        let Some(id) = self.plan.asset_id else { return Ok(()) };
+        if runner::is_asset_replaced(self.runtime, &self.plan.repo, id, self.asset).await {
+            return Err(Stop::failed(InstallBlock::AssetChanged, msg!(InstallAssetReplaced, file = &self.asset.name), msg!(NextInspectAgain)));
+        }
+        Ok(())
     }
 
     /// 무설치 프로그램을 새 폴더에 둔다. 다 준비한 뒤 폴더째 옮기므로, 실패하면 설치할 곳에 아무것도 남지 않는다.
@@ -797,6 +794,11 @@ fn register(paths: &AppPaths, plan: &InstallPlan, asset: &AssetChoice, method: &
         installed_at: now.to_rfc3339(),
     });
     setup::put(&mut config, key, record);
+    // 계획을 보여 줄 때가 아니라 설치한 뒤에 고정한다. 등록된 버전이 태그와 다를 수 있어 등록된 버전을 적는다.
+    if plan.pin && let Some(version) = placed.app.installed_version_raw.clone().or_else(|| plan.version.clone()) {
+        let tag = plan.release.as_ref().map(|r| r.tag_name.clone());
+        config.pinned_versions.insert(key.clone(), VersionPin { tag, version, pinned_at: now.to_rfc3339(), reason: plan.reason.clone() });
+    }
     config.write()?;
 
     let store = InventoryStore::new(paths.inventory_path());
@@ -854,12 +856,13 @@ fn stopped(plan: &InstallPlan, consent: InstallConsent, run_id: String, stop: St
     let (next_action, next_action_i18n) = sentence(stop.next);
     let target = RepoTarget { package: plan.package.clone(), tag: plan.requested_tag.clone(), ..RepoTarget::parse(&plan.repo).unwrap_or_default() };
     let repo = format!("{}{}", target.arguments(), if plan.include_prerelease { " --prerelease" } else { "" });
+    let pin = if plan.pin { " --pin" } else { "" };
     let run = |extra: String| format!("{} install {} --plan {} --yes{}{extra}", product::COMMAND, plan.repo, plan.plan_id, consent.options());
     let next_steps = match stop.code {
         // 필요한 옵션을 명령에 미리 붙이지 않는다. 붙이면 사용자에게 묻지 않고 그대로 실행하기 쉽다.
         Some(InstallBlock::ConfirmationRequired) => vec![NextStep::new(msg!(NextConfirmOptions), Some(run(String::new())))],
         Some(InstallBlock::AssetIsInstaller) => {
-            let command = format!("{} install {} --as installer --asset {}", product::COMMAND, repo, quoted(plan.asset.as_ref().map_or("", |a| a.name.as_str())));
+            let command = format!("{} install {}{pin} --as installer --asset {}", product::COMMAND, repo, quoted(plan.asset.as_ref().map_or("", |a| a.name.as_str())));
             vec![NextStep::new(msg!(StepMakePlan), Some(command))]
         }
         Some(InstallBlock::AssetChanged | InstallBlock::AlreadyInstalled) => {

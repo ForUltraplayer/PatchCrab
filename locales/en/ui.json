@@ -22,6 +22,7 @@
   "core.next_allow_version_mismatch": "Check the file name and release version, then retry with the box checked under \"Before you update\".",
   "core.next_allow_recent": "Run the update again to review it.",
   "core.next_allow_owner_change": "Check the new repository owner, then retry with the box checked under \"Before you update\".",
+  "core.next_allow_downgrade": "Check the version you chose, then retry with the box checked under \"Before you update\".",
   "core.next_allow_protected": "Turn off \"Don't overwrite\", or allow it once under \"Before you update\".",
   "core.next_allow_system_changes": "Review the other packages that change or are removed, then retry with the box checked under \"Before you update\".",
   "fix_state.fixed_by_update": "Fixed by updating",

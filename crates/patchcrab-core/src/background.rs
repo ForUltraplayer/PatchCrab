@@ -625,11 +625,16 @@ pub async fn run_background_check_with<C: Future<Output = Result<InventorySnapsh
     let outcome = match check().await {
         Err(_) => BackgroundOutcome::Failed,
         Ok(snapshot) => {
+            // 고정한 프로그램은 보안 수정이 있을 때만 알린다. 고정하기 전에 같은 버전을 이미 알렸어도 한 번은 알리도록 다르게 적는다.
             let updates: BTreeMap<String, (String, String)> = snapshot
                 .apps
                 .iter()
-                .filter(|app| app.status == AppStatus::Outdated && app.received_file.is_none())
-                .map(|app| (app.id.clone(), (app.name.clone(), app.latest_version_raw.clone().unwrap_or_default())))
+                .filter(|app| app.status == AppStatus::Outdated && app.received_file.is_none() && !app.is_quietly_pinned())
+                .map(|app| {
+                    let version = app.latest_version_raw.clone().unwrap_or_default();
+                    let known = if app.pin.is_some() { format!("security:{version}") } else { version };
+                    (app.id.clone(), (app.name.clone(), known))
+                })
                 .collect();
             let new: Vec<String> =
                 updates.iter().filter(|(id, (_, version))| state.notified.get(*id) != Some(version)).map(|(_, (name, _))| name.clone()).collect();

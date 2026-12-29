@@ -1208,6 +1208,7 @@ mod tests {
         latest: Option<&str>,
     ) -> AppEntry {
         AppEntry {
+            pin: None,
             id: "sample-12345678".into(),
             canonical_key: format!("winget:{}", wg_id.unwrap_or(name).to_ascii_lowercase()),
             name: name.into(),

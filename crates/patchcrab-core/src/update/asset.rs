@@ -869,6 +869,7 @@ mod tests {
 
     pub(super) fn dummy_app(sources: Vec<SourceKind>) -> AppEntry {
         AppEntry {
+            pin: None,
             id: "demo-11111111".into(),
             canonical_key: "reg:demo".into(),
             name: "Demo".into(),

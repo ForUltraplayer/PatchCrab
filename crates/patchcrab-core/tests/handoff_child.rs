@@ -259,7 +259,7 @@ mod windows {
                 ..pc.runtime("exit /b 0")
             };
             let executor = tokio::runtime::Runtime::new().unwrap();
-            let plan = executor.block_on(prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), Some(&planning))).unwrap();
+            let plan = executor.block_on(prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), None, Some(&planning))).unwrap();
             assert_eq!((plan.items[0].block_code, plan.items[0].services.len()), (None, 1), "{:?}", plan.items[0]);
             let options = UpdateExecuteOptions { allow_stop_services: true, ..Default::default() };
             let consents = AppConsents(HashMap::from([(plan.items[0].app_id.clone(), options)]));
@@ -343,7 +343,7 @@ mod windows {
         let app = pc.install_in("Machine", "Sample", None);
         pc.save(vec![app.clone()]);
         let executor = tokio::runtime::Runtime::new().unwrap();
-        let plan = executor.block_on(prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), Some(&runtime))).unwrap();
+        let plan = executor.block_on(prepare_admin_plan(&pc.paths, &[app.id], &HashMap::new(), None, Some(&runtime))).unwrap();
         let start = |admin: &str, parameters: &str| {
             let mut child = Command::new(&exe);
             child.raw_arg(parameters).env(ADMIN, admin).env(WINGET, runtime.winget_exe.as_ref().unwrap()).creation_flags(0x0800_0000);

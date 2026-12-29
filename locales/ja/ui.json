@@ -22,6 +22,7 @@
   "core.next_allow_version_mismatch": "ファイル名とリリースバージョンを確認し、再実行時に「更新前の確認」で選択してください。",
   "core.next_allow_recent": "もう一度更新を実行して内容を確認してください。",
   "core.next_allow_owner_change": "新しい所有者を確認し、再実行時に「更新前の確認」で選択してください。",
+  "core.next_allow_downgrade": "選んだバージョンを確認し、再実行時に「更新前の確認」で選択してください。",
   "core.next_allow_protected": "「上書きしない」を解除するか、「更新前の確認」で今回のみ許可してください。",
   "core.next_allow_system_changes": "一緒に変更・削除されるパッケージを確認し、再実行時に「更新前の確認」で選択してください。",
   "fix_state.fixed_by_update": "更新すると解決",

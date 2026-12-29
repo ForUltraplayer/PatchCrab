@@ -45,13 +45,17 @@ impl Pc {
             match path {
                 "/repos/acme/sample" => (200, json!({"id": 7, "full_name": "acme/sample", "html_url": "https://github.com/acme/sample", "stargazers_count": 5,
                     "pushed_at": Utc::now().to_rfc3339()}).to_string().into_bytes()),
-                "/repos/acme/sample/releases/latest" | "/repos/acme/sample/releases/tags/v1.1.0" => {
-                    let (tag, id) = if path.ends_with("latest") { ("v1.2.0", 12) } else { ("v1.1.0", 11) };
+                "/repos/acme/sample/releases/latest" | "/repos/acme/sample/releases/tags/v1.1.0" | "/repos/acme/sample/releases/tags/v1.0.0" => {
+                    let (tag, id) = match path.rsplit('/').next() {
+                        Some("v1.1.0") => ("v1.1.0", 11),
+                        Some("v1.0.0") => ("v1.0.0", 10),
+                        _ => ("v1.2.0", 12),
+                    };
                     (200, json!({"id": id, "tag_name": tag, "name": null, "published_at": published, "prerelease": false, "draft": false,
                     "html_url": format!("https://github.com/acme/sample/releases/tag/{tag}"), "body": null, "assets": [{"id": id * 10, "name": file, "size": body.len(),
                     "browser_download_url": format!("{base}/file"), "digest": digest.as_ref().map(|d| format!("sha256:{d}"))}]}).to_string().into_bytes())
                 }
-                "/repos/acme/sample/releases/assets/120" => (200, json!({"id": 120, "name": file, "size": body.len(),
+                "/repos/acme/sample/releases/assets/120" | "/repos/acme/sample/releases/assets/100" => (200, json!({"id": 120, "name": file, "size": body.len(),
                     "browser_download_url": format!("{base}/file"), "digest": digest.as_ref().map(|d| format!("sha256:{d}"))}).to_string().into_bytes()),
                 "/file" => {
                     count.fetch_add(1, Ordering::Relaxed);
@@ -193,6 +197,71 @@ async fn an_older_release_is_not_shown_as_the_latest() {
     let app = &pc.apps()[0];
     assert_eq!((app.installed_version_display.as_deref(), app.status), (Some("1.1.0"), AppStatus::Outdated));
     assert_eq!(app.github.as_ref().unwrap().repo_id, Some(7));
+}
+
+/// 고정한 프로그램은 업데이트하지 않고, 사용자가 이전 버전을 골라 확인한 때만 바꾼다. 바꾼 뒤에는 고정도 그 버전으로 옮긴다.
+#[tokio::test]
+async fn a_pinned_portable_app_moves_only_to_the_chosen_older_version() {
+    use crate::model::PinState;
+    use crate::update::runner::prepare_version_plan_with;
+    use crate::update::{BlockCode, UpdateExecuteOptions, VersionRequest, execute_update_plan_with_runtime, prepare_update_plan_with_client};
+    let body = zip(&[(&exe_name("sample"), &program(b"any"))]);
+    let pc = Pc::new(&format!("sample-{PLATFORM}.zip"), body, 30, None).await;
+    let plan = pc.plan(InstallOptions { pin: true, reason: Some("Newer builds drop my plugin".into()), ..Default::default() }).await;
+    assert!(crate::load_config(&pc.paths).unwrap().pinned_versions.is_empty(), "계획만 만들 때는 고정하지 않는다.");
+    let done = pc.run(&plan, ALL, UpdateRuntime::default()).await;
+    assert_eq!(done.outcome, HistoryOutcome::Succeeded, "{}", done.reason);
+    let id = done.app_id.unwrap();
+    let pin = pc.apps()[0].pin.clone().unwrap();
+    assert_eq!((pin.pin.tag.as_deref(), pin.pin.version.as_str(), pin.state, pin.matches), (Some("v1.2.0"), "1.2.0", PinState::Current, true));
+
+    let quiet = UpdateRuntime {
+        allow_insecure_localhost: true,
+        github: Some(pc.client.clone()),
+        mock_running_processes: Some(vec![]),
+        mock_running_as_admin: Some(false),
+        ..Default::default()
+    };
+    let none = std::collections::HashMap::new();
+    let ordinary = prepare_update_plan_with_client(&pc.paths, std::slice::from_ref(&id), &none, Some(&pc.client), Some(&quiet)).await.unwrap();
+    assert_eq!(ordinary.items[0].block_code, Some(BlockCode::Pinned));
+    let ran = execute_update_plan_with_runtime(&pc.paths, &ordinary.plan_id, &UpdateExecuteOptions::default(), RunControl::default(), &quiet, None).await.unwrap();
+    assert_eq!(ran.results[0].block_code, Some(BlockCode::Pinned));
+
+    let choose = async |tag: &str| {
+        let request = VersionRequest { tag: tag.into(), pin: false };
+        prepare_version_plan_with(&pc.paths, &id, &request, &none, &pc.client, Some(&quiet)).await
+    };
+    let Err(crate::PatchCrabError::NotFound(missing)) = choose("1.0.0").await else { panic!("앞의 v를 저절로 붙이지 않는다.") };
+    assert_eq!(missing.code, MessageCode::CautionTagSimilar);
+    assert!(choose("v1.2.0").await.is_err(), "이미 설치된 버전이다.");
+    let plan = choose("v1.0.0").await.unwrap();
+    let item = &plan.items[0];
+    let switch = item.switch.as_ref().unwrap();
+    assert_eq!((item.block_code, item.from_version.as_deref(), item.to_version.as_deref()), (None, Some("1.2.0"), Some("v1.0.0")));
+    assert_eq!((switch.downgrade, switch.cautions[0].code), (true, CautionCode::Downgrade));
+    assert_eq!((item.repo_id, item.release_id, item.asset_id), (Some(7), Some(10), Some(100)));
+
+    let run = async |allow_downgrade: bool| {
+        let options = UpdateExecuteOptions { allow_downgrade, ..Default::default() };
+        execute_update_plan_with_runtime(&pc.paths, &plan.plan_id, &options, RunControl::default(), &quiet, None).await.unwrap().results.remove(0)
+    };
+    assert_eq!(run(false).await.block_code, Some(BlockCode::Downgrade));
+    let done = run(true).await;
+    assert_eq!((done.outcome, done.can_rollback), (HistoryOutcome::Succeeded, true), "{}", done.reason);
+    let app = &pc.apps()[0];
+    let pin = app.pin.as_ref().unwrap();
+    assert_eq!((app.status, app.release.as_ref().unwrap().tag_name.as_str()), (AppStatus::Outdated, "v1.2.0"));
+    assert_eq!((pin.pin.tag.as_deref(), pin.state, pin.matches), (Some("v1.0.0"), PinState::UpdateAvailable, true));
+    assert_eq!(pin.pin.reason.as_deref(), Some("Newer builds drop my plugin"));
+    // 같은 계획은 설치된 버전이 달라져 다시 실행되지 않는다.
+    assert_eq!(run(true).await.block_code, Some(BlockCode::PlanDrifted));
+    let replaced = choose("v1.1.0").await.unwrap();
+    let ran = execute_update_plan_with_runtime(&pc.paths, &replaced.plan_id, &UpdateExecuteOptions::default(), RunControl::default(), &quiet, None).await.unwrap();
+    assert_eq!(ran.results[0].reason_i18n.as_ref().unwrap().code, MessageCode::InstallAssetReplaced);
+
+    crate::unpin_app(&pc.paths, &id, false).unwrap();
+    assert!(pc.apps()[0].pin.is_none());
 }
 
 /// 다른 번호의 저장소는 이름이 같아도 설치하지 않는다.

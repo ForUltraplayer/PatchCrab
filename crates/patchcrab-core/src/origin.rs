@@ -1073,6 +1073,7 @@ mod tests {
 
     fn sample_unmanaged(id: &str, name: &str, exe: Option<&str>, sig: Option<SignatureInfo>) -> AppEntry {
         AppEntry {
+            pin: None,
             id: id.into(),
             canonical_key: format!("reg:{id}"),
             name: name.into(),

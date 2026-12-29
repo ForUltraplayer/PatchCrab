@@ -4,7 +4,7 @@
 use crate::detect::{portable_entry, tool_command};
 use crate::message::Message;
 use crate::model::{
-    AppEntry, AppStatus, CommandUnavailable, ManagementChannel, PackageManager, RepoCandidate,
+    AppEntry, AppStatus, CommandUnavailable, ManagementChannel, PackageManager, PinState, RepoCandidate,
     ReceivedReason, ScanSummary, SecurityLevel, StatusCode, SystemManager, WingetMatch,
 };
 use crate::security::range::{self, VersionScheme};
@@ -287,6 +287,36 @@ pub(crate) fn mark_unchanged(apps: &mut [AppEntry], history: &[HistoryRecord]) {
 
 /// 하나의 프로그램 항목에 대해 상태, 사유, 표시용 최신 버전을 판정한다.
 pub fn evaluate_app(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
+    judge_status(app, min_release_age_days, now);
+    evaluate_pin(app);
+}
+
+/// 고정한 버전의 상태를 정한다. 화면, CLI, 알림, 업데이트 계획이 모두 이 결과를 쓴다.
+/// 상태(`status`)는 바꾸지 않는다. 무시한 것처럼 다루면 새 버전에 있는 보안 수정까지 숨기게 된다.
+pub fn evaluate_pin(app: &mut AppEntry) {
+    let Some(pin) = app.pin.as_ref().map(|p| &p.pin) else { return };
+    let has_update = matches!(app.status, AppStatus::Outdated | AppStatus::Recent);
+    let is_same = |installed: &str| {
+        version::same_version(installed, &pin.version) || pin.tag.as_deref().is_some_and(|tag| version::same_version(installed, tag))
+    };
+    let matches = app.installed_version_raw.is_none()
+        || [app.current_version(), app.installed_version_raw.as_deref()].into_iter().flatten().any(is_same);
+    // 확인된 취약점뿐 아니라 제작자가 보안 수정이라고 적은 것도 알린다.
+    let state = if has_update && (app.security.fixed_by_update.is_some() || app.security.maker_statement.is_some()) {
+        PinState::SecurityFix
+    } else if !matches {
+        PinState::Mismatch
+    } else if has_update {
+        PinState::UpdateAvailable
+    } else {
+        PinState::Current
+    };
+    if let Some(pin) = &mut app.pin {
+        (pin.state, pin.matches) = (state, matches);
+    }
+}
+
+fn judge_status(app: &mut AppEntry, min_release_age_days: u32, now: DateTime<Utc>) {
     evaluate_sources(app, min_release_age_days, now);
     app.earlier_result_at = earlier_result_at(app);
     apply_executable_version(app);
@@ -832,12 +862,16 @@ pub fn summarize(apps: &[AppEntry]) -> ScanSummary {
         known_exploited: 0,
         vulnerable: 0,
         received_files: 0,
+        pinned: 0,
+        pinned_outdated: 0,
     };
     for app in apps {
         if app.received_file.is_some() {
             s.received_files += 1;
             continue;
         }
+        s.pinned += usize::from(app.pin.is_some());
+        s.pinned_outdated += usize::from(app.status == AppStatus::Outdated && app.is_quietly_pinned());
         match app.status {
             AppStatus::Outdated => s.outdated += 1,
             AppStatus::Recent => s.recent += 1,
@@ -917,6 +951,7 @@ pub(crate) mod tests {
 
     pub(crate) fn base_app(installed: Option<&str>) -> AppEntry {
         AppEntry {
+            pin: None,
             id: "demo-12345678".into(),
             canonical_key: "reg:demo".into(),
             name: "Demo".into(),

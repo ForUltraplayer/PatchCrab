@@ -344,3 +344,24 @@ async fn each_new_version_is_announced_once() {
     assert_eq!(busy, BackgroundOutcome::Busy);
     drop(held);
 }
+
+/// 고정한 프로그램은 알리지 않고, 보안 수정이 나오면 그 버전을 한 번만 알린다.
+#[tokio::test]
+async fn a_pinned_app_is_announced_once_for_a_security_fix() {
+    use crate::model::{PinState, PinStatus, VersionPin};
+    let pc = Pc::new();
+    pc.set(true, 24, &pc.scheduler(SchedulerKind::Tasks, "")).await.unwrap();
+    let start = Utc::now();
+    let run = |days: i64, version: &'static str, state: Option<PinState>| {
+        let mut read = snapshot(&[("a", "outdated", version)]);
+        let pin = VersionPin { tag: None, version: "1.0".into(), pinned_at: "2026-01-01T00:00:00Z".into(), reason: None };
+        read.apps[0].pin = state.map(|state| PinStatus { pin, state, matches: true });
+        run_background_check_with(&pc.paths, start + chrono::Duration::days(days), || async { Ok(read) }, |_| true)
+    };
+    assert_eq!(run(0, "2.0", None).await, BackgroundOutcome::Notified);
+    assert_eq!(run(1, "2.1", Some(PinState::UpdateAvailable)).await, BackgroundOutcome::NothingNew);
+    // 고정하기 전에 같은 버전을 이미 알렸어도 보안 수정은 알린다.
+    assert_eq!(run(2, "2.0", Some(PinState::SecurityFix)).await, BackgroundOutcome::Notified);
+    assert_eq!(run(3, "2.0", Some(PinState::SecurityFix)).await, BackgroundOutcome::NothingNew);
+    assert_eq!(run(4, "2.2", Some(PinState::SecurityFix)).await, BackgroundOutcome::Notified);
+}
