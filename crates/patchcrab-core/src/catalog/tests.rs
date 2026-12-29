@@ -105,6 +105,49 @@ fn values_that_could_mislead_are_dropped() {
     assert!(Catalog::read("<html>").is_err() && Catalog::read(&catalog(Utc::now(), vec![]).to_string()).is_err());
 }
 
+/// 공개 목록은 언어별 README를 저장소 안의 경로로 적는다. 저장소 밖으로 나가는 값은 버린다.
+#[test]
+fn readme_paths_become_links_inside_the_repository() {
+    for path in ["README.ja_JP.md", "README-ko.md", "docs/README_en.md", "docs/README-ko.md"] {
+        assert_eq!(readme_url(path, "acme/one").unwrap(), format!("https://github.com/acme/one/blob/HEAD/{path}"));
+    }
+    let full = "https://github.com/acme/one/blob/main/docs/i18n/README.ko.md";
+    assert_eq!(readme_url(full, "acme/one").as_deref(), Some(full));
+    let bad = [
+        "", ".", "..", "docs/", "docs/..", "../README.md", "docs/../README.md", "/README.md", "//evil.example/README.md", "a/README.md", "docs/a/README.md",
+        "README.md?plain=1", "README.md#top", "README%2e.md", "README ko.md", "README\\ko.md", "javascript:alert(1)", "https://github.com/other/one/blob/main/README.md",
+    ];
+    for value in bad {
+        assert_eq!(readme_url(value, "acme/one"), None, "{value}");
+    }
+
+    let mut listed = entry(1, "acme/one");
+    listed["localized_readmes"] = json!({"ko": "README.ko.md", "ja": "docs/README-ja.md", "en": "../README.md"});
+    let read = Catalog::read(&catalog(Utc::now(), vec![listed]).to_string()).unwrap();
+    let links = read.entries[0].localized_readmes.iter().map(|(lang, url)| (lang.as_str(), url.as_str())).collect::<Vec<_>>();
+    assert_eq!(links, [("ja", "https://github.com/acme/one/blob/HEAD/docs/README-ja.md"), ("ko", "https://github.com/acme/one/blob/HEAD/README.ko.md")]);
+}
+
+/// 공개 저장소의 실제 목록 파일을 읽어 버려지는 값이 없는지 확인한다. 파일은 `PATCHCRAB_TEST_CATALOG`로 지정한다.
+#[test]
+#[ignore = "PATCHCRAB_TEST_CATALOG에 지정한 목록 파일이 있어야 함"]
+fn a_published_list_loses_nothing() {
+    let text = std::fs::read_to_string(std::env::var("PATCHCRAB_TEST_CATALOG").unwrap()).unwrap();
+    let raw: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let read = Catalog::read(&text).unwrap();
+    let listed = raw["entries"].as_array().unwrap();
+    assert_eq!(read.entries.len(), listed.len());
+    let mut links = 0;
+    for (entry, raw) in read.entries.iter().zip(listed) {
+        let count = |key: &str| raw[key].as_array().map_or_else(|| raw[key].as_object().map_or(0, |map| map.len()), Vec::len);
+        assert_eq!((entry.localized_readmes.len(), entry.platforms.len(), entry.forms.len()), (count("localized_readmes"), count("platforms"), count("forms")), "{}", entry.repo);
+        assert!(entry.localized_readmes.values().all(|url| is_repo_url(url, &entry.repo)), "{}", entry.repo);
+        assert_eq!(serde_json::to_value(entry.category).unwrap(), raw["category"], "{}", entry.repo);
+        links += entry.localized_readmes.len();
+    }
+    println!("entries {}, localized READMEs {links}, removed {}", read.entries.len(), read.removed.len());
+}
+
 #[test]
 fn installed_apps_are_matched_by_the_repo_number() {
     let now = Utc::now();

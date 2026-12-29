@@ -248,6 +248,17 @@ fn is_repo_url(url: &str, repo: &str) -> bool {
     })
 }
 
+/// 언어별 README의 주소. 목록에는 저장소 안의 경로(`README.ko.md` · `docs/README_ja.md`)로 적혀 있다.
+/// GitHub는 `HEAD`를 저장소의 기본 브랜치로 연다.
+fn readme_url(value: &str, repo: &str) -> Option<String> {
+    if is_repo_url(value, repo) {
+        return Some(value.to_string());
+    }
+    let file = value.strip_prefix("docs/").unwrap_or(value);
+    let is_plain = !file.is_empty() && file != "." && !file.contains("..") && file.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    is_plain.then(|| format!("https://github.com/{repo}/blob/HEAD/{value}"))
+}
+
 fn is_web_url(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|url| url.scheme() == "https" && url.username().is_empty() && url.host_str().is_some())
 }
@@ -279,7 +290,10 @@ impl Catalog {
             entry.blurbs.values_mut().for_each(|text| *text = clean_text(text));
             entry.platforms.retain(|p| *p != Platform::Unknown);
             entry.forms.retain(|f| *f != PackageForm::Unknown);
-            entry.localized_readmes.retain(|_, url| is_repo_url(url, &entry.repo));
+            entry.localized_readmes = std::mem::take(&mut entry.localized_readmes)
+                .into_iter()
+                .filter_map(|(lang, value)| Some((lang, readme_url(&value, &entry.repo)?)))
+                .collect();
             entry.homepage = entry.homepage.take().filter(|url| is_web_url(url));
             if entry.name.is_empty() {
                 entry.name = entry.repo.rsplit('/').next().unwrap_or(&entry.repo).to_string();
